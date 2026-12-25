@@ -125,6 +125,8 @@ FORMLESS_SPAWNERS = {
 #: The lane whose cargo calls are the sets the manifests declare (`plan_forms`), and the workspace
 #: whose members it clippies, which is the tree's own.
 PLAN_LANE, PLAN_ROOT = "C1bf", ""
+#: The label of the member as it builds when no one names a feature (`DEFAULT_LABEL` of the planner).
+DEFAULT_LABEL = "default"
 #: The crate types of a library a program outside the workspace links, and the label of the
 #: configuration Layer C1bf builds it in as that program does (`SHIPPED_CRATE_TYPES` and
 #: `LIBRARY_LABEL` of tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs).
@@ -505,38 +507,53 @@ def declared_package(name: str, manifest: dict) -> dict:
     return {"name": name, "features": features, "metadata": (manifest.get("package") or {}).get("metadata")}
 
 
-def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], list[str]]:
-    """(`<package> <label>`, the cargo call) of each configuration Layer C1bf clippies, as its
-    planner deals them (`allfeat_clippy_plan`): each declared set of each member, and the member as
-    it builds alone where it declares a feature, its library alone where it builds one
-    (`ships_a_library`), and each shape its manifest declares a consumer builds it in, built
-    (`consumer_shapes`). A manifest whose sets or shapes do not read is unread."""
+class Planned(NamedTuple):
+    """What Layer C1bf does with one member: the features the member declares, the label and the arguments of each
+    configuration it clippies, the shapes it builds as a consumer does, and what of the manifest does not read."""
+    features: tuple[str, ...]
+    clippied: list[tuple[str, list[str]]]
+    shapes: list[Shape]
+    unread: list[str]
+
+
+def planned(tree, p: lane_graph.Package) -> Planned:
+    """The configurations of one member as the lane's planner deals them (`allfeat_clippy_plan`): each declared
+    set, and the member as it builds alone where it declares a feature, its library alone where it builds one
+    (`ships_a_library`), and each shape its manifest declares a consumer builds it in (`consumer_shapes`)."""
     import doc_feature_sets as sets
 
+    features: tuple[str, ...] = ()
+    try:
+        manifest = lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or "")
+        package = declared_package(p.name, manifest)
+        features = tuple(package["features"])
+        asked = sets.clippy_arguments(package)
+    except (sets.ManifestError, lane_graph.TomlError) as err:
+        return Planned(features, [], [], [f"the feature sets of {p.name}: {err}"])
+    if features:
+        asked = [*asked, (DEFAULT_LABEL, [sets.ALL_TARGETS])]
+    if ships_a_library(manifest):
+        asked = [*asked, (LIBRARY_LABEL, ["--lib"])]
+    try:
+        shapes, unread = consumer_shapes(manifest, features), []
+    except ValueError as err:
+        shapes, unread = [], [f"the consumer shapes of {p.name}: {err}"]
+    return Planned(features, asked, shapes, unread)
+
+
+def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], list[str]]:
+    """(`<package> <label>`, the cargo call) of each configuration Layer C1bf clippies or builds (`planned`).
+    A manifest whose sets or shapes do not read is unread."""
     out: list[tuple[str, str]] = []
     unread: list[str] = []
     for key in ws.members:
         p = ws.packages[key]
-        try:
-            manifest = lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or "")
-            package = declared_package(p.name, manifest)
-            asked = sets.clippy_arguments(package)
-        except (sets.ManifestError, lane_graph.TomlError) as err:
-            unread.append(f"UNREAD lane {PLAN_LANE}: the feature sets of {p.name}: {err}")
-            continue
-        if package["features"]:
-            asked = [*asked, ("default", [sets.ALL_TARGETS])]
-        if ships_a_library(manifest):
-            asked = [*asked, (LIBRARY_LABEL, ["--lib"])]
+        got = planned(tree, p)
+        unread += [f"UNREAD lane {PLAN_LANE}: {why}" for why in got.unread]
         out += [(f"{p.name} {label}", f"cd {ws.root or '.'}\ncargo clippy -p {p.name} {' '.join(args)} -- -D warnings\n")
-                for label, args in asked]
-        try:
-            shapes = consumer_shapes(manifest, package["features"])
-        except ValueError as err:
-            unread.append(f"UNREAD lane {PLAN_LANE}: the consumer shapes of {p.name}: {err}")
-            continue
+                for label, args in got.clippied]
         out += [(f"{p.name} {s.label}", f"cd {ws.root or '.'}\ncargo build -p {' '.join([p.name, *s.args()])}\n")
-                for s in shapes]
+                for s in got.shapes]
     return out, unread
 
 

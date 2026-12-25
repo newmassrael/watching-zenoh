@@ -43,6 +43,9 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                ref names outside a scope is a finding (`SCOPE_ALLOWED` the reasoned)
     links_beside(top, tree)    `tree` made a work tree of links to the checkout at `top`, where a
                                git run writes what it writes where it runs (a driver's files)
+    checkout_apart(root, commit, at)
+                               `at` made a repository with a checkout of `commit`, whose refs and
+                               objects are the clone's and whose HEAD, index and new objects are its own
     Declaration(content, presence)
                                what a reader reads of a tree: the globs of the paths whose bytes it
                                reads and of those whose presence alone it reads
@@ -279,6 +282,50 @@ def links_beside(top: Path, tree: Path) -> None:
             shutil.copyfile(entry.path, tree / entry.name)
         else:
             (tree / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
+
+
+def held_submodules(root: Path, at: Path) -> list[tuple[Path, Path]]:
+    """Each submodule of the checkout `at` that the checkout at `root` holds the files of, with those."""
+    top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel")).strip())
+    links = [line.partition("\t")[2] for line in os.fsdecode(git(at, "ls-files", "-s", "-z")).split("\0")
+             if line.startswith("160000 ")]
+    return [(at / path, top / path) for path in links if (top / path).is_dir() and any(os.scandir(top / path))]
+
+
+def link_submodules(modules: list[tuple[Path, Path]], linked: bool) -> None:
+    """Each submodule's place in a checkout made a link to its files in another, or an empty directory."""
+    for place, files in modules:
+        if place.is_symlink():
+            place.unlink()
+        elif place.is_dir():
+            place.rmdir()
+        if linked:
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.symlink_to(files, target_is_directory=True)
+        else:
+            place.mkdir()
+
+
+def checkout_apart(root: Path, commit: str, at: Path) -> None:
+    """`at` made a repository with a clean checkout of `commit`: the clone of `root`, by links, with a HEAD,
+    an index and an object store of its own. What a program run there asks git of the refs, the configuration or
+    what the clone keeps is the clone's; no variable of the environment says where the objects are, so none of a
+    gate's own programs loses them; and what is written there goes with the directory."""
+    common = Path(os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+    objects = os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")).strip()
+    of = at / ".git"
+    for sub in ("info", "pack"):
+        (of / "objects" / sub).mkdir(parents=True)
+    (of / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+    for entry in os.scandir(common):
+        # Those of one checkout, and what another program holds the clone by.
+        if entry.name not in ("index", "objects", "logs", "worktrees", "config.worktree") \
+                and not entry.name.endswith(("HEAD", ".lock", ".pid")):
+            (of / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
+    (of / "HEAD").write_text(f"{commit}\n", encoding="ascii")
+    git(at, "read-tree", commit)
+    git(at, "checkout-index", "--all", "--index", "--quiet")
+    link_submodules(held_submodules(root, at), True)
 
 
 def git(root: Path, *args: str, env: dict[str, str] | None = None) -> bytes:
@@ -1938,6 +1985,23 @@ def selftest() -> int:
                and (tree / "k.txt").resolve() == (fx.root / "k.txt").resolve()
                and (tree / "d" / "e.txt").read_text(encoding="utf-8") == "e\n" and said.endswith("merge: fx-kept\n"),
                (names, said))
+    # Red if a checkout of a commit is made of another's files, if what is written in it lands in the clone, or if
+    # a submodule the clone holds the files of is left empty.
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-git-tree-apart-") as side:
+        first = fx.commit({"a.txt": "one\n", "gone.txt": "g\n"}, {"vendor/held": "1" * 40, "vendor/bare": "2" * 40})
+        (fx.root / "vendor" / "held").mkdir(parents=True)
+        (fx.root / "vendor" / "held" / "x.h").write_text("x\n", encoding="utf-8")
+        second = fx.commit({"a.txt": "two\n", "gone.txt": None})
+        apart = Path(side, "at")
+        checkout_apart(fx.root, first, apart)
+        read = {p: (apart / p).read_text(encoding="utf-8") for p in ("a.txt", "gone.txt", "vendor/held/x.h")}
+        heads = [git(at, "rev-parse", "HEAD").decode().strip() for at in (apart, fx.root)]
+        made = git(apart, "commit-tree", f"{first}^{{tree}}", "-m", "m", env=FIXTURE_COMMIT_ENV).decode().strip()
+        in_repo = subprocess.run(["git", "-C", str(fx.root), "cat-file", "-e", made], env=clean_env(),
+                                 capture_output=True, check=False).returncode == 0
+        expect("a checkout apart holds its commit's files, the clone's submodules, and what is written in it",
+               read == {"a.txt": "one\n", "gone.txt": "g\n", "vendor/held/x.h": "x\n"} and heads == [first, second]
+               and not in_repo and not any((apart / "vendor" / "bare").iterdir()), (read, heads, in_repo))
     _scope_selftest(expect)
     print(f"git_tree selftest: {cases} cases pass")
     return 0

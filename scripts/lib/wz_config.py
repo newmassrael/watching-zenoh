@@ -783,8 +783,8 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
 
 IMAGE_KEYS = {"id", "dir"}
 AXIS_KEYS = {"id", "image", "kconfig", "prompt", "default", "help"}
-OPTION_KEYS = {"id", "axis", "kconfig", "prompt", "requires", "implies", "upstream_on", "features",
-               "help", "basis"}
+OPTION_KEYS = {"id", "axis", "kconfig", "prompt", "requires", "implies", "upstream_on", "help",
+               "basis"}
 RULE_KEYS = {"image", "when", "features", "defaults"}
 
 
@@ -828,16 +828,6 @@ def validate_images(data: dict) -> list[str]:
             out.append(f"option {option.get('id')!r} names axis {option.get('axis')!r}, which is not declared")
             continue
         options[option["axis"]].append(option)
-        # `features`: the cargo features a build that chooses the option names: on the engine axis
-        # in the place of its ABI base's engine feature (`engine_features`), on any other global
-        # axis beside its list (`axis_option_features`).
-        named = option.get("features")
-        if named is not None and (not isinstance(named, list)
-                                  or not all(isinstance(f, str) and f for f in named)):
-            out.append(f"option {option.get('id')!r}: `features` is not an array of feature names")
-        if named is not None and not is_global(axes[option["axis"]]):
-            out.append(f"option {option.get('id')!r} of the image axis {option['axis']!r} names "
-                       f"features; only a global axis's option can")
         implied = option.get("implies")
         if implied is None:
             continue
@@ -4684,44 +4674,12 @@ def engine_features(abi: str, base: list[str], feats: list[str], table: dict) ->
     return refuse_by_crate(coop_features(feats), table, [BASE_ENGINE_FEATURE], "cooperative")
 
 
-def axis_option_features(decl: dict, kconf) -> list[str]:
-    """The features the chosen option of each global axis names (its `features` key), in declared
-    order, each once: a form the configuration chooses that no capability states,
-    such as the moment a session's tables take their memory (`table-memory`). An option `kconf`
-    does not choose, or whose symbol it lacks (a tree generated before its axis), names none. They
-    are the cooperative engine's features of the pico ABI, which the caller adds only there."""
-    out: list[str] = []
-    for axis in global_axes(decl):
-        for option in decl["options"]:
-            if option["axis"] != axis["id"]:
-                continue
-            sym = kconf.syms.get(option["kconfig"])
-            if sym is None or sym.tri_value != 2:
-                continue
-            out += [f for f in option.get("features", []) if f not in out]
-    return out
-
-
-def default_axis_features(decl: dict) -> list[str]:
-    """The features the default option of each global axis names, in declared order: what a pico
-    build that names nothing has of the axes, as `axis_option_features` reads a configuration that
-    chooses nothing."""
-    out: list[str] = []
-    for axis in global_axes(decl):
-        for option in decl["options"]:
-            if option["axis"] == axis["id"] and option["id"] == axis["default"]:
-                out += [f for f in option.get("features", []) if f not in out]
-    return out
-
-
 def resolved_features(decl: dict, abi: str, kconf) -> list[str]:
     """The `--features` list of `abi` a resolved configuration gives: its capabilities on the
-    ABI's engine (`engine_features`). A pico build also names what the global axes' chosen options
-    do (`axis_option_features`)."""
+    ABI's engine (`engine_features`)."""
     table = manifest_features(MANIFESTS["pico"]) if abi == "pico" else {}
-    feats = engine_features(abi, decl["base"][abi],
-                            features_for(decl, abi, resolved_caps(decl, kconf)), table)
-    return _with_axis_features(decl, abi, kconf, feats)
+    return engine_features(abi, decl["base"][abi],
+                           features_for(decl, abi, resolved_caps(decl, kconf)), table)
 
 
 def configured_features(decl: dict, abi: str, kconf) -> list[str]:
@@ -4729,13 +4687,7 @@ def configured_features(decl: dict, abi: str, kconf) -> list[str]:
     declaration and `kconf` alone: what a configuration turns on, for a reader that judges that and
     not whether the crate compiles it, so it asks cargo for no manifest."""
     feats = features_for(decl, abi, resolved_caps(decl, kconf))
-    return _with_axis_features(decl, abi, kconf, coop_features(feats) if abi == "pico" else feats)
-
-
-def _with_axis_features(decl: dict, abi: str, kconf, feats: list[str]) -> list[str]:
-    if abi == "pico":
-        feats += [f for f in axis_option_features(decl, kconf) if f not in feats]
-    return feats
+    return coop_features(feats) if abi == "pico" else feats
 
 
 #: The engines of the zenoh-c ABI, by the names a lane and a statement use: the cooperative one
@@ -5341,7 +5293,7 @@ def preset_named_features(engine: str, asked: list[str], table: dict, stdlib: st
     """The features a bench's cargo build of wz-capi-pico names, without the default features, for
     zenoh-pico's preset on `engine` (`PICO_ENGINES`) and `asked` over it, `table` the crate's feature
     table: the capabilities the preset turns on (`kconf`, `pico_bench_configuration` when not given)
-    on the engine (`engine_features`) with the preset's forms (`axis_option_features`), as its library
+    on the engine (`engine_features`), as its library
     is built (`resolved_features`), then `asked`. `stdlib`, when given, is checked against the
     engine's (`engine_stdlib`). A list the crate refuses is refused by name (`refuse_by_crate`)."""
     asked = [f for f in asked if f]
@@ -5351,7 +5303,6 @@ def preset_named_features(engine: str, asked: list[str], table: dict, stdlib: st
     abi = BASE_ABI[PICO_BENCH_ORIGINAL]
     named = engine_features(abi, decl["base"][abi], features_for(decl, abi, resolved_caps(decl, kconf)),
                             table)
-    named += [f for f in axis_option_features(decl, kconf) if f not in named]
     named += [f for f in asked if f not in named]
     return refuse_by_crate(named, table, [BASE_ENGINE_FEATURE], "cooperative")
 
@@ -5792,11 +5743,38 @@ def pico_arm_lib_features(decl: dict, text: str, channel: str | None) -> str:
     return ",".join(f"abi/{feature}" for feature in feats)
 
 
-def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_SOURCE
+#: The set of `LANE_FORMS_DERIVED` that holds a profile's features, and the profiles in it: those a
+#: lane builds the pico ABI crate itself in, by cargo and not by the packager.
+PROFILE_FORMS = "pico-profiles"
+LANE_PROFILES = ("host-peer-all",)
+
+
+def lane_profile_features(decl: dict, profile: str, standing: str, *, interpreter: bool | None = None,
+                          required: bool | None = None) -> str:
+    """The feature list of the pico ABI crate built in `profile`, resolved as an image's is
+    (`image_form_features`, which reads `interpreter` and `required`); `standing` is
+    `LANE_FORMS_DERIVED` as it stands, whose row stands where no interpreter is there to resolve
+    the profile and no job requires one."""
+    import pico_windows_package
+    import row_table
+
+    rows = row_table.parse(standing).rows if standing else ()
+    row = {r.key: r.value for r in rows}.get(f"forms {PROFILE_FORMS} {profile}")
+    held = {} if row is None else {profile: {"profile": profile, "features": row.split(",")}}
+    form = ImageForm(profile, pico_windows_package.CRATE, "", profile=profile)
+    return ",".join(image_form_features(decl, form, held, interpreter=interpreter, required=required) or ())
+
+
+def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_SOURCE,
+                       standing: str | None = None
                        ) -> dict[str, tuple[tuple[str, ...], str, dict[str, str]]]:
     """The sets of `--emit lane-forms`, by name: the comment of each, what it is, and its forms;
-    a set that would hold no form is not one."""
+    a set that would hold no form is not one. `standing` is the file as it stands, None to read it
+    (`lane_profile_features`)."""
     import z8_upstream_suite
+
+    if standing is None:
+        standing = LANE_FORMS_DERIVED.read_text(encoding="utf-8") if LANE_FORMS_DERIVED.is_file() else ""
 
     bundles = sorted(feature for feature in manifest_features(WZ_MANIFEST) if feature.startswith("domain-"))
     arms = pico_header_arms(arms_text)
@@ -5809,6 +5787,12 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             "wz's pico C library of each header arm of zenoh-pico",
             {arm: pico_arm_lib_features(decl, pico_arm_header(arms, arm, source), arms.channel.get(arm))
              for arm in sorted(arms.options)}),
+        PROFILE_FORMS: (
+            ("# The pico ABI crate in each profile a lane builds it in by cargo, with the features",
+             "# configs/profiles/<profile>.conf resolves to. The lane holds the resolver's answer to the",
+             "# row."),
+            "the pico ABI crate in each profile a lane builds it in",
+            {profile: lane_profile_features(decl, profile, standing) for profile in LANE_PROFILES}),
         "wz-domain-bundles": (
             ("# Each `domain-*` bundle of the facade (crates/wz/Cargo.toml), checked alone (C1cn).",),
             "each domain bundle of the facade",
@@ -5834,7 +5818,7 @@ def emit_lane_forms(decl: dict) -> str:
         "# GENERATED by scripts/lib/wz_config.py --write (--emit lane-forms). Do not edit:",
         "# `wz_config.py --check` fails when this file is stale. The forms of builds lanes make",
         "# that other files decide, read beside scripts/lib/lane_forms.toml, in its form: from",
-        "# deploy/wz-config.toml, crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml,",
+        "# deploy/wz-config.toml, configs/profiles, crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml,",
         "# scripts/lib/pico_header_arms.toml and the zenoh-pico submodule's CMake and config.h.in.",
     )
     rows = []
@@ -9652,19 +9636,24 @@ EMITTED = {
 }
 
 
+def tree_forms() -> dict[str, tuple[pathlib.Path, Callable[[dict], str]]]:
+    """The files that hold a profile's forms, by their `--emit` kind: derived from the tree's other
+    files beside the declaration, and after the Kconfig files a profile resolves through."""
+    return {"lane-forms": (LANE_FORMS_DERIVED, emit_lane_forms), "image-forms": (IMAGE_FORMS, emit_image_forms)}
+
+
 def generated_files(decl: dict, tree: bool = True, forms: bool = True) -> dict[str, tuple[pathlib.Path, str]]:
     """Every derived file, by the `--emit` kind that prints it: the host files and, for each
     declared image, its axes' Kconfig and the CMake that maps them to cargo. With `tree`, also
-    the files derived from the tree's other files beside the declaration (`lane-forms`,
-    `image-forms`), which a declaration other than the tree's own does not derive; without `forms`,
-    not the image forms, whose profiles resolve through the Kconfig files the others hold
-    (`cmd_write` writes those first).
+    the files derived from the tree's other files beside the declaration (`tree_forms`), which a
+    declaration other than the tree's own does not derive; without `forms`, not those that hold a
+    profile's forms, which resolve through the Kconfig files the others hold (`cmd_write` writes
+    those first).
     """
     out = {kind: (path, emit(decl)) for kind, (path, emit) in GENERATED.items()}
     if tree:
-        out["lane-forms"] = (LANE_FORMS_DERIVED, emit_lane_forms(decl))
         if forms:
-            out["image-forms"] = (IMAGE_FORMS, emit_image_forms(decl))
+            out.update((kind, (path, emit(decl))) for kind, (path, emit) in tree_forms().items())
         out.update(static_key_files())
     if global_axes(decl):
         out["kconfig-axes"] = (KCONFIG_AXES, emit_kconfig_axes(decl))
@@ -9984,8 +9973,6 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
     default = set(feats.get("default", []))
     defaults = {cid for cid in mine if default_on(caps[cid], abi)}
     want = set(decl["base"][abi]) | defaults
-    if abi == "pico":
-        want |= set(default_axis_features(decl))
     if default != want:
         out.append(f"{abi}: default is {sorted(default)}, expected {sorted(want)}")
     return out
@@ -11387,12 +11374,13 @@ def cmd_check() -> int:
     except (ValueError, KeyError, OSError) as exc:
         print(f"  wz-config FAIL: a derived file cannot be derived: {exc}", file=sys.stderr)
         return 1
+    profiles_in = " and ".join(str(path.relative_to(ROOT)) for path, _ in tree_forms().values())
     if kconfiglib_module() is None:
         if KCONFIG_REQUIRED:
             findings.append(f"kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
-                            f"so the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} cannot be resolved")
+                            f"so the profiles' forms of {profiles_in} cannot be resolved")
         else:
-            print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
+            print(f"  wz-config: the profiles' forms of {profiles_in} SKIP their resolution, "
                   "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
     for kind, (path, text) in files.items():
         rel = path.relative_to(ROOT)
@@ -11544,14 +11532,15 @@ def cmd_write() -> int:
         print(f"  wz-config: wrote {path.relative_to(ROOT)}")
     # A profile's form resolves through the Kconfig files written above, which that copy does not
     # hold before they are.
-    try:
-        forms = emit_image_forms(decl)
-    except (ValueError, KeyError, OSError) as exc:
-        print(f"  wz-config FAIL: the image forms cannot be derived: {exc}", file=sys.stderr)
-        return 1
-    IMAGE_FORMS.parent.mkdir(parents=True, exist_ok=True)
-    IMAGE_FORMS.write_text(forms, encoding="utf-8")
-    print(f"  wz-config: wrote {IMAGE_FORMS.relative_to(ROOT)}")
+    for kind, (path, emit) in tree_forms().items():
+        try:
+            text = emit(decl)
+        except (ValueError, KeyError, OSError) as exc:
+            print(f"  wz-config FAIL: the {kind} cannot be derived: {exc}", file=sys.stderr)
+            return 1
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"  wz-config: wrote {path.relative_to(ROOT)}")
     try:
         write_package_fixtures(decl)
     except (ValueError, KeyError, OSError) as exc:
@@ -12385,33 +12374,6 @@ def cmd_selftest() -> int:
     expect("cargo args name the base then the closure",
            cargo_args(decl, "pico", {"peer", "scout"}).endswith("os-host,link-udp,scout,peer,single-thread")
            and cargo_args(decl, "pico", {"peer"}).endswith("os-host,peer,single-thread"))
-    # A global axis's chosen option names its features beside the list: the moment a session's
-    # tables take their memory is a form no capability states (table-memory).
-    class ChosenSym:
-        def __init__(self, chosen: bool):
-            self.tri_value = 2 if chosen else 0
-
-    class Chosen:
-        def __init__(self, on: set[str]):
-            self.syms = {name: ChosenSym(name in on) for name in (
-                "WZ_TABLE_MEMORY_AT_OPEN", "WZ_TABLE_MEMORY_ON_USE")}
-
-    expect("the chosen table-memory option names its features, an unchosen one none, and a tree "
-           "without the axis's symbols none",
-           axis_option_features(decl, Chosen({"WZ_TABLE_MEMORY_ON_USE"})) == ["tables-on-use"]
-           and axis_option_features(decl, Chosen({"WZ_TABLE_MEMORY_AT_OPEN"})) == []
-           and axis_option_features(decl, type("NoAxis", (), {"syms": {}})()) == [])
-    expect("an option's features are an array of names, on a global axis only",
-           any("features" in p for p in validate_images(
-               {"axis": [{"id": "form"}], "axis_option": [{"id": "t", "axis": "form",
-                                                            "features": "x"}]}))
-           and any("features" in p for p in validate_images(
-               {"image": [{"id": "i", "dir": "d"}], "axis": [{"id": "a", "image": "i"}],
-                "axis_option": [{"id": "t", "axis": "a", "features": ["x"]}]}))
-           and not [p for p in validate_images(
-               {"axis": [{"id": "form"}], "axis_option": [{"id": "t", "axis": "form",
-                                                            "features": ["x"]}]})
-               if "features" in p])
     kconfig = emit_kconfig_capabilities(decl)
     def selected(symbol: str) -> set[str]:
         entry = kconfig.split(f"\nconfig {symbol}\n", 1)[1].split("\nconfig ", 1)[0]
@@ -12640,7 +12602,19 @@ def cmd_selftest() -> int:
         # Red if the derived file is not a table of lane forms that holds every derived set.
         expect("the derived forms are a table of lane forms with each set",
                set(row_table.grouped(emitted, "forms"))
-               == {"pico-header-arms", "wz-domain-bundles", "zenoh-examples"})
+               == {"pico-header-arms", PROFILE_FORMS, "wz-domain-bundles", "zenoh-examples"})
+        # Red if a profile's row names other features than the resolver gives the profile, or stands
+        # where a job requires the interpreter, or is made up where none stands.
+        profile = LANE_PROFILES[0]
+        row = row_table.form(emitted, PROFILE_FORMS, profile)
+        standing = row_table.render(emitted)
+        expect("a lane's profile is built with the features the resolver gives it",
+               row.split(",") == resolved_features(decl, "pico", resolve([PROFILES / f"{profile}.conf"])))
+        expect("a lane's profile stands as its row where nothing resolves it, and is refused without one",
+               lane_profile_features(decl, profile, standing, interpreter=False, required=False) == row
+               and refusal_text(lambda: lane_profile_features(decl, profile, "", interpreter=False, required=False))
+               and refusal_text(lambda: lane_profile_features(decl, profile, standing, interpreter=False,
+                                                              required=True)))
         # Red if the row C1cn builds names other features than the build its environment is
         # resolved and judged for (`stand_in_builds`).
         expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
@@ -12662,12 +12636,6 @@ def cmd_selftest() -> int:
                    f"{PICO_ARTIFACT_DEP}/{f}" for f in preset_feature_list("coop", [], good, decl, preset).split(","))
                and preset_feature_list("coop", ["app-transport"], good, decl, preset).endswith(",app-transport")
                and "advanced" not in preset_feature_list("coop", [], good, decl, preset).split(","))
-        # Every preset and profile takes its tables' memory at the open (D12), zenoh-pico's too.
-        expect("zenoh-pico's preset and the host profiles take their tables' memory at the open",
-               "tables-on-use" not in on_preset
-               and "tables-on-use" not in resolved_features(decl, "pico", resolve([PACKAGE_PICO_PROFILE]))
-               and "tables-on-use" not in resolved_features(
-                   decl, "pico", resolve([PROFILES / "host-peer.conf"])))
         expect("a bench's form is the one its engine builds, and a standard library of the other is refused",
                preset_named_features("coop", [], good, "nostd", decl, preset)
                == preset_named_features("coop", [], good, None, decl, preset)
@@ -12995,12 +12963,9 @@ def cmd_selftest() -> int:
     extra["group"] = ["wz-capi-core/group"]
     expect("a feature the ABI does not have is a finding",
            any("group" in f for f in check_manifest(decl, "pico", extra)))
-    expect("the pico default names what the default option of each global axis names, and a "
-           "default with an option of its own is a finding",
-           default_axis_features(decl) == []
-           and "tables-on-use" not in good["default"]
-           and any("default is" in f for f in check_manifest(
-               decl, "pico", {**good, "default": [*good["default"], "tables-on-use"]})))
+    expect("a pico default that names a feature the declaration does not is a finding",
+           any("default is" in f for f in check_manifest(
+               decl, "pico", {**good, "default": [*good["default"], "no-such-feature"]})))
     c_good = manifest_features(MANIFESTS["c"])
     fwd = dict(c_good)
     fwd["query"] = c_good["query"] + ["wz-capi-core?/query"]

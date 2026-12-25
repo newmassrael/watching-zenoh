@@ -98,15 +98,6 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described> LivelinessRegistr
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, crate::bounded::OnUse> {
-    /// Hold a registry with no observer to at most `rows` rows in each observer list, taken at
-    /// each list's first observer ([`DeclObserverPair::count_to`]).
-    pub fn count_to(&mut self, rows: usize) {
-        self.observers.count_to(rows);
-    }
-}
-
 impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, Profile> {
     /// New empty registry over explicit sink backings `D` / `U`. Both
     /// observer lists start empty; an empty registry processes inbound

@@ -822,13 +822,13 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
-# ─── gate 1o — no count of what the tree owes rises ───
+# ─── gate 1o — the tree owes nothing main does not ───
 # grades: pushed-range
 # What the tree still owes (a holder in the wrong layer, a citation with no anchor, a fixture with no
 # freshness check) is counted by the gate that finds it and written down nowhere: a written number is
 # one two items meet in, and main is red where one moved without it. The commit for main and main's tip
-# on origin are counted by the rules of this checkout and compared here (`held_counts.py`): a count that
-# rose is refused with what holds the new ones, one that fell is said by nothing. It says which two
+# on origin are counted by the rules of this checkout and compared here (`held_counts.py`): what main
+# does not have is refused by its name, though the landing takes another away. It says which two
 # commits it read, since another landing may have moved main since this one was made.
 if [[ $pushes_main -eq 1 ]]; then
     if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then

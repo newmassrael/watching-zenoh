@@ -1078,3 +1078,25 @@ already went to the place for the reply (`Rides`), and the place asks it of the 
 keeps nothing of it. What this deletes: `OutboundMessage::pair`, `PushOn::pair`, `PlaceMessage::pair`,
 `BatchLoss::pair` with `BatchLoss::adds`, and the bound on a count of messages that no batch can
 reach. RAM: the place's record is one byte less where the count is built, before its alignment.
+
+**What the byte is read by (LC-K7).** The byte's first form had no order of its bits, so each read of it
+was a comparison: three instructions and a spill for the count of a message's frame, two conditional
+moves for its window, and the count again for the sender's own losses. Sixteen bare puts in one thread
+rose by 67 for it (`ea55cee4d65` to `711fe75e13b`), where its step had estimated a fall of 95, and one
+cell that was ahead fell behind: `put-gathered-reset`, 20,193 to 20,260 against 20,200. The lowest bit
+now says whether the hold of the replies takes the message and the bits above it count its messages, so
+the hold's question tests one bit and the count is one shift. The sender's own count is asked only where
+its message was lost. The conduit of a message and what it is pushed on (`Conduit`, `PushOn`) state the
+order of their fields, so the channel and the ride are handed on as one word whatever values a field has.
+
+**What the lines of LC-K to LC-K6 are.**
+
+| | added | removed |
+|---|---:|---:|
+| product code | 740 | 312 |
+| documentation comments | 178 | 67 |
+| tests | 610 | 132 |
+
+LC-K is 471 of the 740 and 70 of the 312: the asks of a write read beside its kept plan. The steps after
+it are 269 and 242, each a body written in place of another. No body stood for a middle step alone: every
+name they made is called.

@@ -1,15 +1,17 @@
 title = "the on-use form deleted: its storage policy, its link supply, its axis, its cases and its test legs"
 design = "docs/size/steps/tables-at-open.md"
 section = "4"
-status = "not-started"
+status = "branch"
+branch = "on-use-out-1225"
+change = "I5f3017762612e4927451bce8a628360720df35cb"
 families = ["heap"]
-cases = ["pico-client-coop-nostd-on-use", "pico-peer-coop-on-use"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
 owner = "alloc-open-1223"
-# Step 2 of 2 of ALLOC-open. No shipped image links these bodies once ALLOC-1 has landed, so the
-# four images are 0. link_cells::OnHeap and link_storage::HeapBuffers are bodies of the form and go
-# here, not in AO. bounded::OnUse stays: grow-with-peers (ChainGrowth for GrowingTable), which
-# wz-capi-c and wz-zenoh name, uses it, and T7 builds those two again and decides it; wz-runtime-tokio's
-# QueryFinals names it too.
+# Step 2 of 2 of ALLOC-open. No shipped image linked these bodies once ALLOC-1 had landed, so the
+# four images are 0. Kept: bounded::OnUse with its column on_use::FirstUse, ChainGrowth for
+# GrowingTable, ChainStore for OnUse, HeapChains and OwnSessionChains (grow-with-peers), because
+# whether a bundle of no size limit may take memory after the open is the owner's answer to give:
+# they are decided when it comes.
 estimate = [0, 0]
-deletes = ["TablePolicy::OnUse", "LinkSupply::OnUse", "FirstUse", "PagedRows", "HeapBytes", "HeapKey", "KeyBudget", "BudgetKeys", "CountedIdMap", "CountedSeq", "OnUseTable", "OnUsePlaces", "OnUseRows", "LinkRooms::make", "link_cells::OnHeap", "link_storage::HeapBuffers", "sync::LinksOnHeap", "held_memory::taken_on_use"]
+deletes = ["TablePolicy::OnUse", "LinkSupply::OnUse", "PagedRows", "HeapBytes", "HeapKey", "KeyBudget", "BudgetKeys", "CountedIdMap", "CountedSeq", "OnUseTable", "OnUsePlaces", "OnUseRows", "OnceRows", "RequesterRows", "HeapGates", "LinkRooms::make", "link_cells::OnHeap", "link_storage::HeapBuffers", "sync::LinksOnHeap", "held_memory::taken_on_use"]
 after = ["ALLOC-1"]

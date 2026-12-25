@@ -6928,7 +6928,7 @@ def commit_tree(commit: str, root: pathlib.Path = ROOT) -> Iterator[CommitTree]:
         at = ("-C", str(root))
         if subprocess.run(git_command(*at, "cat-file", "-e", f"{commit}^{{commit}}"), env=made.env,
                           capture_output=True).returncode != 0:
-            made.step(git_command(*at, "fetch", "--no-tags", "--depth", "1", "origin", commit), root)
+            made.step(git_command(*at, "fetch", "--refmap=", "--no-tags", "--depth", "1", "origin", commit), root)
         made.step(git_command(*at, "worktree", "add", "--detach", str(made.tree), commit), root)
         if kconfig_pin(made.tree) != kconfig_pin(root):
             raise Refusal(f"commit {commit[:12]} pins another Kconfig interpreter than this tree, which would read "

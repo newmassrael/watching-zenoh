@@ -923,17 +923,6 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described, M: MatchingReport
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
-    RemoteQueryableTable<D, U, crate::bounded::OnUse, M>
-{
-    /// Hold a table with no observer to at most `rows` rows in each observer list, taken at each
-    /// list's first observer ([`crate::decl_sink::DeclObserverPair::count_to`]).
-    pub fn count_to(&mut self, rows: usize) {
-        self.0.count_to(rows);
-    }
-}
-
 impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableTable<D, U, P, M> {
     /// Hold each observer list to the `MAX_DECL_OBSERVERS` its creator resolved
     /// ([`crate::decl_sink::DeclObserverPair::limit_to`]).
@@ -1998,9 +1987,12 @@ mod tests {
     /// conjunct is held fixed.
     ///
     /// Gated on `keyexpr-includes`, which owns the directional matcher the
-    /// positive arm needs; `session-matching` forwards it, so every build
-    /// that can ask this question runs this test.
-    #[cfg(feature = "keyexpr-includes")]
+    /// positive arm needs, and on the wildcards its keys are written with.
+    #[cfg(all(
+        feature = "keyexpr-includes",
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn an_all_complete_criterion_demands_inclusion_not_intersection() {
         let mut reg = RemoteQueryableRegistry::new();

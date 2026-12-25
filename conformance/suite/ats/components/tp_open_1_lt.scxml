@@ -95,7 +95,7 @@
       <sce:setverdict value="pass"/>
     </transition>
     <transition sce:receive="link" sce:test-template="OpenSynOf" sce:template-args="in_s lease_s"
-                cond="lease_s * 1000 == T_LEASE" target="closing">
+                cond="lease_s * 1000 === T_LEASE" target="closing">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>
     </transition>

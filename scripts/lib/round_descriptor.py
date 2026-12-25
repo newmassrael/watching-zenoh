@@ -725,16 +725,19 @@ def _selftest_filing(root: Path) -> tuple[int, int]:
          {"1.toml": of("Before."), "2.toml": of("Now.", "1.toml", impact="x/y")}, (1, [], ["1.toml", "2.toml"])),
     ):
         *got, said = filed(files)
+        # Red when a filing keeps what each part took to itself, or says it after a refusal, whose lines stand last.
+        took = re.search(r"^file-round: took: last round \d+ ms;rounds \d+ ms;gate landings \d+ ms;all \d+ ms\Z", said.rstrip(), re.MULTILINE)
+        ok = tuple(got) == want and (took is not None) == (want[0] == 0) and ("file-round: took:" in said) == (want[0] == 0)
         total += 1
-        failed += tuple(got) != want
-        print(f"  {'ok  ' if tuple(got) == want else 'FAIL'} filing: {name}" + ("" if tuple(got) == want else f": {got}\n{said}"))
+        failed += not ok
+        print(f"  {'ok  ' if ok else 'FAIL'} filing: {name}" + ("" if ok else f": {got}\n{said}"))
     return failed, total
 
 
 def _selftest_append(root: Path) -> tuple[int, int]:
     """`append`'s arms in `root`, through the tree's own `append-round.sh`: (failed, total)."""
     (root / "scripts" / "lib").mkdir(parents=True)
-    for source in (APPEND, APPEND.parent / "lib" / "home-path-scan.sh"):
+    for source in (APPEND, APPEND.parent / "lib" / "ledger-round.sh", APPEND.parent / "lib" / "home-path-scan.sh"):
         copy = root / "scripts" / source.relative_to(APPEND.parent)
         copy.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     (root / "scripts" / "wz-verify.sh").write_text(_GATES, encoding="utf-8")
@@ -781,7 +784,7 @@ def _selftest_append(root: Path) -> tuple[int, int]:
     arm("each gate is asked once, of the prose of all three", asked == once, asked)
     arm("what each part took is said", any(re.fullmatch(
         r"append-round: took: sections \d+ ms;home paths \d+ ms;upstream citations \d+ ms;tree citations \d+ ms;"
-        r"bullet shape \d+ ms;3 append\(s\) \d+ ms", line) for line in said), said)
+        r"bullet shape \d+ ms;3 append\(s\) \d+ ms;all \d+ ms", line) for line in said), said)
     ok, said, filed, asked = run(three, None)
     arm("a check asks the same and files nothing", ok and not filed and asked == once, (said, filed, asked))
 

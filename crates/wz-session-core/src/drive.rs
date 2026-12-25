@@ -3628,7 +3628,8 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
     // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
     #[cfg(feature = "session-reconnect")]
     let _ = actions.send_owed_retractions();
-    // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
+    // The KeepAlive the tick owes, or one owed since its link had no room, which is tried at each
+    // turn and not woken for.
     if actions.send_owed_keep_alive(&mut crate::driver_loop::Unread) == Some(Ok(())) {
         crate::lease::KeepAliveCheckOutcome::Emitted
     } else {
@@ -3637,11 +3638,12 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
-/// found ([`keepalive_deadlines`]): what [`check_keepalive_deadline`] does once the worker runs,
-/// for a driver that read the deadlines to know whether to wake. The KeepAlive alone is sent under
-/// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]), which a tick the line spoke in does
-/// not ask for, and which it waits for a bounded while in the hold's line: one that finds it held
-/// past that is owed, as one its link had no room for.
+/// found ([`keepalive_deadlines`]), for a driver that read the deadlines to know whether to wake: a
+/// tick that ended with the line silent owes a KeepAlive, which its caller sends in the same turn
+/// (`SessionLinkActions::send_owed_keep_alive`, the one send of a KeepAlive the timers make), and
+/// one the line spoke in owes none. `Emitted` for a KeepAlive of the companion's alone, whose line
+/// is told apart and which is sent here under `sink`'s hold
+/// ([`crate::driver_loop::EventSink::sends`]).
 #[cfg(feature = "transport-keepalive")]
 pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
@@ -3653,55 +3655,39 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     if !actions.link.tx.transport_available.is_open() || deadlines.earliest().is_none() {
         return K::Inactive;
     }
-    let mut emitted = false;
     // The tick ends once: only if it is still the tick the deadlines were read in, in one
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
     let tick_ended = deadlines
         .link
         .is_some_and(|due_ms| take_keepalive_due(actions, &deadlines, due_ms, now_ms));
     if tick_ended {
-        let mut refused = None;
-        let silent = actions
-            .link
-            .tx
-            .transmitted
-            .end_tick(|| refused = actions.send_keep_alive(sink).err());
-        // A KeepAlive its link had no room for, or found held, stays owed to a later turn
-        // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
-        // sent owes none.
         crate::runtime_cell::FlagCell::store(
             &actions.link.tx.keep_alive_owed,
-            silent
-                && matches!(
-                    refused,
-                    Some(
-                        crate::send_wire_error::SendWireError::NoRoom
-                            | crate::send_wire_error::SendWireError::HeldConduit
-                    )
-                ),
+            !actions.link.tx.transmitted.take(),
             core::sync::atomic::Ordering::Relaxed,
         );
-        emitted = silent && refused.is_none();
     }
     // Each line by its own clock: the companion's keepalive goes when its own
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
     if deadlines.companion.is_some_and(|due_ms| now_ms >= due_ms) {
         // Tried, as the link's own is: a companion's that found the link held is due still.
+        let mut emitted = false;
         sink.sends(
             false,
             crate::thin_call::Step::new(&mut || {
-                emitted |= actions
+                emitted = actions
                     .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
                     .is_ok();
             }),
         );
+        if emitted {
+            return K::Emitted;
+        }
     }
-    if emitted {
-        K::Emitted
-    } else {
-        K::WithinInterval
-    }
+    #[cfg(not(feature = "link-wire-reports"))]
+    let _ = sink;
+    K::WithinInterval
 }
 
 /// Whether the session paces its keep-alives after the link's last send (`keep-alive-pace`), which
@@ -4286,8 +4272,8 @@ mod walk_admission_tests {
         }};
     }
 
-    /// A Request, a kind every build of this module reads (`codec-request`), its Query body
-    /// crossed where the build reads none (`request-query` off).
+    /// A Request, a kind this build reads with `rx-request` and refuses by name without it, its Query
+    /// body crossed where the build has no codec of one (`request-query` off).
     fn request() -> Vec<u8> {
         crate::request_build::laid_out::literal(1, "demo/q")
     }
@@ -4295,8 +4281,8 @@ mod walk_admission_tests {
     /// One record of each kind a session reads, in the order a peer writes them one after another:
     /// a Push, a Request, a Response, a ResponseFinal, a Declare and an Interest, each with whether
     /// this build reads its kind off the wire (`network_message::pull`): a Push with `rx-push`, a
-    /// Response and a ResponseFinal with `rx-response`, a Declare and an Interest with
-    /// `rx-control`, a Request always.
+    /// Request with `rx-request`, a Response and a ResponseFinal with `rx-response`, a Declare and
+    /// an Interest with `rx-control`.
     fn records() -> [(bool, Vec<u8>); 6] {
         let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
         let done =
@@ -4306,7 +4292,7 @@ mod walk_admission_tests {
                 cfg!(feature = "rx-push"),
                 wire!(crate::push_build::build_push_literal("demo/a", b"x").expect("push")),
             ),
-            (true, request()),
+            (cfg!(feature = "rx-request"), request()),
             (
                 cfg!(feature = "rx-response"),
                 wire!(
@@ -4449,8 +4435,10 @@ mod walk_admission_tests {
     #[test]
     fn a_kind_this_build_does_not_read_ends_the_walk_unasked() {
         let (mut payload, kinds) = every_kind_read();
+        // A Request the build does not read is refused by name, which ends the walk otherwise: it is
+        // only the last here, past a kind with no decoder.
         for (read, record) in records() {
-            if !read {
+            if !read && record != request() {
                 payload.extend(record);
             }
         }

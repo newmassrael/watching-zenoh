@@ -1821,6 +1821,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."symbol_listing.py"]
+mem_mb = 512
+where = "local"
+
+[tool."symbol_listing.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."test_discipline_gate.py"]
 mem_mb = 512
 where = "local"

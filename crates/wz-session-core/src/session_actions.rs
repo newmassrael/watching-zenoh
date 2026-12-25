@@ -2936,8 +2936,9 @@ pub struct PushParts<'a> {
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Clone, Copy)]
 enum PushForm<'a> {
-    /// A plain Put written from its payload.
-    Plain,
+    /// A plain Put written from its payload. It borrows nothing: it names the lifetime for a build
+    /// whose only form it is (no `transport-tx-lend`).
+    Plain(core::marker::PhantomData<&'a ()>),
     /// A Put or a Del written with its metadata's fields.
     #[cfg(feature = "transport-tx-lend")]
     Publication(
@@ -2953,7 +2954,7 @@ impl PushParts<'_> {
     /// `transport-tx-lend`), which its sender then sends as the owned message.
     fn form(&self) -> Option<PushForm<'_>> {
         if self.kind == crate::sample::SampleKind::Put && self.meta.is_plain_apart_from_qos() {
-            return Some(PushForm::Plain);
+            return Some(PushForm::Plain(core::marker::PhantomData));
         }
         #[cfg(feature = "transport-tx-lend")]
         return Some(PushForm::Publication(self.kind, self.meta));
@@ -3058,7 +3059,7 @@ impl PushWire<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let (mapping_id, suffix) = self.named;
         match self.form {
-            PushForm::Plain => {
+            PushForm::Plain(_) => {
                 crate::lent_push::write_plain_put(out, mapping_id, suffix, self.value, self.qos)
             }
             #[cfg(feature = "transport-tx-lend")]
@@ -3173,7 +3174,7 @@ impl HeadWrite<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let HeadPut { head, value } = self.put;
         match self.body {
-            KeptBody::Said(body) => head.write_body(out, body.kind, value, &body.metadata(None)),
+            KeptBody::Said(body) => head.write_body(out, value, body),
             KeptBody::Laid(laid) => head.write_laid(out, laid, value),
         }
     }
@@ -12160,9 +12161,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        // What this sender counts lost where no frame took its message.
-        #[cfg(feature = "link-loss-count")]
-        let messages = u64::from(conduit.rides.messages());
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -12268,7 +12266,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     lane_held: held_dropped,
                     of_group: of_group,
                     droppable: droppable,
-                    messages: messages,
+                    messages: u64::from(conduit.rides.messages()),
                 )
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -12288,7 +12286,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost(messages, &route, wire_reliability, priority);
+                self.count_lost(
+                    u64::from(conduit.rides.messages()),
+                    &route,
+                    wire_reliability,
+                    priority,
+                );
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -12378,17 +12381,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Refused as the message's own send is where the link failed what left ([`Self::answer_loss`]):
     /// the express message among it, whose send left it staged for this drain.
-    ///
-    /// Gated on exactly the senders that carry an express bit, one arm per sender's own gate.
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            all(feature = "codec-push", feature = "alloc"),
-            all(feature = "codec-response", feature = "alloc"),
-            all(feature = "codec-response", feature = "storage-profile"),
-            all(feature = "codec-request", feature = "storage-profile"),
-        )
-    ))]
+    #[cfg(wz_express_drain)]
     // Out of line: each sender of an express message inlined the walk and the answer whole.
     #[cfg_attr(feature = "transport-qos", inline(never))]
     #[cfg_attr(not(feature = "transport-qos"), inline(always))]
@@ -13868,7 +13861,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Without the fragmentation no message is cut.
         #[cfg(not(feature = "transport-fragmentation"))]
         let frames = {
-            let _ = form;
+            let _ = (key, form);
             Ok(1)
         };
         let promised =
@@ -15339,7 +15332,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
         // dispatch's own run of the writer refuses it with the same error, which it reports.
         let size = crate::transport_tx::size_hint(|| match write.form {
-            PushForm::Plain => {
+            PushForm::Plain(_) => {
                 let (mapping_id, suffix) = write.named;
                 crate::lent_push::plain_put_len(mapping_id, suffix, value, qos)
             }
@@ -19334,40 +19327,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::runtime_cell::FlagCell::load(&self.link.tx.keep_alive_owed, Ordering::Relaxed)
     }
 
-    /// The KeepAlive a tick owes since its link had no room for it, at the link's next turn:
-    /// none where the line spoke since, the frames that filled the link answering it as the batch
+    /// The KeepAlive a tick that ended silent owes, in the turn that ended it and, since its link
+    /// had no room for it, at the link's next turns: none where the line spoke since, the frames that filled the link answering it as the batch
     /// upstream's tx task writes resets its keep-alive tracker
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`),
     /// and sent otherwise, upstream's KeepAlive being awaited on its link until it is written,
     /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
     /// What became of it: `None` where none was owed or the line spoke since; one the link has
-    /// still no room for, or that another send's hold kept out, stays owed.
+    /// no room for, or that another send's hold kept out, stays owed. The debt is taken before it is
+    /// paid, so of two judges that find it (a pacer beside the drive loop) one sends.
     #[cfg(feature = "transport-keepalive")]
     pub fn send_owed_keep_alive(
         &self,
         sink: &mut dyn crate::driver_loop::EventSink,
     ) -> Option<Result<(), SendWireError>> {
-        if !self.owes_keep_alive() {
+        let owed = &self.link.tx.keep_alive_owed;
+        // Read first: a turn that owes none, every other one, swaps nothing.
+        if !self.owes_keep_alive() || !crate::runtime_cell::FlagCell::reset(owed) {
             return None;
         }
         let line = &self.link.tx.transmitted;
-        let sent = if line.spoke() {
-            None
-        } else {
-            let sent = self.send_keep_alive(sink);
-            // The KeepAlive's own hand-over is no speech in the tick, as where a tick ends.
-            line.clear();
-            Some(sent)
-        };
-        crate::runtime_cell::FlagCell::store(
-            &self.link.tx.keep_alive_owed,
-            matches!(
-                sent,
-                Some(Err(SendWireError::NoRoom | SendWireError::HeldConduit))
-            ),
-            Ordering::Relaxed,
-        );
-        sent
+        if line.spoke() {
+            return None;
+        }
+        let sent = self.send_keep_alive(sink);
+        // The KeepAlive's own hand-over is no speech in the next tick (zenoh-pico clears its flag
+        // after its keep-alive).
+        line.clear();
+        if matches!(
+            sent,
+            Err(SendWireError::NoRoom | SendWireError::HeldConduit)
+        ) {
+            crate::runtime_cell::FlagCell::store(owed, true, Ordering::Relaxed);
+        }
+        Some(sent)
     }
 
     /// [`Self::send_keep_alive`] for the carriage that frames of `class` leave by, on a link

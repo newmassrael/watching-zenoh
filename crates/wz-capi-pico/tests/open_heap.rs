@@ -378,20 +378,17 @@ impl Entities {
     }
 }
 
-/// Declare one entity of each kind on `session` as phase `phase`. Turned red, in a build whose
-/// tables take their memory at the open, by a declare that takes a row, a key or a handle of the
+/// Declare one entity of each kind on `session` as phase `phase`. Turned red by a declare that takes a row, a key or a handle of the
 /// allocator.
 unsafe fn measured_entities(phase: u8, session: &z_owned_session_t) -> Entities {
     let mut entities = None;
     let allocations = measured(phase, || {
         entities = Some(unsafe { Entities::declare(session) });
     });
-    if cfg!(not(feature = "tables-on-use")) {
-        assert_eq!(
-            allocations, 0,
-            "the session took its entities' memory at the open"
-        );
-    }
+    assert_eq!(
+        allocations, 0,
+        "the session took its entities' memory at the open"
+    );
     entities.expect("declared above")
 }
 

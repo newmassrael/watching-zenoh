@@ -8,11 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::answer::RUST_API;
 use crate::selection::{is_item_id, Selection};
 use crate::{
     AnswerFile, AnswerKind, Aspect, Catalogue, CitedAnswers, Class, Layer, PicsItem, PixitKind,
     Requirement, Suite, ANSWERS_FORMAT, CITED_ANSWERS_FORMAT, FORMAT_VERSION, PICS_FORMAT,
-    PIXIT_FORMAT, REQUIREMENTS_FORMAT,
+    PIXIT_FORMAT, REQUIREMENTS_FORMAT, STATING_MESSAGES,
 };
 
 /// The top-level directories of the pinned upstream checkout, the ones a base requirement's
@@ -40,8 +41,9 @@ const CODEC: &str = "commons/zenoh-codec/";
 const KEYEXPR: &str = "commons/zenoh-keyexpr/";
 const API: &str = "zenoh/src/api/";
 
-/// The ABIs whose libraries carry their statement's digest, so whose PICS can be read from it.
-const ANSWERED_ABIS: &[&str] = &["pico", "c"];
+/// The ABIs a wz build is answered for: the two whose libraries carry their statement's digest, and
+/// zenoh's Rust API, whose build is stated by its crate's features.
+const ANSWERED_ABIS: &[&str] = &["pico", "c", RUST_API];
 
 /// The longest needle the upstream citation gate admits.
 const NEEDLE_MAX: usize = 200;
@@ -50,6 +52,12 @@ const NEEDLE_MAX: usize = 200;
 /// files the upstream citation gate resolves at the commit the tree records.
 const PICO_ROOT: &str = "vendor/zenoh-pico/";
 const PICO_KINDS: &[&str] = &[".c", ".h", ".h.in", ".cmake"];
+
+/// The first segment of a path of zenoh-c, whose sources an answer of zenoh-c cites, and the kinds
+/// of its files the upstream citation gate resolves at the version `scripts/zenoh-c-oracle.pin`
+/// states.
+const ZENOH_C_ROOT: &str = "zenoh-c/";
+const ZENOH_C_KINDS: &[&str] = &[".rs", ".h", ".c", ".in", ".toml", ".txt", ".cmake"];
 
 /// The path and the needle of a source written as an anchor, `` `<path>` @ `<needle>` ``, or
 /// `None` when the source is not of that form.
@@ -72,15 +80,19 @@ fn anchored_path(source: &str) -> Option<&str> {
 }
 
 /// Whether `cite` is an anchor the upstream citation gate resolves: to a Rust file of the
-/// pinned upstream, or to a source of the zenoh-pico submodule.
+/// pinned upstream, or to a source of the zenoh-pico submodule or of the pinned zenoh-c.
 fn resolvable_cite(cite: &str) -> bool {
     anchor(cite).is_some_and(|(path, _)| {
-        let pico = path.strip_prefix(PICO_ROOT).is_some_and(|rest| {
-            PICO_KINDS
-                .iter()
-                .any(|kind| rest.len() > kind.len() && rest.ends_with(kind))
-        });
-        pico || (path.ends_with(".rs") && is_upstream(path))
+        let of = |root: &str, kinds: &[&str]| {
+            path.strip_prefix(root).is_some_and(|rest| {
+                kinds
+                    .iter()
+                    .any(|kind| rest.len() > kind.len() && rest.ends_with(kind))
+            })
+        };
+        of(PICO_ROOT, PICO_KINDS)
+            || of(ZENOH_C_ROOT, ZENOH_C_KINDS)
+            || (path.ends_with(".rs") && is_upstream(path))
     })
 }
 
@@ -404,6 +416,22 @@ fn check_pics(suite: &Suite, out: &mut Vec<String>) {
                 }
             },
         }
+        for (n, message) in item.stated_in.iter().enumerate() {
+            if !STATING_MESSAGES.contains(&message.as_str()) {
+                out.push(format!(
+                    "{at}: is stated in {message}, which is none of {}",
+                    STATING_MESSAGES.join(", ")
+                ));
+            }
+            if item.stated_in[..n].contains(message) {
+                out.push(format!("{at}: is stated in {message} twice"));
+            }
+        }
+        if item.answer == AnswerKind::Support && !item.stated_in.is_empty() {
+            out.push(format!(
+                "{at}: a support item has no value a message states"
+            ));
+        }
         if item.reference.is_empty() {
             out.push(format!("{at}: names no requirement it decides"));
         }
@@ -482,8 +510,9 @@ fn check_pixit(suite: &Suite, out: &mut Vec<String>) {
 
 /// Every violation of an answer file against the PICS proforma and the build declaration's
 /// catalogue: each row answers an item of the proforma in exactly one way, with a capability
-/// the ABI exports, a limit or policy the declaration has, or a fixed answer the item admits,
-/// and each item is answered exactly once for each ABI that carries a statement.
+/// the ABI exports (for the Rust API, a feature of its crate), a limit or policy the declaration
+/// has, or a fixed answer the item admits, and each item is answered exactly once for each ABI a
+/// wz build is answered for.
 pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue) -> Vec<String> {
     let mut out = Vec::new();
     if answers.format != ANSWERS_FORMAT || answers.format_version != FORMAT_VERSION {
@@ -497,7 +526,7 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
         let at = format!("answers {} {}", row.abi, row.item);
         if !ANSWERED_ABIS.contains(&row.abi.as_str()) {
             out.push(format!(
-                "{at}: {} is not an ABI whose library carries its statement (pico, c)",
+                "{at}: {} is no ABI a wz build is answered for (pico, c, rust)",
                 row.abi
             ));
             continue;
@@ -575,6 +604,13 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
         }
         if let Some(cap) = &row.capability {
             match catalogue.capabilities.get(cap) {
+                _ if row.abi == RUST_API => {
+                    if !catalogue.rust_features.contains_key(cap) {
+                        out.push(format!(
+                            "{at}: {cap} is no feature of the crate of the Rust API"
+                        ));
+                    }
+                }
                 None => out.push(format!("{at}: {cap} is no capability of the declaration")),
                 Some(c) if !c.abis.contains(&row.abi) => out.push(format!(
                     "{at}: {cap} is not a capability of the {} ABI",
@@ -589,7 +625,9 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
             }
         }
         if let Some(limit) = &row.limit {
-            if !catalogue.limits.contains_key(limit) {
+            if row.abi == RUST_API {
+                out.push(format!("{at}: a build of the Rust API states no limit"));
+            } else if !catalogue.limits.contains_key(limit) {
                 out.push(format!("{at}: {limit} is no limit of the declaration"));
             }
             if item.answer != AnswerKind::Value {
@@ -731,7 +769,7 @@ pub fn check_cited_answers(suite: &Suite, answers: &CitedAnswers) -> Vec<String>
         for cite in &row.cites {
             if !resolvable_cite(cite) {
                 out.push(format!(
-                    "{at}: {cite:?} is not an anchor `<path>` @ `<needle>` to a Rust file of the pinned upstream or to a source under {PICO_ROOT}"
+                    "{at}: {cite:?} is not an anchor `<path>` @ `<needle>` to a Rust file of the pinned upstream or to a source under {PICO_ROOT} or {ZENOH_C_ROOT}"
                 ));
             }
         }
@@ -1034,15 +1072,18 @@ why = "The fixture says so."
     }
 
     #[test]
-    fn a_cite_resolves_to_a_rust_file_of_the_pin_or_a_pico_source() {
+    fn a_cite_resolves_to_a_source_of_an_upstream_library() {
         let cite = |path: String| format!("`{path}` @ `x`");
         let pico = PICO_ROOT.trim_end_matches('/');
+        let c = ZENOH_C_ROOT.trim_end_matches('/');
         for good in [
             path("commons", &["zenoh-protocol", "src", "lib.rs"]),
             path(pico, &["src", "net", "session.c"]),
             path(pico, &["include", "zenoh-pico", "config.h"]),
             path(pico, &["include", "zenoh-pico", "config.h.in"]),
             path(pico, &["cmake", "feature_config.cmake"]),
+            path(c, &["src", "session.rs"]),
+            path(c, &["Cargo.toml"]),
         ] {
             assert!(resolvable_cite(&cite(good.clone())), "{good}");
         }
@@ -1052,6 +1093,8 @@ why = "The fixture says so."
             path(pico, &["README.md"]),
             path(pico, &["src", "lib.rs"]),
             path(pico, &[".cmake"]),
+            path(c, &["README.md"]),
+            path(c, &[".toml"]),
         ] {
             assert!(!resolvable_cite(&cite(bad.clone())), "{bad}");
         }
@@ -1257,6 +1300,29 @@ why = "The fixture says so."
     }
 
     #[test]
+    fn a_value_item_is_stated_in_messages_of_the_opening_each_once() {
+        let stated = |id: &str, messages: &str| {
+            let of = format!("id = \"{id}\"\n");
+            let pics = edit(PICS_FIXTURE, &of, &format!("{of}stated_in = {messages}\n"));
+            violations(&[REQUIREMENTS], &pics, PIXIT_FIXTURE)
+        };
+        let plain = violations(&[REQUIREMENTS], PICS_FIXTURE, PIXIT_FIXTURE);
+        assert_eq!(stated("T-VAL", r#"["Init", "Open", "Join"]"#), plain);
+        refused(
+            &stated("T-VAL", r#"["Frame"]"#),
+            "T-VAL: is stated in Frame, which is none of Init, Open, Join",
+        );
+        refused(
+            &stated("T-VAL", r#"["Init", "Init"]"#),
+            "T-VAL: is stated in Init twice",
+        );
+        refused(
+            &stated("T-ONE", r#"["Init"]"#),
+            "T-ONE: a support item has no value a message states",
+        );
+    }
+
+    #[test]
     fn a_status_is_of_the_notation() {
         let pics = edit(PICS_FIXTURE, "status = \"o\"", "status = \"q\"");
         refused(
@@ -1431,6 +1497,30 @@ why = "The fixture says so."
     }
 
     #[test]
+    fn a_rust_answer_names_a_feature_of_its_crate_and_no_limit() {
+        let wz = crate::WZ_ANSWERS;
+        let text = edit(
+            wz,
+            "capability = \"transport_udp\"",
+            "capability = \"multicast-transport\"",
+        );
+        refused(
+            &answer_violations(&text),
+            "answers rust T-MCAST: multicast-transport is no feature of the crate of the Rust API",
+        );
+
+        let text = edit(
+            wz,
+            "abi = \"rust\"\nitem = \"T-LEASE\"\npixit = \"X-IUT-LEASE\"",
+            "abi = \"rust\"\nitem = \"T-LEASE\"\nlimit = \"PICO_LEASE_MS\"",
+        );
+        refused(
+            &answer_violations(&text),
+            "answers rust T-LEASE: a build of the Rust API states no limit",
+        );
+    }
+
+    #[test]
     fn a_policy_map_covers_every_value_with_an_admitted_answer() {
         let wz = crate::WZ_ANSWERS;
         let text = edit(wz, ", \"bits-64\" = \"64\" }", " }");
@@ -1476,7 +1566,7 @@ why = "The fixture says so."
         let text = edit(wz, "abi = \"pico\"", "abi = \"core\"");
         refused(
             &answer_violations(&text),
-            "core is not an ABI whose library carries its statement",
+            "core is no ABI a wz build is answered for (pico, c, rust)",
         );
     }
 

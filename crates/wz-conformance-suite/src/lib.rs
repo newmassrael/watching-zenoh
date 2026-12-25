@@ -14,7 +14,8 @@
 //! [`Suite`], [`AnswerFile`] and [`structure::Structure`] and held to their formats by
 //! [`check()`], [`check_answers()`] and [`structure::check_structure()`]. How each id is spelled
 //! where the abstract test suite reads it is [`names`]; the parts of the abstract test suite
-//! the proformas and the purposes decide are written from them by [`ats`]. The test management
+//! the proformas and the purposes decide are written from them by [`ats`], and every document of
+//! the suite is carried in [`documents`]. The test management
 //! protocol's SCE codec documents are generated from its files by [`tmp_codec`], and the event
 //! schemas of the lower tester's adapter control port from `ac.toml` by [`ac`].
 //!
@@ -31,7 +32,13 @@
 //! item; an item the implementation reads from its configuration is answered from the PIXIT
 //! ([`resolve()`]).
 //!
-//! An implementation that carries no statement, upstream zenoh and zenoh-pico among them, answers
+//! wz's crate of zenoh's Rust API states its build by the features it is built with
+//! ([`Statement::of_rust_build`]), and is answered by rows of the same file.
+//!
+//! What each upper tester answers to each request is `upper-testers.toml`, and [`upper`] counts
+//! from it which test case can run above which library.
+//!
+//! An implementation that carries no statement, the upstream libraries among them, answers
 //! the PICS in a [`CitedAnswers`] file instead: each answer cites, by anchor, the upstream source
 //! that shows it, and [`check_cited_answers()`] holds the file to the proforma.
 
@@ -39,18 +46,22 @@ pub mod ac;
 mod answer;
 pub mod ats;
 mod check;
+pub mod documents;
 pub mod names;
+pub mod programs;
 mod selection;
 pub mod structure;
 pub mod tmp_codec;
+pub mod upper;
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
 pub use answer::{
-    answer, check_facts_pin, facts_canonical, facts_digest, resolve, Catalogue,
-    CatalogueCapability, CatalogueFact, CataloguePolicy, PicsAnswer, Statement, FACTS_PIN,
+    answer, answer_cited, check_facts_pin, configured_by_default, facts_canonical, facts_digest,
+    resolve, Catalogue, CatalogueCapability, CatalogueFact, CataloguePolicy, PicsAnswer, Statement,
+    FACTS_PIN,
 };
 pub use check::{check, check_answers, check_cited_answers};
 pub use selection::Selection;
@@ -91,10 +102,21 @@ pub const CITED_ANSWER_FILES: &[(&str, &str)] = &[
         "answers/zenoh-pico.toml",
         include_str!("../../../conformance/suite/answers/zenoh-pico.toml"),
     ),
+    (
+        "answers/zenoh-c.toml",
+        include_str!("../../../conformance/suite/answers/zenoh-c.toml"),
+    ),
 ];
 
 /// The build declaration the answers are read against, `deploy/wz-config.toml`.
 pub const WZ_CONFIG: &str = include_str!("../../../deploy/wz-config.toml");
+
+/// The manifest of wz's crate of zenoh's Rust API, whose features its answers are read from.
+pub const WZ_RUST_MANIFEST: &str = include_str!("../../wz-zenoh/Cargo.toml");
+
+/// The manifest of the suite's upper tester above that crate, which names the build it links.
+pub const WZ_RUST_UPPER_TESTER_MANIFEST: &str =
+    include_str!("../../../conformance/ut-zenoh/ut-zenoh-wz/Cargo.toml");
 
 /// The format names and the one version of each this crate reads.
 pub const REQUIREMENTS_FORMAT: &str = "wz-conformance-requirements";
@@ -236,8 +258,15 @@ pub struct PicsItem {
     pub min: Option<u64>,
     pub max: Option<u64>,
     pub unit: Option<String>,
+    /// The messages of a session's opening that state a value item's value. None when no message
+    /// does: an answer to it is then read from a source, and nothing on the wire holds it.
+    #[serde(default)]
+    pub stated_in: Vec<String>,
     pub reference: Vec<String>,
 }
+
+/// The messages of a session's opening an item's `stated_in` can name.
+pub const STATING_MESSAGES: &[&str] = &["Init", "Open", "Join"];
 
 impl PicsItem {
     /// Whether `value` is an answer this value item admits.
@@ -349,8 +378,10 @@ pub struct AnswerFile {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerRow {
+    /// `pico` or `c`, or `rust` for zenoh's Rust API.
     pub abi: String,
     pub item: String,
+    /// A capability of the declaration; for the Rust API, a feature of its crate.
     pub capability: Option<String>,
     pub limit: Option<String>,
     pub policy: Option<String>,
@@ -390,8 +421,8 @@ pub struct CitedAnswer {
     pub answer: Option<String>,
     pub pixit: Option<String>,
     pub default: Option<String>,
-    /// Each an anchor, `` `<path>` @ `<needle>` ``, of the pinned upstream or of the zenoh-pico
-    /// submodule; the upstream citation gate resolves it.
+    /// Each an anchor, `` `<path>` @ `<needle>` ``, of the pinned upstream, of the zenoh-pico
+    /// submodule or of the pinned zenoh-c; the upstream citation gate resolves it.
     pub cites: Vec<String>,
     /// Why the cited sources show the answer.
     pub why: String,
