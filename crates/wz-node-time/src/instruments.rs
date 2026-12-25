@@ -40,6 +40,7 @@
 use core::alloc::Layout;
 #[cfg(feature = "event-ring")]
 use core::cell::UnsafeCell;
+#[cfg(feature = "event-ring")]
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
