@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing that changes the C ABI's baseline gate waited 74 s for its selftest at the door. Most of it was one question asked eight times one after another, and in each the configuration's declaration was parsed 26 times. The declaration's parse is kept in the process, and the eight are asked side by side.
+'''
+changes = '''
+- wz_config.py keeps the parsed text of a declaration; each load is a copy of its own, so what one caller changes the next does not see.
+- wz_config.py finds a workspace crate by its manifest instead of walking every package for each question.
+- The process arms of capi_abi_baseline_gate.py's selftest make their commits first and ask of them at once.
+'''
+verification = '''
+- The selftests of capi_abi_baseline_gate.py and wz_config.py pass, with an arm for a loaded declaration its caller changed; wz_config.py --check passes.
+- The gate's selftest took 74 s before and 34 s after at a load of 75 to 79, and 19 s at a load of 40.
+- The landing preflight of the tip alone refuses nothing; static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.
+'''
+carry = '''
+- wz_config.py's own selftest is 31 to 38 s of a landing that changes it.
+'''
