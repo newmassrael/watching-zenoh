@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The memory held by two sessions that open and join is the pages their blocks touch, and a table shares a page only at the end it grows from. So the layout is designed by the ends: section 6.14 of docs/size/steps/tables-at-open.md gives each table that an open or its first link writes one end of a run. The rows a face, its transmit slots, the claims and the admission's rows lie before the block's count, highest number first, reached by the same sum with a step below zero; the heads, the engine's fields, the open's small rows and the first queue follow them; the receive cells end at a program's link rows; the peers' pools join the step of the application's rows. Counted, not measured: five pages a session, 11 pages for two sessions in the form of one thread and 12 in that of several. A row of its own for the first face was refused because it asks a comparison of every put and every receive. Four steps, each its own landing, and no body of the layout of today stays beside the new one.
+'''
+changes = '''
+- docs/size/steps/tables-at-open.md: section 6.14, the design of the block by the ends of its tables: the block order, the run of 12,502 B and the 214 B that have to leave it, the owners, each page of the last reading and what takes it, the changes to the image, the bodies deleted, the tests and the four steps
+- docs/size/steps/tables-at-open.md: the numbers read of the reference are out of sections 6.5, 6.10 and 6.12, which keep this library's own and whether a line wins; section 7 names the four steps
+- deploy/size-steps/register: ALLOC-heads-first rewritten for section 6.14, and ALLOC-row-rooms, ALLOC-pools-beside and ALLOC-ends-meet filed, each with the bodies it deletes
+'''
+verification = '''
+- land_preflight.py --tip at 7bea3ae4f3d onto origin/main 7fab145102d: exit 0
+- row_table.py --check, reason_citation_gate.py --check, abi_register.py --check, soft_job_gate.py --check: exit 0 each
+- wz-verify.sh fact_owner_gate --check: exit 0
+- Documents and register rows alone: no crate was built and no test was run; the page and byte counts of section 6.14 are counted from the readings at 7105f524875 and not measured
+'''
+carry = '''
+- ALLOC-row-rooms, ALLOC-heads-first, ALLOC-pools-beside and ALLOC-ends-meet are to be built, in that order
+- 214 B have to leave the run before it is three pages: one of the three cuts AO-one-place names, and the arrays AO-engine-tail and AO-image-hot take out of it
+- The pages of the two sessions are to be read once the last of them has landed
+'''
