@@ -16,7 +16,7 @@ owner = "st-rx"
 # ST-RX3-1 to ST-RX3-3 are rows of their own; this row holds what is open of the note's section 5, the router's gate and the
 # placing left as bits of the word, and the debts of section 8.
 # Images of ST-RX3-1 to ST-RX3-3 together, 9ed9ef4d6d0 against main fa6266b094f: nostd +80, pdef -688, api -640, ship -768,
-# RAM +0. nostd's 80 is owed by the note's ST-RX3-5.
+# RAM +0. nostd's 80 is owed here: the note's ST-RX3-5 would repay about 24 of it at most and is refused (section 8.1).
 # At 9bcc1bda5d0, joined with the held-place read and the repeats read by their bytes, against main 4023e06d37b: nostd +80,
 # RAM +0. The other three images are not measured there.
 # At 8e10bcc96cf, with ST-RX3-6 and ST-RX3-9, against main 90f597359c7: nostd +48, RAM +0.

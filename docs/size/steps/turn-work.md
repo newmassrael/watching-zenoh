@@ -170,7 +170,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-2 | `ENDED`, `ASKED`, `ANSWER` and `WAITS` in the work word; a walk serves them behind one test | `EndFlags`; the asks of 6 to 8 and 10; the look after a row that was stepped | 40 to 55 instructions | made |
 | ST-RX3-3 | a request from outside and a move of the link's session told by the due word; the facts told only where a mark says so; a quiet step reads one word a row | the asks of 12, 13's second, 14 where nothing moved, 22, 24's of the facts | 80 to 110 instructions | made |
 | ST-RX3-4 | `GATED` and `PLACING` in the work word. Neither fact is in the build of one thread | the words of 9 and 11 | 5 instructions, with a router or with threads | open |
-| ST-RX3-5 | the walk of a build of one face reads its link's own due word and asks the session nothing | `ASKS_OUT_OF_BAND` in that build | the 80 B of section 8.1 | open |
+| ST-RX3-5 | the walk of a build of one face reads its link's own due word and asks the session nothing | `ASKS_OUT_OF_BAND` in that build | none: the question is three loads, about 24 B, and reading the word is no less (section 8.1) | refused |
 | ST-RX3-6 | the session's answer about a unit goes back to the link by the call's return, and whether the link keeps its input goes with the unit (section 9.2, A) | `SessionDatagramLink::keep`, `read_on` and `keeps_input` for a link of one peer; the asks of `Asked` between them | 2 to 3 lines **E** | made |
 | ST-RX3-7 | the receive answers what it leaves in the link (section 9.2, B) | the two calls of `input_held` and the one of `waits_for_buffer` in a turn | 5 to 6 lines **E** | open |
 | ST-RX3-8 | the marked turn folds one instant a row, until when it rests, with 0 where it owes (section 9.2, C) | `SiteFacts::turned_to_rest`; the flag of what is left and the row's facts read apart from its dues in `turn_marked` | 4 lines **E** | made |
@@ -234,9 +234,12 @@ against main `4023e06d37b`, RAM +0 **M**. The other three images are not measure
 that landed before it: nostd +16, pdef +144, api +144, ship +64, RAM +0 against main `1c4cd2d0555` **M**. It is not of
 this replacement, and it is owed where `seat_wait` shrinks (`rx-session.md` 2.20).
 
-nostd's 80 is owed by ST-RX3-5. Its walk asks the session itself whether a request stands, and it carries the re-arm and the
-hold of the due word that make the question needless elsewhere: `read_due` +83, `settle_blocking_expiry` +28 and
-`close` +16 **M**.
+nostd's 80 has no step that repays it whole. It was laid to ST-RX3-5: the walk of that build asks the session itself whether
+a request stands, and it carries the re-arm and the hold of the due word that make the question needless elsewhere,
+`read_due` +83, `settle_blocking_expiry` +28 and `close` +16 **M**. Read again at `2fc1eb59808`, the question is three loads
+and a jump in `row_turn`, about 24 B **M**, and a read of the word in its place is as long **R**. The re-arm and the hold stay
+whatever the walk asks: the link's timers skip the reading of their deadlines by the word held (`read_due`) **R**. What is
+left to take from is ST-RX3-7, which takes two asks of the link out of that `row_turn`.
 
 The replacement is complete where `seat_wait`, `SiteFacts::wait`, `placed_wait`, `poll_on` and `wait_rows` are together at
 or below what main had before rxs-K, and pdef, api and ship are no larger than at `cbb475cae40`.
@@ -345,7 +348,10 @@ What a stream holds past the buffer (`holds_unread`) is asked at the end of `rec
 Input that comes after that end marks the link's ready word, as input that comes after the facts are told does now. With
 threads a pool's last buffer may be taken in between, and the answer would age: the facts are told a moment later than the
 answer is made, where today they are told a moment later than the ask. A link left waiting for a buffer must still be told
-by the one that gives it back, so this is a search of the model checker before it is code.
+by the one that gives it back, so this is a search of the model checker before it is code. The answer is good only from the
+last thing the walk does to the link: a message left in the link is handed, and its buffer let go of (`let_go_lent`), after
+the receive returned, and its callback may give a buffer back or keep one. So the answer is made after that hand, and the
+step that has a first Push and a Declare handed there (section 9.5) comes before this one **R**.
 Two bodies leave the turn: 6 to 7 lines, less about one for the answer **E**.
 
 **C. One instant says until when a row rests (ST-RX3-8, made).** `rests_until` reads one word for the row's facts and its
