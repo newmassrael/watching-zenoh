@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The race detector's lane tests wz-capi-coop in the features the packaged pico library gives it, a build without std. The crate's test module is compiled with std alone, and three helpers of the engine that only its tests call were compiled in every test build, so the lane failed on unused code before it ran a test. Each helper is compiled where its callers are.
+'''
+changes = '''
+- wz-capi-coop, src/arena.rs: link_buffers_at is compiled with std, as the test that reads it is
+- wz-capi-coop, src/engine/direct.rs: dial_waits_for_place and answers_on_link likewise
+'''
+verification = '''
+- In the library's features and no limits, as the lane builds it: wz-capi-coop lib 264 passed, wz-runtime-coop lib 886 passed
+- In the library's features and limits, with no sanitizer: wz-capi-pico lib 1693 passed, query_reply_heap 1, region_pages 14, wz_capi_pico_it 279 passed
+- clippy of wz-capi-coop, all targets, default and all features: 0
+- Not run: the lane itself under ThreadSanitizer, which the night runs
+'''
+carry = '''
+- The engine's test module is not compiled in the library's features, so the lane's unit of wz-capi-coop runs the tests beside the code alone
+'''
