@@ -128,7 +128,8 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::session_tables::{
-    KeyGoes, KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
+    KeyGoes, KeyexprHandle, KeyexprHolds, KeyexprRef, OwnIds, RowCallbacks, SessionTables,
+    KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(any(
@@ -6148,23 +6149,23 @@ impl SharedSession {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_where(&keyexpr, true, |id| self.mapping_id_free(id))
+            .declare_keyexpr_where(&keyexpr, true, self.own_ids())
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, true, LinkRestriction::Any);
         Some(declared.id)
     }
 
-    /// Whether a key expression id of this session's may be handed out: an id of the shared
-    /// dictionary names its key in this node's space too, so no declaration takes one.
+    /// The ids this session's declarations of key expressions may take, beside the shared
+    /// dictionary's.
     #[cfg(feature = "shared-key-ids")]
-    fn mapping_id_free(&self, id: ExprId) -> bool {
-        !matches!(self.key_ids.ids(), Some(ids) if ids.reserves(id))
+    fn own_ids(&self) -> OwnIds<'_> {
+        OwnIds::beside(self.key_ids.ids())
     }
 
     /// Without the shared dictionary every id is the session's to hand out.
     #[cfg(not(feature = "shared-key-ids"))]
-    fn mapping_id_free(&self, _id: ExprId) -> bool {
-        true
+    fn own_ids(&self) -> OwnIds<'_> {
+        OwnIds::any()
     }
 
     /// Tell every live face `links` admits, the local plane and, for a declaration on no set, every
@@ -6240,13 +6241,7 @@ impl SharedSession {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_on(
-                &keyexpr,
-                RowLinks::of(links),
-                false,
-                |id| self.mapping_id_free(id),
-                None,
-            )
+            .declare_keyexpr_on(&keyexpr, RowLinks::of(links), false, self.own_ids(), None)
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
