@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three upper testers had no PICS answers, so no test purpose could be judged above their libraries, upstream's zenoh-c among them, which is what wz's library of that API is compared with. conformance/suite/answers/zenoh-c.toml now answers all 22 items for zenoh-c, each from the source of zenoh-c that takes the zenoh crate in and the source of the crate that gives the answer. A test holds these answers equal to zenoh's and to those of wz's C library. The reference build of zenoh-pico answers as its default build does: it sets no CMake variable that an answer cites, and a test reads that from the options the build is made with. The build of zenoh-pico's own tests sets three of them, the two batch sizes and the largest message, and nothing of wz is compared with it, so it stays without answers. A tester now has PICS answers or a written reason to have none, and the count prints the reason.
+'''
+changes = '''
+- answers/zenoh-c.toml: the answers of zenoh-c 1.10.2 in its default features.
+- upper-testers.toml: zenoh-c and zenoh-pico-reference have answers, and zenoh-pico-integration says why it has none, in the new field unanswered.
+- check.rs: an answer may cite a source of the pinned zenoh-c, in the kinds of file the upstream citation gate resolves.
+- upper.rs: a tester with neither answers nor a reason is refused, and so is one with both.
+'''
+verification = '''
+- cargo test -p wz-conformance-suite, upper, programs, cite and the answers: 45 passed.
+- cargo clippy -p wz-conformance-suite --all-targets: clean; cargo check -p wz-conformance-run --all-targets: clean.
+- The count over the 25 purposes, selected and done: 25 for zenoh, wz-zenoh, zenoh-c and wz-zenoh-c, 23 for zenoh-pico, its reference build and wz-pico.
+- Each anchor of answers/zenoh-c.toml was found in the zenoh-c 1.10.2 source and in the zenoh commit its lock file names.
+'''
+carry = '''
+- Six of the 25 purposes have a test case, so six at most run above any library.
+- The answers are read from sources; no Init, Open or Join of zenoh-c was decoded to confirm its values.
+- The published zenoh-c adds the unstable API and shared memory to the default features; that neither moves an answer is a reading of the feature list, not a run.
+'''
