@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz: the api-compat-pico feature turns on the pico library's multi-thread, so one build of the wz crate can hold every feature again
+The pico library names items of the engine that exist only in a build without threads, and chose by its own switch whether to name them. Where another host of the same build turned the engine's threads on, the two switches disagreed and the library did not compile.
+
+The engine's build now states whether it holds threads, and the pico library refuses by name a build where the engine has them and it does not. The preset of the wz crate that brings the pico library turns its threads on.
+
+The engine's link settings had the same split. The record of what an open is asked for is now made by one door that takes the same arguments in every build, so a caller no longer has to know which form the engine has.
+'''
+changes = '''
+- wz: api-compat-pico names wz-capi-pico/multi-thread
+- wz-capi-coop: the build script states the engine's threads to its dependents, beside its rows
+- wz-capi-pico: a build over a threaded engine without its own multi-thread is refused by name
+- wz-capi-coop: OpenEndpoints::judge takes a TextBatch and OpenInput::judged builds the record, both the same call with and without link-settings
+'''
+verification = '''
+- clippy of wz with the 270 features of the refused form, all targets, warnings denied: before, four kinds of error in the pico library; after, exit 0
+- wz-capi-coop open_source: 12 tests passed, 13 with link-settings
+- clippy, all targets, warnings denied: wz-capi-pico in its default form and in the single-thread form with link-settings, wz-capi-coop in its default form: exit 0
+- a wz-capi-pico build without multi-thread over an engine with threads: refused with the named error
+- the static gates and the door's judgement of the tip: exit 0
+- nostd, pdef, api and ship images: no byte moved
+- not run: the layers
+'''
+carry = '''
+- five defects of the C API of the pico library, found by running a program a function: a taken key keeps its memory, an alias pushed to a string array is a copy, two doors leave their output unwritten when they refuse, and z_loan_mut of an encoding does not compile in C
+'''
