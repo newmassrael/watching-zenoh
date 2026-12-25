@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A read of a session with several rows turned them by a call of its own that was not told in the read's
+loop: turn_rows walked the rows named, walk_rows every row, and each row's step answered in one enum
+that its caller turned into another. A session of one face had two reads beside each other, one where
+reads lead or a driver drives and one where neither does. The rows a turn came to now lie in the walk
+the loop hands on (RowWalk), and a session of one face has one read whoever makes it.
+'''
+changes = '''
+- Session::pump turns the rows its wait named in its own loop, and turn_rows, walk_rows and RowsWalked are gone
+- row_turn and group_turn answer whether the session stands; RowWalk::looked_us says whether a row was looked at, and when
+- FaceStep, RowStepped and Looked are gone
+- one pump, one wait and one gather for a session of one face; wz_one_face_read is gone
+'''
+verification = '''
+- On 8f297db4bbb (main bcbaf7bc17c), whose code is f6e806d062c's:
+- wz-capi-coop clippy -D warnings: default, query alone, --all-features and the long pipeline form
+- wz-capi-coop app_step, quiet_read and listen tests: 10 pass with app-transport, listen and push; 98 pass with --all-features
+- with --all-features one fails, a_declaration_the_link_left_is_counted_and_one_it_took_is_not, and it fails on main 025412f6bbc alike
+- the whole library's tests with query, push, std and app-transport: 632 pass, 11 fail, and the same 11 fail on main 025412f6bbc
+- wz-runtime-coop, app-link-lend: the test added here passes
+- images over bcbaf7bc17c: nostd -16, pdef +112, api +160, ship -132 bytes, RAM 0
+- land_preflight.py --tip onto d7609b62e75: rc 0
+'''
+carry = '''
+- one-read step 5b: turn_marked's loop and step_asks beside pump and seat_wait, which do the same work
+'''
