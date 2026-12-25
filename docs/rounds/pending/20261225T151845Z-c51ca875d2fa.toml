@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The configuration generator's selftest asks main itself, not a process
+
+The selftest of scripts/lib/wz_config.py started a child python for each command line it judged,
+fourteen in a run, and made the statement vectors five times over. main now takes its arguments, and
+the selftest calls it and reads what it printed and how it ended. One child is left, the one whose
+subject is another process: the vectors come out the same from a second python, whose hashes are
+seeded otherwise, with line ends of one byte. What the selftest judges is what it judged, and one arm
+more.
+'''
+changes = '''
+- scripts/lib/wz_config.py: main takes its arguments; the selftest calls it in its own process, 14 child runs become 1
+- scripts/lib/wz_config.py: the statement vectors are made once in a run of the selftest and not five times
+'''
+verification = '''
+- wz_config.py --selftest: 1102 arms pass (1101 before); 11 to 16 s on a loaded machine against 19 to 23 s, 11 s of processor against 18
+- three mutations each turned it red: the vectors in hash order, line ends of two bytes, two modes let through at once
+- the static gates end in 0
+'''
+carry = '''
+- the door runs this selftest only for an item that changes wz_config.py; what every landing pays for the generator is its own item
+'''
