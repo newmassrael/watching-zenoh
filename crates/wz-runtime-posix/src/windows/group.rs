@@ -79,18 +79,22 @@ impl MulticastSocket for WindowsUdpSocket {
 
     #[cfg(feature = "host-multicast")]
     fn try_recv_to(
-        &self,
+        &mut self,
         buf: &mut [u8],
     ) -> Result<Option<crate::group::Arrival>, WindowsNetError> {
-        self.receive_to(buf, false)
+        // SAFETY: the socket is borrowed alone for the receive, so no other right reads it.
+        let right = unsafe { wz_runtime_coop::read_right::ReadRight::of_one_socket() };
+        self.receive_to(right, buf, false)
     }
 
     #[cfg(feature = "host-multicast")]
     fn recv_waiting_to(
-        &self,
+        &mut self,
         buf: &mut [u8],
     ) -> Result<Option<crate::group::Arrival>, WindowsNetError> {
-        self.receive_to(buf, true)
+        // SAFETY: the socket is borrowed alone for the receive, so no other right reads it.
+        let right = unsafe { wz_runtime_coop::read_right::ReadRight::of_one_socket() };
+        self.receive_to(right, buf, true)
     }
 
     #[cfg(feature = "host-multicast")]
@@ -141,10 +145,12 @@ impl crate::scouting::ReadableAmong for WindowsUdpSocket {
     }
 
     fn try_recv_told(
-        &self,
+        &mut self,
         buf: &mut [u8],
     ) -> Result<Option<crate::group::Arrival>, WindowsNetError> {
-        self.receive_to(buf, false)
+        // SAFETY: the socket is borrowed alone for the receive, so no other right reads it.
+        let right = unsafe { wz_runtime_coop::read_right::ReadRight::of_one_socket() };
+        self.receive_to(right, buf, false)
     }
 }
 

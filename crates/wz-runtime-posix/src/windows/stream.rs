@@ -670,8 +670,16 @@ impl StreamSocket for WindowsTcpSocket {
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
+        poll_readable(self.socket, timeout_ms);
+    }
+
+    fn wait_readable_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        timeout_ms: c_int,
+    ) {
         // A receive standing into the link's buffer would take the bytes the poll waits for.
-        if self.posted.settle_read() {
+        if self.posted.settle_read(right) {
             return;
         }
         poll_readable(self.socket, timeout_ms);
@@ -687,17 +695,25 @@ impl StreamSocket for WindowsTcpSocket {
 
     // Read in the call; on a socket a session's waits hold, a receive of no bytes then stands, so
     // the session's wait ends when more is queued.
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
-        self.posted.read_in_call(|| self.recv_now(buf))
+    fn try_read_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, WindowsNetError> {
+        self.posted.read_in_call(right, || self.recv_now(buf))
     }
 
     const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
 
-    unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
+    unsafe fn read_posted_by(
+        &self,
+        mut right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, WindowsNetError> {
         let room = buf.len();
         // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
         // posted into it needs.
-        match unsafe { self.posted.read(buf) } {
+        match unsafe { self.posted.read(right.lend(), buf) } {
             Some(Ok(got)) => {
                 if got == Some(0) {
                     self.read_end("posted receive (op READ)", room);
@@ -705,7 +721,7 @@ impl StreamSocket for WindowsTcpSocket {
                 Ok(got)
             }
             Some(Err(code)) => Err(WindowsNetError::Recv(self.failed("posted receive", code))),
-            None => self.try_read(buf),
+            None => self.try_read_by(right, buf),
         }
     }
 
@@ -882,7 +898,7 @@ mod tests {
     /// made three. The CONTROL is the wait, which polls.
     #[test]
     fn a_read_asks_the_stream_with_no_poll_before_it() {
-        let (near, mut far) = pair();
+        let (mut near, mut far) = pair();
         let mut buf = [0u8; 16];
         let polls = super::super::readable_polls();
         assert_eq!(near.try_read(&mut buf), Ok(None), "nothing queued yet");
@@ -994,7 +1010,7 @@ mod tests {
         fn a_wait_for_room_ends_at_the_writes_completion_and_not_at_a_look() {
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
             let chunk = std::vec![0x3cu8; 1 << 20];
-            let (near, mut far) = pair();
+            let (mut near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             let on = WaitOn::Socket(near.socket);
             waits.attach(on);
@@ -1073,7 +1089,7 @@ mod tests {
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
             for ended in [false, true] {
                 let chunk = std::vec![0x3cu8; 1 << 20];
-                let (near, far) = pair();
+                let (mut near, far) = pair();
                 let waits = super::super::WindowsWaits::holding(8);
                 let on = WaitOn::Socket(near.socket);
                 waits.attach(on);
@@ -1125,7 +1141,7 @@ mod tests {
             const SAID: u8 = 0x3c;
             const AFTER: u8 = 0x7e;
             let chunk = std::vec![SAID; 1 << 20];
-            let (near, mut far) = pair();
+            let (mut near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             waits.attach(WaitOn::Socket(near.socket));
             let (sent, _) = stand_a_send(&near, &chunk);
@@ -1234,7 +1250,7 @@ mod tests {
             until("what the far end said", || {
                 waits.wait(&[LinkWait::input(on)], 0);
                 // SAFETY: `buf` is handed to every read and outlives the stream.
-                match unsafe { near.read_posted(&mut buf) } {
+                match unsafe { near.read_posted_by(wz_runtime_coop::read_right::ReadRight::of_one_socket(), &mut buf) } {
                     Ok(Some(n)) => {
                         assert_ne!(n, 0, "the stream ended");
                         got.extend_from_slice(&buf[..n]);

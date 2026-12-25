@@ -662,7 +662,11 @@ impl StreamSocket for PosixTcpSocket {
         (room, crate::PosixClock.now_us().saturating_sub(started))
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, PosixNetError> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, PosixNetError> {
         // SAFETY: `buf` is live and writable for its length.
         let got = unsafe {
             libc::recv(

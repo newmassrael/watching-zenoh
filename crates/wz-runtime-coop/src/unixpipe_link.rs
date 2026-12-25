@@ -187,7 +187,11 @@ impl<F: Fifo> StreamSocket for PipeStream<F> {
         self.write.wait_writable(timeout_us)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, F::Error> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, F::Error> {
         self.read.try_read(buf)
     }
 

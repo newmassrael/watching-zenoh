@@ -85,7 +85,7 @@ fn ip_ends(stream: &host::TcpSocket) -> (SocketAddr, SocketAddr) {
 }
 
 /// Read until `want` bytes have come. Each wait ends: the far end wrote them, or ended its stream.
-fn read_exactly(socket: &host::TcpSocket, want: usize) -> Vec<u8> {
+fn read_exactly(socket: &mut host::TcpSocket, want: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 64];
     while out.len() < want {
@@ -704,12 +704,15 @@ fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
 /// premise that does not hold: the stack held bytes for the peer when the close began. The link
 /// is lost as this side's close ended in order (`LostCause::ClosedHere`): its peer had it all and
 /// ended its own, and a link that ends on both sides names the end whose close began it.
-/// Turned red by a close that lets go of its peer once all is written, or tells the loss as
-/// anything but its own close's end (`wz_runtime_coop::stream_link::StreamFlow::close_turn`).
+/// The close leaves the peer to the link's reader, which reads it to its end. Turned red by a
+/// close that lets go of its peer once all is written, a reader that does not read it to its end,
+/// or a loss told as anything but its own close's end
+/// (`wz_runtime_coop::stream_link::StreamFlow::close_turn`).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
     use std::os::fd::AsRawFd;
+    use wz_runtime_coop::session_drive::CloseTurn;
     use wz_session_core::link::{CloseWait, LostCause, TxPipeline, TxQueueShape};
 
     /// The state (`tcpi_state`) of an end neither side has ended.
@@ -765,6 +768,12 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
         far.read_to_end(&mut got).map(|_| got)
     });
     link.close(CloseWait::PeerEnd);
+    assert_eq!(link.lost(), None, "CONTROL: the peer is left to the reader");
+    // It comes: the peer ends its own stream once it read this one's end. Read at one reading of
+    // the clock, so the linger is not what ends it.
+    until("the peer's end, read by the link's reader", || {
+        !matches!(link.read_out_turn(0, true), CloseTurn::Reads { .. })
+    });
     assert_eq!(
         link.lost(),
         Some(LostCause::ClosedHere),
@@ -910,17 +919,17 @@ fn a_large_send_is_written_whole() {
 
 #[test]
 fn a_read_takes_what_is_queued_and_says_nothing_yet_without_blocking() {
-    let (near, mut far) = pair();
+    let (mut near, mut far) = pair();
     let mut buf = [0u8; 16];
     assert_eq!(near.try_read(&mut buf), Ok(None));
     far.write_all(b"hello").expect("a write");
-    assert_eq!(read_exactly(&near, 5), b"hello");
+    assert_eq!(read_exactly(&mut near, 5), b"hello");
     assert_eq!(near.try_read(&mut buf), Ok(None), "and then nothing");
 }
 
 #[test]
 fn the_peer_closing_the_stream_is_a_read_of_nothing() {
-    let (near, far) = pair();
+    let (mut near, far) = pair();
     drop(far);
     near.wait_readable(-1);
     let mut buf = [0u8; 16];
@@ -1068,7 +1077,7 @@ fn an_accepted_connection_names_both_its_ends_and_has_nagle_off() {
 fn an_accepted_connection_is_a_stream_in_both_directions_and_its_reads_do_not_block() {
     let (listener, port) = listening();
     let mut far = std_connect(port);
-    let near = accepted(&listener);
+    let mut near = accepted(&listener);
     let mut buf = [0u8; 16];
     assert_eq!(
         near.try_read(&mut buf),
@@ -1076,7 +1085,7 @@ fn an_accepted_connection_is_a_stream_in_both_directions_and_its_reads_do_not_bl
         "a read with nothing queued answers at once"
     );
     far.write_all(b"hello").expect("a write");
-    assert_eq!(read_exactly(&near, 5), b"hello");
+    assert_eq!(read_exactly(&mut near, 5), b"hello");
     near.write_all(b"\x02\x00ok").expect("a send");
     let mut got = [0u8; 4];
     far.read_exact(&mut got).expect("the bytes");
@@ -1109,7 +1118,7 @@ fn connections_arrive_in_the_order_they_were_made() {
 fn a_connection_closed_before_it_is_taken_still_comes_and_reads_as_ended() {
     let (listener, port) = listening();
     drop(std_connect(port));
-    let near = accepted(&listener);
+    let mut near = accepted(&listener);
     near.wait_readable(-1);
     let mut buf = [0u8; 16];
     assert_eq!(near.try_read(&mut buf), Ok(Some(0)));

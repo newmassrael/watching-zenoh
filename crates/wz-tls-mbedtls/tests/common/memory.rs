@@ -698,7 +698,11 @@ impl StreamSocket for Wire {
         }
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ConnectRefused> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, ConnectRefused> {
         Ok(self.inn.take(buf))
     }
 
