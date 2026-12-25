@@ -2677,9 +2677,12 @@
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the
 # history makes while it answers, compiled with `listen`, which dials the links beside the first.
+# A put to one node (`publish-target`) and to a set of them (`publish-targets`) asks the gate too.
 "wz-capi-coop:tests::history_gate:::15fdd8a2" = "wz-capi-coop|hook|tests::history_gate::|"
 "wz-capi-coop:tests::history_gate:::15fdd8a2 link-history-gate" = ""
 "wz-capi-coop:tests::history_gate:::15fdd8a2 listen" = ""
+"wz-capi-coop:tests::history_gate:::15fdd8a2 publish-target" = ""
+"wz-capi-coop:tests::history_gate:::15fdd8a2 publish-targets" = ""
 
 # A session over the program's transport that joins a group beside its links puts a buffer of
 # shared memory it gave up to a peer that reads it (`tests::host_app::beside_a_group`): the
