@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The conformance suite judges three implementations with the same cases, so each needs an upper tester that turns the suite's service primitives into calls of its API. This step adds the one above zenoh's Rust API and runs it above upstream's zenoh 1.10.2. The program is a package of its own with its own lock file, in a workspace of its own: upstream's crate is no dependency of any wz crate, and the same source can be built above wz's crate by a package that depends on that one instead. Every service primitive is asked of it over the test management protocol, and each answer is held to a row and to what an upstream node on the other end saw.
+'''
+changes = '''
+- conformance/ut-zenoh: the upper tester above upstream's zenoh, its unit tests, and a system test that asks each primitive.
+- wz-conformance-ut-c: listen_and_serve serves an adapter of any language at an address or at the listening socket given as standard input; the C entry point goes through it.
+- wz-integration-tests: what asks the primitives and judges the answers is a file of its own, upper_tester.rs, which the tests on zenoh-pico and the test on upstream's zenoh both include.
+- run-ci.sh: Layer E19 runs the new package's tests as the leg upper-tester-upstream.
+- bx.toml: the new package's Cargo.lock is one of the files the landing derives on a merge.
+'''
+verification = '''
+- The new package's tests pass above zenoh 1.10.2: 4 unit tests, and the system test each_primitive_on_zenoh over 38 rows.
+- The three tests of conformance_upper_tester_on_pico pass with the shared file, 38 rows a build; 12 tests of wz-conformance-ut-c's serve and observer pass by name.
+- Clippy with all targets is clean for the new package, wz-conformance-ut-c and wz-integration-tests, each in its default form.
+- 14 static gates and 4 gates of wz-verify pass.
+- Not run: the whole suites of the crates and Layer E19 as a lane.
+'''
+carry = '''
+- wz's own two libraries are not yet asked the primitives beside the hello; that is the next step.
+- A sample's timestamp is still refused and not reported: version 3 of the protocol, which states its form, is written on a branch and waits for its generated codecs.
+- A session asked to listen on port 0 opens here and fails above zenoh-pico; version 3 refuses it before either is asked.
+- What this API has no door for: a key expression on an error reply. A priority outside 1 to 7 is refused by its name.
+'''
