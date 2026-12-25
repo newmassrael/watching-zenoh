@@ -1005,6 +1005,14 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// Whether a machine the engine holds as a column, refused a get for want of a row
+    /// ([`Refusal::TableFull`]), is told once there is one, or that none came by the refused get's
+    /// own deadline ([`crate::column::Entry::GetRoom`]): what the machine may wait for before it
+    /// asks again. The provided answer is no, for an engine without columns or that tells nothing.
+    fn tells_get_room(&self) -> bool {
+        false
+    }
+
     /// End every get asked for `owner` (`QueryAsk::owner`) that is still in flight, as
     /// a cancellation of each does: no reply of it is handed after, and each ends once, its
     /// callback let go of with the tag it kept. With `wait`, returns only once no call of them

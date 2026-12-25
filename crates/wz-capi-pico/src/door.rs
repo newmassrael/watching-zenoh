@@ -1362,12 +1362,10 @@ mod tests {
         }
     }
 
-    /// The one body lends a declared handle its key by the kind's own facts. The session writes every
-    /// row's key in the row's words as it puts the row, so each handle reads its own key there; a
-    /// subscriber's, a queryable's and a liveliness subscriber's handle then names its session as the
-    /// loan's owner, which a key made of the loan reads, and a token's names none, as no door lends a
-    /// token's key. Turned red by a body that reads one kind's facts for every kind: the token's
-    /// would leave the others' loans with no owner, a lending kind's would write one for the token.
+    /// The one body keeps each kind's own key in its row and names its session as the owner of the
+    /// key's loan, which a key made of the loan reads. A token's row names it as every kind's does:
+    /// no door lends a token's key, so nobody reads it there. Turned red by a declaration that states
+    /// no owner, or a row that is given another entity's key.
     #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
     #[cfg_attr(
@@ -1495,8 +1493,8 @@ mod tests {
             );
             assert_eq!(
                 lent(&token),
-                (token_key.len(), false),
-                "a token's row keeps its key, and no owner is written, as no door lends it"
+                (token_key.len(), true),
+                "a token's row keeps its key and names the owner every kind's does"
             );
 
             z_subscriber_drop(z_subscriber_move(&mut subscriber));

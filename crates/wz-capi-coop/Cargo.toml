@@ -1113,8 +1113,8 @@ multicast-loopback = [
 # (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`). On in this crate's own build and named by
 # the pico ABI's capability of the same name, which the zenoh-pico preset leaves off: without it
-# each accept is held by its link's session until the OpenSyn, the InitAck carries the session's
-# configured cookie (empty), nothing is drawn for a cookie or its key, and the library links no
+# each accept is held by its link's session until the OpenSyn, the InitAck carries what the held
+# value of the `handshake-cookie` policy sends, no key is drawn, and the library links no
 # cookie codec. It changes nothing in a build that does not listen.
 accept-cookie = ["wz-session-core/accept-cookie", "wz-runtime-coop/accept-cookie"]
 # `handshake-sieve`: a handshake message longer than a stream link's buffer read through, the
