@@ -12,6 +12,7 @@ use core::sync::atomic::Ordering;
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
 
+use crate::result::Z_ERR_NULL;
 use crate::sim_world::{Node, World};
 use crate::{
     z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,

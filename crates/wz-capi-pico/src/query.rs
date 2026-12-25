@@ -1775,7 +1775,6 @@ pub(crate) mod tests {
     use crate::abi::z_view_string_t;
     use crate::prelude::*;
     use crate::reply_keyexpr::parameters_has_anyke;
-    use crate::result::Z_ERR_NULL;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::query_sink::ReplyOut;
 
@@ -3025,7 +3024,7 @@ pub(crate) mod tests {
     )]
     #[cfg(feature = "link-tcp")]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
-        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        use crate::result::{Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
@@ -3084,7 +3083,7 @@ pub(crate) mod tests {
     )]
     #[cfg(feature = "link-tcp")]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
-        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        use crate::result::{Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
