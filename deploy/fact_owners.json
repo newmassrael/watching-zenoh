@@ -1364,6 +1364,7 @@
         "wz-capi-pico::advanced_block::Block",
         "wz-capi-pico::drive_mode::DriveThread",
         "wz-capi-pico::last_timestamp::SessionTime",
+        "wz-capi-pico::session::OpenRoom",
         "wz-capi-pico::session::PicoSessionHandle",
         "wz-capi-pico::session_ext::PicoSessionExt",
         "wz-capi-pico::session_places::PicoPlaces",
