@@ -1469,8 +1469,9 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 # at products/<name> of the copy ("The products" in scripts/lib/sce-codegen-oracle.sh). Built inside
 # that run, once per machine and one after the other, they were 5 to 10 minutes of a landing after a
 # move of the SCE pin, and the memory their compile peaks at (12.6 GB) was reserved by every
-# regeneration, which itself peaks at 1.05 GB. Neither depends on the other, so bx runs them side by
-# side. A build that links the host's C library is not byte-reproducible across copies, so one traced
+# regeneration, which itself peaks at 1.05 GB. bx runs a chain in one place, one action after another,
+# so on the day the pin moves the fleet still waits for both once (153 and 180 s in the first such
+# run, given 10 cores, which needed 10.8 GB). A build that links the host's C library is not byte-reproducible across copies, so one traced
 # run is kept, as `wz-verify`'s is.
 #
 # `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
