@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A route of the router names its faces by seats, and a query it waits for lies in rows (replacement node-on-first-client, step 3 of 4, parts a and b). A seat is given to another face only after the face that left was taken out, published, and every read that began before has ended, so a route needs no count of a face and no closed mark. A build that lends its tables at the open bounds the queries a node waits for by the limits it has, with no new setting; a query past them is ended at once and counted, which upstream does not do and docs/upstream-parity.md states.
+'''
+changes = '''
+- wz-router-core: the run-time record of a face lies in FaceSeats, which every version of the tables shares; a route names a face by its seat's address, 8 bytes
+- HeldFace, SendFace, the router's FaceMarks, the closed mark and held_route_closed_skips are deleted; a mark holds the count of the faces its seat had
+- A register over an id that is held takes the face before out first, and a gated face that leaves wakes its gate
+- Pending queries and their branches lie in rows of two pools
+- A key's one store is read in line on its node
+- The design note, the step register, the two censuses and the snapshots note name them
+- A frame finds its face by id once; a frame's run, what is held and a gate keep where the face's row lies
+- A pass over the faces that hold messages reuses its room
+- A run of seats is made once and goes with the last version of the tables; the register row and face_seats.rs say what keeps an address good
+'''
+verification = '''
+- At c560e292784: wz-router-core --all-features --lib by name 737 passed, 0 failed, 7 ignored; the congested record 1 passed; clippy exit 0 of wz-router-core with --all-features and with router,tracing-spans, of wz-capi-coop with get-to-peer,local-queryable,publish-target,router,transport-shm, and of wz-runtime-tokio in its widest form
+- At 4e5828a2daf, which documents and one test follow: wz-capi-coop --lib router in the narrow model form 66 passed, 0 failed, 1 ignored; clippy of wz-router-core with router alone exit 0
+- Mutations were red in their own tests: a seat given back before the grace period, a mark that reads no count, a gate not woken, a register over a face that is held, a place read without its id, a face found by id for each pass, a leg kept for an alias served by any memo
+- Heap of a client face after the first of its region: 4 blocks of 512 bytes to 1 of 64
+- Instructions of one operation on a short key, at 9abe42d5fa4 and at 54b36282f2f: found 380.5, 332.0; missed 300.8, 289.2; the value of a face 583.5, 533.0; made and withdrawn 6201, 5995
+- Instructions of a put, at 54b36282f2f and at 572300bfae9: router_hot_path_cost 72,083, 71,788; router_congested_fanout_cost 219,272, 217,482
+'''
+carry = '''
+- A key found by its text costs 10.3 instructions more than before the replacement and one missed 27.9, on a short key; most of it is the hash. It is owed before step 3 is finished
+- A client face still takes the one block of its aliases' routes
+- A congested put finds each destination again by its place, 1,942 instructions; what found it can hand it on
+- The text of capic-router-node is not read at this tip
+'''
