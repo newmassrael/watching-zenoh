@@ -92,6 +92,15 @@ fn rows_of(rows: &str) -> impl Iterator<Item = (u64, String)> + '_ {
     })
 }
 
+/// Every row a field document writes, the ones it writes again last.
+fn rows_written(document: &str) -> impl Iterator<Item = (u64, String)> + '_ {
+    document
+        .match_indices("\"messages\":[")
+        .map(|(at, _)| array_of(&document[at..], "messages"))
+        .chain([array_of(document, "revised")])
+        .flat_map(rows_of)
+}
+
 /// A capture with a connection on it, and the two readings of it: one that is
 /// kept and one that begins again at each step.
 struct Asked<'t> {
@@ -153,10 +162,7 @@ impl<'t> Asked<'t> {
             if *name == "fields" {
                 // A reading that begins again has written no row before.
                 assert!(without_revised(mine) == *theirs, "{what}: {name}");
-                for (at, _) in mine.match_indices("\"messages\":[") {
-                    self.held.extend(rows_of(array_of(&mine[at..], "messages")));
-                }
-                self.held.extend(rows_of(array_of(mine, "revised")));
+                self.held.extend(rows_written(mine));
             } else {
                 assert!(mine == theirs, "{what}: {name}");
             }
@@ -170,16 +176,19 @@ impl<'t> Asked<'t> {
 
     /// Every row the reader holds reads as a reading of the whole capture writes
     /// it now.
-    fn holds_what_is_written_now(mut self, what: &str) {
-        let held = core::mem::take(&mut self.held);
-        self.cursor = 0;
-        self.ours = Readings::new();
-        let _ = self.step(what);
-        assert!(!held.is_empty(), "{what}");
-        for (number, row) in &self.held {
-            assert_eq!(held.get(number), Some(row), "{what}: row {number}");
+    fn holds_what_is_written_now(&mut self, what: &str) {
+        self.again.begin_again();
+        let whole = self.again.documents(&self.c, (&self.map, self.text), 0);
+        let (_, fields) = whole
+            .iter()
+            .find(|(name, _)| *name == "fields")
+            .expect("the field document is asked");
+        let now: BTreeMap<u64, String> = rows_written(fields).collect();
+        assert!(!now.is_empty(), "{what}");
+        for (number, row) in &now {
+            assert_eq!(self.held.get(number), Some(row), "{what}: row {number}");
         }
-        assert_eq!(held.len(), self.held.len(), "{what}");
+        assert_eq!(self.held.len(), now.len(), "{what}");
     }
 }
 
@@ -291,4 +300,5 @@ fn a_declaration_read_late_joins_the_pieces_that_followed_it_again() {
         compared, 1,
         "every row is asked once, when the wait is over"
     );
+    asked.holds_what_is_written_now("a late declaration");
 }
