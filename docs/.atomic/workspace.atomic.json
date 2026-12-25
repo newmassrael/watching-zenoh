@@ -5911,6 +5911,24 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7560": {
+      "decision_summary": "The header of the program's memory states how long the drop of a session in it may wait: the drop gives the memory back as it returns, so it reads each link's peer to the end of its stream first, for as long as LINK_CLOSE_LINGER_US says.",
+      "changes_bullets": [
+        "zext/memory.h: the session area and the session's region name the wait of the drop, its bound, and the peer that cannot end its stream meanwhile, another session of the same thread",
+        "the sockets of a dropped session have no place outside its memory: another session's rows hold its own faces and may all be in use, a table of the library's own would be memory added for every face of every session, and a socket given to the system with input unread is reset"
+      ],
+      "verification_bullets": [
+        "comments of one header alone changed: nothing was built for it",
+        "the behaviour it states has its test since the change before this one: a_session_in_memory_the_program_uses_again_ends_as_it_is_dropped",
+        "14 static gates exit 0; the preflight of the tip exits 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a session in the program's memory whose peer is another session of the same thread is dropped only after the whole linger"
+      ]
     }
   },
   "inventory_entries": {
