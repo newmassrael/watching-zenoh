@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A gate's kept verdict stands while what its READS name does. Five gates named the whole tree though they read a few directories of it, so every landing made them again: script_exercise_census, workflow_cache_save_gate, workflow_cache_budget_gate, workflow_preamble_gate and soft_job_gate. Each now lists only the directories it reads and declares those, so a landing that touches none of them keeps its verdict.
+
+root_relative_exclusion_lint stays over the whole tree: its population is every python file, wherever one is added.
+'''
+changes = '''
+- script_exercise_census reads .github, scripts and bx.toml; workflow_cache_save_gate .github and scripts; workflow_cache_budget_gate .github
+- workflow_preamble_gate reads .github/workflows; soft_job_gate that and deploy/soft_jobs.json
+'''
+verification = '''
+- The holds of the five and of round_fed_gate_reach on the merged tip: 55 tests passed, each run's reads within its READS, every run exits 0
+- clippy of wz-verify, all targets: clean; the static gates run by hand exit 0
+- land_preflight --tip exits 0, every gate judged
+- Not run: Layer C0, Layer C0wv
+'''
+carry = '''
+- The other gates that declare the whole tree and read less of it are still made again at each landing
+'''
