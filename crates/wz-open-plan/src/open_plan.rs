@@ -4507,6 +4507,33 @@ mod tests {
         );
     }
 
+    /// Whether an endpoint's link closes at its peer's expiry is what its own key says, over what
+    /// the session's says, either way; an engine that closes no link at it is told so by neither.
+    /// CONTROL: an endpoint whose own keys leave it out takes the session's. Turned red by a key of
+    /// the endpoint lost, or by one that can turn the close on and not off.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn a_tls_endpoints_own_close_at_expiry_wins_over_the_sessions() {
+        fn closes<E: EngineBuild>(session: bool, key: &str) -> bool {
+            let tls = CapiTlsConfig {
+                close_link_on_expiration: session,
+                ..CapiTlsConfig::default()
+            };
+            let at = [format!("tls/127.0.0.1:7447#enable_mtls=true{key}")];
+            let (own, _) = endpoint_material_of::<E>(&tls, &TlsUnread::default(), &at, &[], false)
+                .expect("no file is named");
+            own[0].tls.close_link_on_expiration
+        }
+        for session in [false, true] {
+            assert_eq!(closes::<Everything>(session, ""), session, "CONTROL");
+            for own in [false, true] {
+                let key = format!(";close_link_on_expiration={own}");
+                assert_eq!(closes::<Everything>(session, &key), own, "over {session}");
+                assert!(!closes::<NoLinkExpiry>(session, &key));
+            }
+        }
+    }
+
     /// Where a session reads its certificate files is its policy's: a session of an original whose
     /// snapshot holds `tls-material-at-link` on opens past a file it cannot read and keeps it
     /// unread, one whose snapshot holds off is refused. The zenoh and zenoh-c presets hold on and
