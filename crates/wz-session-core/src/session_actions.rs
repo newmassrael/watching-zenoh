@@ -12381,17 +12381,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Refused as the message's own send is where the link failed what left ([`Self::answer_loss`]):
     /// the express message among it, whose send left it staged for this drain.
-    ///
-    /// Gated on exactly the senders that carry an express bit, one arm per sender's own gate.
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            all(feature = "codec-push", feature = "alloc"),
-            all(feature = "codec-response", feature = "alloc"),
-            all(feature = "codec-response", feature = "storage-profile"),
-            all(feature = "codec-request", feature = "storage-profile"),
-        )
-    ))]
+    #[cfg(wz_express_drain)]
     // Out of line: each sender of an express message inlined the walk and the answer whole.
     #[cfg_attr(feature = "transport-qos", inline(never))]
     #[cfg_attr(not(feature = "transport-qos"), inline(always))]
