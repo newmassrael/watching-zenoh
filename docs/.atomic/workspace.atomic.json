@@ -5292,6 +5292,34 @@
         "The first turn of each set that starts after this lands is read for its units, its seconds and its reds.",
         "A clone that ran the old turn keeps its worktree .claude/worktrees/postsubmit-forms, which nothing reads any more."
       ]
+    },
+    "Round 7531": {
+      "decision_summary": "A quic endpoint's own TLS keys make its own link. The cooperative engine refused root_ca_certificate_*, listen_*, connect_*, enable_mtls, verify_name_on_connect and close_link_on_expiration on a quic or a quic-datagram endpoint, where upstream and the tokio engine read them, so the tokio engine could not leave. The open now lays each endpoint's keys over the session's for tls and quic alike, by one reader told which keys the link reads in its role, and a quic dial finds its endpoint's TLS by the row and the text it is dialled for, a quic listener by the address or the host it listens on. An endpoint without keys of its own keeps the session's. A switch that is no value, a base64 that does not decode and a listener's material that makes nothing are refused in upstream's words, at the listener's address.",
+      "changes_bullets": [
+        "The TLS keys of an endpoint are read by one body for every link, which is told the keys its link reads in its role; a listener does not read verify_name_on_connect, as upstream's does not.",
+        "The host's quic links hold the session's TLS and each endpoint's own, and take the endpoint a dial or a listen is for.",
+        "A tls link and a quic link find an endpoint's own dial by one type, in place of one each.",
+        "An endpoint's dial its material cannot make is refused as it is dialled and leaves the session's other dials, as upstream's does; a listener's refuses the open and names its own endpoint.",
+        "A quic-datagram listener's refusal is said in upstream's words too; it was passed over where a build has the datagram link.",
+        "The keys of a build without the link are refused by their name, as before."
+      ],
+      "verification_bullets": [
+        "Over the public open of the zenoh crate, tls, quic and quic-datagram each: a listener presents and a dial verifies by the material its endpoint states, as a file, as the PEM and as base64, over a document of another issuer; one endpoint states its dscp beside it.",
+        "The same open holds the endpoint's switches (mutual TLS, an unchecked name, a close at expiry) and each refusal in upstream's words; 9 tests of the secure links pass.",
+        "By name and green: wz-capi-coop 13 quic, 8 with the socket's place, 6 material, 6 endpoint keys; wz-runtime-coop 18; wz-link-quic 21. Before the last merge of main: wz-open-plan 34, wz-session-core 2.",
+        "Nine mutations each turned the test of its fact red: a listener's and a dial's own TLS passed over, a key read by no or every link, a role's key read by the other, an endpoint not handed on, a refusal's words and row.",
+        "Clippy is clean on the changed crates, two forms of the change's own list among them, and a build with quic alone and one with tls alone compile.",
+        "The flash and the RAM of the nostd, api and pdef images move by 0 bytes.",
+        "The static gates pass and the landing preflight refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "initial_mtu, mtu_discovery_interval_secs and segmentation_offload of a quic endpoint are still refused by their name; they are the next step.",
+        "Two quic listeners at one address on port 0, each with material of its own, both take the first's: they are told apart by address alone.",
+        "That a link really closes when its peer's certificate expires is held by the wire test and the clock an endpoint gives its link, not over the public open."
+      ]
     }
   },
   "inventory_entries": {
