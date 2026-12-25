@@ -170,7 +170,7 @@ pub(crate) struct RequestAsk<'f> {
 struct AskedQuery<'f> {
     parameters: Option<&'f [u8]>,
     attachment: Option<&'f [u8]>,
-    source_info: Option<crate::sample::SourceInfo>,
+    source_info: Option<crate::sample::SourceRef<'f>>,
     /// None in a build with no heap, which projects no query's value (its encoding is an owned
     /// hint).
     #[cfg(all(feature = "alloc", feature = "query-value"))]
@@ -214,8 +214,7 @@ impl<'f> AskedQuery<'f> {
             #[cfg(not(feature = "query-attachment"))]
             attachment: None,
             #[cfg(feature = "query-source-info")]
-            source_info: crate::sample::extract_source_info_in(query.source_info.as_option())
-                .map(crate::sample::SourceRef::to_info),
+            source_info: crate::sample::source_info_of_entry(query.source_info.as_option()),
             #[cfg(not(feature = "query-source-info"))]
             source_info: None,
             #[cfg(all(feature = "alloc", feature = "query-value"))]
@@ -234,7 +233,7 @@ impl<'f> AskedQuery<'f> {
         QueryProjection {
             parameters: self.parameters,
             attachment: self.attachment,
-            source_info: self.source_info.clone(),
+            source_info: self.source_info,
             #[cfg(all(feature = "alloc", feature = "query-value"))]
             plain_value: self.plain_value,
             #[cfg(all(feature = "alloc", not(feature = "query-value")))]
@@ -682,7 +681,7 @@ impl QueryPeer {
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
             parameters: query.parameters,
             attachment: query.attachment,
-            source_info: query.source_info.clone(),
+            source_info: query.source_info,
             #[cfg(feature = "alloc")]
             payload,
             encoding,
@@ -1356,7 +1355,7 @@ mod tests {
             attachment: view.attachment.map(<[u8]>::to_vec),
             payload: view.payload.map(<[u8]>::to_vec),
             encoding: view.encoding.map(crate::sample::EncodingHint::of),
-            source_info: view.source_info.cloned(),
+            source_info: view.source_info.map(crate::sample::SourceRef::to_info),
             rid: view.rid,
             is_local: view.is_local,
             qos: view.qos,
@@ -1485,8 +1484,8 @@ mod tests {
 
     /// What a Request asks is dispatched, and its query is pinned, once the view it was read by and
     /// the record that lent it are gone: only the frame is still there, and a queryable is shown
-    /// what the dispatch under the view shows it. Turned red by a part of either held off the view,
-    /// which does not compile here.
+    /// what the dispatch under the view shows it, the source it names read in the frame itself. Turned
+    /// red by a part of either held off the view, which does not compile here, or a source copied.
     #[test]
     fn what_a_request_asks_outlives_the_view_it_was_read_by() {
         let builder = RequestQueryBuilder::new(
@@ -1505,6 +1504,8 @@ mod tests {
                 schema: Some(b"text".to_vec()),
             },
         );
+        #[cfg(feature = "query-source-info")]
+        let builder = builder.query_source_info(SourceInfo::new(&[0xA1, 2, 3], 4, 5));
         let request = builder.build().expect("build");
         let (_, (seen, replies, finals)) = both(&request);
         assert_eq!(seen.len(), 1, "CONTROL: one queryable is reached");
@@ -1562,6 +1563,14 @@ mod tests {
                 .expect("the lent form holds it")
                 .expect("its key resolves through the peer's alias");
             assert_eq!([seen_of(&query.record())], *seen);
+            #[cfg(feature = "query-source-info")]
+            {
+                let source = query.record().source_info.expect("the source it says");
+                assert!(
+                    wire.as_ptr_range().contains(&source.zid.as_ptr()),
+                    "read where the frame holds it"
+                );
+            }
         }
     }
 

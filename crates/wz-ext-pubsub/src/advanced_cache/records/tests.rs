@@ -3,13 +3,13 @@
 
 use core::ptr::NonNull;
 
-use wz_session_core::sample::{EncodingRef, SampleKind, SourceRef};
+use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, SourceRef};
 
 use super::*;
 
-/// The block a sample of one byte under [`stamps`] takes: the head past the arena's word, its
-/// source, its time, the time's id and the byte.
-const BLOCK: usize = (TAIL + size_of::<SourceInfo>() + 8 + 2 + 1).next_multiple_of(GRANULE);
+/// The block a sample of one byte under [`stamps`] is admitted to: the head past the arena's word,
+/// the stamps a put may come to have, the time's id and the byte.
+const BLOCK: usize = (TAIL + OWN_STAMPS + 2 + 1).next_multiple_of(GRANULE);
 
 /// Memory on a granule, for an arena of `blocks` bytes past its control.
 pub(crate) struct Span(Vec<u128>);
@@ -85,7 +85,7 @@ fn keep(
         ..body
     };
     let reserved = queue.admit(table, &body, overflow)?;
-    queue.keep(table, reserved, &body, Some(&source), &time);
+    queue.keep(table, reserved, &body, Some(source.view()), &time);
     Ok(())
 }
 
@@ -194,7 +194,7 @@ fn a_sample_takes_the_bytes_it_has() {
             .expect("room");
         let bytes = (TAIL + OWN_STAMPS + parts).next_multiple_of(GRANULE);
         assert_eq!(free - table.free_bytes(), bytes, "{parts} bytes of parts");
-        queue.keep(&mut table, reserved, &body, Some(&source), &own);
+        queue.keep(&mut table, reserved, &body, Some(source.view()), &own);
         assert_eq!(free - table.free_bytes(), bytes, "kept in its admission");
     }
     assert_eq!(queue.len(&table), 4, "each kept");
@@ -224,7 +224,7 @@ fn the_room_an_admission_took_is_held_for_its_put() {
         "the second cache has nothing of its own to let go"
     );
     let (source, time) = stamps(4);
-    first.keep(&mut table, reserved, &body, Some(&source), &time);
+    first.keep(&mut table, reserved, &body, Some(source.view()), &time);
     assert_eq!(numbers(&first, &table), [4]);
     assert!(numbers(&second, &table).is_empty());
 }
@@ -316,7 +316,13 @@ fn samples_between_a_caches_own_are_moved_for_its_put() {
     assert_eq!(table.free_bytes(), free);
     let (source, time) = stamps(20);
     let own_id = TimestampHint::new(time.time, &[1, 2, 3]).expect("a short id");
-    third.keep(&mut table, held, &put(b"held"), Some(&source), &own_id);
+    third.keep(
+        &mut table,
+        held,
+        &put(b"held"),
+        Some(source.view()),
+        &own_id,
+    );
     // SAFETY: the record kept there.
     assert_eq!(unsafe { Record::view(held_at) }.payload, b"held");
     assert_eq!(numbers(&third, &table), [20]);
@@ -376,7 +382,7 @@ fn a_cache_that_refuses_counts_its_admissions_against_its_depth() {
     queue.withdraw(&mut table, second);
     let source = stamps(0).0;
     let own = TimestampHint::new(5, &[1, 2, 3]).expect("a short id");
-    queue.keep(&mut table, first, &put(b"a"), Some(&source), &own);
+    queue.keep(&mut table, first, &put(b"a"), Some(source.view()), &own);
     keep(&queue, &mut table, put(b"c"), 1, Overflow::RefuseNew).expect("one kept, none admitted");
     assert_eq!(
         keep(&queue, &mut table, put(b"d"), 2, Overflow::RefuseNew),
@@ -423,7 +429,7 @@ fn a_sample_longer_than_its_admission_is_not_kept() {
         .admit(&mut table, &body, Overflow::RefuseNew)
         .expect("room");
     let time = TimestampHint::new(5, &[9; 16]).expect("an id");
-    queue.keep(&mut table, reserved, &body, Some(&stamps(1).0), &time);
+    queue.keep(&mut table, reserved, &body, Some(stamps(1).0.view()), &time);
     assert_eq!((queue.len(&table), table.free_bytes()), (0, free));
 }
 
@@ -589,7 +595,7 @@ fn a_span_of_the_bytes_told_holds_the_samples_it_was_told_for() {
                 let reserved = queue
                     .admit(&mut table, &body, Overflow::RefuseNew)
                     .unwrap_or_else(|_| panic!("sample {k} of {records}"));
-                queue.keep(&mut table, reserved, &body, Some(&source), &time);
+                queue.keep(&mut table, reserved, &body, Some(source.view()), &time);
             }
             assert_eq!(queue.len(&table), records);
         }
@@ -788,7 +794,7 @@ fn long_run(caches: usize, sizes: &[usize], by_chunks: bool) -> (usize, usize) {
             let (queue, body) = (queues[cache], put(&payload));
             let before = queue.len(&table);
             match queue.admit(&mut table, &body, Overflow::EvictOldest) {
-                Ok(reserved) => queue.keep(&mut table, reserved, &body, Some(&source), &time),
+                Ok(reserved) => queue.keep(&mut table, reserved, &body, Some(source.view()), &time),
                 Err(_) => {
                     refused += 1;
                     assert_eq!(queue.len(&table), before, "a refused put lets nothing go");

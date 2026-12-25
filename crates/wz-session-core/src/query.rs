@@ -326,7 +326,7 @@ impl RequestQueryView {
             qos: crate::declare_ext_qos::read_request_qos(request),
             parameters: query_parameters(query).map(<[u8]>::to_vec),
             attachment: extract_query_attachment(query).map(<[u8]>::to_vec),
-            source_info: extract_query_source_info(query),
+            source_info: extract_query_source_info(query).map(crate::sample::SourceRef::to_info),
             value: extract_query_value(query)
                 .map(|(encoding, bytes)| (encoding, crate::link::RxBytes::from(bytes.to_vec()))),
             value_is_lent: false,
@@ -374,7 +374,10 @@ impl RequestQueryView {
                 .as_ref()
                 .map(|(encoding, _)| (encoding.packed_id, encoding.schema.as_deref())),
             attachment: self.attachment.as_deref(),
-            source_info: self.source_info.as_ref(),
+            source_info: self
+                .source_info
+                .as_ref()
+                .map(crate::sample::SourceInfo::view),
             payload_shared: self
                 .value
                 .as_ref()
@@ -396,7 +399,7 @@ impl RequestQueryView {
 // short-circuits to None so a `codec-request` subset that does not
 // compose querier provenance carries no source-info decode path.
 #[cfg(all(feature = "request-query", feature = "alloc"))]
-fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::SourceInfo> {
+fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::SourceRef<'_>> {
     #[cfg(not(feature = "query-source-info"))]
     {
         let _ = query;
@@ -405,7 +408,7 @@ fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::Source
     #[cfg(feature = "query-source-info")]
     {
         let exts = query.extensions.as_option().map(core::ops::Deref::deref)?;
-        crate::sample::extract_source_info(exts)
+        crate::sample::extract_source_info_in(exts.iter())
     }
 }
 
@@ -1266,7 +1269,7 @@ impl QueryReply {
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
                 attachment: attachment.map(|attachment| attachment.to_vec()),
-                source_info: source_info.cloned(),
+                source_info: source_info.map(crate::sample::SourceRef::to_info),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: parts.ts_stack.cloned(),
@@ -2870,8 +2873,8 @@ struct QueryProjection<'q> {
     parameters: Option<&'q [u8]>,
     /// The attachment's bytes.
     attachment: Option<&'q [u8]>,
-    /// The querier's source info.
-    source_info: Option<crate::sample::SourceInfo>,
+    /// The querier's source info, where it lies.
+    source_info: Option<crate::sample::SourceRef<'q>>,
     /// The value in its plain shape, read off the chain where it lies: its encoding's packed id
     /// and schema, and its payload. A build with no heap does not project a query's value: its
     /// encoding is an owned hint, and the queryables of such a build (the admin space) read none.
@@ -3898,7 +3901,7 @@ where
         payload,
         encoding,
         attachment: attachment_view,
-        source_info: source_info_view.as_ref(),
+        source_info: source_info_view,
         // R311li — loopback origin marker (pico _is_local parity); the deferred Session-tier
         // sink routes its replies by this.
         is_local: heard == HeardFrom::Session,
@@ -4995,7 +4998,7 @@ mod tests {
         let captured: Arc<Mutex<Option<crate::sample::SourceInfo>>> = Arc::new(Mutex::new(None));
         let cap_cb = captured.clone();
         reg.register("home/temp", move |event, _responder| {
-            *cap_cb.lock().unwrap() = event.source_info.cloned();
+            *cap_cb.lock().unwrap() = event.source_info.map(crate::sample::SourceRef::to_info);
         })
         .expect("no quota is stated on this table");
 
@@ -5967,7 +5970,7 @@ mod tests {
                     b"v",
                     None,
                     (&ts_cb).into(),
-                    Some(&si_cb),
+                    Some(si_cb.view()),
                 ))
                 .unwrap();
         })
@@ -6015,7 +6018,7 @@ mod tests {
         let si_cb = si.clone();
         let mut reg = QueryableRegistry::new();
         reg.register("demo/data", move |_q, responder| {
-            let _ = responder.send(AnswerParts::del_sourced(Some(&si_cb)));
+            let _ = responder.send(AnswerParts::del_sourced(Some(si_cb.view())));
         })
         .expect("no quota is stated on this table");
         let mut replies = KeptReplies::new();
@@ -6166,7 +6169,7 @@ mod tests {
                 .send(AnswerParts::keyed_del_sourced(
                     "demo/data",
                     (&ts_cb).into(),
-                    Some(&si_cb),
+                    Some(si_cb.view()),
                 ))
                 .unwrap();
         })
@@ -7125,7 +7128,7 @@ mod tests {
                 attachment: view.attachment.map(<[u8]>::to_vec),
                 source: view
                     .source_info
-                    .map(|info| (info.zid_prefix().to_vec(), info.eid, info.sn)),
+                    .map(|info| (info.zid.to_vec(), info.eid, info.sn)),
                 qos: view.qos,
                 is_local: view.is_local,
                 requester: view.requester,

@@ -13049,9 +13049,7 @@ fn loopback_query_surfaces_body_metadata_to_queryable() {
             "home/temp",
             QueryableOptions::default(),
             move |query: &QueryRef<'_>, responder: &mut dyn ReplyOut| {
-                let si = query
-                    .source_info
-                    .map(|s| (s.zid_prefix().to_vec(), s.eid, s.sn));
+                let si = query.source_info.map(|s| (s.zid.to_vec(), s.eid, s.sn));
                 *cap.lock().unwrap() = Some((
                     query.parameters.map(<[u8]>::to_vec),
                     query.attachment.map(<[u8]>::to_vec),

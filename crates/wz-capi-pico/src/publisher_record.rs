@@ -182,7 +182,9 @@ impl<'a> Metadata<'a> {
             // SAFETY: a live local.
             opts.source_info = self
                 .source_info
-                .and_then(|info| unsafe { crate::pubsub::source_info_hint_of(&info) });
+                .as_ref()
+                .and_then(|info| unsafe { crate::pubsub::source_info_hint_of(info) })
+                .map(wz_session_core::sample::SourceRef::to_info);
         }
     }
 }

@@ -2934,7 +2934,7 @@ mod tests {
         for sn in 0u8..5 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3056,7 +3056,7 @@ mod tests {
                     },
                     kind,
                 ),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3168,7 +3168,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3276,7 +3276,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3453,7 +3453,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3626,7 +3626,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3690,7 +3690,7 @@ mod tests {
         for sn in 0u8..5 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3757,7 +3757,7 @@ mod tests {
         for (sn, &t) in times.iter().enumerate() {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn as u8], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(t, &pub_zid).unwrap(),
             );
         }
@@ -3863,7 +3863,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -4168,7 +4168,7 @@ mod tests {
         .expect("advanced cache declares");
         cache.store().retain(
             SampleBody::of("demo/data", &[0x11], crate::sample::SampleKind::Put),
-            Some(&SourceInfo::new(&pub_zid, 4, 0)),
+            Some(SourceInfo::new(&pub_zid, 4, 0).view()),
             &TimestampHint::new(100, &pub_zid).unwrap(),
         );
 
@@ -5147,7 +5147,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }

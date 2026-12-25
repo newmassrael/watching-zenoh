@@ -11,7 +11,7 @@
 
 use crate::query_mode::{ConsolidationMode, QueryTarget};
 use crate::reply_stage::EncodingParts;
-use crate::sample::{QosLevel, SourceInfo};
+use crate::sample::{QosLevel, SourceInfo, SourceRef};
 use crate::wire_key::WireKey;
 use sce_forge_runtime::codec::CodecError;
 
@@ -40,7 +40,7 @@ pub struct QueryParts<'a> {
     /// the zero encoding is no value.
     pub value: Option<(EncodingParts<'a>, &'a [u8])>,
     /// The source the query names.
-    pub source_info: Option<&'a SourceInfo>,
+    pub source_info: Option<SourceRef<'a>>,
     /// The attachment.
     pub attachment: &'a [u8],
     /// The timestamp stack the query starts.
@@ -237,7 +237,7 @@ impl<'a> QueryParts<'a> {
                 .value
                 .as_ref()
                 .map(|(encoding, payload)| (EncodingParts::of(encoding), payload.as_slice())),
-            source_info: meta.source_info.as_ref(),
+            source_info: meta.source_info.as_ref().map(SourceInfo::view),
             attachment: meta.attachment.as_deref().unwrap_or(&[]),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: meta.ts_stack.as_ref(),
@@ -267,7 +267,7 @@ impl<'a> QueryParts<'a> {
             consolidation: self.consolidation,
             attachment: (!self.attachment.is_empty()).then(|| self.attachment.to_vec()),
             parameters: self.sent_parameters(),
-            source_info: self.source_info.cloned(),
+            source_info: self.source_info.map(SourceRef::to_info),
             value: self.value.map(|(encoding, payload)| {
                 (
                     crate::sample::EncodingHint {
@@ -310,7 +310,7 @@ pub struct CarriedQuery<'a> {
     /// encoding is none, as zenoh-pico's `.body` predicate reads it.
     pub value: Option<(EncodingParts<'a>, &'a [u8])>,
     /// The source the query names.
-    pub source_info: Option<&'a SourceInfo>,
+    pub source_info: Option<SourceRef<'a>>,
     /// The attachment; none when it is empty.
     pub attachment: Option<&'a [u8]>,
 }
@@ -335,7 +335,7 @@ impl<'a> QueryParts<'a> {
             .is_some_and(|attachment| past_u32(attachment.len()))
             || carried
                 .source_info
-                .is_some_and(|info| !(1..=16).contains(&info.zid_prefix().len()));
+                .is_some_and(|info| !(1..=16).contains(&info.zid.len()));
         if refused {
             return Err(CodecError::LengthOutOfRange);
         }
@@ -537,7 +537,7 @@ mod tests {
         let full = QueryParts {
             parameters: b"a=1",
             value: Some((zero, b"v")),
-            source_info: Some(&info),
+            source_info: Some(info.view()),
             attachment: b"att",
             ..QueryParts::PLAIN
         };
@@ -555,7 +555,10 @@ mod tests {
             VALUE_RIDES.then_some((no_schema, &b"v"[..])),
             "the low bit stated with no schema is not written"
         );
-        assert_eq!(carried.source_info, SOURCE_INFO_RIDES.then_some(&info));
+        assert_eq!(
+            carried.source_info,
+            SOURCE_INFO_RIDES.then_some(info.view())
+        );
         assert_eq!(carried.attachment, ATTACHMENT_RIDES.then_some(&b"att"[..]));
         let schema = QueryParts {
             value: Some((
@@ -584,7 +587,7 @@ mod tests {
     fn carried_refuses_what_the_wire_cannot_carry() {
         let nobody = SourceInfo::default();
         let unnamed = QueryParts {
-            source_info: Some(&nobody),
+            source_info: Some(nobody.view()),
             ..QueryParts::PLAIN
         };
         assert_eq!(

@@ -26,7 +26,7 @@
 use crate::keyexpr_match::KeyFacts;
 use crate::query_mode::QueryTarget;
 use crate::query_sink::QueryRef;
-use crate::sample::{QosLevel, SourceInfo};
+use crate::sample::{QosLevel, SourceRef};
 use crate::session_tables::PinPlace;
 use crate::wire_id::RequestId;
 
@@ -63,7 +63,7 @@ pub struct PinnedQuery<'q> {
     pub(super) facts: KeyFacts,
     pub(super) parameters: Option<&'q [u8]>,
     pub(super) attachment: Option<&'q [u8]>,
-    pub(super) source_info: Option<SourceInfo>,
+    pub(super) source_info: Option<SourceRef<'q>>,
     #[cfg(feature = "alloc")]
     pub(super) payload: Option<&'q [u8]>,
     /// The value's encoding as its parts, where they lie: the frame, or the room of a value read
@@ -137,7 +137,7 @@ impl PinnedQuery<'_> {
             payload: self.payload,
             encoding: self.encoding,
             attachment: self.attachment,
-            source_info: self.source_info.as_ref(),
+            source_info: self.source_info,
             is_local: self.is_own(),
             requester: self.requester,
             #[cfg(feature = "alloc")]
@@ -376,7 +376,7 @@ impl QueryAsk<'_> {
                 }
             }),
             attachment: carried.attachment,
-            source_info: carried.source_info.cloned(),
+            source_info: carried.source_info,
             payload: carried.value.map(|(_, payload)| payload),
             encoding: carried
                 .value
