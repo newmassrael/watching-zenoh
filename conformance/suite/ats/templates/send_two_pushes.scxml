@@ -37,6 +37,20 @@
                         <sce:specific field="scope" value="0"/>
                         <sce:specific field="suffix" param="key"/>
                       </sce:record-match>
+                      <sce:omit field="extensions"/>
+                      <sce:record-match field="body">
+                        <sce:union-match field="arm" variant="put">
+                          <sce:record-match>
+                            <sce:omit field="timestamp"/>
+                            <sce:omit field="encoding"/>
+                            <sce:omit field="extensions"/>
+                            <sce:specific field="payload" param="first"/>
+                          </sce:record-match>
+                        </sce:union-match>
+                      </sce:record-match>
+                    </sce:record-match>
+                  </sce:union-match>
+                </sce:record-match>
                 <sce:record-match>
                   <sce:union-match field="arm" variant="push">
                     <sce:record-match>
@@ -52,7 +66,7 @@
                             <sce:omit field="timestamp"/>
                             <sce:omit field="encoding"/>
                             <sce:omit field="extensions"/>
-                            <sce:specific field="payload" param="payload"/>
+                            <sce:specific field="payload" param="second"/>
                           </sce:record-match>
                         </sce:union-match>
                       </sce:record-match>

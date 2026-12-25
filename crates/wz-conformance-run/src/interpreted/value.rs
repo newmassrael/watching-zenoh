@@ -371,7 +371,7 @@ mod tests {
         }));
         let read = |text: &str| of.held(&sce_rust_runtime::json::parse(text).unwrap());
         for whole in [
-            r#"{"count":"7","is":true,"name":"abc"}"#,
+            r#"{"count":"7","name":"abc","is":true}"#,
             r#"{"count":"0"}"#,
         ] {
             assert_eq!(text(&read(whole).unwrap()), whole);
