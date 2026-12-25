@@ -73,6 +73,7 @@ fn environment() -> Pixit {
         ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
         ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
         ("X-IUT-BATCH-UNICAST", "65480"),
+        ("X-IUT-BATCH-MCAST", "8192"),
         ("X-IUT-LEASE", "10000"),
     ]
     .map(|(item, answer)| (item.to_owned(), answer.to_owned()))

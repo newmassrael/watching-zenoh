@@ -237,7 +237,7 @@ fn an_adapter_s_group_link_is_placed_by_the_pixit() {
 #[test]
 fn a_group_on_no_interface_of_the_host_is_not_joined() {
     let group = Group::V4 {
-        group: SocketAddrV4::new(ADDRESS, 7446),
+        group: SocketAddrV4::new(ADDRESS, 0),
         interface: Ipv4Addr::new(192, 0, 2, 1),
     };
     let mut adapter = LiveAdapter::new(environment(None));
