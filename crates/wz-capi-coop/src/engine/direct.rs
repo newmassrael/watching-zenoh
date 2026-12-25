@@ -605,11 +605,7 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// test counts the runs a frame's own record ends by (`DirectSink::end_push_run`).
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(super) after_pushes: bool,
-    /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
-    /// held (`pinned`'s `hand_push_apart`).
-    #[cfg(wz_pushes_apart)]
-    pub(super) apart: super::push::receive::PushApart,
-    /// The Pushes the read keeps, known again by their bytes and handed as a run (`repeats`).
+    /// The Push the read keeps, by whose bytes it knows the link's (`repeats`).
     #[cfg(wz_push_runs)]
     pub(super) repeats: super::push::repeats::PushRepeats<Abi>,
     /// What the read owes its peer's Interests: the rest of the answer the link had no room for,
@@ -637,8 +633,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             plane,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
-            #[cfg(wz_pushes_apart)]
-            apart: super::push::receive::PushApart::new(),
             #[cfg(wz_push_runs)]
             repeats: super::push::repeats::PushRepeats::new(),
             #[cfg(feature = "interest-answer")]
@@ -648,9 +642,9 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
 }
 
 /// Whether a record of `kind` leaves standing what a link's read keeps of the Pushes before it
-/// (`pinned`'s `PushApart`, `repeats`): a Push writes nothing of the peer's naming, and every
+/// (`repeats`): a Push writes nothing of the peer's naming, and every
 /// other kind may. Every kind is named, so a kind added is placed here before it compiles.
-#[cfg(any(wz_pushes_apart, wz_push_runs))]
+#[cfg(wz_push_runs)]
 const fn keeps_pushes_known(kind: RecordKind) -> bool {
     match kind {
         RecordKind::Push => true,
@@ -707,8 +701,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             plane,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
-            #[cfg(wz_pushes_apart)]
-            apart,
             #[cfg(wz_push_runs)]
             repeats,
             #[cfg(feature = "interest-answer")]
@@ -723,8 +715,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
-            #[cfg(wz_pushes_apart)]
-            apart,
             #[cfg(wz_push_runs)]
             repeats,
             #[cfg(feature = "queryable")]
@@ -753,11 +743,7 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// Whether a run of Pushes was dispatched that no later record of the frame ended yet.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     after_pushes: &'a mut bool,
-    /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
-    /// held.
-    #[cfg(wz_pushes_apart)]
-    apart: &'a mut super::push::receive::PushApart,
-    /// The Pushes the read keeps, known again by their bytes and handed as a run.
+    /// The Push the read keeps, by whose bytes it knows the link's.
     #[cfg(wz_push_runs)]
     repeats: &'a mut super::push::repeats::PushRepeats<Abi>,
     /// The Final of the Request the step refused for want of a row, on the reader's own stack
@@ -972,9 +958,11 @@ struct DirectSink<
     /// it, a group's where its walk next reaches what the lock keeps (`EventSink::hold`).
     #[cfg(feature = "threads")]
     held: Option<super::CoreGuard<'a, L, C, Abi>>,
-    /// How many more of its frame's Pushes are read alone to be kept (`Self::asks_repeats`).
+    /// Whether the next of its frame's Pushes is read alone to be kept (`Self::asks_repeats`): the
+    /// first no one known was repeated by, so a frame of Pushes that say more than their keys apart
+    /// costs one such read.
     #[cfg(wz_push_runs)]
-    kept_left: usize,
+    keeps_next: bool,
     /// The step's reading of the clock, in microseconds, made before its input was read: what the gets past their deadline are ended at before a reply or a
     /// Final is admitted (`Self::end_due_gets`). Zero, at which none is due, in a sink that is
     /// handed neither.
@@ -1052,7 +1040,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held,
             #[cfg(wz_push_runs)]
-            kept_left: super::push::repeats::KEPT_A_FRAME,
+            keeps_next: true,
             #[cfg(feature = "query")]
             read_us,
             #[cfg(feature = "queryable")]
@@ -1146,7 +1134,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held,
             #[cfg(wz_push_runs)]
-            kept_left: 0,
+            keeps_next: false,
             #[cfg(feature = "query")]
             read_us,
             #[cfg(feature = "queryable")]
@@ -1633,8 +1621,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return;
         }
         // An event of the link may change what its Pushes are read by.
-        #[cfg(wz_pushes_apart)]
-        self.records.apart.forget();
         #[cfg(wz_push_runs)]
         self.records.repeats.forget();
         #[cfg(all(test, feature = "std", feature = "queryable"))]
@@ -1683,14 +1669,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(always)]
     fn hand_record(&mut self, kind: RecordKind, record: InPlaceRecord<'_, '_>) {
         // Only the link's own records write its peer's naming, and a Push writes none of it.
-        #[cfg(any(wz_pushes_apart, wz_push_runs))]
-        let keeps = keeps_pushes_known(kind);
-        #[cfg(wz_pushes_apart)]
-        if !keeps {
-            self.records.apart.forget();
-        }
         #[cfg(wz_push_runs)]
-        if !keeps {
+        if !keeps_pushes_known(kind) {
             self.records.repeats.forget();
         }
         // A Push is one of the run; any other record ends it.
@@ -1726,8 +1706,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Whether this step hands Pushes it knows by their bytes (`repeats`): a link's, made with
-    /// nothing of the session held, of a session that judges no record and no sample by itself and
-    /// gives none a time, as what any of those says of one Push it does not say of the next.
+    /// nothing of the session held, of a session that judges no record by itself and of a path whose
+    /// samples no dispatch task hands, past whose lane one handed here would go.
     #[cfg(wz_push_runs)]
     fn reads_repeats(&self) -> bool {
         #[cfg(feature = "group")]
@@ -1742,12 +1722,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if !self.engine.ingress.is_empty() {
             return false;
         }
-        #[cfg(feature = "sample-verdict")]
-        if self.engine.sample_judge.is_some() {
-            return false;
-        }
-        #[cfg(feature = "stamp-received")]
-        if self.engine.node_clock.view().is_stamping() {
+        #[cfg(feature = "link-dispatch")]
+        if self
+            .engine
+            .paths
+            .dispatch_of_row(self.records.face.at())
+            .is_some()
+        {
             return false;
         }
         #[cfg(feature = "threads")]
@@ -1757,30 +1738,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         free
     }
 
-    /// Whether this step's Pushes may be handed with nothing of the session held: a link's, and
-    /// not a group's, whose members' naming its records write under the step's hold, nor one of a
-    /// face that holds more than one link ([`Self::one_link`]).
-    #[cfg(wz_pushes_apart)]
-    fn reads_apart(&mut self) -> bool {
-        #[cfg(feature = "group")]
-        let of_link = self.group.is_none();
-        #[cfg(not(feature = "group"))]
-        let of_link = true;
-        #[cfg(wz_face_joins)]
-        {
-            of_link && self.one_link()
-        }
-        #[cfg(not(wz_face_joins))]
-        {
-            of_link
-        }
-    }
-
     /// Whether the face this step's records go to reads over its one link: no link of another row
     /// stands joined to it. What a read keeps of the peer's naming holds only while the peer names
     /// over one link, whose records that read alone reads; a peer of two links declares on either,
     /// so what was kept before the last link that joined is forgotten here, gone again or not.
-    #[cfg(all(wz_face_joins, any(wz_pushes_apart, wz_push_runs)))]
+    #[cfg(all(wz_face_joins, wz_push_runs))]
     fn one_link(&mut self) -> bool {
         let Some(row) = self.engine.direct.get(self.records.face.at()) else {
             return true;
@@ -1789,9 +1751,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // counted, so the count read after it has moved.
         let one = row.words.joined_links.load(Ordering::Acquire) == 0;
         let joins = row.words.joins.load(Ordering::Acquire);
-        #[cfg(wz_pushes_apart)]
-        self.records.apart.joined_at(joins);
-        #[cfg(wz_push_runs)]
         self.records.repeats.joined_at(joins);
         one
     }
@@ -1894,21 +1853,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }
-        // A link's Push is handed with nothing of the session held where what its earlier Pushes
-        // kept reads it, so the reads of several links do not meet on the session's lock for it.
-        #[cfg(wz_pushes_apart)]
-        if kind == RecordKind::Push && self.reads_apart() {
-            #[cfg(wz_push_runs)]
-            let repeats = self.asks_repeats().then_some(&mut *self.records.repeats);
-            if self.engine.hand_push_apart(
-                self.records.apart,
-                record,
-                #[cfg(wz_push_runs)]
-                repeats,
-            ) {
-                return false;
-            }
-        }
         if kind == RecordKind::Declare {
             return self.on_declare(record);
         }
@@ -1932,24 +1876,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     .takes
                     .pushes_handed
                     .fetch_add(1, Ordering::Relaxed);
-                // Both asked before either is lent: each may forget what its one link kept.
-                #[cfg(wz_pushes_apart)]
-                let reads_apart = self.reads_apart();
-                #[cfg(wz_push_runs)]
-                let asks_repeats = self.asks_repeats();
-                #[cfg(wz_pushes_apart)]
-                let apart = reads_apart.then_some(&mut *self.records.apart);
-                #[cfg(wz_push_runs)]
-                let repeats = asks_repeats.then_some(&mut *self.records.repeats);
-                self.engine.hand_lent_push_held(
-                    held,
-                    self.records.face,
-                    record,
-                    #[cfg(wz_pushes_apart)]
-                    apart,
-                    #[cfg(wz_push_runs)]
-                    repeats,
-                );
+                self.engine
+                    .hand_lent_push_held(held, self.records.face, record);
                 false
             }
             #[cfg(feature = "queryable")]
@@ -2347,15 +2275,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if self.engine.closed.load(Ordering::Acquire) {
             return;
         }
-        self.engine.hand_lent_push_held(
-            super::LiveCore::of(held),
-            self.records.face,
-            record,
-            #[cfg(wz_pushes_apart)]
-            None,
-            #[cfg(wz_push_runs)]
-            None,
-        );
+        self.engine
+            .hand_lent_push_held(super::LiveCore::of(held), self.records.face, record);
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
             *self.records.after_pushes = true;
@@ -2373,15 +2294,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let face = self.records.face;
         record.lend_publication(|push| {
             if let Some(held) = self.take_session() {
-                engine.hand_lent_push_held(
-                    held,
-                    face,
-                    push,
-                    #[cfg(wz_pushes_apart)]
-                    None,
-                    #[cfg(wz_push_runs)]
-                    None,
-                );
+                engine.hand_lent_push_held(held, face, push);
             }
         });
     }
@@ -2836,7 +2749,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_push_runs)]
         {
-            self.kept_left = super::push::repeats::KEPT_A_FRAME;
+            self.keeps_next = true;
         }
     }
 
@@ -2953,7 +2866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let read = engine.hand_repeats(
             self.records.repeats,
             rest,
-            (reliable, priority),
+            (self.records.face, reliable, priority),
             link_joined,
         );
         #[cfg(all(test, feature = "std", feature = "queryable"))]
@@ -2968,12 +2881,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.one_link() {
             return false;
         }
-        self.kept_left != 0 && self.reads_repeats()
+        self.keeps_next && self.reads_repeats()
     }
 
-    fn read_alone(&mut self, wire: &[u8]) {
-        self.kept_left = self.kept_left.saturating_sub(1);
-        self.records.repeats.keep(wire);
+    fn read_alone(
+        &mut self,
+        wire: &[u8],
+        reliable: bool,
+        priority: wz_session_core::qos::Priority,
+    ) {
+        self.keeps_next = false;
+        self.records.repeats.learn(wire, reliable, priority);
     }
 }
 
@@ -7130,7 +7048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 addr_of_mut!((*at).words.kernel_holds).write(AtomicUsize::new(0));
                 addr_of_mut!((*at).words.joined_links).write(AtomicUsize::new(0));
-                #[cfg(any(wz_pushes_apart, wz_push_runs))]
+                #[cfg(wz_push_runs)]
                 addr_of_mut!((*at).words.joins).write(AtomicUsize::new(0));
                 addr_of_mut!((*at).words.kernel_of).write(AtomicPtr::new(core::ptr::null_mut()));
                 addr_of_mut!((*at).words.joined_taken).write(AtomicBool::new(false));
@@ -7563,7 +7481,7 @@ pub(super) struct DirectWords<
     /// How many links of other rows ever joined this row's face, counted up before
     /// `joined_links` is: a link's read forgets what it kept of the peer's naming once it finds
     /// the count moved, though the link that moved it went again (`DirectSink::one_link`).
-    #[cfg(all(wz_face_joins, any(wz_pushes_apart, wz_push_runs)))]
+    #[cfg(all(wz_face_joins, wz_push_runs))]
     joins: AtomicUsize,
     /// The row of the face whose kernel this row's link's actions hold once the link joined that
     /// face, null while they hold the row's own.
@@ -9359,7 +9277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // The link's actions hold the face's kernel from here, and the kernel its
                     // handshake ran on goes.
                     face_row.words.kernel_holds.fetch_add(1, Ordering::AcqRel);
-                    #[cfg(any(wz_pushes_apart, wz_push_runs))]
+                    #[cfg(wz_push_runs)]
                     face_row.words.joins.fetch_add(1, Ordering::AcqRel);
                     #[cfg(wz_push_runs)]
                     self.engine.cut_runs();
@@ -12713,7 +12631,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The router's tick and its offer of what it holds run with no face's slot held, as its
         // writes of a face's records' legs take each face's send place.
         #[cfg(feature = "router")]
-        self.carry_router(served.router);
+        {
+            if served.router.becomes {
+                self.become_node();
+            }
+            self.carry_router(served.router);
+        }
         if let (Some(started_ms), true) = (jobs_due_ms, read.is_ok()) {
             self.run_due_tickers(started_ms);
         }
@@ -14656,6 +14579,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let gets_ended = self.ended_gets(core);
         #[cfg(feature = "router")]
         let mut up = Self::link_up(core, face);
+        #[cfg(feature = "router")]
+        if brought_up || !up {
+            self.hold_first_south(core, face, up, now_us);
+        }
         // Let go of before what the look came to is carried out: a turn of the replay takes the
         // place again.
         #[cfg(wz_place_waits)]
@@ -14953,10 +14880,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the session's record of `face` holds its link up (`LinkPhase::Up`), read under the
     /// session's lock `core`: what the engine's router holds a face's link by.
     #[cfg(feature = "router")]
-    fn link_up(core: &EngineState<L, C, Abi>, face: &DirectFace<L, C, Abi>) -> bool {
+    pub(super) fn link_up(core: &EngineState<L, C, Abi>, face: &DirectFace<L, C, Abi>) -> bool {
         core.faces
             .face(face.at())
             .is_some_and(|place| matches!(place.life.phase(), LinkPhase::Up))
+    }
+
+    /// `f` over every face a read turns with the read slot of each held, so no read of any runs beside
+    /// it: called in the reader's seat, with none of them held by the caller. A slot a read that stood
+    /// up holds still is waited for where `waits`; elsewhere nothing is made and `None` answers.
+    #[cfg(feature = "router")]
+    pub(super) fn with_faces_lent<U>(
+        &self,
+        waits: bool,
+        f: impl FnOnce(&[&DirectFace<L, C, Abi>]) -> U,
+    ) -> Option<U> {
+        #[cfg(test)]
+        if !waits && self.takes.lends_no_slot.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (mut faces, mut slots) = (Vec::new(), Vec::new());
+        for face in self.turned() {
+            #[cfg(wz_leaders)]
+            let slot = if waits {
+                face.hold_slot()
+            } else {
+                face.try_slot()?
+            };
+            // The seat is every slot's guard where one reader reads.
+            #[cfg(not(wz_leaders))]
+            let slot = {
+                let _ = waits;
+                face.hold_slot()
+            };
+            slots.push(slot);
+            faces.push(face);
+        }
+        Some(f(&faces))
     }
 
     /// Hand the engine's router `face`'s link where it is up, as a look of the face does, its caller
