@@ -1,0 +1,31 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every write of a publisher goes through one door and one body, and what the publisher sends each with is laid once, as it is changed. It is the fourth tip of LC-9's step after O-0. The family's door served publishers and sessions, and laid a publisher's encoding, source and attachment again at each put. Now its record keeps them as the body a Put carries, which each put of its payload alone copies after its kept head. The room of that record is read off its filter's facts, where it took the session's lock. A write of levels of its own joins its head in one word, where it laid a whole Push. All 22 cells of sixteen writes in a batch win with threads, and 18 with one: express, two of payloads in pieces and a delete with a report lose there still. The images grow over main by LC-9P1c and this step together.
+'''
+changes = '''
+- crates/wz-capi-pico/src/pubsub.rs: publisher_write is the publishers' door and WriteFilter::publish_stated its one body; write_family is a session's alone
+- crates/wz-capi-pico/src/publisher_record.rs: a record keeps its metadata as the body a Put carries, the one place its schema and its attachment lie; it holds up to 86 bytes more of the program's memory for each publisher that has one
+- crates/wz-session-core/src/lent_push.rs: lay_put_fields lays that body and PutHead::write_laid sends it; a body with a time, a field past its bound, or a field the build writes none of is laid nowhere, and its put reads the fields
+- crates/wz-session-core/src/lent_push.rs: KeptHead::riding joins the head of a write's own levels in one word
+- crates/wz-session-core/src/session_tables.rs: FilterFacts::room, the kept room's address read with no lock
+- crates/wz-capi-port/src/engine.rs: SessionApi::publish_kept_own takes KeptOwn, whose body is said by its fields or laid
+- Deleted: kept_write, FilterRoom, lay_body, the publisher's arm of write_family, a record's schema and attachment kept beside its body
+- deploy/size-steps/register/LC-9P1d.toml: the step, its images, the bodies that went with their bytes and those still to go
+'''
+verification = '''
+- On 41a7ba62570, named tests, all passed: wz-session-core 315 with filter-room, and 50 of the head and the write bodies in a form that builds the Push codec; wz-capi-pico 128 by default and 205 with publisher settings; wz-capi-coop 111 with a place per face, 46 with the send lock, 28 with one link and 44 with groups
+- The first run of wz-session-core named the head's tests in a form that does not build them, so none of them ran there; the 50 are of a second run, of the same commit
+- Clippy, all targets, warnings denied, exit 0 on 41a7ba62570: wz-session-core, wz-capi-coop by default and with all features, wz-capi-pico by default and with publisher settings
+- Mutations, each red: the attachment found a byte early, 5 tests of 12; a declared encoding passed over by a laid body, 1 of 12; a laid body's length one too long, 1 of 29; the head's id of three bytes without its mark, a_put_laid_from_its_head_fills_its_window_or_leaves_it
+- Size of 41a7ba62570 against main f384cf60a33, LC-9P1c among it, flash: pico-client-coop-nostd +1460, pico-default +1264, pico-api-coop-nostd +2272, the DLL +2268; RAM +0 in each
+- Instructions of the sending end, sixteen writes in a batch, at 41a7ba62570: with threads all 22 cells below the compared stack, a publisher's own encoding 53,205 to 36,565 against 47,685; with one thread 18 of 22, that cell 35,354 against 40,798
+- Main f3acc11be02 merged on a branch of its own with no conflict, where wz-capi-coop with a place per face and wz-capi-pico by default compile; no test was run there
+- The static gates and those of tools/wz-verify exit 0; the entity-holders verdict was not read, as fact_owner_gate refuses the option in this tree
+- Not run: the whole suites; clippy in the other forms; the cells of a write to several neighbours at this commit
+'''
+carry = '''
+- Four cells of one thread lose, sixteen writes in a batch: express by 4341 instructions, payloads in pieces by 1116, those with a time by 1879, a delete with a report by 408
+- The step raised cells that win: a time, an encoding, an attachment, a source and every option of a put by 448 to 592 a batch, a delete and a report by 864, every option of a delete by 1200
+- The images grow by 1460, 1264, 2272 and 2268 bytes with LC-9P1c; PushForm::Head and HeadBody, deleted on the next branch, are the first repayment
+- A kept put still passes five layers between its door and its link: publish_kept, legs_unheld, send_push_message, the dispatch and TxRoute::push. One body of them is the end of this replacement
+'''
