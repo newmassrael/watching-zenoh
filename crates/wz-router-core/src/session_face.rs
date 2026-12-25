@@ -7,7 +7,6 @@
 
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::time::Duration;
 
 use wz_runtime_core::TimeSource;
@@ -21,6 +20,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{SessionLinkActions, Unsent, UnsentShared};
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::tx_deadline::TxExpiry;
 
 use crate::face_io::FaceIo;
@@ -58,8 +58,8 @@ where
     T: TimeSource + 'static,
     SessionLinkActions<R, T>: Send + Sync,
 {
-    fn peer_zid(&self) -> Option<Vec<u8>> {
-        self.0.peer_zid()
+    fn peer_zid(&self) -> Option<SessionZid> {
+        self.0.peer_session_zid()
     }
 
     fn peer_whatami_wire(&self) -> Option<u8> {
