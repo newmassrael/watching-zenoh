@@ -20,6 +20,8 @@ mod pico_query_target_twice_and_diff;
 mod pico_string_array_alias_twice_and_diff;
 mod r300_outbound_keyexpr_gate;
 mod raweth_framing_pico_layout;
+#[cfg(target_os = "linux")]
+mod tcp_queues;
 mod upper_tester;
 mod upper_tester_programs;
 mod wz_fs_backend_shares_a_directory_with_upstream;
