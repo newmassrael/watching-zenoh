@@ -5386,6 +5386,23 @@
       "carry_forward_bullets": [
         "The first submission through the bx that waits for no number is read for its seconds beside those before it."
       ]
+    },
+    "Round 7535": {
+      "decision_summary": "- wz-capi-coop engine/replay.rs: owed_where_not_lent, a test's reader, has the cfg of the module that calls it\nA reader that one test uses was compiled in every form that tells its faces apart, while the test that calls it stands in a module of fewer forms. The other forms, the default one among them, refused the crate's tests for a method nobody calls.\n\nThe reader now carries the caller's cfg. It stays beside the engine, since it reads items the engine keeps to itself.",
+      "changes_bullets": [
+        "wz-capi-coop engine/replay.rs: owed_where_not_lent is compiled where tests::congestion::stalled_link is"
+      ],
+      "verification_bullets": [
+        "cargo check --tests of wz-capi-coop, exit 0 in each: the default form, the form of leg ee1e8921 with link-dtls, all features",
+        "before the change the default form and the ee1e8921 form failed to compile its tests",
+        "not run: clippy, the tests themselves, the gates, the layers"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
