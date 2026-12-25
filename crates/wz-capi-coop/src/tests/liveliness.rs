@@ -1551,7 +1551,7 @@ mod searches {
                 declaring.join();
             });
             for key in ["demo/first", "demo/last", "demo/between", "demo/past"] {
-                assert_eq!(times(&heard, key), 1, "{key}: {:?}", heard.lock());
+                assert_eq!(times(&heard, key), 1, "{key}: {:?}", *heard.lock());
             }
         });
     }
@@ -1576,7 +1576,7 @@ mod searches {
                 sim.reads_until(&engine, "the news", || known.lock().len() == 1);
                 declaring.join();
             });
-            assert_eq!(times(&heard, "demo/new"), 1, "{:?}", heard.lock());
+            assert_eq!(times(&heard, "demo/new"), 1, "{:?}", *heard.lock());
         });
     }
 
@@ -1609,8 +1609,8 @@ mod searches {
                     .expect("the engine has liveliness");
                 declaring.join();
             });
-            assert_eq!(times(&known, "demo/own"), 1, "CONTROL: {:?}", known.lock());
-            assert_eq!(times(&heard, "demo/own"), 1, "{:?}", heard.lock());
+            assert_eq!(times(&known, "demo/own"), 1, "CONTROL: {:?}", *known.lock());
+            assert_eq!(times(&heard, "demo/own"), 1, "{:?}", *heard.lock());
         });
     }
 
@@ -1677,14 +1677,19 @@ mod searches {
                 sim.turns_to_rest();
                 drop(came);
 
-                assert_eq!(times(&heard, NEW), 1, "{told} {leaver}: {:?}", heard.lock());
+                assert_eq!(
+                    times(&heard, NEW),
+                    1,
+                    "{told} {leaver}: {:?}",
+                    *heard.lock()
+                );
                 for (n, key) in HELD.into_iter().enumerate() {
                     let read = usize::from(n != leaver || n < told);
                     assert_eq!(
                         times(&heard, key),
                         read,
                         "{key}, {told} {leaver}: {:?}",
-                        heard.lock()
+                        *heard.lock()
                     );
                 }
             });
