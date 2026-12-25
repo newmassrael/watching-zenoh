@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+zext_declare_advanced_subscriber consumes the closure on every refusal. An earlier change made each door of this ABI consume a moved value it refuses, a null handle's too; this door kept the closure with the caller where the handle was null and its own options were refused, and its contract and its test still stated the old rule, so the test was red on main.
+'''
+changes = '''
+- crates/wz-capi-pico: the door's refusal of its own options drops the closure whatever the handle, by the one body every closure is let go of with
+- crates/wz-capi-port, zext/memory.h: the contract says every path, a NULL subscriber's too
+- the test counts the closure of a null handle consumed, and one more case: options the size rule refuses under a null handle
+'''
+verification = '''
+- The test failed on main at aab0bf0f9c with advanced-lent-storage (three closures dropped, two expected); after the change advanced::tests passed, 38 of 38
+- The change that moved the rule is 4173ad7e5a (fix: Refuse a null and an empty handle each by its code)
+- clippy, all targets, warnings denied: exit 0 for wz-capi-pico with advanced-lent-storage and with link-history-gate
+- land_preflight.py --tip: rc 0
+- Not run: clippy of the crate by default, the size of the images, Layer E
+'''
+carry = '''
+- Whether another wz door still leaves a refused closure with its caller under a null handle was not swept.
+'''
