@@ -853,8 +853,9 @@ fn zinfo_reports(label: &str, exe: &Path) -> std::collections::BTreeSet<String> 
 /// and once on wz's, and wz's report is the real one, line for line: the member's zid and
 /// role, `is_multicast=true`, and its link to the member's address with the UDP multicast link's
 /// MTU and flags. The link starts at the joined endpoint on both, which wz writes with the `#` an
-/// open reads it back by and names as the link's group, where zenoh-pico leaves out the one and
-/// names no group.
+/// open reads it back by and names as the link's group, where zenoh-pico leaves out the one (cell
+/// `z_link_src 0 scene-group-member`) and names no group (cell
+/// `z_link_group 0 scene-group-member`).
 ///
 /// # Control
 ///
