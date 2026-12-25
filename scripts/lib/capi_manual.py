@@ -2840,13 +2840,13 @@ def selftest() -> int:
                    handle.doc.startswith("A handle, opaque.\nMulti-threaded: m.\nSingle-threaded: s, by zp_spin.\n"),
                    handle.doc)
             expect("a line past a mark is the header's own", handle.line == under, (handle.line, under))
-            expect("a header with a block of each arm is no finding", reference_check(root, None)[1] == [],
-                   reference_check(root, None)[1])
+            expect("a header with a block of each arm is no finding", reference_check(root)[1] == [],
+                   reference_check(root)[1])
             put(a_path, armed.replace(" * @arm-end\n", "", 1))
-            found = reference_check(root, None)[1]
+            found = reference_check(root)[1]
             expect("a mark that is refused is one finding, and --check exits 1",
                    len(found) == 1 and has(found, "zext/a.h:", "inside the one")
-                   and run(["--check"], root, sink, sink, base_versions=no_base) == 1, found)
+                   and run(["--check"], root, sink, sink) == 1, found)
             put(a_path, FIXTURE_A)
             expect("the clean fixture's reference says no word of the core's design",
                    not any("says" in f for f in reference_check(root)[1]), reference_check(root)[1])
