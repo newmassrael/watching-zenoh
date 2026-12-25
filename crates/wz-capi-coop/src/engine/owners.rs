@@ -291,9 +291,11 @@ impl LaterMarks {
         const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
         empty_at_zero::<AtomicU32>();
         assert!(NOBODY == 0, "zeroed memory names no owner");
-        match wz_session_core::bounded::Arena::table_bytes::<AtomicU32>(LATER_MARKS) {
+        let bytes = wz_session_core::bounded::Arena::table_bytes::<AtomicU32>(LATER_MARKS);
+        assert!(bytes.is_some(), "the owners' marks pass the address space");
+        match bytes {
             Some(bytes) => bytes,
-            None => panic!("the owners' marks pass the address space"),
+            None => 0,
         }
     };
 
