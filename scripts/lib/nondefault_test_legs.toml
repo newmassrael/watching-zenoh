@@ -8022,6 +8022,14 @@
 "wz-runtime-tokio:--test=session_close_query:433b7d03 routing-router-hat" = ""
 "wz-runtime-tokio:--test=session_close_query:433b7d03 session-close-ingress" = ""
 "wz-runtime-tokio:--test=session_close_query:433b7d03 transport-link-tls" = ""
+
+# The storage manager driven through its public path (`tests/it/files/storage_manager_public_path.rs`,
+# its other gates default features): the one executing test outside the module that names
+# `storage_manager_service`, which is what the catalog's A3 reads as the
+# `storage-mgr-multi-storage-host` atom's witness since the manager's kernel left the core. The
+# target covers the file by construction.
+"wz-runtime-tokio:--test=storage_manager_public_path:417cffb1" = "wz-runtime-tokio|hook|--test=storage_manager_public_path|"
+"wz-runtime-tokio:--test=storage_manager_public_path:417cffb1 storage-mgr-multi-storage-host" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf" = "wz-runtime-tokio|hook|accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node|"
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf router-connect-reconcile" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf routing-accept" = ""

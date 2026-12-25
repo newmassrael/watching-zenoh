@@ -39,6 +39,7 @@ mod session_multilink_readd_e2e;
 mod session_reconnect_e2e;
 mod shm_e2e;
 mod static_scout_open;
+mod storage_manager_public_path;
 mod switchboard_inject;
 mod tcp_driver_cancel_safety;
 mod tls_pem_mtls_e2e;
