@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+wz-runtime-posix compiles with every feature for x86_64-pc-windows-msvc. Ten items of the completion port's users were built by alloc or owner-ports alone, and their users, the heap profile's waits, are left out where session-slot is on; no lane compiled that form.
+'''
+changes = '''
+- windows_marks, windows_packets and the probe of a move between ports are built where the heap profile's waits are; so are three helpers of the tests
+- scripts/run-ci.sh, Layer C2: a clippy leg, windows-slot-clippy, of wz-runtime-posix with every feature for x86_64-pc-windows-msvc, every target, warnings denied, beside the serial one
+'''
+verification = '''
+- clippy for x86_64-pc-windows-msvc, all targets, warnings denied: exit 0 with every feature (the new leg's command; ten errors in the library before) and with the heap profile's every feature; exit 0 on Linux by default and with every feature
+- cargo check --tests for x86_64-pc-windows-msvc with session-slot alone: exit 0
+- land_preflight.py --tip: rc 0
+- Not run: Layer C2 itself, and any test on Windows
+'''
+carry = '''
+- None.
+'''
