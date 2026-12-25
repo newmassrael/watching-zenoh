@@ -13570,17 +13570,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.due.due_word_us()
     }
 
-    /// Owe the session's bookkeeping at its next look (`Ledger::owe`), under one hold: what a test
-    /// of the word moves (`tests::listen_host`, `std`).
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
-    ))]
+    /// Owe the session's bookkeeping at its next step whatever the time (`Ledger::owe`), under one
+    /// hold: what a test of who serves it moves.
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn owe_bookkeeping(&self) {
         self.lock().0.engine.ledger.owe();
     }
