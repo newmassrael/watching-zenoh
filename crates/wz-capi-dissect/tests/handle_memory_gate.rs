@@ -51,7 +51,7 @@ use wz_test_panics as _;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_char, c_int, CStr, CString};
 
 use wz_capi_dissect::live::LiveDissection;
 use wz_capi_dissect::{
@@ -66,8 +66,9 @@ use wz_capi_dissect::{
 };
 use wz_capture::fixtures::{
     chain_sequence_capture, declared_push_run_capture, large_message_stream_capture,
-    push_run_capture, stream_chain_sequence_capture, RunTransport,
+    push_run_capture, stream_chain_sequence_capture, turning_over_capture, RunTransport,
 };
+use wz_capture::segment_profile::synthetic;
 
 thread_local! {
     /// Bytes this thread has allocated and not yet freed. `const`-initialised, so
@@ -777,15 +778,51 @@ const KEPT: u64 = 1_000;
 
 /// One thing a reader asks of a tap as it grows: the document of the rows after a
 /// cursor, or of the whole, which the caller gives back.
-type Ask = unsafe fn(*mut LiveDissection, u64, &mut *mut c_char) -> c_int;
+type Ask = unsafe fn(*mut LiveDissection, &CStr, u64, &mut *mut c_char) -> c_int;
 
-const RUN_RULES: &CStr = c"gate/**=text\nchain/**=text";
+/// A frame profile whose counter the end-to-end judge follows from sample to sample.
+const FRAMES: &str = concat!(
+    r#"{"name":"demo-frame","fields":[{"name":"crc","bytes":4},{"name":"length","bytes":2},"#,
+    r#"{"name":"counter","bytes":2}],"crc":{"field":"crc","width":32,"poly":"0xF4ACFB13","#,
+    r#""init":"0xFFFFFFFF","refin":true,"refout":true,"xorout":"0xFFFFFFFF","#,
+    r#""cover":["length","counter","@payload"]},"length":{"field":"length","counts":"frame"},"#,
+    r#""counter":{"field":"counter","max_gap":10,"timeout_ms":1000}}"#
+);
 
-unsafe fn ask_values(h: *mut LiveDissection, after: u64, out: &mut *mut c_char) -> c_int {
+/// Every kind of rule whose reading of a payload depends on the ones before it, and a rule
+/// for every key.
+fn run_rules() -> CString {
+    let split = synthetic::PROFILE;
+    CString::new(format!(
+        "#demo-split={split}\n#demo-frame={FRAMES}\nframe/**=demo-frame\n**=demo-split\n**=text"
+    ))
+    .expect("no NUL")
+}
+
+/// What the round publishes beside its own: a message in two pieces, and a counted frame.
+fn pieces_and_a_frame(round: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let half = |at: u32| synthetic::piece(1, round as u8, 16, at, b"12345678");
+    let mut frame = vec![0u8; 4];
+    frame.extend_from_slice(&12u16.to_be_bytes());
+    frame.extend_from_slice(&(round as u16).to_be_bytes());
+    frame.extend_from_slice(b"body");
+    vec![
+        ("split/large", half(0)),
+        ("split/large", half(8)),
+        ("frame/one", frame),
+    ]
+}
+
+unsafe fn ask_values(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
     unsafe {
         wz_dissect_live_field_values_since(
             h,
-            RUN_RULES.as_ptr(),
+            rules.as_ptr(),
             c"kind == put".as_ptr(),
             c"$".as_ptr(),
             after,
@@ -794,25 +831,27 @@ unsafe fn ask_values(h: *mut LiveDissection, after: u64, out: &mut *mut c_char) 
     }
 }
 
-unsafe fn ask_fields(h: *mut LiveDissection, after: u64, out: &mut *mut c_char) -> c_int {
+unsafe fn ask_fields(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
     unsafe {
-        wz_dissect_live_fields_since_window(
-            h,
-            core::ptr::null(),
-            0,
-            RUN_RULES.as_ptr(),
-            after,
-            0,
-            out,
-        )
+        wz_dissect_live_fields_since_window(h, core::ptr::null(), 0, rules.as_ptr(), after, 0, out)
     }
 }
 
-unsafe fn ask_selection(h: *mut LiveDissection, after: u64, out: &mut *mut c_char) -> c_int {
+unsafe fn ask_selection(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
     unsafe {
         wz_dissect_live_selection_since_declaring(
             h,
-            RUN_RULES.as_ptr(),
+            rules.as_ptr(),
             c"kind == put".as_ptr(),
             after,
             out,
@@ -820,19 +859,29 @@ unsafe fn ask_selection(h: *mut LiveDissection, after: u64, out: &mut *mut c_cha
     }
 }
 
-unsafe fn ask_census(h: *mut LiveDissection, _: u64, out: &mut *mut c_char) -> c_int {
+unsafe fn ask_census(h: *mut LiveDissection, _: &CStr, _: u64, out: &mut *mut c_char) -> c_int {
     unsafe { wz_dissect_live_census(h, c"".as_ptr(), out) }
 }
 
-unsafe fn ask_sessions(h: *mut LiveDissection, after: u64, out: &mut *mut c_char) -> c_int {
+unsafe fn ask_sessions(
+    h: *mut LiveDissection,
+    _: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
     unsafe { wz_dissect_live_session_table_since(h, after, out) }
 }
 
-unsafe fn ask_transfers(h: *mut LiveDissection, after: u64, out: &mut *mut c_char) -> c_int {
-    unsafe { wz_dissect_live_transfers_since(h, RUN_RULES.as_ptr(), after, out) }
+unsafe fn ask_transfers(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe { wz_dissect_live_transfers_since(h, rules.as_ptr(), after, out) }
 }
 
-unsafe fn ask_health(h: *mut LiveDissection, _: u64, out: &mut *mut c_char) -> c_int {
+unsafe fn ask_health(h: *mut LiveDissection, _: &CStr, _: u64, out: &mut *mut c_char) -> c_int {
     unsafe { wz_dissect_live_health(h, out) }
 }
 
@@ -846,9 +895,13 @@ const DOORS: [(&str, Ask); 7] = [
     ("health", ask_health),
 ];
 
-/// What a tap that keeps [`KEPT`] rows holds after each `mark` of the packets of `file`,
-/// asked by `doors` every hundred packets, and the report it makes of itself then.
-fn held_along(file: &[u8], doors: &[(&str, Ask)], marks: &[usize]) -> Vec<(isize, String)> {
+/// The most a tap that keeps [`KEPT`] rows held, asked by `doors` every hundred packets, in
+/// each of `spans` of the packets of `file`, with the report it made of itself at that point.
+fn held_along(
+    file: &[u8],
+    doors: &[(&str, Ask)],
+    spans: &[core::ops::Range<usize>],
+) -> Vec<(isize, String)> {
     let options = WzDissectLiveOptions {
         size: core::mem::size_of::<WzDissectLiveOptions>(),
         limits: WZ_DISSECT_LIMITS_LIVE_TAP,
@@ -861,8 +914,9 @@ fn held_along(file: &[u8], doors: &[(&str, Ask)], marks: &[usize]) -> Vec<(isize
         chain_bytes: 0,
         stream_bytes_total: 0,
     };
+    let rules = run_rules();
     let mut records = vec![blank(); 4096];
-    let mut held: Vec<(isize, String)> = marks
+    let mut held: Vec<(isize, String)> = spans
         .iter()
         .map(|_| (0, String::with_capacity(4096)))
         .collect();
@@ -889,28 +943,51 @@ fn held_along(file: &[u8], doors: &[(&str, Ask)], marks: &[usize]) -> Vec<(isize
         assert_eq!(rc, WZ_DISSECT_OK, "drain rc");
         for ((name, ask), cursor) in doors.iter().zip(&mut cursors) {
             let mut out: *mut c_char = core::ptr::null_mut();
-            let rc = unsafe { ask(handle, *cursor, &mut out) };
+            let rc = unsafe { ask(handle, &rules, *cursor, &mut out) };
             let doc = take_string(rc, out, name);
             if doc.contains("\"through_seq\":") {
                 *cursor = number_after(&doc, "\"through_seq\":") as u64;
             }
         }
-        if let Some(mark) = marks.iter().position(|mark| *mark == packets) {
-            held[mark].0 = outstanding() - base;
-            report(handle, &mut held[mark].1);
+        let now = outstanding() - base;
+        for (span, held) in spans.iter().zip(&mut held) {
+            if span.contains(&packets) && now > held.0 {
+                held.0 = now;
+                report(handle, &mut held.1);
+            }
         }
     }
     unsafe { wz_dissect_live_close(handle) };
+    assert_eq!(
+        packets,
+        spans.last().expect("a span").end - 1,
+        "the spans cover the file"
+    );
     held
 }
 
-/// A tap at its ceiling holds what it held, however long it runs and whichever door asks.
+/// A tap at its row ceiling holds what it held, however long it runs, whichever door asks and
+/// whatever the traffic makes it keep beside the rows. The most held over a span is compared
+/// and not two moments, because the buffers turn over a chunk at a time.
 #[test]
 fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
     let flows = [
-        ("samples", declared_push_run_capture("gate/row", 12_000, 16)),
-        ("datagram chains", chain_sequence_capture(6_000)),
-        ("stream chains", stream_chain_sequence_capture(6_000)),
+        (
+            "samples",
+            declared_push_run_capture("gate/row", 12_000 - HANDSHAKE_ROWS - 1, 16),
+        ),
+        (
+            "datagram chains",
+            chain_sequence_capture((12_000 - HANDSHAKE_ROWS) / 2),
+        ),
+        (
+            "stream chains",
+            stream_chain_sequence_capture((12_000 - HANDSHAKE_ROWS) / 2),
+        ),
+        (
+            "turning over",
+            turning_over_capture((12_000 - HANDSHAKE_ROWS) / 8, &pieces_and_a_frame),
+        ),
     ];
     let mut grew = Vec::new();
     for (flow, file) in &flows {
@@ -919,13 +996,14 @@ fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
                 Some(door) => (door.0, core::slice::from_ref(door)),
                 None => ("every door", &DOORS[..]),
             };
-            let held = held_along(file, doors, &[4_000, 12_000]);
+            let held = held_along(file, doors, &[2_000..6_000, 8_000..12_001]);
             let more = held[1].0 - held[0].0;
             eprintln!(
-                "{flow}, {name}: {} B at 4,000 packets, {more} B more at 12,000",
+                "{flow}, {name}: {} B at most early, {more} B more late",
                 held[0].0
             );
-            if more > 8_000 {
+            // Under a byte for each packet between the two spans.
+            if more > 4_000 {
                 grew.push(format!(
                     "{flow}, {name}: {more} B more\n  {}\n  {}",
                     held[0].1, held[1].1
