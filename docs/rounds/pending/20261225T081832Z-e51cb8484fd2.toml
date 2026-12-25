@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A liveliness subscriber is told each token once. A history reads the tokens that stood when its subscriber was declared, and what is bound since is news alone: a token's row keeps the last entity id handed out when it was bound, and the walk passes over a row bound after its subscriber. The fan of the session's own token ends at the entities declared before the token. A moved build of an engine swap is failed by a cell it loses alone; a cell it ties is named, and is neither a win nor a failure.
+'''
+changes = '''
+- RemoteTokens::next_known_token, the token rows and PinnedFanOut in wz-session-core hold the fence; the coop registry's history walk begins again at no place and is given the subscriber's id.
+- Two test legs run the searches of a history and the fan of an own token. What the liveliness tests hear stands under the lock the model checker sees.
+- engine_swap_perf_gate.py knows a tied cell from a lost one and reports TIED.
+- docs/size/steps/session-declares.md and deploy/size-steps/register/SD-1.toml record the messages of a publisher's matching and what the walk of places moved.
+'''
+verification = '''
+- wz-session-core session tables, liveliness subscribers and remote declarations: 351 passed. wz-capi-coop liveliness, registry and link sets under the model checker: 58 passed, 1 ignored; the liveliness module on the tip: 26 passed; the own token's fan in its leg: 1 passed.
+- On the code before the fix two model tests fail, told twice. Five mutants (the walk, the bind, the fence, the own token, the lost link) each fail a test.
+- Sizes against the merge base: nostd -80, pdef +16, api +16, ship +24, static memory 0 in all four.
+- engine_swap_perf_gate.py --selftest: 117 cases pass; four mutants of the tie rule each fail it. land_preflight --tip: 0.
+'''
+carry = '''
+- pdef and api take 16 bytes and ship 24 for the correction; the row of the declaration step holds them
+- The instructions of a declaration were not read on this tip
+'''

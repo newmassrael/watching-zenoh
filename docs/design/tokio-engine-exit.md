@@ -7,9 +7,9 @@ sections 1 to 7 are the plan, whose counts and line numbers were read at the bas
 
 **T5 or T8.** The router's swap is T5's code read on T8's pool of owners, and the C ABI is on it: `wz-capi-c`
 has the cooperative engine alone (`crates/wz-capi-c/Cargo.toml:1150`) and its default holds
-`router-node` (`:95`, `:646`). It moved ahead of its rule: five of the router's ten cells are
-unread, and `engine_swap_perf_gate.py` fails the three cases for them. No cell read is lost, so nothing
-read asks for a T8 design; T8 owes the reading (3.9, row 2), and a design for each cell the reading loses.
+`router-node` (`:121`, `:647`). Five of the router's ten cells are read, all won, so nothing read asks
+for a T8 design. The other five are open debts (section 6, decision 5) and hold no build: T8 owes their
+reading (3.9, row 2), and a design for each cell a reading loses.
 The router left on tokio is the Rust API's, and the demo's (T9).
 
 **Steps.**
@@ -20,7 +20,7 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 | T1 | done | `crates/wz-open-plan/src/open_plan.rs:1720`, `crates/wz-router-core/src/router_forward.rs:3403`, `crates/wz-router-core/src/interceptor/mod.rs:506`, `crates/wz-storage/src/storage_service.rs:41` |
 | T2, T3, T6 | done: neither C ABI depends on the tokio crates | `deploy/tokio_exit_ratchet.json:5-27` |
 | T4 | done but for what 3.10 leaves: `bind` and `dscp` of a unicast link, `iface` but on a `udp/` one, QUIC's three tuning keys | `crates/wz-capi-coop/src/endpoint_tails.rs:149`, `:172` |
-| T5 | the C ABI is on it; five cells unread | `crates/wz-capi-c/Cargo.toml:646`, `deploy/engine_swap_perf.json:130` |
+| T5 | done: the C ABI is on it; five cells are open debts | `crates/wz-capi-c/Cargo.toml:647`, `deploy/engine_swap_perf.json:112` |
 | T7 | the rows of 3.8 are carried; the default is still tokio, and a build with both engines runs tokio | `crates/wz-zenoh/Cargo.toml:58`, `crates/wz-zenoh/build.rs:105` |
 | T8 | row 1 done, row 2 open | 3.9 |
 | T9 | in part: 52 flags the cooperative peer run refuses, and the rows of 3.11 | `crates/wz-ap-demo/src/coop_mesh.rs:45` |
@@ -44,7 +44,7 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 | A2 | no | five members; the driver crate stands (`crates/wz-driver-tokio`) |
 | A3 | not for the Rust API | on the cooperative engine the nightly of `34c7acac1c` (run 50800927446) read liveliness 39 of 46 and regions 121 of 126, authentication and session whole; `docs/z8-expected-coop.tsv:10-33` is behind that reading. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in that nightly, which `bf5bd6da44f` changes; no later run of it is read |
 | A4 | the pattern, yes | `TOKIO_ENGINE` is forbidden and required by no case (`scripts/lib/capability_cost_gate.py:762`, `:793`); the budgets are not judged here |
-| A5 | no | the router's five cells and the Rust API's four are unread; zenoh-c's client and peer cells are won |
+| A5 | not for the Rust API | its four cells are not measured; zenoh-c's client and peer cells and the router's five read ones are won, and the router's other five are debts (section 6, decision 5) |
 | A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 13 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
 | A7 | no | on `35c7438519` (run 51002003320) the Windows C ABI job (`.github/workflows/platform.yml:781`) fails `wz-capi-c`'s unit, integration and shared-memory tests; the observed cooperative shared-memory step passes 268 tests and fails 5 |
 | A8 | not judged here | it is read row by row, in section 4 |
@@ -54,18 +54,18 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 
 | cell | reading | line |
 |---|---|---|
-| fan-out to 1, throughput | won, 1.0347 [1.031, 1.0503] | `:160` |
-| router 8 B, throughput | won, 1.0438 [1.0363, 1.068] | `:178` |
-| multi-hop, throughput | won, 2.003 [1.3647, 2.5585] | `:196` |
-| core scaling, 1 core | won, 1.4163 [1.2645, 1.4582] | `:214` |
-| heap peak | won, 0.3383 [0.3268, 0.3394] | `:277` |
-| fan-out to 16, throughput and CPU per message | unread on either engine | `:130`, `:145` |
-| core scaling, 2, 4 and 8 cores | unread on either engine | `:232`, `:247`, `:262` |
+| fan-out to 1, throughput | won, 1.0347 [1.031, 1.0503] | `:169` |
+| router 8 B, throughput | won, 1.0438 [1.0363, 1.068] | `:187` |
+| multi-hop, throughput | won, 2.003 [1.3647, 2.5585] | `:205` |
+| core scaling, 1 core | won, 1.4163 [1.2645, 1.4582] | `:223` |
+| heap peak | won, 0.3383 [0.3268, 0.3394] | `:295` |
+| fan-out to 16, throughput and CPU per message | not measured, a debt | `:133`, `:151` |
+| core scaling, 2, 4 and 8 cores | not measured, a debt | `:241`, `:259`, `:277` |
 
 - **The run**: `bx --checks router-engines --source coop=<commit>`, `<commit>` being the tip judged. The base is
   the tokio arm, `c2bb1886281` (`deploy/router-engines.json:3`), the last commit whose router runs on tokio. It
   asks a quiet host of 13 physical cores and reads all ten cells
-  (`docs/design/router-on-coop-engine.md:482`); `engine_swap_perf_gate.py --fill` puts them in the table.
+  (`docs/design/router-on-coop-engine.md:481`); `engine_swap_perf_gate.py --fill` puts them in the table.
 - The pool is two owners wide unless the program or `ZENOH_RUNTIME` names a width
   (`crates/wz-capi-coop/src/engine/owners.rs:906`), and the tokio router has two workers unless
   `WZ_CAPI_WORKER_THREADS` does (`crates/wz-capi-core/src/drive.rs:4757`). A core-scaling cell of N cores
@@ -78,10 +78,10 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 
 | step | what | size | ends when |
 |---|---|---|---|
-| 2 | read the router's ten cells on the tip, by the run above | the table alone | `engine_swap_perf_gate.py --check` names no router cell |
+| 2 | read the router's five debts, against upstream's router (section 6, decision 5) | two tables | `engine_swap_perf_gate.py --check` names no open debt |
 | 3 | for each cell lost, a T8 design of its cause; none is known | per cell | the cell is won in a reading |
 | 4 | the seven liveliness and five regions tests on the cooperative engine: a client behind a peer hears no token beyond it (`docs/z8-expected-coop.tsv:22`); the regions' cause is not known | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
-| 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:297`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
+| 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:315`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
 | 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | about 50 files, 16,000 lines out | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
 | 8 | the capability model moved from `wz-capi-core` to `wz-capi-coop` | about 10 files | `wz_config.py --check` |
 | 9 | `wz-capi-core` deleted | about 90 files, 42,000 lines out | A1 |
@@ -151,7 +151,7 @@ yet are built by step T0, before any engine code moves.
     interval does not separate from 1, and a loss are all not won; no tolerance wins a cell.
   - That comparison is a new table, built by T0: `deploy/engine_swap_perf.json`, held by
     `scripts/lib/engine_swap_perf_gate.py`, which fails a build read on the cooperative engine whose
-    swap has a cell unmeasured or not won. `perf_matrix.py` already records the engine of arm W
+    swap has a cell unmeasured or not won, but for the debts of section 6, decision 5. `perf_matrix.py` already records the engine of arm W
     (`scripts/host-bench/perf_matrix.py:2057-2061`) and builds a tokio shape (`:2214-2217`).
 - **A6. The coverage ratchet reads 0.** No feature of `wz-capi-pico`, `wz-capi-c` or `wz-zenoh` reaches
   `wz-capi-core` or `wz-runtime-tokio` (T0's exit ratchet, counted from the manifests, only falls):
@@ -1293,7 +1293,7 @@ T8 is done when each row below holds on the build T8 lands. A row names what jud
 | # | row | judged by | owner | state |
 |---|---|---|---|---|
 | 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`, which holds the wz router), run by `zenoh_routed` and `zenoh_routed_peers` | the T8 lane | done: `two_clients_through_a_router_exchange_as_through_an_upstream_router` and `two_peers_through_a_router_exchange_as_through_an_upstream_router` pass with the wz router of `wz-zenoh`'s `engine-coop` build, whose router faces are read on the pool of owners (`crates/wz-capi-coop/src/engine/owners.rs`; `CoopEngine::ownable` keeps back only a face the router gates) |
-| 2 | every cell of the router swap is won by the cooperative router (decision 5) | the router swap of `deploy/engine_swap_perf.json`, all its cells from one run of `bx --checks router-engines --source coop=<commit>` (arm U the router node of c2bb188628, the last commit with the tokio engine, arm W that of the commit judged, one machine, the arms alternating; `deploy/router-engines.json`), filled by `scripts/lib/engine_swap_perf_gate.py --fill`; when the exit closes, the set, its actions `router-arm-tokio` and `router-arm-coop`, `deploy/router-engines.json` and the engine form of `scripts/host-bench/ap_matrix.py` are deleted with it | the coordinator's reading; then the T8 lane, a design of its cause for each cell the reading loses | open: five of the ten cells are read, all won, and five are not (Status) |
+| 2 | every cell of the router swap is won by the cooperative router (decision 5) | the router swap of `deploy/engine_swap_perf.json`, all its cells from one run of `bx --checks router-engines --source coop=<commit>` (arm U the router node of c2bb188628, the last commit with the tokio engine, arm W that of the commit judged, one machine, the arms alternating; `deploy/router-engines.json`), filled by `scripts/lib/engine_swap_perf_gate.py --fill`; when the exit closes, the set, its actions `router-arm-tokio` and `router-arm-coop`, `deploy/router-engines.json` and the engine form of `scripts/host-bench/ap_matrix.py` are deleted with it | the coordinator's reading; then the T8 lane, a design of its cause for each cell the reading loses | open: five of the ten cells are read, all won, and five are debts, read against upstream's router (Status; section 6, decision 5) |
 
 ### 3.10 T4r, the socket keys of an endpoint and of a link kind on the cooperative engine
 
@@ -1672,6 +1672,20 @@ to it.
    cooperative side of 1 (A5). A tie or a lead inside the interval is not won, and the preset stays
    on tokio. If the single-engine router does not win every cell, its swap waits for T8. The client
    and peer swap of T6 does not wait for the router.
+   - Amended (owner, 2026-12-25): a build that has moved, and whose package reaches the tokio engine
+     no more, has no engine to go back to, so holding it for a reading undoes nothing. Such a build
+     fails on a cell it loses alone, one whose whole interval is on the tokio engine's side of 1. A
+     cell it ties is named, counted as no win and no failure. A cell not measured is a named open
+     debt, neither won nor `unread`, and one that names no debt still fails.
+   - A build that has not moved keeps the rule as it was: a tied cell and an unmeasured one hold it.
+     Today these are the Rust API and the demo.
+   - What a debt asks is whether the cooperative router beats upstream's, as the tokio engine is
+     going: each names its row of `deploy/ap_superiority.json`, the debt that row is owed to, and
+     the physical cores its reading needs. They are fan-out to 16, throughput and CPU per message (5
+     cores each), and core scaling at 2 (5), 4 (9) and 8 cores (13), with two threads a core.
+     `docs/design/router-on-coop-engine.md`, R11, says where the counts come from.
+   - The table, `deploy/router-engines.json` and the two build actions stay until the exit closes
+     (3.9, row 2): the table holds the Rust API's four cells as well.
 6. **T8's shape is the pool of owners** (2026-12-07). The router's faces are read on the process's
    pool of owners (decision 4), its tables shared by the `routing-table-sharing` policy, which is
    what 2.4 states. A per-core engine with rings (P7) is not built ahead of a reading: the A5
