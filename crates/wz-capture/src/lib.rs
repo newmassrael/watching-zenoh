@@ -19266,10 +19266,13 @@ mod datagram_tests {
     /// THE TOTAL BYTE CEILING TAKES THE OLDEST BYTES OF ANY FLOW: two TCP flows
     /// written one after the other hold no more than the ceiling between them,
     /// the flow written first gives up its bytes first, every byte taken is
-    /// counted, and no message goes with them. With no ceiling nothing is taken.
+    /// counted, and no message goes with them while what stays of the messages is
+    /// under half the ceiling. With no ceiling nothing is taken.
     #[test]
     fn the_total_byte_ceiling_takes_the_oldest_bytes_of_any_flow() {
-        let msg = framed_keepalive();
+        let put = frame_carrying(&push(sender_space(0, Some("demo/a")), &[7u8; 400]));
+        let mut msg = (put.len() as u16).to_le_bytes().to_vec();
+        msg.extend_from_slice(&put);
         let unit = msg.len();
         let read = |limits: DissectionLimits| {
             let mut d = Dissection::with_limits(limits);
@@ -19292,12 +19295,17 @@ mod datagram_tests {
             stream_bytes_total: Some(6 * unit),
             ..DissectionLimits::default()
         });
+        assert_eq!(retained(&d, 1), 5 * unit, "the first flow's bytes go first");
+        let first = retained(&d, 0);
+        assert!(first < unit, "what stays of the messages is held too");
+        let held = d.total_held_bytes();
+        assert!(held > 5 * unit && held <= 6 * unit, "{held} held");
         assert_eq!(
-            (retained(&d, 0), retained(&d, 1)),
-            (unit, 5 * unit),
-            "the first flow's bytes went first and the two hold the ceiling"
+            d.drops().stream_bytes,
+            5 * unit - first,
+            "every byte taken counts"
         );
-        assert_eq!(d.drops().stream_bytes, 4 * unit, "every byte taken counts");
+        assert_eq!(d.drops().frames, 0);
 
         let whole = read(DissectionLimits::default());
         for i in 0..2 {
@@ -24630,18 +24638,18 @@ mod tls_flow_tests {
         ));
         let step = unit.len() as u32;
 
-        // A byte ceiling of one unit, and a message with a body before them, so
-        // the stream list holds a message whose body it has let go of: the
+        // A byte ceiling below the body of the first message and well above all the
+        // rest, so the stream list holds a message whose body it has let go of: the
         // `stream/no` cell of the grid, which no list fills structurally since
         // the recovered stream keeps its plaintext (open-debt item 924, D8).
         let put = crate::datagram_tests::frame_carrying(&crate::datagram_tests::push(
             crate::datagram_tests::sender_space(0, Some("demo/a")),
-            &[7u8; 64],
+            &[7u8; 4096],
         ));
         let mut bodied = (put.len() as u16).to_le_bytes().to_vec();
         bodied.extend_from_slice(&put);
         let mut d = Dissection::with_limits(DissectionLimits {
-            stream_bytes_total: Some(unit.len()),
+            stream_bytes_total: Some(put.len() / 2),
             ..DissectionLimits::default()
         });
         // Declared rather than sniffed, exactly as `--serial` does it. The
