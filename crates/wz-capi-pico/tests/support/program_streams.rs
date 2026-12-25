@@ -47,6 +47,34 @@ pub(crate) fn delivering() -> bool {
     DELIVERING.with(Cell::get)
 }
 
+std::thread_local! {
+    /// Whether the thread is in a send of the streams, as they carry what a session sent.
+    static CARRYING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the calling thread is carrying what a session sent, the delivery to its peer
+/// ([`delivering`]) among it: the program's work inside the session's call, which a test that counts
+/// what the call costs leaves out.
+pub(crate) fn carrying() -> bool {
+    CARRYING.with(Cell::get)
+}
+
+/// A send of the streams under way on this thread, until it is dropped.
+struct Carrying;
+
+impl Carrying {
+    fn enter() -> Self {
+        CARRYING.with(|carrying| carrying.set(true));
+        Self
+    }
+}
+
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        CARRYING.with(|carrying| carrying.set(false));
+    }
+}
+
 /// One end of a stream: the transport it is a link of, by its index, and the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct End {
@@ -135,6 +163,8 @@ struct Carried {
     handed: Vec<(zext_link_t, Handed)>,
     /// What runs before each send of the recorded transport ([`Streams::before_each_send`]).
     before_send: Option<BeforeSend>,
+    /// How many sends the sessions made.
+    sends: usize,
 }
 
 /// What a test runs inside a send of a transport, handed the send's bytes.
@@ -354,6 +384,11 @@ impl Streams {
         unsafe { zext_transport_loan(owned) }
     }
 
+    /// How many sends the sessions made over these streams so far.
+    pub(crate) fn sends(&self) -> usize {
+        self.carried().sends
+    }
+
     /// The index of the next session opened over these streams, by which its dials are named.
     pub(crate) fn next_session(&self) -> usize {
         self.carried().owned.len()
@@ -534,8 +569,10 @@ impl Streams {
 
     /// Carry `bytes` from `from` to the other end of its stream: what the send answers.
     fn send(&self, from: End, bytes: &[u8]) -> zext_link_result_t {
+        let _carrying = Carrying::enter();
         let before = {
             let mut carried = self.carried();
+            carried.sends += 1;
             let recorded = carried.recorded == Some(from.transport);
             recorded.then(|| carried.before_send.take()).flatten()
         };

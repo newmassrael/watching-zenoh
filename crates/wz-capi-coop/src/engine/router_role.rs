@@ -979,10 +979,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &engine.policy,
             &node.runtime_limits,
             engine.router_keys,
-        )
-        .with_drop_future_timestamp(node.drop_future_timestamp)
-        .with_limits(&engine.limits)
-        .with_south_partition(node.south.clone());
+        );
+        let router = match crate::wall::told_by(&engine.clock) {
+            None => router,
+            Some(wall) => {
+                router.with_node_clock(wz_node_time::node_clock::NodeHlc::for_node_over_source_by(
+                    zid.as_slice(),
+                    engine.config.whatami,
+                    node.timestamping,
+                    wall,
+                    &engine.policy,
+                    &node.runtime_limits,
+                ))
+            }
+        };
+        let router = router
+            .with_drop_future_timestamp(node.drop_future_timestamp)
+            .with_limits(&engine.limits)
+            .with_south_partition(node.south.clone());
         // A node's namespace is its session's face's, which its router decorates; its links
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
         // other nodes are not moved into it.

@@ -1263,6 +1263,47 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         "a datagram of the member's carries each put"
     );
 
+    // One that brings a body is sent as kept with it, a delete among them; one of several pieces
+    // is its door's to join.
+    {
+        use wz_session_core::byte_run::{Rest, RunRef, RunWalk, WalkBytes};
+        struct Piece;
+        impl RunWalk for Piece {
+            fn len(&self) -> usize {
+                1
+            }
+            fn each(&self, mut f: WalkBytes<'_>) {
+                f.call(b"w");
+            }
+        }
+        let del = wz_session_core::publish_options::WriteBody {
+            kind: wz_session_core::sample::SampleKind::Del,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        };
+        let facts = crate::tests::bare_facts();
+        let (taken, sent) = (takes(), frames());
+        assert_eq!(
+            member.publish_kept_own(filter, &RunRef::EMPTY, facts, &crate::tests::brings(&del)),
+            Some(Ok(0))
+        );
+        assert_eq!(frames(), sent + 1, "the delete leaves in a datagram");
+        let rest = Rest::walked(&Piece);
+        let two = RunRef::along(b"v", &rest).expect("a put's run lends its rest");
+        assert_eq!(
+            member.publish_kept_own(
+                filter,
+                &two,
+                facts,
+                &wz_session_core::publish_options::WriteOwn::NONE
+            ),
+            None
+        );
+        assert_eq!((takes(), frames()), (taken, sent + 1), "and nothing sent");
+    }
+
     member.keep_write_filter_plain(
         filter,
         Some((
@@ -1510,7 +1551,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
         &params,
     ));
-    let bare = || FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE);
+    let bare = || FilteredWrite::Bare(facts, wz_session_core::publish_options::WriteOwn::NONE);
     assert_eq!(
         first.put_plain_filtered(filter, b"control", &params),
         FilteredPut::Sent(Ok(0)),
@@ -1687,7 +1728,9 @@ fn a_bare_put_on_a_group_session_of_its_own_levels_is_sent_as_kept() {
         };
         let facts = crate::tests::facts_of(levels);
         let put = |own| {
-            let own = wz_session_core::qos::OwnLevels::of(own);
+            let own = wz_session_core::publish_options::WriteOwn::riding(
+                wz_session_core::qos::OwnLevels::of(own),
+            );
             assert_eq!(
                 first.put_as_door(filter, b"v", FilteredWrite::Bare(facts, own)),
                 FilteredPut::Sent(Ok(0))
@@ -9720,7 +9763,10 @@ mod searches {
                     member.put_as_door(
                         filter,
                         b"v",
-                        FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE)
+                        FilteredWrite::Bare(
+                            facts,
+                            wz_session_core::publish_options::WriteOwn::NONE
+                        )
                     ),
                     FilteredPut::Sent(Ok(0))
                 );
