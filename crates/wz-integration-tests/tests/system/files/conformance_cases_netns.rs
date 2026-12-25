@@ -175,7 +175,8 @@ fn hold(ids: &[&str], table: &[&str]) {
 /// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `_z_slice_t cookie = _z_slice_null();`), and it takes an Interest over a unicast link without an
 /// answer (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`). wz's library
-/// does both as it does.
+/// does both as it does without `accept-cookie` and `interest-answer`, which its default build
+/// leaves off.
 // wz-proves: none -- the suite judges wz's library here and the table states each verdict; no claim of the store names it yet
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1cc"]

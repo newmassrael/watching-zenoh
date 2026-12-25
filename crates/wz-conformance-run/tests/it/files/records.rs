@@ -35,11 +35,13 @@ macro_rules! records {
 /// Each record: its upper tester, its test case, the verdict of its run and its text.
 const RECORDS: &[(&str, &str, Verdict, &str)] = records![
     "zenoh-pico":
-        "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Fail, "TP-OPEN-1" Pass, "TP-EXT-1" Pass,
-        "TP-EXT-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-KE-1" Pass;
+        "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Fail, "TP-OPEN-1" Pass, "TP-OPEN-2" Fail,
+        "TP-EXT-1" Pass, "TP-EXT-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-INT-1" Fail,
+        "TP-KE-1" Pass;
     "wz-zenoh-c":
-        "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Pass, "TP-OPEN-1" Pass, "TP-EXT-1" Pass,
-        "TP-EXT-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-KE-1" Pass;
+        "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Pass, "TP-OPEN-1" Pass, "TP-OPEN-2" Pass,
+        "TP-EXT-1" Pass, "TP-EXT-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-INT-1" Pass,
+        "TP-KE-1" Pass;
 ];
 
 /// A replay waits on no clock, so this one stands still.
@@ -56,6 +58,7 @@ impl Clock for Still {
 fn environment() -> Pixit {
     [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
+        ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
         ("X-IUT-BATCH-UNICAST", "65480"),
         ("X-IUT-LEASE", "10000"),
     ]
