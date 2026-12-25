@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session that declares a token judged its key a byte at a time, read the table of what it said three times for one entry, and searched its keys for one it held already. The key is now judged a word at a time, the entry is read once, and an entity's row shares the key its own declaration keeps. One loop judges the words, one body lets go of a retraction still unpaid, and no second body stands beside either.
+'''
+changes = '''
+- crates/wz-session-core/src/keyexpr_canon.rs: canon_status judges plain chunks by words and walks from the first chunk the grammar has a say in
+- crates/wz-session-core/src/session_tables/told.rs: an entry of the told table is read once; drop_entity_gone is deleted
+- crates/wz-session-core/src/session_tables.rs: admit_key takes the key of the entity's own declaration where the texts are one
+- docs/size/steps/decl-say.md, deploy/size-steps, deploy/size_register.toml: the note of the three steps and their rows
+'''
+verification = '''
+- On 0b182e30536: cargo test -p wz-session-core --lib session_tables, key_arena and keyexpr_canon, default ran 378, the declaring form with lent sending alone ran 395, every feature ran 442, none failed
+- On 0b182e30536: clippy of wz-session-core --all-targets with warnings denied, default and every feature, exit 0; on 6cae90aec39, which adds register rows alone, clippy of wz-capi-coop with every feature, the static gates and the landing preflight, exit 0
+- Size of 0b182e30536 against its merge base: nostd +528, pdef +512, api +496, ship +532, memory +0
+- Not run: instruction counts
+'''
+carry = '''
+- 70 of the 140 instructions the told table's step was to take back stay in hold_told_slot and say_declared
+'''
