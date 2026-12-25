@@ -10,3 +10,5 @@ owner = "one-owner"
 # About 1,094 instructions for each declaration after the first that a link's replay tells,
 # estimated of one send. Measured: not yet.
 estimate = [0, 300]
+# At 274fda8388 against its merge base 607d0a48d1, static RAM 0. No byte of any image moves.
+measured = ["nostd=+0", "api=+0", "pdef=+0", "ship=+0"]
