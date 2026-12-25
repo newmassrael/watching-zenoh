@@ -453,6 +453,18 @@ struct Rows {
 }
 
 impl Rows {
+    /// [`Self::ask`] of a request the test waits for the effect of, which must be done.
+    fn done(
+        &mut self,
+        upper: &mut UpperTester,
+        what: &'static str,
+        request: TmpRequest<Heap>,
+    ) -> Confirm {
+        let confirm = self.ask(upper, what, request);
+        assert_eq!(confirm.result, TmpResult::Ok, "{what}");
+        confirm
+    }
+
     fn keep(&mut self, what: &'static str, confirm: &Confirm) {
         let said = answer(confirm);
         println!("{:?} | {what} | {said}", self.arm);
@@ -600,7 +612,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
     );
     // A publisher puts nothing until its session knows a subscriber of its key.
     upper.settled(session);
-    rows.ask(
+    rows.done(
         upper,
         "PUBLISHER-PUT encoding attachment",
         TmpRequest::PUBLISHERPUT(TmpReqPublisherPutPayload {
@@ -641,7 +653,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
         }),
     );
     // Neither refused request reached the node: the next sample is this delete.
-    rows.ask(
+    rows.done(
         upper,
         "PUBLISHER-DELETE",
         TmpRequest::PUBLISHERDELETE(TmpReqPublisherDeletePayload {
@@ -661,13 +673,14 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
                 publisher,
                 count: 3,
                 period_us: 10,
-                payload_size: 5,
+                payload_size: 8,
             }),
         })
     });
     rows.keep("periodic-put", &periodic);
+    assert_eq!(periodic.result, TmpResult::Ok);
     for _ in 0..3 {
-        assert_eq!(node.sample("periodic-put").payload().len(), 5);
+        assert_eq!(node.sample("periodic-put").payload().len(), 8);
     }
     rows.ask(
         upper,
@@ -691,7 +704,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
         assert_eq!(put.reliability(), Reliability::BestEffort);
     }
 
-    rows.ask(
+    rows.done(
         upper,
         "SESSION-PUT encoding attachment priority congestion express",
         TmpRequest::SESSIONPUT(TmpReqSessionPutPayload {
@@ -726,7 +739,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
             ..put_on(session, "upper/put/c")
         }),
     );
-    rows.ask(
+    rows.done(
         upper,
         "SESSION-DELETE",
         TmpRequest::SESSIONDELETE(TmpReqSessionDeletePayload {
@@ -738,7 +751,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
 }
 
 fn subscriptions(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) {
-    let declared = rows.ask(
+    let declared = rows.done(
         upper,
         "SUBSCRIBER-DECLARE",
         subscriber_of(session, "node/put", None),
@@ -793,7 +806,7 @@ fn subscriptions(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &
 }
 
 fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) {
-    let declared = rows.ask(
+    let declared = rows.done(
         upper,
         "QUERYABLE-DECLARE complete",
         TmpRequest::QUERYABLEDECLARE(TmpReqQueryableDeclarePayload {
@@ -865,7 +878,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
     let TmpRequest::GET(plain) = get_of(session, "node/value") else {
         unreachable!("a get");
     };
-    let get = rows.ask(
+    let get = rows.done(
         upper,
         "GET target consolidation query-timeout payload",
         TmpRequest::GET(TmpReqGetPayload {
@@ -900,7 +913,7 @@ fn tokens(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) {
         .declare_subscriber("upper/token")
         .wait()
         .expect("a subscriber of the token");
-    let token = rows.ask(
+    let token = rows.done(
         upper,
         "TOKEN-DECLARE",
         TmpRequest::TOKENDECLARE(TmpReqTokenDeclarePayload {
@@ -912,7 +925,7 @@ fn tokens(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) {
         |what: &str| until(what, || alive.try_recv().expect("the subscriber is there")).kind();
     assert_eq!(seen("the token at the node"), SampleKind::Put);
     let token = token.handle.expect("a token");
-    rows.ask(
+    rows.done(
         upper,
         "TOKEN-UNDECLARE",
         TmpRequest::TOKENUNDECLARE(TmpReqTokenUndeclarePayload { token }),
