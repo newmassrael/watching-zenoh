@@ -1239,10 +1239,11 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
 }
 
 /// A publisher's bare put on a session that holds the dictionary goes the plain way: where its one
-/// link names the key whole by an id, the session's declaration under `declared` and for a key
-/// outside the dictionary under `shared`, or the dictionary's own for a key it lists, the put is
-/// planned, and one a take kept is written from the head; where the link names it by its text, or
-/// by an id and a rest, the put is written from its parts and is never planned. The client hears
+/// link names the key whole by an id, the session's declaration under `declared` or the
+/// dictionary's own for a key it lists under `shared`, the put is planned, and one a take kept is
+/// written from the head; where the link names it by its text, as `literal` does and `shared` a key
+/// outside the dictionary, or by an id and a rest, the put is written from its parts and is never
+/// planned. The client hears
 /// every put on its key either way. Turned red by a session with the dictionary that answers the
 /// bare put `NotPlain`, by a plan told by the form and not by the id the link names the key by
 /// (`Session::keep_plan`), or by a head or a plan that leaves a part of the key out.
@@ -1255,7 +1256,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_whole_by_an_id(
         for (stated, key, by_head) in [
             (KeyWireForm::Declared, "lab/p", true),
             (KeyWireForm::Literal, "lab/p", false),
-            (KeyWireForm::Shared, "lab/p", true),
+            (KeyWireForm::Shared, "lab/p", false),
             (KeyWireForm::Shared, "lab/rig", true),
             (KeyWireForm::Shared, "lab/rig/beta", false),
         ] {

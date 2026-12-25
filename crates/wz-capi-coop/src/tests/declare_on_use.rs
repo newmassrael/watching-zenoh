@@ -219,10 +219,16 @@ fn a_publishers_puts_are_planned_once_their_link_was_told_the_key() {
             };
             from_a_plan(&router);
             drop(router);
-            sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
-            assert!(!engine.plan_state(filter).1, "{form:?}: went with its link");
+            // The face stops counting as up before its link is ended, which the plan goes with.
+            sim.reads_until(&engine, "the plan to go with its link", || {
+                engine.faces_up() == 0 && !engine.plan_state(filter).1
+            });
             let router = stand_in();
             sim.steps_with_time(&engine, 10, "the next link", || engine.faces_up() == 1);
+            router.send(Command::DeclareSubscriber(1, "lab/**"));
+            sim.reads_until(&engine, "the filter to open again", || {
+                !engine.write_filter_active(filter)
+            });
             sim.rest(&engine);
             from_a_plan(&router);
             hold.release(&*engine);
