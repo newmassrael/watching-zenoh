@@ -83,9 +83,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // its fields lie in it and are not null; no reference to what is not written is made.
             unsafe {
                 let core = Self::state_place(engine).as_ptr();
+                // The session's own place of its limits; in a build whose holds keep them, the
+                // engine's hold, which is the value and no more.
+                let limits = SettingsRoom::limits_place(NonNull::new_unchecked(addr_of_mut!(
+                    (*engine.as_ptr()).settings
+                )))
+                .unwrap_or(NonNull::new_unchecked(addr_of_mut!((*core).engine.limits)).cast());
                 Some(OpenAhead {
                     room,
-                    limits: NonNull::new_unchecked(addr_of_mut!((*core).engine.limits)),
+                    limits,
                     config: NonNull::new_unchecked(addr_of_mut!((*core).engine.config)),
                     block,
                 })
