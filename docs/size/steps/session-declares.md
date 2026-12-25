@@ -42,8 +42,14 @@ alone names a face for the whole walk, and no number is kept beside it.
 **The order.** The faces are read in the order of their places. The dialled face has the first place
 and the highest number, so its tokens are told first where they were told last.
 
-**Not closed.** A token that a face which stood already declares while the history is handed is told as
-news, and the walk may read it too, as before this step.
+**Once.** Each token is told once to a subscriber with history. A peer's token keeps the last entity id
+the session had handed out as it was bound, in the room its row had for a completeness no token states.
+A history reads the tokens bound before its subscriber's own id, whichever face they came by, and one
+bound since is news alone. The session's own token is handed under a later hold than the one that
+declared it, so its walk stops at the token's id. zenoh-pico and zenoh each read the tokens that stand in
+one hold and hand a later one as news (`vendor/zenoh-pico/src/net/liveliness.c` @
+`_z_liveliness_subscription_trigger_history`, `zenoh/src/api/session.rs` @
+`let known_tokens = if history {`).
 
 **Images.** At `c066e15c18d` over main `2e0bf05d7b8` (M): nostd +0, pdef -64, api +0 and the DLL -96, static RAM +0
 in each.
@@ -51,23 +57,30 @@ in each.
 ## 2. What a publisher's matching sends, and that it stays
 
 A matching listener asks nothing of its own: it is a callback on the row of its publisher's filter
-(`declare_filter_matching_listener`), and reads the answer that row holds. The two messages of the
-scene are the filter's. It asks its peers for the subscribers on its key as the publisher is declared
-(`put_filter`), and ends that interest as the publisher goes (`end_filter`). The scene declares and
-undeclares the two together, so both are sent each time. The reference sends neither: the figures of its
-second session are those of an empty turn.
+(`declare_filter_matching_listener`), and reads the answer that row holds. Neither does the filter here:
+the sessions are peers with no router, and such a peer sends no Interest, as zenoh-pico's does not
+(`vendor/zenoh-pico/src/net/primitives.c` @ `_z_session_has_router_peer(zn)`). The two messages of the
+scene are the key's: 21 bytes declare it as the publisher is declared and 7 undeclare it as the publisher
+goes. The figures of the reference's second session are those of an empty turn.
 
 | cell | wz | reference |
 |---|---:|---:|
 | declared, the first session: L1 misses, many / one thread | 680 / 628 | 502 / 436 |
 | undeclared, the first session: L1 misses, one thread | 405 | 355 |
-| declared, the second session: instructions, many / one thread | 4,186 / 3,797 | 880 / 989 |
-| undeclared, the second session: instructions, many / one thread | 3,600 / 3,212 | 880 / 989 |
+| declared, the second session: instructions, many / one thread | 4,143 / 3,746 | 880 / 989 |
+| undeclared, the second session: instructions, many / one thread | 3,597 / 3,209 | 880 / 989 |
 
-**Both messages stay.** zenoh-pico sends them as a client, and the default is to send what it sends. An
-interest left standing past its publisher for the next one to take up would send neither, and is not
-taken for that reason.
+**Both messages stay under the default.** zenoh-pico's publisher declares its key to every peer
+(`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declared_keyexpr_declare(zn, &publisher->_key, keyexpr)`)
+and undeclares it as its last holder goes, and the default is to send what it sends. So the second
+session cannot reach an empty turn, by SD-4 or by any step that keeps the default: it takes a message in.
 
-So these cells are narrowed by what is done around the messages: in the first session the walks of SD-4
-and the send, in the second the receive of `docs/size/steps/decl-receive.md`. The second session cannot
-reach an empty turn while it takes in a message.
+**Without the messages.** The `key-wire-form` policy, on a build that carries the `key-wire-forms`
+capability, declares no key under `literal`, where each write names it whole, and under `on-use` declares
+it as a link's first write names it. A publisher declared and undeclared with no write between sends
+nothing under either. No row is read under them yet.
+
+**What SD-4 is worth.** It moves the first session alone. The verdict's walk is 564 instructions there and
+the listener's own reading of the same rows a part of 239 (M, one thread, main of `f3acc11be02`), so one
+walk for both saves 300 to 500 (E) of the 2,192 the case is over the reference. The rest is mostly the
+message: writing it is 621, and numbering it and handing it to the link are counted beside.
