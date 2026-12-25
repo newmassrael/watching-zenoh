@@ -52,7 +52,7 @@ pub const READS: Reads = Reads {
         "crates",
         "deploy/crate_layers.toml",
         "deploy/size-steps/register",
-        ssot::TABLE,
+        "deploy/ssot_census.toml",
     ],
     env: &[],
     outside: &[],

@@ -46,7 +46,7 @@ use crate::ssot::{self, Item, Kind, Place};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &["crates", "deploy", ssot::TABLE],
+    paths: &["crates", "deploy", "deploy/ssot_census.toml"],
     env: &[],
     outside: &[],
 };
