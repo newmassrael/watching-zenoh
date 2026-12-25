@@ -484,6 +484,7 @@ pub mod internal {
         pub use crate::api::session::advanced_host::{
             encoding_hint, engine_congestion, engine_locality, engine_priority, entity_global_id,
             hosted_subscriber, stamps_of, timestamp_hint, EngineHold, SampleReader, SessionHost,
+            WallClock,
         };
     }
 

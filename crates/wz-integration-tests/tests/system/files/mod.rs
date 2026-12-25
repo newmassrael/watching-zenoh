@@ -2,3 +2,4 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 mod pico_node_lists_twice_and_diff;
+mod pico_query_target_twice_and_diff;

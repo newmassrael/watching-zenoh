@@ -23,12 +23,12 @@ use std::{
     future::{IntoFuture, Ready},
     mem::swap,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use zenoh::{
     handlers::{locked, Callback, DefaultHandler, IntoHandler},
-    internal::{zerror, zlock},
+    internal::{advanced_host::WallClock, zerror, zlock},
     key_expr::KeyExpr,
     pubsub::Subscriber,
     query::{QueryConsolidation, QueryTarget, Reply, ReplyKeyExpr, Selector},
@@ -920,6 +920,7 @@ impl<Handler> FetchingSubscriber<Handler> {
         let sub_callback = {
             let state = state.clone();
             let callback = callback.clone();
+            let clock = WallClock::of(conf.session);
             move |s| {
                 let state = &mut zlock!(state);
                 if state.pending_fetches == 0 {
@@ -931,11 +932,10 @@ impl<Handler> FetchingSubscriber<Handler> {
 
                     // ensure the sample has a timestamp, thus it will always be sorted into the MergeQueue
                     // after any timestamped Sample possibly coming from a fetch reply.
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().into(); // UNIX_EPOCH is Returns a Timespec::zero(), Unwrap Should be permissible here
                     let timestamp = s
                         .timestamp()
                         .cloned()
-                        .unwrap_or(Timestamp::new(now, session_id.into()));
+                        .unwrap_or_else(|| Timestamp::new(clock.now(), session_id.into()));
                     state
                         .merge_queue
                         .push(SampleBuilder::from(s).timestamp(timestamp).into());
