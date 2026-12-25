@@ -154,7 +154,10 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
             &prepared,
             Over::Live { upper, tap },
             Arc::new(WallClock::starting_now()),
-            &mut |record| log.push(record.json.to_owned()),
+            &mut |record| {
+                let unsent = record.unsent.map(|why| format!(" NOT SENT: {why}"));
+                log.push(format!("{}{}", record.json, unsent.unwrap_or_default()));
+            },
             &Cancel::default(),
         );
         drop(upper_tester);
