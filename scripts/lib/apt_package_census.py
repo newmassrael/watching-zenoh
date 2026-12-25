@@ -1926,7 +1926,7 @@ COMPILE_VERB = re.compile(
 
 # What reaches a bindgen consumer without naming a crate.
 SCE_OR_XTASK_REACH = re.compile(
-    r"build-sce\.sh|sce_codegen_ensure|--manifest-path\s+xtask/Cargo\.toml"
+    r"build-sce\.sh|sce_codegen_(?:ensure|take)|--manifest-path\s+xtask/Cargo\.toml"
 )
 
 

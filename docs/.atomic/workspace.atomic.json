@@ -7334,6 +7334,134 @@
       "carry_forward_bullets": [
         "Another selector, a lower cursor, a row term whose rows moved, or a zid term when a handshake names a new node still begins a walk over what is held; the values door has one memory, so two selectors asked in turn begin again each time. The selection and census doors, asked by a new selector at the ceiling, do not know the key ids that only a trimmed row declared. The session table is built again at each call, at a cost that follows flows and not rows."
       ]
+    },
+    "Round 7625": {
+      "decision_summary": "The transport models are written by the generator the fleet keeps\n\nformal-transport-models read one document and wrote six files, and took 992 seconds in one landing: it\nbuilt the generator of the pinned SCE itself, on each machine that did not hold it. regen-codegen\ntakes that generator as a product another action makes once for the fleet, and so do\nformal-transport-models and formal-units now. sce_codegen_take is the one way a run that writes files\nfrom the documents has its generator: the one bx laid, and by hand the machine's own or a build. In an\naction it never builds, so a missing declaration is a refusal in seconds and not a build.",
+      "changes_bullets": [
+        "scripts/lib/sce-codegen-oracle.sh: sce_codegen_take",
+        "scripts/regen-codegen.sh, scripts/formal/regen-transport-models.sh, scripts/formal/formal-units.sh: call it",
+        "bx.toml: both formal actions name products/sce-codegen, declare 2048 MB, and formal-units no longer asks for the network",
+        "scripts/lib/apt_package_census.py: a script that calls it is one that may build the generator",
+        "scripts/lib/derive_rehearsal.py: why the two actions are not rehearsed, as it is now",
+        "crates/wz-codegen-build/tests/system/files/products.rs: the two scripts over a laid generator, none, and one of another pin"
+      ],
+      "verification_bullets": [
+        "wz-codegen-build, products: 5 of 5; with the refusal in an action taken out, 2 of the 5 are red",
+        "clippy of wz-codegen-build ends in 0; apt_package_census.py and derive_rehearsal.py --selftest, and apt_package_census.py --check, end in 0",
+        "the static gates and land_preflight.py --tip end in 0",
+        "not run: either action under bx with the real generator"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "2048 MB is what regen-codegen is given for the same program over every document; neither run was measured by itself",
+        "vendor/sce stays an input of both: the schemas are read there, and the build is named by its commit"
+      ]
+    },
+    "Round 7626": {
+      "decision_summary": "A row a peer declared was found by its id from a circle held at its newest row, a form that landed on counted instructions and was then measured to cost more: a gathered sample 724 to 856 more, and a declaration read by the other session up to 59. The circle is gone. A table's head names its first row, whose note says how many rows after it are found by counting, and an id among them is found with that one row read. The lookup answers in a register and keeps no frame for the walk it may call; taking a row out asks a second lookup that answers its place.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/row_pool.rs: a head names its first row; one walk past the run serves the two lookups and the bind; the circle and the order bit are deleted",
+        "crates/wz-session-core/src/slot_map.rs: the run noted at a held row is read by one load and written alone",
+        "docs/size/steps/decl-receive.md section 15, deploy/size-steps: the measured loss of the circle and the row of the step that takes it back"
+      ],
+      "verification_bullets": [
+        "On a1e557be184: cargo test -p wz-session-core --lib row_pool, slot_map, id_map, declare::remote, slot_observer and declare::liveliness: the declaring form with lent sending alone ran 191, every feature ran 196, default ran 139, none failed",
+        "On a1e557be184: clippy with warnings denied, wz-session-core default and every feature, wz-capi-coop every feature, exit 0; on 4a7da1bcc12, which adds a register line alone, the static gates and the landing preflight, exit 0",
+        "Size of a1e557be184 against its merge base 99763cb297: nostd +0, pdef +48, api +48, ship -92, memory +0",
+        "A lookup of an id of the run is 20 instructions, read off the assembly of the pdef image",
+        "Instructions against 99763cb297, one link order: 32 gathered samples over 8 keys 27,251 to 26,659 with several threads and 24,867 to 24,243 with one; a declaration read by the other session 39 to 111 fewer; a token's withdrawal and a held token's row 18 more",
+        "Lost before this commit and not won back by it: gathered samples over two keys with several threads, 16,101 before the step that added the ids and 26,659 here"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps chain, record, pins, detach and state of section 15 remain; each is to land with its instructions measured"
+      ]
+    },
+    "Round 7627": {
+      "decision_summary": "The closed key set's test of the coop engine read a refused declaration by a table of its own, which DeclareRefusal::Unlinked, added with the declaration's one take, was missing from, so the crate built its tests with every feature no more. The test asks the engine's one reading of a refusal now, whose match is exhaustive, so a reason added later is met in one place.",
+      "changes_bullets": [
+        "engine::declined is open to the crate, and the key_set test's own match of DeclareRefusal is deleted",
+        "the other exhaustive matches of DeclareRefusal, the engine's and wz-capi-pico's refusal code, name Unlinked already"
+      ],
+      "verification_bullets": [
+        "cargo clippy -p wz-capi-coop --all-targets --all-features -- -D warnings: exit 0",
+        "cargo test -p wz-capi-coop --features key-set-closed -- key_set: 3 passed",
+        "land_preflight --tip: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7628": {
+      "decision_summary": "Two gates read every Rust source of the tree by the grammar or by its stripped text and then judge what the files say together: eager_drop_gate, which parsed each file twice, and silent_skip_gate. A landing that moved one file paid for all of them again.\n\nWhat each file gives is now made from that file alone and kept by its content, in the parts the counts of tools/wz-verify are already made of. The gate joins them, as it did. Context::of_files hands these parts to any gate; a file with no readable bytes is an error there and not a file that gave nothing. The hand-written forms of what is kept give way to derived ones.\n\nFour gates asked cargo for its trees without --locked. The machine keeps an answer of cargo tree while no manifest moves, but only of a locked run, so some hundred trees were made anew by each run. They are asked locked now.",
+      "changes_bullets": [
+        "eager_drop_gate and silent_skip_gate read a file by itself, and what it gave is told again while it stands",
+        "Context::of_files gives any gate the parts the counts use, in the order it asked",
+        "nostd_workspace_members, workspace_exclude_lane_gate, platform_trigger_paths_gate and host_lock_gate ask cargo tree locked"
+      ],
+      "verification_bullets": [
+        "The tests of eager_drop_gate (2), silent_skip_gate (14), counts (6), Context::of_files (1) and the kept form of the citation gate (1) pass",
+        "Clippy of wz-verify with --all-targets passes",
+        "174 gates asked over the source of each side: all give the same exit code and the same words",
+        "Six Rust landings asked in order, every gate run, before and after in CPU seconds: 86 to 83, 76 to 54, 111 to 68, 88 to 57, 82 to 86, 69 to 56",
+        "The first of them asks cargo's trees into an empty store and the fifth moved a manifest, so both paid for the trees",
+        "nostd_workspace_members in the second landing that asks it, no manifest moved: 19.6 to 2.7 s, one run each",
+        "land_preflight.py --tip exits 0 with every gate judged",
+        "Not run: python_selftest_determinism before and after, Layer C0, and the hold of every gate over the repository (C0wv)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A landing that changes a Rust source still holds 2.6 to 3.1 GB over the gates it asks"
+      ]
+    },
+    "Round 7629": {
+      "decision_summary": "A build that reassembles messages and reads no Request did not compile: the check that leaves a long query in the stream named the Request's id, which only a build with the codec has. The body of the check now stands under the two features that read a Request, as the frame walk's own does. A build that reads none leaves none.",
+      "changes_bullets": [
+        "wz-session-core drive: leaves_long_request answers false in a build without codec-request and rx-request; its unit test stands under the same two and codec-push"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop --all-features, the form that failed: cargo check and clippy with -D warnings, all targets, both rc 0",
+        "wz-session-core clippy with -D warnings, all targets, default and all features: both rc 0",
+        "wz-session-core all features, a_host_is_asked_of_a_requests_last_fragment_alone: rc 0",
+        "The landing preflight of the tip passes",
+        "Not measured: the size of the images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7630": {
+      "decision_summary": "The forms compiled at the landing queue's tip now stand in an order where the changed lines come first, and the pico library as it ships stands ahead of them. A landing whose changed line did not compile was let through because the form holding that line ranked behind the cut of 30, and a landing broke every 32-bit build of the pico library while no form of the list was of that width. So the fewest forms that hold every changed line are taken first, then the forms that may hold a line whose condition is not known, then the older order. A build script is told the features cargo tells it, and one that sets no cfg leaves none unknown, so no line of this tree is unknown for want of a script's answer. A change that reaches the pico library asks for its multi-threaded profile on four platforms, Linux and Windows at 64 and 32 bits, whatever line it moves, both at the tip and after a landing.",
+      "changes_bullets": [
+        "scripts/lib/leg_forms.py: the forms of the changed lines first, then those of an unknown condition, then the older order; the shipped builds ahead of all of them and among the forms asked for after a landing",
+        "scripts/lib/leg_forms.py: a build script is given only the features cargo gives it, and one that prints no cfg leaves none unknown",
+        "scripts/lib/pico_windows_package.py: --type-check-shipped PLATFORM checks the shipped library on one platform of deploy/wz-config.toml, Linux too",
+        "scripts/lib/queue_forms.py: a commit whose program cannot check the shipped library is not charged with it"
+      ],
+      "verification_bullets": [
+        "the selftests of leg_forms, queue_forms and pico_windows_package pass, and each of five parts turned back (the lines' own forms first, the forms of an unknown line, the features a script is told, a script with no cfg, the shipped builds) turns the leg_forms selftest red",
+        "cargo check of the pico library's crate passes on this tip for the four platforms, over the feature list of Layer C1p32; before the repair already on main the same command for 32-bit Linux and 32-bit Windows ended in E0080",
+        "not run: the new units themselves, whose first run is the queue's or the turn's after this lands"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The four shipped builds are keyed by the whole tree, so each landing that reaches the library compiles them again",
+        "Layers C1pw and C1p32 stand in no set asked for after a landing; the four builds here cover one profile of theirs"
+      ]
     }
   },
   "inventory_entries": {

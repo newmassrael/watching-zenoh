@@ -17,10 +17,7 @@ cd "$repo_root"
 
 # shellcheck source=scripts/lib/sce-codegen-oracle.sh
 source scripts/lib/sce-codegen-oracle.sh
-sce_codegen_ensure "regen-transport-models" || {
-    echo "regen-transport-models: the sce-codegen of the pinned revision is not available" >&2
-    exit 1
-}
+sce_codegen_take regen-transport-models || exit 1
 bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
 
 doc="sources/session/proposed/transport.scxml"
