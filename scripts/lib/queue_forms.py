@@ -13,14 +13,14 @@
 
 Two items that change no line of each other merge without a conflict and may not compile together:
 one takes a method away and the other adds a call of it, or each adds the same import at a place of its
-own. Neither author's build shows it, and git does not. The integrator's gate 1l does, once the second item
-is at the front, and returns it there after the whole of its wait.
+own. Neither author's build shows it, and git does not. The compile of main's forms (postsubmit_forms.py) does, once
+the second item has landed and main is red with it.
 
 ## What is judged
 
 The queue's tip, not an item: main, and every open item merged onto it in the queue's order as the
-integrator merges them (land_preflight.py's merges, drivers and refusals). The forms are gate 1l's,
-asked and compiled by gate 1l's judge (leg_forms.judged_span): the first leg_forms.LAND_FIRST of the
+integrator merges them (land_preflight.py's merges, drivers and refusals). The forms are asked
+and compiled by leg_forms.judged_span: the first leg_forms.LAND_FIRST of the
 change from the tip that was judged last to the tip with the items submitted since. So a run asks for the
 new items' forms alone, over everything ahead of them, and items submitted while one runs are judged
 together by the next. An item that conflicts is left out and is the queue's to return; one known red is
@@ -81,7 +81,7 @@ ROOT = Path(__file__).resolve().parents[2]
 #: What the selftest reads of the tree (changed_gate_selftests.py): the toolchain of the compiler it starts. Declared so
 #: that a landing which changes a module this one imports runs it first. One gave `land_preflight._touched` another
 #: argument and changed nothing here, and what judges a form that broke ended in a TypeError on main.
-ARM_READS = {"--selftest": ("rust-toolchain.toml",)}
+ARM_READS = {"--selftest": ("rust-toolchain.toml", "scripts/host-bench/opcount_agree.py")}
 EXIT_OK, EXIT_USAGE, EXIT_RED = 0, 2, 5
 #: The directory of the verdicts in the clone's common git directory, and its files.
 HOME = "wz-queue-forms"
@@ -325,8 +325,8 @@ def red_lines(row: dict) -> list[str]:
     for form in row["forms"]:
         lines += [f"  {form['unit']}", f"    command: {form['command']}",
                   f"    first error: {form['error'] or 'none printed'}"]
-    return lines + ["  the item is still in the queue: the integrator's gate 1l returns it when its turn comes, unless "
-                    "an item ahead that it does not compile with is returned first",
+    return lines + ["  the item is still in the queue and lands when its turn comes, and main is then red with it: take it "
+                    "back (bx --land-cancel) and submit it with the fix, or submit the fix behind it",
                     "  to see it: git show refs/wz/queue-forms/tip, or merge main and the items ahead into the branch"]
 
 

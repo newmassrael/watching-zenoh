@@ -72,7 +72,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
-  the landing's first forms compiled (1l, below), no crate's tests waiting on the host outside the
+  no crate's tests waiting on the host outside the
   one guard in more places than main's do (1n), no count of what the tree owes past main's
   (1o; `scripts/lib/held_counts.py`, where a gate states no number and a rise is a row with
   its reason), and the SSOT (2)
@@ -84,7 +84,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   One push spent over 16 minutes in static checks; the previous full hook took
   about 90 minutes. Historical warm timings are not a current runtime budget.
 
-  **A landing compiles the forms it reaches** (owner, 2026-12-19; gate 1l).
+  **The forms a landing reaches compile after it** (owner, 2026-12-25; from
+  2026-12-19 the hook compiled the first 30 before it, gate 1l).
   `python3 -I scripts/lib/nondefault_legs.py forms --range <merge-base>..<tip>`
   lists the forms a change reaches: the feature sets of the legs that build
   each line it changed, as `cargo clippy --all-targets -- -D warnings` of one
@@ -93,21 +94,21 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   those that hold one side of a name, a call or an arm the change touched
   and leave the other off, first; then the plain build of each changed
   package). What no form of the package answers is asked of the packages
-  that depend on it. The integrator compiles
-  the first 30 (`leg_forms.LAND_FIRST`) for each item in the fleet, as the
-  units of `[checks.land-forms]`, one package a unit, never two packages with
-  `--all-features` in one command; a red returns the item with the form, its
-  command and the compiler's first error. The hook asks it last, and not at
-  all where another gate refused. The forms past 30 are named in its
-  output and compile after the landing, in the postsubmit tier
+  that depend on it. A package of another workspace that builds a changed one
+  by its path (`conformance/differential-coop`, whose tests are lane E19) is
+  asked where it names a `pub` item the change took or moved. Each is a unit
+  of `[checks.land-forms]`, one package a unit, never two packages with
+  `--all-features` in one command. They compile after the landing, in the
+  postsubmit tier
   (`scripts/lib/postsubmit_forms.py`): a turn compiles, at main's
   tip, the red ones, those main's landings asked for and those of the
   package that has waited longest, and keeps each answer by the digest of
   the command and of every file it reads (`leg_forms.key_of`). Its units
   ask for the fleet's lowest band, so what a landing waits for goes first
   and bx decides how many run at once. Beside the forms a turn judges the
-  lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine),
-  each by what it reads. `scripts/land.sh` starts a turn
+  lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine;
+  C0, a verdict for each static gate, and C0s), each by what it reads; one
+  main already knows is red is run once when that moves and not confirmed. `scripts/land.sh` starts a turn
   after each submission, one at a time in a clone, and prints what is known,
   as `--status` does: each red form with the landing it starts failing at,
   each red lane with the landing that turned it red, how old the oldest
