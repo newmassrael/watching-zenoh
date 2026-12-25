@@ -1482,6 +1482,120 @@ mod models {
         model::check_with(SAMPLED, || round_trips(true, Pause::Ping, |_config| ()));
     }
 
+    /// The key the dialling session puts its last messages on, and how many it puts before it
+    /// closes.
+    const STOP: &CStr = c"rtt/stop";
+    const STOPS: usize = 3;
+
+    /// The teardown a program makes of a dialling session, by its peer: a few last puts, the
+    /// close, the drop of each publisher and the drop of the session, each a call that returns with
+    /// the model's clock where it stood. A round trip came back before it, answered from inside the
+    /// listening session's callback, and one more ping is on its way as it begins.
+    ///
+    /// `gone` is the way the network answers the dialling session once its peer closed, `None`
+    /// where the peer is open: the teardown then finds the session's read task with its link lost
+    /// and dialling its endpoint again.
+    fn tears_down(gone: Option<Answers>) {
+        let streams = Streams::new();
+        // SAFETY: every object is the test's own, alive while it is used; the contexts are leaked,
+        // and the answerer's session outlives the subscriber that reads it.
+        unsafe {
+            let mut listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+            let answerer: &'static Answerer = Box::leak(Box::new(Answerer {
+                session: &listener,
+                publisher: publisher_on(&listener, PONG),
+                batched: false,
+                pause: Pause::Never,
+                heard: Heard::default(),
+                refused: AtomicUsize::new(0),
+            }));
+            let mut pinged = subscriber_on(
+                &listener,
+                PING,
+                on_ping,
+                core::ptr::from_ref(answerer).cast_mut().cast(),
+            );
+            let from = streams.next_session();
+            let mut dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+            let pinger: &'static Pinger = Box::leak(Box::default());
+            let _answers = subscriber_on(
+                &dialler,
+                PONG,
+                on_pong,
+                core::ptr::from_ref(pinger).cast_mut().cast(),
+            );
+            let mut publishers = [publisher_on(&dialler, PING), publisher_on(&dialler, STOP)];
+            assert!(
+                until(|| {
+                    ping(&dialler, &publishers[0], FIRST_PING, false, false);
+                    pinger.last.load(Ordering::SeqCst) == FIRST_PING
+                }),
+                "CONTROL: no ping came back, so the sessions never spoke"
+            );
+            if let Some(answers) = gone {
+                streams.answer_dials(from, Streams::LOCATOR, answers);
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut pinged));
+                z_close(z_session_loan_mut(&mut listener), std::ptr::null());
+                assert!(
+                    until(|| streams.dials(from, Streams::LOCATOR).len() > 1),
+                    "CONTROL: the session whose peer closed never dialled it again"
+                );
+            } else {
+                ping(&dialler, &publishers[0], PAUSED_PING, false, false);
+            }
+
+            let began = model::now_ns();
+            for _ in 0..STOPS {
+                let mut bytes = std::mem::zeroed();
+                assert_eq!(z_bytes_copy_from_str(&mut bytes, c"stop".as_ptr()), Z_OK);
+                // What a put to a peer that is gone answers is no question of a teardown's.
+                let _ = z_publisher_put(
+                    z_publisher_loan(&publishers[1]),
+                    z_bytes_move(&mut bytes),
+                    std::ptr::null(),
+                );
+            }
+            z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
+            for publisher in &mut publishers {
+                z_publisher_drop(z_publisher_move(publisher));
+            }
+            z_session_drop(z_session_move(&mut dialler));
+            let took = model::now_ns() - began;
+            assert_eq!(
+                took, 0,
+                "the teardown waited {took} ns of the model's clock, its peer's dials answered \
+                 {gone:?}"
+            );
+            if gone.is_none() {
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut pinged));
+                z_close(z_session_loan_mut(&mut listener), std::ptr::null());
+            }
+            z_session_drop(z_session_move(&mut listener));
+        }
+    }
+
+    /// A session tears down with its peer open and an answer on its way to it: no call waits for
+    /// another thread's callback that waits for it, in any schedule searched.
+    #[test]
+    fn a_session_whose_peer_is_open_tears_down_without_the_clock() {
+        model::check_with(SEARCH, || tears_down(None));
+    }
+
+    /// A session whose peer closed tears down while its read task dials the lost endpoint over
+    /// and over, each dial refused at once.
+    #[test]
+    fn a_session_whose_dials_are_refused_tears_down_without_the_clock() {
+        model::check_with(SEARCH, || tears_down(Some(Answers::Refused)));
+    }
+
+    /// As above, the dial under way and never answered, as a host's that refuses a connection only
+    /// after tries of its own. Turned red by a dial the read task waits for with the session held,
+    /// which the teardown then waits for without end.
+    #[test]
+    fn a_session_whose_dial_is_never_answered_tears_down_without_the_clock() {
+        model::check_with(SEARCH, || tears_down(Some(Answers::Late)));
+    }
+
     /// A close with nothing to send returns without the model's clock moving: a drain that ended
     /// on a clock, not when its queue is empty, would hold every idle close for its window, which
     /// the model's clock reads exactly, with no host speed in it.
