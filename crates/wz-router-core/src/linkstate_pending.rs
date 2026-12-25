@@ -157,7 +157,7 @@ pub struct OpenQuery(Place);
 /// One query: what is owed to its asker, and who still holds it. The wz analogue of zenoh's
 /// `Query { src_face, src_qid, src_qos }` (`dispatcher/queries.rs:50`).
 #[derive(Debug, Clone)]
-struct QueryRow {
+struct PendingQueryRow {
     to: QueryReturn,
     /// When its branches are abandoned if no `ResponseFinal` has arrived: the time the Query was
     /// routed and its timeout (zenoh `QueryCleanup`'s `tokio::time::sleep(timeout)`), as a tick
@@ -208,7 +208,7 @@ impl Chained for BranchRow {
 /// The pending-query return table. See the module documentation.
 #[derive(Debug)]
 pub struct PendingQueries {
-    queries: Rows<QueryRow>,
+    queries: Rows<PendingQueryRow>,
     branches: Rows<BranchRow>,
     /// The branches by out face and qid.
     by_name: Chains,
@@ -266,7 +266,7 @@ impl PendingQueries {
             return None;
         }
         self.asked_for += branches;
-        Some(OpenQuery(self.queries.insert(QueryRow {
+        Some(OpenQuery(self.queries.insert(PendingQueryRow {
             to,
             deadline,
             live: 1,

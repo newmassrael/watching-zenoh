@@ -107,7 +107,7 @@ use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 
 use super::face_runtime::FaceRuntime;
-use super::face_table::FacePlace;
+use super::face_table::FaceRowRef;
 use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, Tables};
 use crate::counter::{Counter, Gauge};
@@ -227,7 +227,7 @@ impl Default for EgressBudget {
 /// What a face is gated on: a destination that holds its budget, or the router's pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum GateOn {
-    Destination(FacePlace),
+    Destination(FaceRowRef),
     Pool,
 }
 
@@ -564,10 +564,10 @@ pub(super) struct Credit<L: RouterEngine> {
     gated: GatedFaces<L>,
     /// The faces that hold at least one message, so that a pass over them does not visit the
     /// faces that hold none (a router holds thousands).
-    holding: L::Lock<HashSet<FacePlace>>,
+    holding: L::Lock<HashSet<FaceRowRef>>,
     /// Room for the faces of one pass over [`holding`](Self::holding), kept from pass to pass: a
     /// full destination has one at every message, which would take a block each. A leaf.
-    pass: L::Lock<Vec<FacePlace>>,
+    pass: L::Lock<Vec<FaceRowRef>>,
     /// Messages held now, over every destination.
     held: Gauge,
     /// What they cost together, in bytes: the pool the router's budget is spent from.
@@ -644,7 +644,7 @@ impl<L: RouterEngine> Default for Credit<L> {
 impl<L: RouterEngine> Credit<L> {
     /// The faces that hold messages now, in the room kept for it. A pass that finds another at it
     /// takes room of its own.
-    fn faces_holding(&self) -> Vec<FacePlace> {
+    fn faces_holding(&self) -> Vec<FaceRowRef> {
         let mut pass = L::with(&self.pass, std::mem::take);
         pass.clear();
         L::with(&self.holding, |holding| {
@@ -654,7 +654,7 @@ impl<L: RouterEngine> Credit<L> {
     }
 
     /// Keep the room of a pass that ended for the next, the larger where there are two.
-    fn keep_room(&self, mut pass: Vec<FacePlace>) {
+    fn keep_room(&self, mut pass: Vec<FaceRowRef>) {
         L::with(&self.pass, |kept| {
             if kept.capacity() < pass.capacity() {
                 std::mem::swap(kept, &mut pass);
@@ -1517,7 +1517,7 @@ impl<
         // answer and keeps its gate; one that filled after it is gated again by the next message
         // that finds its budget reached, so a gate released here on a reading that is a moment old
         // costs the frame its face had already read.
-        let destinations: HashSet<FacePlace> = self
+        let destinations: HashSet<FaceRowRef> = self
             .credit
             .gated
             .guard()
@@ -1528,7 +1528,7 @@ impl<
                 GateOn::Pool => None,
             })
             .collect();
-        let held: HashMap<FacePlace, Option<usize>> = destinations
+        let held: HashMap<FaceRowRef, Option<usize>> = destinations
             .into_iter()
             .map(|dest| {
                 // The data lane only: a face is gated on what a destination holds of the
@@ -1774,7 +1774,7 @@ mod gated_faces_tests {
             let mut held = gated.guard();
             held.entry(FaceId(4))
                 .or_default()
-                .insert(GateOn::Destination(FacePlace {
+                .insert(GateOn::Destination(FaceRowRef {
                     id: FaceId(9),
                     row: crate::rows::Rows::<()>::new().next_place(),
                 }));

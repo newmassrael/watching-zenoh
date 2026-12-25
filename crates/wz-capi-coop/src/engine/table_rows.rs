@@ -98,7 +98,7 @@ impl<T, const N: usize> UnmadeRows<T, N> {
 pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
     /// The answers' owed whose links had no room.
     #[cfg(wz_owes_answers)]
-    pub(super) owed: super::owed::HeldRows,
+    pub(super) owed: super::owed::OwedRows,
     /// The periodic jobs'.
     #[cfg(feature = "ticker")]
     pub(super) jobs: super::TickerRows,
@@ -161,7 +161,7 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         let mut next = at;
         Self {
             #[cfg(wz_owes_answers)]
-            owed: super::owed::HeldRows {
+            owed: super::owed::OwedRows {
                 rows: next_rows(laid, &mut next),
                 bytes: next_rows(laid, &mut next),
             },
@@ -183,7 +183,7 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     pub(super) const fn inline() -> Self {
         Self {
             #[cfg(wz_owes_answers)]
-            owed: super::owed::HeldRows {
+            owed: super::owed::OwedRows {
                 rows: UnmadeRows::INLINE,
                 bytes: UnmadeRows::INLINE,
             },

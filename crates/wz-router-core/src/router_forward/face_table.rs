@@ -44,26 +44,26 @@ impl<F: FaceIo, L: RouterEngine> Copy for Face<'_, F, L> {}
 /// kept to find the face again with no chain walked ([`FaceTable::at`]). It is the face `id`
 /// whatever is said of the row, and compares and hashes as that.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct FacePlace {
+pub(super) struct FaceRowRef {
     pub(super) id: FaceId,
     pub(super) row: Place,
 }
 
-impl PartialEq for FacePlace {
+impl PartialEq for FaceRowRef {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
     }
 }
 
-impl Eq for FacePlace {}
+impl Eq for FaceRowRef {}
 
-impl std::hash::Hash for FacePlace {
+impl std::hash::Hash for FaceRowRef {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.id.hash(state);
     }
 }
 
-impl std::borrow::Borrow<FaceId> for FacePlace {
+impl std::borrow::Borrow<FaceId> for FaceRowRef {
     fn borrow(&self) -> &FaceId {
         &self.id
     }
@@ -165,7 +165,7 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
     /// The face `place` names, read where its row lies. Found by its id where the row is another's:
     /// the face left, and one that came up since may have its id.
     #[inline]
-    pub(super) fn at(&self, place: FacePlace) -> Option<Face<'_, F, L>> {
+    pub(super) fn at(&self, place: FaceRowRef) -> Option<Face<'_, F, L>> {
         match self.rows.get(place.row) {
             Some(row) if row.id == place.id => Some(self.face(row)),
             _ => self.get(&place.id),
@@ -240,11 +240,11 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
         &mut self,
         id: FaceId,
         facts: RouterFaceState<L>,
-        make: impl FnOnce(FacePlace, FaceMark<L::Wake>) -> FaceRuntime<F, L>,
+        make: impl FnOnce(FaceRowRef, FaceMark<L::Wake>) -> FaceRuntime<F, L>,
     ) {
         assert!(!self.contains_key(&id), "the id of a face that is held");
         let row = self.rows.next_place();
-        let seat = self.seats.take(|marks| make(FacePlace { id, row }, marks));
+        let seat = self.seats.take(|marks| make(FaceRowRef { id, row }, marks));
         // SAFETY: the seat was taken by this write, which has it until the tables hold it.
         let tier = unsafe { self.seats.at(seat) }.tier;
         let before = self.by_tier.get(&tier).and_then(|ends| ends.last);
@@ -306,7 +306,7 @@ mod tests {
         let fwd = TestRouter::new(zid(0x01));
         let link = RoomLink::new(false);
         let up = |id| fwd.register(id, &client_over(&link, zid(0xA0 + id.0 as u8)));
-        let read = |place: FacePlace| {
+        let read = |place: FaceRowRef| {
             let on = fwd.on_tables();
             let face = on.tables.faces.at(place);
             face.map(|face| face.runtime.place())

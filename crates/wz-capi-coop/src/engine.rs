@@ -14962,7 +14962,7 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     #[cfg(wz_leaders)]
     claim_room: direct::ClaimRoom<L, C, Abi>,
     #[cfg(wz_owes_answers)]
-    owed: owed::HeldRows,
+    owed: owed::OwedRows,
     #[cfg(feature = "replay-cache")]
     waited: answered::WaitedRows,
     #[cfg(wz_pushes_apart)]

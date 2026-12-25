@@ -14,7 +14,7 @@ use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 #[cfg(feature = "shared-key-ids")]
 use super::face_key_form::FaceKeyForm;
-use super::face_table::FacePlace;
+use super::face_table::FaceRowRef;
 use super::Zid;
 use crate::face::FaceId;
 use crate::face_io::FaceIo;
@@ -61,7 +61,7 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
     /// The face of `place`, which has just registered in `tier`, in the seat whose marks are
     /// `marks`: nothing held, no gate, no declaration numbered yet, no chain being sent.
     pub(super) fn new(
-        place: FacePlace,
+        place: FaceRowRef,
         tier: Region,
         actions: F,
         marks: FaceMark<L::Wake>,
@@ -88,8 +88,8 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
     }
 
     /// The face's id and where its row lies, for whoever is to find it in the tables again.
-    pub(super) fn place(&self) -> FacePlace {
-        FacePlace {
+    pub(super) fn place(&self) -> FaceRowRef {
+        FaceRowRef {
             id: self.id,
             row: self.row,
         }

@@ -509,7 +509,7 @@ mod face_table;
 mod face_watch_tests;
 use face_runtime::FaceRuntime;
 use face_seats::{FaceSeat, LeftSeat};
-use face_table::{Face, FacePlace, FaceTable};
+use face_table::{Face, FaceRowRef, FaceTable};
 mod held_route;
 use held_route::{AliasRoutes, HeldFaceContext, LiteralPush, SharedCarrier};
 
@@ -2443,7 +2443,7 @@ impl<F: FaceIo, L: RouterEngine> Copy for Inbound<'_, F, L> {}
 
 impl<'a, F: FaceIo, L: RouterEngine> Inbound<'a, F, L> {
     /// The face of a frame whose place its run keeps ([`FrameRun`]), as `faces` holds it now.
-    fn at(faces: &'a FaceTable<F, L>, place: FacePlace) -> Self {
+    fn at(faces: &'a FaceTable<F, L>, place: FaceRowRef) -> Self {
         Self {
             id: place.id,
             face: faces.at(place).map_or(InboundFace::Gone, InboundFace::Held),
@@ -17404,7 +17404,7 @@ struct FrameRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     /// The face the frame is routed as (a joined link's primary), its tier and its remote's mode;
     /// `None` for a face that is not registered, whose messages are dropped. Found by its id once,
     /// as the frame begins; each of its messages reads the row where it lies.
-    face: Option<(FacePlace, Region, WhatAmI)>,
+    face: Option<(FaceRowRef, Region, WhatAmI)>,
     reliable: bool,
     sn: u64,
     priority: Priority,

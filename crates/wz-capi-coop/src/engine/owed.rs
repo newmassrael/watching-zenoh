@@ -46,7 +46,7 @@ use wz_session_core::unsent_replies::{UnsentReplies, UnsentReply, UNSENT_BYTES};
 
 /// The rows the replies held lie in, which the open leaves unwritten.
 #[cfg(wz_owes_answers)]
-pub(super) struct HeldRows {
+pub(super) struct OwedRows {
     pub(super) rows: ReplyRows,
     pub(super) bytes: ByteRows,
 }
@@ -586,7 +586,7 @@ impl OwedAnswers {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The store is not moved from `at` until it is dropped there.
-    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>, rows: HeldRows) {
+    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>, rows: OwedRows) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once; the held answers are written in the
@@ -798,7 +798,7 @@ mod tests {
 
     /// A store made as [`store`] makes one, over rows of the byte `fill`.
     fn store_over(fill: u8) -> alloc::boxed::Box<OwedAnswers> {
-        let rows = HeldRows {
+        let rows = OwedRows {
             rows: UnmadeRows::for_a_test(fill),
             bytes: UnmadeRows::for_a_test(fill),
         };
