@@ -16762,6 +16762,7 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
 /// (`KeyLoan::own`).
 #[test]
 fn a_loan_names_the_owner_its_declaration_states() {
+    use std::borrow::ToOwned;
     let mut tables = of_build::<Calls>();
     let engine = 0u64;
     let owner = core::ptr::from_ref(&engine).cast::<()>();

@@ -649,11 +649,12 @@ pub(crate) unsafe fn declare_read(
 /// (`Any` for a door that states none): the engine's one declaration, which declares the entity's
 /// own key and then records and announces the entity to the nodes behind those links. Answers its
 /// row and where the row lends its key, the loan's owner `owner`
-/// ([`crate::keyexpr::row_owner`]), null for a composite no door of which lends it. Where `needs_link`, one a session whose links are lost cannot
-/// tell them is refused with the code of its first send ([`crate::session::Told`]); a composite,
-/// whose door asked before its first part, states it not. A refusal answers pico's code for its cause at the facts'
-/// door, a callback left in its order's place, and so does a declaration that knows no role of a
-/// kind whose retraction reads one; a set the engine cannot honour answers `ZEXT_ERR_UNSUPPORTED`
+/// ([`crate::keyexpr::row_owner`]), null for a part of a composite, whose key no door lends. Where
+/// `needs_link`, one a session whose links are lost cannot tell them is refused with the code of
+/// its first send ([`crate::session::Told`]); a part of a composite, whose door asked before the
+/// first, states it not. A refusal answers pico's code for its cause at the facts' door, a callback
+/// left in its order's place, and so does a declaration that knows no role of a kind whose
+/// retraction reads one; a set the engine cannot honour answers `ZEXT_ERR_UNSUPPORTED`
 /// (`refusal::refusal_code`).
 // Out of line where an advanced publisher's parts declare by it beside the doors.
 #[cfg_attr(feature = "advanced", inline(never))]
