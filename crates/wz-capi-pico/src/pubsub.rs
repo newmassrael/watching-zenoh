@@ -2180,9 +2180,9 @@ const TIMESTAMPS: u32 = 1 << (u32::BITS - 2);
 /// The bit that says the publisher's record says something of what it sends
 /// (`crate::publisher_record`), which a write then reads.
 const RECORDS: u32 = 1 << (u32::BITS - 3);
-/// The bit that says the publisher's session lets a write be addressed to a set of nodes (policy
-/// `targeted-publication`), read off the session's policy as the publisher is declared, as
-/// `ADMITS_RETRY` is. Its place is kept from the encoding's id in a build that never sets it.
+/// The bit that says a write of the publisher may be addressed to a set of nodes: its session's
+/// policy `targeted-publication` lets it, read as the publisher is declared, as `ADMITS_RETRY` is,
+/// and the publisher is declared for no one node. Its place is kept from the encoding's id in a build that never sets it.
 const ADMITS_TARGETS: u32 = 1 << (u32::BITS - 4);
 /// The bit that says the publisher takes no matching listener, as a change of its settings last
 /// left it (`crate::publisher_settings`); a publisher is declared without it.
@@ -2373,14 +2373,20 @@ impl PublisherBits {
         records || timestamps
     }
 
-    /// How a write of the publisher these are read of rides, `levels` its levels with them: by what
-    /// `stated` states over them, and else as the plan does where these say nothing more. A change of
+    /// How a write of the publisher these are read of rides: by what `stated` states over its
+    /// levels, `levels` where its body was read with some and else these bits', and as the plan does
+    /// where it states none and these say nothing more, no level read. A change of
     /// its settings may store new levels before a write that carries more is sent, which then rides
     /// by those its body was read with; `None` for one of a build whose writes state none, which is
     /// sent with options.
-    fn own_levels(self, levels: QosLevels, stated: Option<&WriteStatements>) -> Option<OwnLevels> {
+    fn own_levels(
+        self,
+        levels: Option<QosLevels>,
+        stated: Option<&WriteStatements>,
+    ) -> Option<OwnLevels> {
+        let levels = || levels.unwrap_or_else(|| self.levels());
         match stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(levels)) {
-            own if own.get().is_none() && self.says_more() => OwnLevels::by(levels),
+            own if own.get().is_none() && self.says_more() => OwnLevels::by(levels()),
             own => Some(own),
         }
     }
@@ -2408,8 +2414,7 @@ impl PublisherBits {
         self.0 & ADMITS_RETRY != 0
     }
 
-    /// The same bits, the publisher's session letting a write be addressed to a set of nodes where
-    /// `admits`.
+    /// The same bits, a write of the publisher addressed to a set of nodes where `admits`.
     #[cfg(feature = "publication-targets")]
     fn admitting_targets(self, admits: bool) -> Self {
         if admits {
@@ -2419,7 +2424,7 @@ impl PublisherBits {
         }
     }
 
-    /// Whether the publisher's session lets a write be addressed to a set of nodes.
+    /// Whether a write of the publisher may be addressed to a set of nodes (`ADMITS_TARGETS`).
     #[cfg(feature = "publication-targets")]
     fn admits_targets(self) -> bool {
         self.0 & ADMITS_TARGETS != 0
@@ -2434,7 +2439,7 @@ impl WriteFilter {
         self.bits(engine).admits_retry()
     }
 
-    /// Whether the publisher's session lets a write be addressed to a set of nodes.
+    /// Whether a write of the publisher may be addressed to a set of nodes (`ADMITS_TARGETS`).
     #[cfg(feature = "publication-targets")]
     pub(crate) fn admits_targets(&self, engine: &crate::session::EngineHold) -> bool {
         self.bits(engine).admits_targets()
@@ -2638,11 +2643,11 @@ impl WriteFilter {
                 };
                 filled = Some(&whole);
                 (
-                    whole.levels,
+                    Some(whole.levels),
                     (!whole.retries()).then_some(Some(&whole.body)),
                 )
             } else {
-                (bits.levels(), Some(body))
+                (None, Some(body))
             };
             if let (Some(levels), Some(body)) = (bits.own_levels(levels, stated), body) {
                 own = Some((
@@ -2679,8 +2684,7 @@ impl WriteFilter {
 
     /// `own` and `payload`, where it lies in however many pieces, sent from the plan a take of the
     /// filter kept (`SessionApi::publish_kept_own`); `None` where none stands.
-    // Out of line: the one send of every body a plan is asked for.
-    #[inline(never)]
+    #[inline(always)]
     fn send_kept(
         &self,
         engine: &crate::session::EngineHold,
@@ -2722,7 +2726,7 @@ impl WriteFilter {
         // put is sent, which `metadata` is held across.
         let laid = unsafe { metadata.laid(bits.encoding().is_some()) }?;
         let own = KeptOwn {
-            levels: bits.own_levels(bits.levels(), stated)?,
+            levels: bits.own_levels(None, stated)?,
             body: Some(KeptBody::Laid(laid)),
             asks,
         };
@@ -3003,7 +3007,7 @@ impl WriteFilter {
             // Whether its session lets a publish state a retry stands for the session's life.
             #[cfg(feature = "publish-retry")]
             let bits = bits.admitting_retry(seen.bits.admits_retry());
-            // And whether it lets a write be addressed to a set of nodes.
+            // And whether a write of it may be addressed to a set of nodes.
             #[cfg(feature = "publication-targets")]
             let bits = bits.admitting_targets(seen.bits.admits_targets());
             #[cfg(wz_publisher_record)]
@@ -5684,8 +5688,8 @@ pub(crate) unsafe fn publisher_write(
             if let Err(code) = stated.admitted(parts.attaches(), None) {
                 return code;
             }
-            // A set of nodes is admitted by what the publisher kept of its session's policy as it was
-            // declared, and refused on a publisher declared for one node, whose writes go to it alone.
+            // A set of nodes is admitted by what the publisher kept as it was declared: its session's
+            // policy, and that it is declared for no one node, whose writes go to that node alone.
             #[cfg(feature = "publication-targets")]
             if let Err(code) = stated.targets_admitted(
                 || handle.publisher.admits_targets(&handle.engine),
@@ -6148,7 +6152,7 @@ pub(crate) unsafe fn publisher_asks<'k>(
     #[cfg(feature = "publish-retry")]
     let bits = bits.admitting_retry(handle.ext.policy.publisher_admission_retry());
     #[cfg(feature = "publication-targets")]
-    let bits = bits.admitting_targets(handle.ext.policy.targeted_publication());
+    let bits = bits.admitting_targets(node.is_none() && handle.ext.policy.targeted_publication());
     Ok(publisher_ask(
         crate::write_filter::session_mode(handle),
         bits,
