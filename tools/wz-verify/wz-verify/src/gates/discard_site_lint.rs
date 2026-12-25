@@ -1322,8 +1322,8 @@ mod tests {
         );
         assert_eq!(said(&["crates/wz-capture/src/c.rs"]).len(), 1);
         assert_eq!(said(&["crates/wz-capture/src/b.rs"]), [""; 0]);
-        // The rows themselves moved: every file is asked.
-        assert_eq!(said(&[OWN]).len(), 3);
+        // The rows themselves moved: every file is asked, the named ones the fixture lacks too.
+        assert_eq!(said(&[OWN]).len(), 3 + SRC_FILES.len());
         assert_eq!(said(&[SRC_FILES[0]]).len(), 1);
         assert!(GATE.change(&tree, &Moved::of(&["docs/a.md"])).is_none());
     }
