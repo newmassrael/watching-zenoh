@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session holds a bounded number of declarations of each kind from a peer. One past them was refused and counted, and nothing said so; for a liveliness token that also cost a history: an advanced subscriber that asks late publishers for theirs was never told of the publisher, so it neither asked nor said that it had not. Both are paid here. A build with the log says a refused declaration by its kind, with what the session then does without it, at the first and at each doubling. And a refused token whose key can be read is told to the advanced subscribers it reaches, and to nobody else: each owes one get of every publisher's history, the debt a get refused for want of a row already makes, so however many tokens are refused while that get is out, one more get after it answers them all. A liveliness subscriber of the program is still told of the tokens held only, since a refused token's going could not be told to it.
+'''
+changes = '''
+- Dropped::Declaration: the log names a declaration a face's rows refused, by kind, with what follows from it
+- column::Entry::TokenMissed: the cooperative engine tells an advanced subscriber's machine of a token it has no row for; the machine owes one get of every history
+- The reading stands in the cooperative engine's lend_token under the advanced plane, so a build without it pays nothing
+- The advanced subscriber ends a get that was not asked by one body, finish_get, where two were written
+'''
+verification = '''
+- wz-capi-coop, features advanced,ticker,query,queryable,liveliness,push: tests::dropped, tests::advanced, tests::liveliness, tests::column and get_room, 44 passed
+- wz-ext-pubsub, all features: advanced_subscriber, 191 passed
+- wz-session-core, all features: dropped, liveliness_subscriber, slot_observer and peer_tables, 157 passed, on the commit before the last, which does not touch that crate
+- clippy with -D warnings, all targets, rc 0: wz-capi-coop in the forms with read-team and listen, with all features and with liveliness,push,ticker; wz-ext-pubsub with all features; on the commit before the last, wz-capi-coop by default and wz-session-core by default and with all features
+- Sizes against the merge base: nostd 0, pico default 0, api +344, ship +384 bytes of flash; RAM 0 in all four
+- The static gates and the landing preflight of the tip pass
+- Not run: the new tests under a mutation of the lines they name; the entities form of the fact owner gate, which this tree does not know
+'''
+carry = '''
+- A token whose key is longer than a row's text, or names an alias the session does not hold, reaches no subscriber: the first is told in the log, the second is only marked as missed
+- A publisher whose token was refused is not marked alive, so its going is not noticed as one held is
+- The rows of a peer's declarations are still a fixed number of the build; sizing them at the open is the next step of this lane
+- No test drives a refused token from a member of a multicast group
+'''
