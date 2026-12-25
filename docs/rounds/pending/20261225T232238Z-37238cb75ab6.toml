@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A program states a policy, its value and a profile to the zenoh-pico library by text, so no header and no baseline holds them, and a policy retired without a pending record passed every gate: the branch that retires reply-ext-chain had preflight green. abi_register.py now holds what the library answers of each policy to the declaration of the commit a change grew from: the name, each value taken in a build with the policy's capability and in one without it, the value where a program states none, and the profiles with what each states. One that is gone or moved needs a record its approver approved, a meaning, or the break of a retired capability, that names it in its summary. The merge base's declaration is the baseline, so no second list is kept.
+'''
+changes = '''
+- scripts/lib/abi_register.py: policy_answers, profile_values, policy_findings, profile_findings, asked by --check and --added
+- docs/design/abi-revision-at-landing.md: section 7 item 8 and AC11
+- a revision a landing filed from an approved record answers as the record did, so the filed tree passes
+'''
+verification = '''
+- abi_register.py --selftest 348 of 348 arms, --check rc 0 on the tip
+- with reply-ext-chain put back to refuse first and by default the check is red three times
+- with the branch that retires reply-ext-chain merged, --check and the preflight's gate abi are red
+- land_preflight.py --tip rc 0; the 14 static gates rc 0; no crate is touched, so no clippy form was run
+'''
+carry = '''
+- the default of reply-ext-chain and of fragment-first-after-gap moved before this gate and no record tells a reader
+- the zenoh-c ABI has no door that takes a policy by name, so its family is not held
+'''
