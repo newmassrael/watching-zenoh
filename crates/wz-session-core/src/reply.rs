@@ -532,7 +532,11 @@ pub(crate) fn kept_responder<'c>(
 /// The responder an owned `Response` names in its own extension chain, as a range of that chain:
 /// the zid with its own length and the entity id, or `None` when the chain holds no responder
 /// extension, or one that cannot be read. The last of its identity, as a view keeps it.
-#[cfg(all(feature = "codec-response", feature = "alloc"))]
+#[cfg(all(
+    feature = "codec-response",
+    feature = "storage-profile",
+    feature = "alloc"
+))]
 pub(crate) fn response_responder<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     extensions: impl IntoIterator<Item = T>,
 ) -> Option<(&'c [u8], u32)> {
@@ -1510,6 +1514,8 @@ impl ReplyReceive {
 // path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 mod in_place;
+#[cfg(wz_asked_replies)]
+pub(crate) use in_place::ReplyAsk;
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 pub use in_place::{lend_response, LentReply, LentResponse, ReplyRoom};
 

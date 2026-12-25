@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A made router two clients dial, over the made implementation that writes its messages.
+//! A made router two clients dial, over the made implementation that writes its messages; and a made
+//! peer they dial, which routes nothing and keeps each of its links.
 
 use super::*;
 
-const LINKS: [&str; 2] = ["lt1", "lt2"];
+const LINKS: [&str; 4] = ["lt1", "lt2", "lt3", "lt4"];
 const COOKIE_GIVEN: [u8; COOKIE] = [7; COOKIE];
 /// The id of the Requests it sends on, which is not the requester's.
 const OWN_REQUEST: u8 = 9;
+/// A quarter of the ten seconds its lease has.
+const KEEPS_EVERY: Instant = 2_500_000;
 
 /// What one client declared, and the id of the Request it waits on.
 #[derive(Default)]
@@ -17,12 +20,18 @@ struct Face {
     subscribed: Vec<(u8, String)>,
     queryable: Option<String>,
     request: u8,
+    /// When it sends its next KeepAlive on the link.
+    keeps: Option<Instant>,
 }
 
 pub(super) struct Router {
     /// Its upper tester, and what writes its messages.
     writer: Implementation,
-    faces: [Face; 2],
+    faces: [Face; 4],
+    /// The face it took last.
+    last: usize,
+    /// The role its InitAck states: 0 a router's, 1 a peer's.
+    role: u8,
 }
 
 /// Whether `key` is below the `x` of a declared `x/*`.
@@ -43,6 +52,28 @@ impl Router {
         Router {
             writer,
             faces: Default::default(),
+            last: 0,
+            role: 0,
+        }
+    }
+
+    pub(super) fn peer_above(writer: Implementation) -> Self {
+        Router {
+            role: 1,
+            ..Self::above(writer)
+        }
+    }
+
+    /// Sends on the face `on` what keeps its link, and says when it next does.
+    fn keeps(&mut self, on: usize, now: Instant) {
+        self.faces[on].keeps = Some(now + KEEPS_EVERY);
+        self.writer.link = LINKS[on];
+        match self.writer.fault {
+            Fault::KeepsNothing => {}
+            Fault::KeepsOneLink if on != self.last => {}
+            // The final Interest of an id nothing has.
+            Fault::KeepsByFrames => self.writer.frames(now, &[0x19, 1]),
+            _ => self.writer.puts(now, &[0x04]),
         }
     }
 
@@ -76,12 +107,12 @@ impl Router {
         match message[0] {
             INIT_SYN if self.writer.fault == Fault::Silent => {}
             INIT_SYN => {
-                let client: [&[u8; 8]; 2] = [b"client-1", b"client-2"];
+                let client: [&[u8; 8]; 4] = [b"client-1", b"client-2", b"client-3", b"client-4"];
                 assert_eq!(message[1..3], [9, 0x72], "a client's");
                 assert_eq!(message[3..11], client[from][..]);
                 self.writer.peer_takes = usize::from(u16::from_le_bytes([SIZES[1], SIZES[2]]));
                 let ack: [&[u8]; 5] = [
-                    &[0x61, 9, 0x30],
+                    &[0x61, 9, 0x30 | self.role],
                     &ZID,
                     &SIZES,
                     &[COOKIE as u8],
@@ -92,6 +123,10 @@ impl Router {
             OPEN_SYN => {
                 assert_eq!(message[4..], COOKIE_GIVEN);
                 self.writer.puts(now, &[0x62, 0x0a, 0x05]);
+                if self.role == 1 {
+                    self.faces[from].keeps = Some(now + KEEPS_EVERY);
+                    self.last = from;
+                }
             }
             FRAME => self.routes(from, &message[2..], now),
             other => panic!("{other} is not sent to a router"),
@@ -210,10 +245,16 @@ impl SystemAdapter for Router {
     }
 
     fn next_input(&self) -> Option<Instant> {
-        self.writer.next_input()
+        let keeps = self.faces.iter().filter_map(|face| face.keeps);
+        keeps.chain(self.writer.next_input()).min()
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+        for on in 0..LINKS.len() {
+            if self.faces[on].keeps.is_some_and(|at| at <= now) {
+                self.keeps(on, now);
+            }
+        }
         self.writer.take_inputs_due(now)
     }
 }

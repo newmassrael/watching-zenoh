@@ -92,9 +92,8 @@ impl SubscribeOptions {
     }
 
     /// Hand the subscriber's `UndeclareSubscriber` `key` to name beside its id
-    /// as the session's `retraction-naming` gives it: not at all under `none`
-    /// (beside an empty key, as zenoh's session writes it), `key` under
-    /// `declared`, the whole key under `whole`.
+    /// as the session's `retraction-naming` gives it: not at all under `none`,
+    /// `key` under `declared`.
     ///
     /// Off by default because zenoh's session retracts by id alone; zenoh-pico
     /// attaches the key in every mode but client

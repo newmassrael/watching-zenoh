@@ -867,7 +867,7 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
 /// `ruled_declaration`; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
 /// session the application drives before its link first comes up, `Z_OK` as wz keeps it. Turned
 /// red by a declaration the session keeps whatever its link (`Session::declaration_unlinked` not
-/// read by `declaration_prologue`), one refused before any link came up (`link_came_up` not
+/// read by `declaration_prologue`, or `KeyStated::needs_link` not stated by an entity's door), one refused before any link came up (`link_came_up` not
 /// read), or a refusal answered by one code for every kind (`Told::unsent`).
 #[test]
 fn a_declaration_after_the_link_is_lost_answers_as_pico_rules() {

@@ -793,6 +793,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .count()
     }
 
+    /// How many slices of shared memory the session sent on each link it holds that the link's
+    /// peer has not acknowledged, in the order of the faces' rows: what the counters the link
+    /// named in its Open message still count (`ShmAuthSegment::owed`).
+    #[cfg(all(test, feature = "transport-shm"))]
+    pub(crate) fn links_owed_shm(&self) -> Vec<u32> {
+        let segment = self
+            .live()
+            .and_then(|core| core.0.engine.transport.shm.clone())
+            .expect("the session offers shared memory");
+        self.turned()
+            .filter_map(|face| face.lend_actions(|actions| actions.link.tx.shm_handoff()))
+            .map(|handoff| {
+                handoff.map_or(0, |handoff| {
+                    let ids = handoff.counters();
+                    ids.iter().map(|id| segment.segment().owed(*id)).sum()
+                })
+            })
+            .collect()
+    }
+
     /// Hand the engine's router each group the session joined as a face of its own
     /// (`FaceRouter::attach_mcast_group`), once the router and the groups' rows are both made:
     /// called where either is made, the later call handing them over. From then on what a member
@@ -2102,7 +2122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the router's wake rang since its last turn: what the session's own entry is read
-    /// as owed by besides its due (`direct::Session::session_came`), since a ring from another
+    /// as owed by besides its due (`direct::Session::session_due_us`), since a ring from another
     /// thread writes no due of the session's.
     pub(super) fn router_rang(&self) -> bool {
         self.router
@@ -2542,13 +2562,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(held) = self.live() else {
                 return;
             };
-            let links = &held.0.engine.transport.links;
-            let ports = Some(crate::advertised::digest_of(links.listening()));
+            let transport = &held.0.engine.transport;
+            let ports = Some(crate::advertised::digest_of(transport.port_locators()));
             if *told == ports {
                 return;
             }
             *told = ports;
-            crate::advertised::Advertised::of(links.listening()).remote
+            crate::advertised::Advertised::of(transport.port_locators()).remote
         };
         role.router.set_self_locators(reached);
     }

@@ -75,7 +75,7 @@ use crate::result::{
 use wz_capi_coop::open_source::RowText;
 use wz_capi_coop::CoopConfig;
 #[cfg(not(feature = "multi-thread"))]
-use wz_capi_coop::{ReadTook, TransportHeld};
+use wz_capi_coop::ReadTook;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -656,14 +656,12 @@ const _: () = assert!(
         || opening_policy().tx_expiry_keeps_session(),
     "a session of the pico ABI opens at zenoh-pico's own tx-expiry-keeps-session, `on`"
 );
+// zenoh-pico's own value here is a defect: cell `z_open 0 scene-foreign-cookie`.
 const _: () = assert!(
     HandshakeCookie::STATED
         || HandshakeCookie::own_allowance_stated(STANDS_IN_FOR)
-        || matches!(
-            opening_policy().handshake_cookie(),
-            HandshakeCookie::Unchecked
-        ),
-    "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `unchecked`"
+        || matches!(opening_policy().handshake_cookie(), HandshakeCookie::Drawn),
+    "a session of the pico ABI compares the cookie it drew for the link, `drawn`"
 );
 const _: () = assert!(
     AggregateFilterMatch::STATED
@@ -1180,9 +1178,15 @@ impl Told {
         }
     }
 
-    /// The code the declaration of this kind answers where nothing can be sent, the key declared
-    /// whole on the session where `whole`: `None` for a send it does not make.
-    const fn unsent(self, whole: bool) -> Option<ZResult> {
+    /// The code the declaration of this kind on the key `declared` keeps (`None` for a view)
+    /// answers where nothing can be sent on the session of `engine`: `None` for a send it does not
+    /// make.
+    pub(crate) fn unsent(
+        self,
+        declared: Option<&crate::keyexpr::DeclaredKeyexpr>,
+        engine: &Engine,
+    ) -> Option<ZResult> {
+        let whole = declared.is_some_and(|declared| declared.declared_whole_on(engine));
         match (self, whole) {
             (Self::Key, true) => None,
             (Self::Filter, true) => Some(Z_ERR_GENERIC),
@@ -1196,7 +1200,8 @@ impl Told {
 /// place, in that order: the session as [`session_of`] reads it, a closed one refused as
 /// `on_closed` says, then the key as [`crate::keyexpr::key_of`] reads it, then a declaration the
 /// session cannot tell its links
-/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says; and, in a build
+/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says, `None` where the
+/// session asks it under the declaration's own take (`KeyStated::needs_link`); and, in a build
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
 /// set its door stated, which a door that stated none finds replaced by the set its own row names
@@ -1211,7 +1216,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     on_closed: OnClosed,
-    told: Told,
+    told: Option<Told>,
     #[cfg(feature = "entity-link-table")] entity: (
         Option<wz_session_core::key_gate::EntityKind>,
         &mut wz_session_core::link_restriction::LinkRestriction,
@@ -1222,12 +1227,12 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
-    let engine: &Engine = engine_held(handle);
-    if engine.declaration_unlinked() {
-        let whole = crate::keyexpr::declared_of(keyexpr)
-            .is_some_and(|declared| declared.declared_whole_on(engine));
-        if let Some(code) = told.unsent(whole) {
-            return Err(code);
+    if let Some(told) = told {
+        let engine: &Engine = engine_held(handle);
+        if engine.declaration_unlinked() {
+            if let Some(code) = told.unsent(crate::keyexpr::declared_of(keyexpr), engine) {
+                return Err(code);
+            }
         }
     }
     #[cfg(feature = "entity-link-table")]
@@ -2223,7 +2228,7 @@ unsafe fn prologue_of_no_entity<'a, 'k>(
             zs,
             keyexpr,
             on_closed,
-            Told::Declaration,
+            Some(Told::Declaration),
             #[cfg(feature = "entity-link-table")]
             (
                 None,
@@ -3207,7 +3212,7 @@ mod open_persistence_tests {
         let judged_on = |listen: &str| {
             let mut cfg = config(&[(Z_CONFIG_LISTEN_KEY, listen)]);
             cfg.policies
-                .state_policy("listen-port-zero", "on")
+                .state_policy(b"listen-port-zero", b"on")
                 .expect("a policy of the build at a value of its domain");
             let open = open_config(&cfg).expect("a mode pico takes");
             let mut stated = crate::config_limits::Stated::OPENING;
@@ -3898,7 +3903,7 @@ mod read_open_tests {
         };
         assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
         cfg.policies
-            .state_policy("multicast-link-requires-iface", "off")
+            .state_policy(b"multicast-link-requires-iface", b"off")
             .expect("a policy of the build at a value of its domain");
         #[cfg(feature = "multicast-transport")]
         assert_eq!(open(&cfg), Ok(true));
@@ -8799,6 +8804,13 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 ///   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_RX_FAILED;`;
 ///   [`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).
 ///
+/// A single read (`single_read`) takes one transport message, a link's batch or a datagram, and
+/// leaves what came behind it to the next read, as the header states it
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+/// `Read a single packet instead of the whole buffer`). Of several links that hold input it takes
+/// the first's in the order the links were given places, and zenoh-pico's reads its first peer
+/// alone (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_RETURN_IF_ERR(_z_unicast_recv_t_msg(ztu, &t_msg));`).
+///
 /// A null session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 ///
 /// A session has one reader at a time. A `zp_read` made while another reads it (a second
@@ -8818,7 +8830,7 @@ pub unsafe extern "C" fn zp_read(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        let read = match driven(handle, || engine_ref(handle).read_took()) {
+        let read = match driven(handle, || engine_ref(handle).read_took(single)) {
             Ok(read) => read,
             Err(code) => return code,
         };
@@ -8856,13 +8868,10 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// transport, one closed (its close let its links go) or a client's whose link is gone, answers
 /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
 /// (`vendor/zenoh-pico/src/transport/common/lease.c` @
-/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer whose listen came up holds the
-/// listener as its transport, as zenoh-pico's peer does, and sends nothing: zenoh-pico's writes the
-/// KeepAlive on its listening socket alone, which takes no write, and answers that send's failure,
-/// `_Z_ERR_TRANSPORT_TX_FAILED`, whether or not a peer dialled it
-/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The leases of the peers
-/// that dialled it are the engine's step's to keep. A null session answers
+/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each
+/// node that dialled it, and has none to send while nobody did; zenoh-pico's writes it on its
+/// listening socket, which takes no write, and answers that send's failure: the cell
+/// `zp_send_keep_alive 0 scene-listener`. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
@@ -8876,10 +8885,8 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         };
         driven(handle, || {
             engine_ref(handle).make_first_step();
-            match engine_ref(handle).transport_held() {
-                TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
-                TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-                TransportHeld::Links => {}
+            if !engine_ref(handle).has_transport() {
+                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
             match handle.drive.send_keep_alive() {
                 Ok(()) => Z_OK,

@@ -470,10 +470,10 @@
             "fragment-first-after-gap": {
               "description": "What a node does with a fragment that carries the First marker when a message is still open on the fragment's channel and the fragment's sequence number does not follow the last fragment of that message: the message after a lost final fragment, say.",
               "enum": [
-                "drop",
-                "restart"
+                "restart",
+                "drop"
               ],
-              "default": "drop",
+              "default": "restart",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -557,9 +557,10 @@
               "enum": [
                 "stateless",
                 "fixed",
-                "unchecked"
+                "unchecked",
+                "drawn"
               ],
-              "default": "unchecked",
+              "default": "drawn",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

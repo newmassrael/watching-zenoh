@@ -52,7 +52,7 @@ transport. Bodies in the order the step runs them, each with what it does there:
 | `Session::seat_wait`: the session's entries | where none were kept: the session's lock, the ports held, `Timing::own_waits` with `put_session_waits`, the ports asked, the lock let go | the accept task's own wait | goes where kept (RS-1) |
 | `Session::seat_wait`: `due_left_us` | the session's due read, its first reading | none | RS-2, read before code |
 | `wait_rows`, `AppWaits::wait_ready` | a look of no time: one load of each entry's mark | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `peer->_pending = ready;` | stays |
-| `Session::pump_wait`: `mark_found`, `pass_reading` | the found faces in the pass's set, the ports in the reader's; the closed word read again | the peer read's walk of `_pending` | stays |
+| `Session::pump_wait`: `mark_found`, `pass_at` | the found faces in the pass's set, the ports in the reader's; the closed word read again | the peer read's walk of `_pending` | stays |
 | `Session::turn_rows`, `walk_rows`, `row_turn` | the turn of the row | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,` | PC-4's |
 | `Session::end_pass` | the session's due read, its second reading; its turn where it came or a port was found | none | RS-2 |
 | `Session::report_read` | the closed word, the links up, the rows' dues walked again, the session's due, its third reading | none | RS-2 |
@@ -92,8 +92,8 @@ wz's step reads the dues at these places:
 
 | reading | where | what it reads |
 |---|---|---|
-| 1 | `seat_wait` @ `let due_us = self.due_left_us(faces_due_us, now_us);`, after `face_entries` | the rows' dues, then the session's word twice: `session_came`, then `due_us` again in `due_left_us` |
-| 2 | `end_pass` @ `if found \|\| self.session_came(pass.now_us) {` | the session's word once |
+| 1 | `seat_wait` @ `let due_us = self.due_left_us(faces_due_us, now_us);`, after `face_entries` | the rows' dues, then the session's word twice: `session_due_us`, then `due_us` again in `due_left_us` |
+| 2 | `end_pass` @ `if found \|\| session_us <= pass.now_us {` | the session's word once |
 | 3 | `report_read` @ `self.due_left_us(self.rows_due_us(), now_us)`, only where the program asks a report | the rows' dues walked again, the session's word twice |
 
 What the turn of a row that reads a Push writes between them:
@@ -113,7 +113,7 @@ save one load (reading 2) or a walk made only for a report the program asked (re
 zenoh-pico does not make at all.
 
 What is read twice with nothing between: the session's word inside `due_left_us`.
-`session_came` loads and decodes it, and `due_left_us` loads and decodes it again on the same
+`session_due_us` loads and decodes it, and `due_left_us` loads and decodes it again on the same
 `now_us`. Reading it once saves one load and one decode in each wait and each report, and deletes
 no body: not done, the reason being that it is one load
 (`deploy/size-steps/register/receive-step-2.toml`, withdrawn). The rows' second walk and reading 2

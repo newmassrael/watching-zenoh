@@ -20,6 +20,13 @@ const SCHEMA: &str = "syntax = \"proto3\"; package pkg; \
     enum Gear { GEAR_UNSPECIFIED = 0; GEAR_DRIVE = 2; } \
     message Pose { sint32 x = 1; double heading = 2; Gear gear = 3; }";
 
+/// `doc` as a call that began its walk writes it: `window.continued` is of the
+/// walk and not of the records, so a kept walk's document and a new one's differ
+/// in it alone.
+pub(crate) fn as_begun(doc: &str) -> String {
+    doc.replace("\"continued\":true}", "\"continued\":false}")
+}
+
 /// Every list and row numbered by its produced-index plus one, as a handle's.
 pub(crate) struct Numbered;
 
@@ -37,7 +44,7 @@ impl RowCoordinates for Numbered {
     }
 }
 
-fn pose(x: i64, heading: f64) -> Vec<u8> {
+pub(crate) fn pose(x: i64, heading: f64) -> Vec<u8> {
     crate::proto_encode::encode_message(
         "pkg.Pose",
         &[ProtoFile {
@@ -50,7 +57,7 @@ fn pose(x: i64, heading: f64) -> Vec<u8> {
     .expect("a Pose")
 }
 
-fn declarations() -> String {
+pub(crate) fn declarations() -> String {
     let mut text = String::from("#@pose.proto=");
     wz_session_core::json::escape_into(SCHEMA, &mut text);
     text.push_str("\ndemo/pose=protobuf@pkg.Pose\n");
@@ -104,7 +111,7 @@ fn each_record_writes_the_typed_values_of_the_asked_paths_only() {
     assert!(doc.starts_with(&alloc::format!("{{{head}")), "{doc}");
     assert!(
         doc.contains(
-            "\"window\":{\"after_seq\":0,\"through_seq\":2},\"paths\":[\"1\",\"3\"],\"records\":["
+            "\"window\":{\"after_seq\":0,\"through_seq\":2,\"rows_trimmed\":null,\"continued\":false},\"paths\":[\"1\",\"3\"],\"records\":["
         ),
         "{doc}"
     );
@@ -387,10 +394,17 @@ fn a_session_that_opens_does_not_begin_the_values_walk_again() {
                     )
                     .expect("a document")
                 };
+                let begun = memory.stats().restarts;
+                let ours = write(&mut memory);
                 assert_eq!(
-                    write(&mut memory),
+                    as_begun(&ours),
                     write(&mut ValuesMemory::new()),
                     "{selector}: flow {n}, step {step}"
+                );
+                assert_eq!(
+                    ours.contains("\"continued\":true}"),
+                    memory.stats().restarts == begun,
+                    "{selector}: flow {n}, step {step}: what the window says of the walk"
                 );
             }
         }

@@ -1,0 +1,19 @@
+title = "a stated policy judged alone, in place"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.7"
+status = "branch"
+branch = "open-policy-door-1226"
+change = "I8fa014551c3c25b28c59c34c312bfedb96ed3ebf"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 880 of the 1,525 instructions a session's prepare spends in the policy door, estimated of
+# the bodies the design names. Its instructions are not measured yet. The four images judged at
+# d44b30a5daa on e9298c82ba4, no symbol of them differing: none of them carries the door.
+estimate = [-600, 0]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = [
+    "amend's copy of the config's statements and its move back",
+    "the composition of every policy at the statement of one",
+]
+adds = ["PolicySet::admit", "ValueNames::place_of_bytes"]

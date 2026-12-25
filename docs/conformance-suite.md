@@ -48,6 +48,12 @@ so a run begins with a new one.
 `cargo run --quiet -p wz-conformance-suite --example upper_testers` prints which test case can run
 above which library and what keeps the others out.
 
+`cargo run --quiet -p wz-conformance-suite --example requirement_coverage` prints each sentence of the
+requirements with the test cases that ask it, and why none does where none does: not written yet,
+waiting for something, or shown by nothing a test case sees (`conformance/suite/unasked.toml`). A
+purpose quotes the words of a requirement its test case asks (`asks`), and a word that neither a
+purpose quotes nor a row of that file has is refused.
+
 ## One run
 
 1. **The answers of the implementation (PICS).** `wz_conformance_suite::upper::pics_of` has them for
@@ -139,4 +145,13 @@ The **record** is what crossed the lower tester's ports, one line of canonical J
 
 Run again with `Over::Recorded`, and the PICS and PIXIT it was made with, it ends with the verdict it
 ended with. A record that a changed test case no longer sends is refused with `At::Record`.
-`conformance/suite/ats/records` holds one for a run of each test case.
+`conformance/suite/ats/records` holds one for a run of each test case, by the upper tester it was
+above.
+
+## The verdicts of the libraries here
+
+`conformance/suite/ats/expected/<id>.toml` says of one test case which verdict each library of this
+repository's upper testers has (`excluded` where its answers do not select the case), and why with the
+sources that show it where a library does not pass. The tests of the suite hold the libraries, the
+records and the executor to these files, so a file that is wrong turns a test red
+(`crates/wz-conformance-suite/src/expected.rs` reads them).

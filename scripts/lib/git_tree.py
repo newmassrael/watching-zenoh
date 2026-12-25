@@ -41,6 +41,9 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
     object_dirs_env(w, reads)  the variables of any such scope: git writes in `w`, reads `reads` after
     scope_check(tree)          the scope rule held over the scripts of `tree`: a write of an object no
                                ref names outside a scope is a finding (`SCOPE_ALLOWED` the reasoned)
+    top_of(root), common_dir_of(root)
+                               the checkout's top directory, and the git directory its clone's worktrees
+                               share, each asked of git once in a process
     links_beside(top, tree)    `tree` made a work tree of links to the checkout at `top`, where a
                                git run writes what it writes where it runs (a driver's files)
     checkout_apart(root, commit, at)
@@ -55,6 +58,10 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                `Undeclared`, or with `record` is kept in the guard's `asked`
     Fixture()                  a throwaway repository a selftest commits trees into, every commit
                                made with FIXTURE_COMMIT_ENV
+    PassingDir(prefix)         a temporary directory for what one test reads and removes, in memory
+                               where the machine has it; WZ_PASSING_DIR names another place
+    temporaries_passing(prefix)
+                               a scope whose every temporary file, a child's too, is made in one
 
 `git` drops GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and the other variables that locate a
 repository before it runs anything: a hook exports them, and a selftest that commits into its own
@@ -284,9 +291,25 @@ def links_beside(top: Path, tree: Path) -> None:
             (tree / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
 
 
+@functools.lru_cache(maxsize=None)
+def _placed(at: str, *asked: str) -> Path:
+    """What git says of where the checkout holding `at` is, asked once: it does not move while a process reads it."""
+    return Path(os.fsdecode(git(Path(at), "rev-parse", "--path-format=absolute", *asked)).strip())
+
+
+def top_of(root: Path) -> Path:
+    """The top directory of the checkout `root` is in."""
+    return _placed(os.path.abspath(root), "--show-toplevel")
+
+
+def common_dir_of(root: Path) -> Path:
+    """The git directory the worktrees of `root`'s clone share."""
+    return _placed(os.path.abspath(root), "--git-common-dir")
+
+
 def held_submodules(root: Path, at: Path) -> list[tuple[Path, Path]]:
     """Each submodule of the checkout `at` that the checkout at `root` holds the files of, with those."""
-    top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel")).strip())
+    top = top_of(root)
     links = [line.partition("\t")[2] for line in os.fsdecode(git(at, "ls-files", "-s", "-z")).split("\0")
              if line.startswith("160000 ")]
     return [(at / path, top / path) for path in links if (top / path).is_dir() and any(os.scandir(top / path))]
@@ -311,7 +334,7 @@ def checkout_apart(root: Path, commit: str, at: Path) -> None:
     an index and an object store of its own. What a program run there asks git of the refs, the configuration or
     what the clone keeps is the clone's; no variable of the environment says where the objects are, so none of a
     gate's own programs loses them; and what is written there goes with the directory."""
-    common = Path(os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+    common = common_dir_of(root)
     objects = os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")).strip()
     of = at / ".git"
     for sub in ("info", "pack"):
@@ -1175,6 +1198,11 @@ def _object_id(kind: bytes, data: bytes) -> str:
     return hashlib.sha1(kind + b" " + str(len(data)).encode() + b"\0" + data).hexdigest()
 
 
+def blob_id(data: bytes) -> str:
+    """The id git gives a blob of `data`."""
+    return _object_id(b"blob", data)
+
+
 def _tree_id(entries: dict[str, Entry]) -> str:
     """The id git gives the tree of `entries`: one tree object per directory, its entries sorted
     by name, a directory's as its name and a slash."""
@@ -1201,7 +1229,7 @@ class MemoryTree(_Tree):
 
     def __init__(self, files: dict[str, str], gitlinks: dict[str, str] | None = None) -> None:
         self._blobs = {path: text.encode("utf-8") for path, text in files.items()}
-        self.entries = {path: Entry("100644", "blob", _object_id(b"blob", data)) for path, data in self._blobs.items()}
+        self.entries = {path: Entry("100644", "blob", blob_id(data)) for path, data in self._blobs.items()}
         self.entries.update((path, Entry("160000", "commit", oid)) for path, oid in (gitlinks or {}).items())
         self.tree = _tree_id(self.entries)
         self.commit = self.tree
@@ -1212,12 +1240,93 @@ class MemoryTree(_Tree):
         return self._blobs[path] if entry is not None and entry.kind == "blob" else None
 
 
+#: Names the directory `PassingDir` makes its own in, in place of the machine's memory.
+PASSING_ENV = "WZ_PASSING_DIR"
+#: The most one holds when it goes, and what a file system in memory has free to be given one: several
+#: selftests hold theirs side by side.
+PASSING_MOST = 64 << 20
+_PASSING_FREE = 16 * PASSING_MOST
+#: A killed process leaves its own behind, in memory until the machine stops: gone once it is this old.
+_PASSING_SECS = 24 * 60 * 60
+
+
+def _passing_place() -> Path | None:
+    """The directory of this user's in memory, made; None where no file system in memory has room or lets a
+    file of it run, as a fixture's hooks and merge drivers are."""
+    named = os.environ.get(PASSING_ENV)
+    if named:
+        return Path(named)
+    if not hasattr(os, "ST_NOEXEC"):
+        return None
+    for memory in ("/dev/shm", os.environ.get("XDG_RUNTIME_DIR", "")):
+        place = Path(memory, f"wz-passing-{os.getuid()}")
+        try:
+            room = os.statvfs(memory)
+            if room.f_flag & os.ST_NOEXEC or room.f_bavail * room.f_frsize < _PASSING_FREE:
+                continue
+            place.mkdir(mode=0o700, exist_ok=True)
+        except OSError:
+            continue
+        # Another user may have made it first in a directory all may write.
+        if place.stat().st_uid == os.getuid() and os.access(place, os.W_OK):
+            return place
+    return None
+
+
+def _passed(place: Path, before: float) -> None:
+    """Remove from `place` what was made before `before`."""
+    for entry in os.scandir(place):
+        with contextlib.suppress(OSError):
+            if entry.stat(follow_symlinks=False).st_mtime < before:
+                shutil.rmtree(entry.path, ignore_errors=True)
+
+
+def _bytes_under(root: Path) -> int:
+    return sum(os.lstat(os.path.join(at, name)).st_size for at, _, names in os.walk(root) for name in names)
+
+
+class PassingDir(tempfile.TemporaryDirectory[str]):
+    """A temporary directory for what is made to be read by one test and removed seconds later, in memory
+    where the machine has it: git waits for the disk at every object it writes, and each selftest writes
+    thousands. One that holds more than `PASSING_MOST` as it goes is an error, so what is large is made
+    where its caller says."""
+
+    def __init__(self, prefix: str) -> None:
+        place = _passing_place()
+        super().__init__(prefix=prefix, dir=place)
+        if place is not None and not os.environ.get(PASSING_ENV):
+            _passed(place, os.stat(self.name).st_mtime - _PASSING_SECS)
+
+    def __exit__(self, kind: type[BaseException] | None, *exc: object) -> None:
+        held = _bytes_under(Path(self.name)) if kind is None else 0
+        self.cleanup()
+        if held > PASSING_MOST:
+            raise ValueError(f"{self.name} held {held} bytes, more than the {PASSING_MOST} of a passing one")
+
+
+@contextlib.contextmanager
+def temporaries_passing(prefix: str) -> Iterator[None]:
+    """A scope in which every temporary file of this process and of what it runs is made in one
+    `PassingDir`: a script a selftest runs names its own by TMPDIR."""
+    with PassingDir(prefix) as place:
+        before = os.environ.get("TMPDIR")
+        held, tempfile.tempdir = tempfile.tempdir, place
+        os.environ["TMPDIR"] = place
+        try:
+            yield
+        finally:
+            tempfile.tempdir = held
+            os.environ.pop("TMPDIR")
+            if before is not None:
+                os.environ["TMPDIR"] = before
+
+
 class Fixture:
-    """A repository in a temporary directory. `commit(files, gitlinks)` makes the next commit: a
+    """A repository in a `PassingDir`. `commit(files, gitlinks)` makes the next commit: a
     file or gitlink given None is removed, any other is written; the commit id is returned."""
 
     def __init__(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="wz-git-tree-")
+        self._tmp = PassingDir("wz-git-tree-")
         self.root = Path(self._tmp.name)
         git(self.root, "init", "-q")
 
@@ -1246,17 +1355,17 @@ class Fixture:
         return git(self.root, "rev-parse", "HEAD").decode().strip()
 
     def close(self) -> None:
-        reader = _CAT_FILES.pop((str(self.root), os.getpid()), None)
-        if reader is not None:
-            reader.proc.kill()
-            reader.proc.wait()
-        self._tmp.cleanup()
+        self.__exit__(None)
 
     def __enter__(self) -> "Fixture":
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.close()
+        reader = _CAT_FILES.pop((str(self.root), os.getpid()), None)
+        if reader is not None:
+            reader.proc.kill()
+            reader.proc.wait()
+        self._tmp.__exit__(*exc)
 
 # --- The scope rule: what writes an object no ref names writes it in a scope -----------------------
 #
@@ -1296,7 +1405,8 @@ SCOPE_ALLOWED: dict[tuple[str, str, str], str] = {
     ("scripts/lib/change-gates.sh", "_wz_change_asked", "write-tree"):
         "the selftest's own repository (git init in a temporary directory)",
     ("scripts/lib/derive_inputs.py", "write", SCOPE_HASH_WRITE):
-        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
+        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written), or in the "
+        "clone, where bx reads the source of an image (size_inputs.py)",
     ("scripts/lib/derive_inputs.py", "write", "write-tree"):
         "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
     ("scripts/lib/derive_inputs.py", "write", "commit-tree"):
@@ -2002,6 +2112,51 @@ def selftest() -> int:
         expect("a checkout apart holds its commit's files, the clone's submodules, and what is written in it",
                read == {"a.txt": "one\n", "gone.txt": "g\n", "vendor/held/x.h": "x\n"} and heads == [first, second]
                and not in_repo and not any((apart / "vendor" / "bare").iterdir()), (read, heads, in_repo))
+    # Red if what is made to be removed is made where WZ_PASSING_DIR does not say, one that grew large goes
+    # unsaid, an error of its own reader is hidden by that, or it stays after either.
+    with tempfile.TemporaryDirectory(prefix="wz-git-tree-passing-") as side:
+        most, before = PASSING_MOST, os.environ.get(PASSING_ENV)
+        os.environ[PASSING_ENV] = side
+        globals()["PASSING_MOST"] = 4
+        said = []
+        try:
+            for text, error in (("four", None), ("fives", None), ("fives", KeyError("own"))):
+                try:
+                    with PassingDir("wz-one-") as one:
+                        Path(one, "a.txt").write_text(text, encoding="utf-8")
+                        said.append(Path(one).parent == Path(side))
+                        if error is not None:
+                            raise error
+                    said.append("small")
+                except (ValueError, KeyError) as raised:
+                    said.append(type(raised).__name__)
+        finally:
+            globals()["PASSING_MOST"] = most
+            os.environ.pop(PASSING_ENV)
+            if before is not None:
+                os.environ[PASSING_ENV] = before
+        expect("a passing directory is where it is named, says that it grew large, and goes",
+               said == [True, "small", True, "ValueError", True, "KeyError"] and not any(Path(side).iterdir()), said)
+        # Red if what a killed process left stays, or what another holds now goes with it.
+        for name, made in (("left", 1), ("held", 3)):
+            Path(side, name).mkdir()
+            Path(side, name, "a.txt").write_text("a\n", encoding="utf-8")
+            os.utime(Path(side, name), (made, made))
+        _passed(Path(side), 2)
+        expect("what a killed process left in memory goes once it is old", os.listdir(side) == ["held"],
+               os.listdir(side))
+    # Red if a file a child of the scope makes is made elsewhere, or the scope's place outlives it.
+    outside = (tempfile.gettempdir(), os.environ.get("TMPDIR"))
+    with temporaries_passing("wz-scope-"):
+        inside = tempfile.gettempdir()
+        with tempfile.NamedTemporaryFile() as own:
+            made = [own.name, subprocess.run(["mktemp", "-u"], capture_output=True, text=True, check=True).stdout]
+    expect("every temporary of a scope is in its one passing directory",
+           inside != outside[0] and all(Path(m).parent == Path(inside) for m in made) and not Path(inside).exists()
+           and (tempfile.gettempdir(), os.environ.get("TMPDIR")) == outside, (inside, made, outside))
+    place = _passing_place()
+    expect("the place in memory is this user's alone",
+           place is None or bool(os.environ.get(PASSING_ENV)) or place.stat().st_mode & 0o077 == 0, place)
     _scope_selftest(expect)
     print(f"git_tree selftest: {cases} cases pass")
     return 0

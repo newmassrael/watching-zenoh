@@ -2255,7 +2255,8 @@ typedef uint8_t wz_capi_c_transfer_end_t;
 #define WZ_CAPI_C_TRANSFER_END_SENT ((wz_capi_c_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define WZ_CAPI_C_TRANSFER_END_UNCONFIRMED ((wz_capi_c_transfer_end_t)2)
-/* it refused the message */
+/* it refused the message: the offer of it, or the message once every piece
+ * was sent (its answer to the end was not that it has it) */
 #define WZ_CAPI_C_TRANSFER_END_REFUSED ((wz_capi_c_transfer_end_t)3)
 /* it never answered the offer */
 #define WZ_CAPI_C_TRANSFER_END_UNANSWERED ((wz_capi_c_transfer_end_t)4)
@@ -2596,6 +2597,12 @@ z_result_t wz_capi_c_transfer_endpoint_send_keyed(
     uint32_t *out_message, z_owned_string_t *refusal);
 
 /* Give up the message sent numbered message, telling its receivers reason.
+ * Each receiver that may hold some of it is owed that word, a sample put as
+ * any other is (wz_capi_c_transfer_endpoint_next_put): the message's
+ * WZ_CAPI_C_TRANSFER_EVENT_OVER comes once none is owed one, and at once
+ * where nothing of the message was put or the word cannot be (the protocol
+ * has none, the receiver's node is not known, reason does not fit its
+ * place).
  * Z_OK; Z_ENULL for a NULL or dropped endpoint; WZ_CAPI_C_E_NOT_FOUND for
  * no message of that number, or one that is over. */
 z_result_t wz_capi_c_transfer_endpoint_cancel(

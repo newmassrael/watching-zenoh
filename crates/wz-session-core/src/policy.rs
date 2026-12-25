@@ -940,7 +940,7 @@ mod tests {
         zenoh_rule!(OpenInitialSn, Zero, ZidHash);
         zenoh_rule!(LinkLease, DiallerAdopts, Peers);
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
-        zenoh_rule!(FragmentFirstAfterGap, Drop, Restart);
+        zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
         zenoh_rule!(StaleSnChain, End, Keep);
         zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
@@ -1087,11 +1087,11 @@ mod tests {
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
     /// policy (its `original_default` in deploy/wz-config.toml) where the build's environment states
     /// none and the build's domain holds it, and at the build default otherwise; every other policy
-    /// is the build's. zenoh-pico's acceptor keeps what it negotiated (`fixed`, the default),
-    /// zenoh's and zenoh-c's seal it into the cookie (`stateless`). The leg with
+    /// is the build's. zenoh-pico's own value of the cookie is a defect (cell
+    /// `z_open 0 scene-foreign-cookie`), so its sessions open at the default (`drawn`); zenoh's and
+    /// zenoh-c's acceptors seal what they negotiated into the cookie (`stateless`). The leg with
     /// `policy-selection` holds both values, so zenoh's value is read there; the default build
-    /// keeps the default alone. Turned
-    /// red by an `of_original` that ignores its original, or opens at a value outside the domain.
+    /// keeps the default alone. Turned red by an `of_original` that ignores its original, or opens at a value outside the domain.
     #[test]
     fn a_session_of_an_original_opens_at_that_originals_own_values() {
         assert_eq!(
@@ -1271,20 +1271,17 @@ mod tests {
             original_default("initial-push-remote", Original::ZenohC),
             Some("north-bound-peer")
         );
-        // zenoh-pico drops a First after a gap with the open message; zenoh restarts on it, and
-        // zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::Zenoh),
-            Some("restart")
-        );
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::ZenohC),
-            Some("restart")
-        );
+        // A First after a gap restarts, zenoh's rule, in every original's sessions: what zenoh-pico
+        // does is judged by the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap`.
+        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
+            assert_eq!(original_default("fragment-first-after-gap", original), None);
+            assert_eq!(
+                SessionPolicy::of_original(original).fragment_first_after_gap(),
+                FragmentFirstAfterGap::DEFAULT,
+                "{}",
+                original.id()
+            );
+        }
         // zenoh-pico ends the message being rejoined on a stale Frame or Fragment; zenoh keeps it,
         // and zenoh-c opens zenoh's.
         assert_eq!(
@@ -1456,7 +1453,7 @@ mod tests {
         for (original, own) in [
             (Original::Zenoh, HandshakeCookie::Stateless),
             (Original::ZenohC, HandshakeCookie::Stateless),
-            (Original::ZenohPico, HandshakeCookie::Unchecked),
+            (Original::ZenohPico, HandshakeCookie::Drawn),
         ] {
             let opened = SessionPolicy::of_original(original);
             let value = if unstated && HandshakeCookie::DOMAIN.contains(own) {
@@ -1554,10 +1551,10 @@ mod tests {
                 assert!(SessionPolicy::of_original(pico).tx_expiry_keeps_session());
             }
             if !HandshakeCookie::STATED && !HandshakeCookie::own_allowance_stated(pico) {
-                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Unchecked));
+                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Drawn));
                 assert_eq!(
                     SessionPolicy::of_original(pico).handshake_cookie(),
-                    HandshakeCookie::Unchecked
+                    HandshakeCookie::Drawn
                 );
             }
             if !AggregateFilterMatch::STATED && !AggregateFilterMatch::own_allowance_stated(pico) {
@@ -1638,14 +1635,6 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
-                );
-            }
-            if !FragmentFirstAfterGap::STATED && !FragmentFirstAfterGap::own_allowance_stated(pico)
-            {
-                assert!(FragmentFirstAfterGap::DOMAIN.contains(FragmentFirstAfterGap::Drop));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).fragment_first_after_gap(),
-                    FragmentFirstAfterGap::Drop
                 );
             }
             if !TcpKeepalive::STATED && !TcpKeepalive::own_allowance_stated(pico) {
@@ -1955,7 +1944,7 @@ mod tests {
         pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
         pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
         pico!(CrossingLinks, CrossingLinks::KeepEach);
-        pico!(HandshakeCookie, HandshakeCookie::Unchecked);
+        pico!(HandshakeCookie, HandshakeCookie::Drawn);
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);
@@ -1974,7 +1963,6 @@ mod tests {
         pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
-        pico!(FragmentFirstAfterGap, FragmentFirstAfterGap::Drop);
         pico!(StaleSnChain, StaleSnChain::End);
         pico!(ReplyExtChain, ReplyExtChain::Refuse);
         pico!(TcpKeepalive, TcpKeepalive::On);

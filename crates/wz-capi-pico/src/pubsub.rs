@@ -2011,10 +2011,10 @@ static PUBLISHER_PUT_SEND: SendFacts = SendFacts {
 };
 
 /// Where `ze_advanced_publisher_put_options_t` holds what an advanced put sends beside its
-/// payload: the encoding and the attachment its embedded put options move in. Its timestamp and
-/// source info are not read: the publisher's own sequencing writes both, as zenoh-pico's does
-/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `opt.put_options.timestamp = &timestamp;`),
-/// so a caller's value never reaches the wire there and must not here.
+/// payload: the encoding and the attachment its embedded put options move in, and the timestamp
+/// they state, which the sample is sent and kept with in place of the publisher's. zenoh-pico
+/// writes its own over it (cell `ze_advanced_publisher_put 0 scene-timestamp`). The source info is
+/// not read: it is the publisher's number, which its subscribers order and recover by.
 #[cfg(feature = "advanced")]
 static ADVANCED_PUT_SEND: SendFacts = SendFacts {
     encoding: Some(field_at!(
@@ -2025,19 +2025,25 @@ static ADVANCED_PUT_SEND: SendFacts = SendFacts {
         crate::advanced::ze_advanced_publisher_put_options_t,
         put_options.attachment: *mut z_moved_bytes_t
     )),
-    timestamp: None,
+    timestamp: Some(field_at!(
+        crate::advanced::ze_advanced_publisher_put_options_t,
+        put_options.timestamp: *mut z_timestamp_t
+    )),
     source_info: None,
     is_express: None,
     levels: None,
 };
 
-/// What an advanced delete reads of its options: nothing, its timestamp and source info being the
-/// publisher's own, as zenoh-pico's `ze_advanced_publisher_delete` writes them.
+/// What an advanced delete reads of its options: the timestamp, as an advanced put
+/// ([`ADVANCED_PUT_SEND`]).
 #[cfg(feature = "advanced")]
 static ADVANCED_DELETE_SEND: SendFacts = SendFacts {
     encoding: None,
     attachment: None,
-    timestamp: None,
+    timestamp: Some(field_at!(
+        crate::advanced::ze_advanced_publisher_delete_options_t,
+        timestamp: *mut c_void
+    )),
     source_info: None,
     is_express: None,
     levels: None,
@@ -2786,7 +2792,7 @@ impl WriteFilter {
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     pub(crate) fn key(&self) -> Option<&DeclaredKeyexpr> {
         // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
-        // the declaration (`crate::keyexpr::write_row_owner`).
+        // the declaration (`crate::keyexpr::row_owner`).
         unsafe { crate::keyexpr::declared_of(self.lend()) }
     }
 
@@ -3921,20 +3927,21 @@ mod put_options_tests {
         }
     }
 
-    /// The advanced put reads, through the plain write's one body, the moved attachment of the put
-    /// options it embeds and neither the caller's timestamp nor its source info, which the
-    /// publisher's sequencing writes; the advanced delete reads nothing; and each door spends what
-    /// it was moved through that body, answering a null publisher as the plain doors do. Turned
-    /// red by a row that reads the embedded timestamp (`ADVANCED_PUT_SEND`), an offset that misses
-    /// the embedded struct, a delete row that reads a field, or a door that reads its options
-    /// through a body of its own (the body would read no row).
+    /// The advanced put reads, through the plain write's one body, the moved attachment and the
+    /// timestamp of the put options it embeds and not their source info, which is the publisher's
+    /// number; the advanced delete reads its timestamp alone; and each door spends what it was
+    /// moved through that body, answering a null publisher as the plain doors do. Turned red by a
+    /// row that reads the embedded source info, an offset that misses the embedded struct, a row
+    /// that lets the timestamp go, or a door that reads its options through a body of its own (the
+    /// body would read no row).
     #[cfg(feature = "advanced")]
     #[test]
-    fn the_advanced_doors_read_through_the_plain_rows_what_the_block_does_not_write() {
+    fn the_advanced_doors_read_through_the_plain_rows_all_but_the_source_info() {
         use super::send_rows::last;
         use super::{WriteOf, ADVANCED_DELETE_SEND, ADVANCED_PUT_SEND};
         use crate::advanced::{
-            ze_advanced_publisher_delete, ze_advanced_publisher_put,
+            ze_advanced_publisher_delete, ze_advanced_publisher_delete_options_default,
+            ze_advanced_publisher_delete_options_t, ze_advanced_publisher_put,
             ze_advanced_publisher_put_options_t,
         };
         use crate::result::Z_ERR_NULL;
@@ -3944,7 +3951,10 @@ mod put_options_tests {
             WriteOf::advanced_put(core::ptr::null()).kind,
             SampleKind::Put
         );
-        assert_eq!(WriteOf::advanced_delete().kind, SampleKind::Del);
+        assert_eq!(
+            WriteOf::advanced_delete(core::ptr::null()).kind,
+            SampleKind::Del
+        );
         let (mut attachment, mut time) = (moved(b"att"), stamp(42));
         // SAFETY: options of plain pointers, zeroed, then laid by their default and set by name.
         let mut options = unsafe { core::mem::zeroed::<ze_advanced_publisher_put_options_t>() };
@@ -3956,15 +3966,26 @@ mod put_options_tests {
         let parts = unsafe { parts_of(&options, &ADVANCED_PUT_SEND) };
         assert_eq!(attachment_of(&parts).as_deref(), Some(&b"att"[..]));
         assert!(attachment._this.handle.is_null(), "the attachment is spent");
+        assert_eq!(
+            parts.timestamp().map(|stated| stated.time),
+            Some(42),
+            "the timestamp the program states"
+        );
         assert!(
-            parts.timestamp().is_none() && parts.source_info().is_none(),
-            "the stamps are the publisher's to write"
+            parts.source_info().is_none(),
+            "the source info is the publisher's to write"
         );
         drop(parts);
-        // SAFETY: as above; the delete's row reads no field.
-        let parts = unsafe { parts_of(&options, &ADVANCED_DELETE_SEND) };
+        // SAFETY: options of plain pointers, zeroed, then laid by their default and set by name.
+        let mut delete = unsafe { core::mem::zeroed::<ze_advanced_publisher_delete_options_t>() };
+        // SAFETY: a live local.
+        unsafe { ze_advanced_publisher_delete_options_default(&mut delete) };
+        delete.timestamp = core::ptr::from_mut(&mut time).cast();
+        // SAFETY: a live options struct of the row's type.
+        let parts = unsafe { parts_of(&delete, &ADVANCED_DELETE_SEND) };
         assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-        assert!(parts.timestamp().is_none() && parts.source_info().is_none());
+        assert_eq!(parts.timestamp().map(|stated| stated.time), Some(42));
+        assert!(parts.source_info().is_none());
         drop(parts);
 
         let (mut payload, mut attachment) = (moved(b"v"), moved(b"a"));
@@ -5576,12 +5597,14 @@ impl WriteOf {
         }
     }
 
-    /// `ze_advanced_publisher_delete`'s, whose options carry nothing the delete sends.
+    /// `ze_advanced_publisher_delete`'s, which sends no payload.
     #[cfg(feature = "advanced")]
-    pub(crate) fn advanced_delete() -> Self {
+    pub(crate) fn advanced_delete(
+        options: *const crate::advanced::ze_advanced_publisher_delete_options_t,
+    ) -> Self {
         Self {
             kind: SampleKind::Del,
-            options: core::ptr::null(),
+            options: options.cast(),
             facts: &ADVANCED_DELETE_SEND,
             asked: false,
         }
@@ -5703,6 +5726,7 @@ pub(crate) unsafe fn write_family(
                 wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::lent(
                     parts.encoding.as_ref().map(OwnedEncoding::view),
                     parts.sent_attachment().ok().flatten(),
+                    parts.timestamp(),
                 ),
             ),
         }
@@ -6232,7 +6256,6 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 pub(crate) const PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Publisher,
     retraction: crate::door::Retraction::ById,
-    lends_key: true,
     door: crate::refusal::Door::WriteFilter,
     encoding_at: crate::door::encoding_place(
         field_at!(z_publisher_options_t, encoding: *mut c_void),
@@ -6330,6 +6353,7 @@ pub(crate) unsafe fn declare_publisher_part(
             options.cast(),
             encoding.map(OwnedEncoding::view),
             block.as_mut_ptr().cast(),
+            false,
             #[cfg(feature = "publisher-metadata")]
             crate::door::Stated::NONE,
         )?;
@@ -6533,7 +6557,6 @@ pub(crate) unsafe fn subscriber_order(
 pub(crate) const SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Subscriber,
     retraction: crate::door::Retraction::ByRole,
-    lends_key: true,
     door: crate::refusal::Door::Entity,
     encoding_at: None,
 };

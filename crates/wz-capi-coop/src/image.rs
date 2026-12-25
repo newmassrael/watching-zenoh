@@ -530,6 +530,16 @@ impl<S: ZeroEmpty> ImageState<S> {
         }
     }
 
+    /// Whether the memory the block came from gives each link over a program's transport past the
+    /// first its queue apart from it ([`ArenaMemory::link_queues`]).
+    #[cfg(all(feature = "memory-rows", wz_queues_parted))]
+    pub(crate) fn queues_apart(&self) -> bool {
+        // SAFETY: as `Self::block_bytes`'s: the hold's count is the first field of the block's head,
+        // which names its memory for as long as the block is held.
+        let memory = unsafe { (*self._hold.kept().cast::<ImageKept>().as_ptr()).memory };
+        memory.link_queues().is_some()
+    }
+
     /// Whether the program uses the block again as its last holder lets go
     /// ([`ArenaMemory::goes_back_at_the_drop`]).
     #[cfg(wz_reads_out_beside)]

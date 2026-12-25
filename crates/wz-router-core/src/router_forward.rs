@@ -488,6 +488,9 @@ use wz_session_core::transport_profile::owned::{
 use wz_session_core::wire::PushOwnedVariant;
 use wz_session_core::wire::{PushOwned, RequestOwned, ResponseOwned};
 
+mod behind_gateways;
+#[cfg(test)]
+mod behind_gateways_tests;
 #[cfg(feature = "routing-interest-pending-gc")]
 mod brokered_interest;
 #[cfg(test)]
@@ -2293,6 +2296,10 @@ struct RouterFaceState<L: RouterEngine> {
     /// shape the retired single-net forwarder's face state had
     /// (`hashbrown` to match `resolve_wireexpr`'s table type).
     keyexpr_table: hashbrown::HashMap<u64, String>,
+    /// The keys the node's session declared to the face's peer before the router held the face
+    /// (`taken_over`), by the ids the peer names them by; `None` for a peer it declared none to.
+    /// The router declares no key to a face, so nothing is added.
+    named_before: Option<Arc<hashbrown::HashMap<wz_session_core::wire_id::ExprId, String>>>,
     /// Whether the face has ended its initial declarations: the `DeclareFinal` of
     /// [`INITIAL_INTEREST_ID`] came in from it. Two peers that meet north-bound each push what
     /// they hold when a face comes up and end it with that message (`zenoh/src/net/routing/hat/peer/mod.rs`
@@ -2311,10 +2318,15 @@ impl<'a, F: FaceIo, L: RouterEngine> Face<'a, F, L> {
     /// The spaces a key the face's peer sends is read in: the peer's declarations on the link,
     /// then the dictionary of key ids every node shares when the link holds one, and the build's
     /// key table where the link agreed it, for an id the peer did not declare. The router
-    /// declares no key expression to a face, so an `M=0` id can name only one of those.
+    /// declares no key expression to a face, so an `M=0` id can name only one of those, or a key
+    /// the node's session declared to the peer before the router held the face.
     fn key_spaces(self) -> MappingSpaces<'a, wz_session_core::bounded::Heap> {
-        let spaces = MappingSpaces::peer_only(&self.facts.keyexpr_table)
-            .reading_key_table(self.runtime.key_table);
+        let theirs = &self.facts.keyexpr_table;
+        let spaces = match &self.facts.named_before {
+            Some(ours) => MappingSpaces::with_own(theirs, &**ours),
+            None => MappingSpaces::peer_only(theirs),
+        }
+        .reading_key_table(self.runtime.key_table);
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.runtime.key_form.ids() {
             return spaces.with_shared(ids);
@@ -11022,8 +11034,10 @@ impl<
             InboundFace::Held(s) => {
                 let text = lent_keyexpr(key, s.key_spaces(), composed)?;
                 // A key that resolved from an id with no suffix is the face's alias for that id,
-                // whose legs the face keeps.
-                let alias = (key.id != 0 && key.suffix.is_none())
+                // whose legs the face keeps by that id alone: not where the id is one of ours,
+                // which may be the number of an alias of the face's too.
+                let aliased = key.senders || s.facts.named_before.is_none();
+                let alias = (aliased && key.id != 0 && key.suffix.is_none())
                     .then(|| (&*s.facts.alias_routes, peer_key(key.id)));
                 Some((text, alias))
             }
@@ -16825,6 +16839,7 @@ impl<
             RouterFaceState {
                 link: added.map(|(link, _, _)| link),
                 keyexpr_table: hashbrown::HashMap::new(),
+                named_before: None,
                 initial_final: false,
                 alias_routes: Arc::default(),
             },
@@ -16844,7 +16859,12 @@ impl<
             }
         }
         let flood_done = self.now_us();
-        self.replay_declarations_to_new_face(id, tier);
+        // A face taken over that is to wait does so once every face is
+        // ([`FaceRouter::wait_for_gateways`]).
+        let waits = coming == taken_over::Coming::New && self.wait_for_gateways(id);
+        if !waits {
+            self.replay_declarations_to_new_face(id, tier);
+        }
         if coming == taken_over::Coming::New {
             self.end_initial_declarations(id, tier);
         }
@@ -17641,6 +17661,9 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                 // link-local alias for resolution; the Request/Response query
                 // plane is the COMPUTE slice.
                 NetworkMessage::Declare(declare) => {
+                    if on.hear_handled(id, declare) {
+                        return;
+                    }
                     // A solicited answer on a gateway face, to an interest THIS node
                     // brokered, belongs to the client that is waiting: consumed here, and
                     // not a topology change for the ordinary ingest.
@@ -17993,6 +18016,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
             let mut on = self.on_tables_mut();
             // Reconciled only for a face whose link left a mesh's graph, as on its coming.
             let (moved_graph, left) = on.deregister(id);
+            // The face may be the gateway another waited for.
+            on.go_on_past_gateways();
             #[cfg(feature = "routing-token-tables")]
             if moved_graph {
                 on.reconcile_token_advertisements();
@@ -18046,9 +18071,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         // The tables are written only where a tree is due: a write publishes a version and has the
         // node's own face look at the tables again, and a node at rest would do both every period.
         // A tree made due after the look is the next tick's.
-        let due = self.on_tables().trees_due();
-        if due {
-            self.on_tables_mut().flush_trees();
+        let (due, overdue) = {
+            let on = self.on_tables();
+            (on.trees_due(), on.gateways_overdue())
+        };
+        if due || overdue {
+            let mut on = self.on_tables_mut();
+            on.flush_trees();
+            on.go_on_past_gateways();
         }
         self.on_tables().tick();
         // Transitions a telling that unwound left queued are told with no write to wait for.

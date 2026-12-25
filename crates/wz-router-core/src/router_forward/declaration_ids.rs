@@ -79,7 +79,7 @@ impl DeclarationIds {
     /// Keep `declared`, what the face was told before the router held it: the key keeps the id it
     /// was told under, a complete queryable's before another's, and no id given from here on is one
     /// of theirs.
-    pub(super) fn told_before(&mut self, declared: &[ToldBefore]) {
+    pub(super) fn told_before<'t>(&mut self, declared: impl Iterator<Item = &'t ToldBefore>) {
         for told in declared {
             self.last = self.last.max(told.id);
             // One that went holds no key: its id alone is no other's.
@@ -183,6 +183,23 @@ impl<
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
+    /// The role the face `id` is held under by the store of what it asked for and was told of
+    /// `kind` ([`FutureInterestStore`]), which gives those declarations their ids; `None` where
+    /// they are numbered here, or are not kept by id.
+    pub(super) fn told_by_store(&self, id: FaceId, kind: EntityKind) -> Option<InterestOrigin> {
+        if kind == EntityKind::Token && !cfg!(feature = "routing-token-tables") {
+            return None;
+        }
+        let state = self.tables.faces.get(&id)?;
+        if self.is_client_face(id) {
+            Some(InterestOrigin::Client)
+        } else if self.asks_for_declarations(id) && !self.numbered_for(state.runtime).covers(kind) {
+            Some(InterestOrigin::PeerHat)
+        } else {
+            None
+        }
+    }
+
     /// What leaves numbered for `face`: everything for the router that holds this node as a
     /// client, tokens for a face of a south region the peer hat serves (its subscribers and
     /// queryables carry the id of the interest that asked for them).
@@ -198,7 +215,8 @@ impl<
 
     /// Number a declaration that leaves for `state`; any other message, and any face that keeps
     /// declarations by key, is returned as it came. `None` for a declaration the face holds as it
-    /// was told it before the router held the face ([`DeclarationIds::holds_already`]). A
+    /// was told it before the router held the face ([`DeclarationIds::holds_already`]), and for one
+    /// that waits for the older gateways ([`Self::held_from`]). A
     /// withdrawal of a key the face was told under several ids names the last of them, and each of
     /// the others is left in `others` for the caller to withdraw before it.
     pub(super) fn number_declaration(
@@ -207,6 +225,9 @@ impl<
         mut msg: NetworkMessage,
         others: &mut Vec<u64>,
     ) -> Option<NetworkMessage> {
+        if self.held_from(state.runtime, &msg) {
+            return None;
+        }
         let numbered = self.numbered_for(state.runtime);
         if numbered == Numbered::Nothing || !matches!(msg, NetworkMessage::Declare(_)) {
             return Some(msg);

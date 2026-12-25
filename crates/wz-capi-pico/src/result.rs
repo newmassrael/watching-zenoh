@@ -197,7 +197,8 @@ pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = code(ResultKind::Locato
 /// `_Z_ERROR("Multiple listen locators are not supported in zenoh-pico");`), or in a build with
 /// `listen-set` more than the build's `MAX_LISTENS`, or whose every
 /// connect locator is one pico's reading of a locator refuses
-/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`). Matches
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`); and a `z_scout`
+/// whose group locator is no `udp/` address. Matches
 /// pico `_Z_ERR_CONFIG_LOCATOR_INVALID`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
 /// `_Z_ERR_CONFIG_LOCATOR_INVALID = -91,`).

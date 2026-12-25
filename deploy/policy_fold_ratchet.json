@@ -27,7 +27,6 @@
     "crates/wz-runtime-tokio-test-support/src/sessions.rs::close_the_peer_reads::EstablishmentFailure": 1,
     "crates/wz-runtime-tokio/src/accept_loop.rs::peer_loop_shared::RoutingFaceDrive": 1,
     "crates/wz-runtime-tokio/src/lib.rs::neutral::MulticastLoopback": 1,
-    "crates/wz-runtime-tokio/src/link_socket.rs::configure_stream::TcpKeepalive": 1,
-    "crates/wz-runtime-tokio/src/session/offload.rs::spawn::SubscriberOverload": 1
+    "crates/wz-runtime-tokio/src/link_socket.rs::configure_stream::TcpKeepalive": 1
   }
 }

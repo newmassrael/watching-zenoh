@@ -1,0 +1,21 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "excluded"
+wz-pico = "excluded"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[faults]
+NamesWhole = "pass"
+KeepsUndeclared = "fail"
+NeedsUndeclaredKey = "fail"
+RoutesUnmatched = "fail"
+SendsNothing = "fail"
+SendsOther = "fail"
+AnswersNoInterest = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"
