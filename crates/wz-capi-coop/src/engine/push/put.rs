@@ -1356,7 +1356,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
         match put.by {
             PutBy::Bare(facts, own)
-                if own.levels.get().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
+                if own.levels.bits().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
             {
                 let (reliable, congestion) = PutBy::bare_rides(facts, own.levels);
                 self.drops(reliable, congestion) != droppable
@@ -1372,8 +1372,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
     fn own_way(levels: wz_session_core::qos::OwnLevels) -> Option<Option<PlainPutParams>> {
-        match levels.get() {
-            Some(levels) => levels.plain_params().map(Some),
+        match levels.bits() {
+            Some(bits) => QosLevels::plain_params_in(bits).map(Some),
             None => Some(None),
         }
     }
@@ -1451,7 +1451,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Bare(_, own) => self
                 .ways
                 .plain_way(row_of(put.filter()?)?)
-                .and_then(|way| own.levels.get().map_or(Some(way), QosLevels::plain_params))
+                .and_then(|way| {
+                    own.levels
+                        .bits()
+                        .map_or(Some(way), QosLevels::plain_params_in)
+                })
                 .filter(|way| {
                     let (reliable, congestion) = PutBy::plain_rides(way);
                     self.drops(reliable, congestion)
@@ -1856,7 +1860,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 links: RowLinks::ANY,
                 node: None,
                 #[cfg(feature = "link-history-gate")]
-                gate: None,
+                gate: match put.by {
+                    PutBy::Options(opts) => match opts.publisher {
+                        Some(filter) => Self::gates_of_publisher(core, filter)?,
+                        None => None,
+                    },
+                    PutBy::Plain(_) | PutBy::Bare(..) => None,
+                },
             }),
             PutNamed::Row(filter) => {
                 // SAFETY: the filter stands across its entity's put: its entity's owner, the one
@@ -1904,6 +1914,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-history-gate")]
             gate: None,
         }
+    }
+
+    /// What the gates of the publisher holding write filter `filter` read now, for a put that lends
+    /// its own key and names the publisher (`PublishOptions::publisher`). `None` for a filter the
+    /// tables hold no more: its publisher went with its session, and its gate with it, so the put
+    /// is sent nowhere.
+    #[cfg(feature = "link-history-gate")]
+    fn gates_of_publisher(
+        core: &EngineState<L, C, Abi>,
+        filter: FilterId,
+    ) -> Option<Option<crate::engine::history_gates::GatedBy>> {
+        tables(&core.app).kept_write_filter(row_of(filter)?)?;
+        Some(
+            core.engine
+                .history_gates
+                .gated_by(row_of(filter), || core.engine.now_us()),
+        )
     }
 
     /// `key`, read off write filter `filter`'s row under the take `core` is, with what its
@@ -2448,8 +2475,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter, own.body.is_some())?;
-        let reached = kept.reached();
+        let (kept, reached) = self.prepared.read(filter, own.body.is_some())?;
+        let reached = &reached;
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
         let way = Self::own_way(own.levels)?;
@@ -2592,8 +2619,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a prepared put is read on a thread that holds its session"
         );
         // One forgotten since the mark was read lets the lock go, and a take sends the put.
-        let kept = self.prepared.read(row, own.body.is_some())?;
-        let reached = kept.reached();
+        let (kept, reached) = self.prepared.read(row, own.body.is_some())?;
+        let reached = &reached;
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
         // Kept since the lock was waited for or tried, by a put of other levels: a take sends this
@@ -2660,7 +2687,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter, own.body.is_some())?;
+        let (kept, _) = self.prepared.read(filter, own.body.is_some())?;
         let (mapping_id, qos) = kept.of_groups()?;
         let way = Self::own_way(own.levels)?;
         let (qos, send) = match way {
@@ -2776,7 +2803,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn entity_way(put: &PutOn<'_>) -> Option<PlainPutParams> {
         match put.by {
-            PutBy::Bare(facts, own) => own.levels.get().and_then(|_| facts.levels().plain_params()),
+            PutBy::Bare(facts, own) => own
+                .levels
+                .bits()
+                .and_then(|_| facts.levels().plain_params()),
             PutBy::Options(_) | PutBy::Plain(_) => None,
         }
     }
@@ -5505,7 +5535,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own: None,
         }) {
             FilteredPut::Sent(sent) => sent,
-            // A publish no publisher made has no filter to hold it back, and is no plain put.
+            // A publish its caller names has no filter to hold it back, and is no plain put; one
+            // whose publisher is gone (`Self::gates_of_publisher`) is sent nowhere.
             FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
     }

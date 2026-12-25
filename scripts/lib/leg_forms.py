@@ -107,9 +107,8 @@ the forms up to the cut, with the name of each form past it, and `--after N` tho
 prints them as the units of bx.toml's `[checks.land-forms]`, one JSON line a form, each run by
 `shape_runner.py` (the runner of `[checks.preflight]`).
 
-No form is compiled on a landing's way. The postsubmit tier (`postsubmit_forms.py`) compiles every form a
-landing asked for after it, with every other form of main, and charges one that does not compile to the
-landing it starts failing at. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
+No form is compiled on a landing's way. Every form a landing asked for is compiled after it, with every other
+form of main (`postsubmit_forms.py`), which names the landings since one that does not compile last did. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
 beside the queue (`queue_forms.py`, `judged_span`), and a red there is told and holds nothing. Both are compile
 checks, not a run of a lane.
 
@@ -145,7 +144,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import types
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -1654,13 +1652,6 @@ def tree_key(form: Form, tree: GitTree) -> str:
     return hashlib.sha256(f"{form.command()}\0{tree.tree}".encode()).hexdigest()
 
 
-def judged_key(form: Form, key: str, row: dict, tree: GitTree) -> str:
-    """The key the verdict of a results line is of: `key`, the form's own, or the whole tree's where bx says
-    something of the verdict. It says so of one its unit gave over the whole tree, having read what its inputs do
-    not name (bx RFC 0020, 5.2), and of no ordinary pass; any other word is held against the key as well."""
-    return tree_key(form, tree) if row.get("note") else key
-
-
 def form_mem_gb(env: Mapping[str, str]) -> float | None:
     """The memory a form's unit asks for by name: the compiler's and its slot's where `SLOT_GB_ENV` says
     one, else None. bx learns each form's own from its runs, and they differ sevenfold (1.1 GB the
@@ -2243,7 +2234,7 @@ def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
         print(f"land-forms: {line}")
     if later:
         print(f"land-forms: {later} form(s) past the first {first} compile after the landing "
-              "(postsubmit_forms.py); a red there is charged to the landing it starts failing at")
+              "(postsubmit_forms.py); a red there names the items landed since it last passed")
     if not chosen:
         print(f"land-forms: {span} asks for no form: it changes no Rust source a package builds")
         return Judged(0)
@@ -2454,9 +2445,11 @@ def selftest() -> None:
     unlinted = MemoryTree(trees)
     assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)
     ours = GitTree(Path(__file__).resolve().parents[2], "HEAD")
-    # Red if a script of this tree says its lint in a way the reader does not follow.
-    lints = linted(ours, lane_graph.workspaces(ours))
-    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "conformance/patch-control" not in lints, lints
+    # Red if a script of this tree says its lint in a way the reader does not follow: it then answers every workspace,
+    # and with them one put beside this tree's that no script can name.
+    none = {"none/Cargo.toml": homes["a"].replace("pa", "of-no-lane"), "none/Cargo.lock": lock.format("of-no-lane")}
+    lints = linted(ours, {**lane_graph.workspaces(ours), **lane_graph.workspaces(MemoryTree(none))})
+    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "none" not in lints, lints
     # Red if a build script of this tree that states a cfg, or a word another reads, is one no form can be asked of. The
     # session core's was, from 2026-12-17 to 2026-12-25: 196 conditions of one landing were UNKNOWN, and it broke a form
     # no one compiled.
@@ -3107,12 +3100,6 @@ def selftest() -> None:
                      "far/Cargo.toml": '[package]\nname = "far"\n', "far/src/lib.rs": ""}, {"sub": "1" * 40})
         beside = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
         assert {"far/Cargo.toml", "sub/**"} <= set(beside) and "far/**" not in beside, beside
-
-    # A verdict bx says something of is of the whole tree: red if it is kept by what the form was declared to read.
-    whole = types.SimpleNamespace(tree="t")
-    said_whole = {"exit": 0, "note": "it read w/tool/Cargo.toml, which its inputs do not name"}
-    assert judged_key(locked, "k", {"exit": 0, "note": ""}, whole) == judged_key(locked, "k", {"exit": 0}, whole) == "k"
-    assert judged_key(locked, "k", said_whole, whole) == tree_key(locked, whole) != "k"
 
     # The legs of the packages that use a changed one: the body of a module under a feature changed, and no name or cfg.
     held_at, core_at = "w/core/src/held.rs", "w/core/src/lib.rs"

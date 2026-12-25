@@ -443,6 +443,7 @@ pub fn guard_duration(text: &str) -> Option<Duration> {
 /// The port type documents a system port of a test case may be of.
 const TMP_PORT_FILE: &str = "tmp_port.scxml";
 const WIRE_PORT_FILE: &str = "wire_port.scxml";
+const AC_PORT_FILE: &str = "ac_port.scxml";
 
 /// What a test case needs of the test system that runs it, as its documents state it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -504,6 +505,7 @@ fn needs_of(configuration: &str, components: &[&str]) -> Result<CaseNeeds, Strin
         links: Vec::new(),
         parameters: Vec::new(),
     };
+    let mut controls = 0;
     let document = parse(configuration)?;
     let elements = |name: &'static str| {
         document
@@ -523,13 +525,21 @@ fn needs_of(configuration: &str, components: &[&str]) -> Result<CaseNeeds, Strin
                 needs.upper_tester = Some(id.to_string());
             }
             Some(WIRE_PORT_FILE) => needs.links.push(id.to_string()),
+            // The adapter of the link holds it, and it asks nothing of the environment.
+            Some(AC_PORT_FILE) => controls += 1,
             _ => {
                 return Err(format!(
                     "the system port {id:?} is neither the one channel to the upper tester nor a \
-                     test link"
+                     test link nor the adapter control port of one"
                 ))
             }
         }
+    }
+    if controls > needs.links.len() {
+        return Err(format!(
+            "it has {controls} adapter control ports for {} test links",
+            needs.links.len()
+        ));
     }
     for component in components {
         let document = parse(component)?;
@@ -978,6 +988,24 @@ guard = "60s"
     }
 
     #[test]
+    fn an_adapter_control_port_is_of_a_test_link_and_is_no_need() {
+        let needs = case_needs("TP-BATCH-1").unwrap();
+        assert_eq!(needs.links, ["link"]);
+        assert_eq!(needs.parameters, case_needs("TP-SN-1").unwrap().parameters);
+        let configuration = text_of("ats/configurations/tp_batch_1_configuration.scxml").unwrap();
+        let without = edit(
+            configuration,
+            r#"  <sce:system-port id="link" type="WirePort"/>"#,
+            "",
+        );
+        let refused = needs_of(&without, &[]).unwrap_err();
+        assert!(
+            refused.contains("1 adapter control ports for 0"),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn the_committed_ats_file_holds() {
         let (_, structure) = committed();
         let found = check_ats(&structure, &AtsFile::committed().unwrap());
@@ -1037,7 +1065,15 @@ guard = "60s"
         assert!(
             doc.contains(r#"<sce:execute test-case="TpJoin1" guard="60s" requires="t-mcast"/>"#)
         );
-        assert_eq!(doc.matches("<sce:execute ").count(), 15);
+        let (_, transport) = structure
+            .purposes
+            .iter()
+            .find(|(_, file)| file.part == "transport")
+            .unwrap();
+        assert_eq!(
+            doc.matches("<sce:execute ").count(),
+            transport.purposes.len()
+        );
         assert!(!doc.contains("TpPush1"), "a part not realised has no case");
     }
 

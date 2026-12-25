@@ -1,0 +1,20 @@
+title = "a key's facts are read where a row's answer asks for them"
+design = "docs/size/steps/turn-work.md"
+section = "9.6"
+status = "branch"
+branch = "st-rx3-14-1225"
+change = "I8270404bc23e2e6777073f1b9d09afe2fc2b742a"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the instructions of a received message: the facts are 143 on a planned key in the build of one thread and 179 on a
+# new key with threads, read at 34b35f5acf1. No body of the table's walks reads them for a row that answers without them. The
+# three images are read at 97e135b4a1d over main 16874c60cb5, RAM 0.
+measured = ["nostd=-32", "pdef=-80", "api=-128"]
+estimate = [-200, 100]
+deletes = [
+    "the facts of a key read as each message's fan is made",
+    "the depth of a key asked before the match that answers for it",
+    "the match of two keys handed both keys' facts, a second rule beside the one that asks a key late",
+]
+after = ["ST-RX3-13"]

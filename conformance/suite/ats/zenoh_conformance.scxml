@@ -17,6 +17,7 @@
   <sce:import kind="test-case" src="cases/tp_open_2.scxml" as="TpOpen2"/>
   <sce:import kind="test-case" src="cases/tp_ext_1.scxml" as="TpExt1"/>
   <sce:import kind="test-case" src="cases/tp_ext_2.scxml" as="TpExt2"/>
+  <sce:import kind="test-case" src="cases/tp_batch_1.scxml" as="TpBatch1"/>
   <sce:import kind="test-case" src="cases/tp_batch_2.scxml" as="TpBatch2"/>
   <sce:import kind="test-case" src="cases/tp_sn_1.scxml" as="TpSn1"/>
   <sce:import kind="test-case" src="cases/tp_frag_1.scxml" as="TpFrag1"/>
@@ -28,6 +29,8 @@
   <sce:import kind="test-case" src="cases/tp_req_2.scxml" as="TpReq2"/>
   <sce:import kind="test-case" src="cases/tp_int_1.scxml" as="TpInt1"/>
   <sce:import kind="test-case" src="cases/tp_ke_1.scxml" as="TpKe1"/>
+  <sce:import kind="test-case" src="cases/tp_route_1.scxml" as="TpRoute1"/>
+  <sce:import kind="test-case" src="cases/tp_route_2.scxml" as="TpRoute2"/>
   <sce:module-parameter id="T_VERSION" type="uint8" value="9"/>
   <sce:module-parameter id="T_FSN_RES" type="uint8" value="8"/>
   <sce:module-parameter id="T_RID_RES" type="uint8" value="8"/>
@@ -60,6 +63,7 @@
   <sce:execute test-case="TpOpen2" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpExt1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpExt2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpBatch1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpBatch2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpSn1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpFrag1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
@@ -71,4 +75,6 @@
   <sce:execute test-case="TpReq2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-query)"/>
   <sce:execute test-case="TpInt1" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpKe1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpRoute1" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
+  <sce:execute test-case="TpRoute2" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
 </scxml>
