@@ -3243,6 +3243,7 @@ pub(crate) fn client_config() -> Stated {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        peer_slots: None,
         stats: None,
     })
 }
@@ -6361,12 +6362,18 @@ fn the_peers_are_read_one_at_a_time_and_handed_on_with_the_session_free() {
     );
 }
 
-/// The places of an ABI over the engine in these tests: a table of one place for the session and
-/// one of a place for each publisher the session keeps, lent at the open.
+/// The places of an ABI over the engine in these tests: one place of the session's, and a table of
+/// a place for each publisher the session keeps, lent at the open.
 struct TwoPlaces {
-    lent: [wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>; 2],
+    session: core::ptr::NonNull<[u8]>,
+    lent: wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>,
     counts: [usize; 2],
 }
+
+// SAFETY: the session's place is an address in its arena, which these tests read and never write.
+unsafe impl Send for TwoPlaces {}
+// SAFETY: as `Send`.
+unsafe impl Sync for TwoPlaces {}
 
 /// The rows of [`TwoPlaces`].
 const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
@@ -6380,13 +6387,24 @@ const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
 impl wz_capi_port::AbiPlaces for TwoPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &TWO_PLACES;
 
+    type Own = core::ptr::NonNull<[u8]>;
+
+    fn own(
+        laid: &wz_session_core::bounded::Laid,
+        mut at: wz_session_core::bounded::At,
+    ) -> Self::Own {
+        TWO_PLACES[0].place(laid, &mut at, &wz_capi_port::KindRows::NONE)
+    }
+
     fn laid(
+        own: Self::Own,
         laid: &wz_session_core::bounded::Laid,
         mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
-            lent: TWO_PLACES.map(|row| row.lend(laid, &mut at, rows)),
+            session: own,
+            lent: TWO_PLACES[1].lend(laid, &mut at, rows),
             counts: TWO_PLACES.map(|row| row.count(rows)),
         }
     }
@@ -6432,13 +6450,13 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
     .expect("the session opens")
 }
 
-/// An open over an ABI whose places state rows lends their tables from the session's own arena,
-/// after every other row: a table of one place for the session and one of a place for each
+/// An open over an ABI whose places state rows lays them out in the session's own arena, apart
+/// from every other row: one place for the session, with no record, and a table of a place for each
 /// publisher the session's limit admits, the arena of an open over the port's callbacks, which
-/// keep none, larger by those tables exactly; and the ABI reaches them through the session alone,
-/// a place claimed lying in the arena. Turned red by the ABI's rows left out of
-/// the plan the open reserves by, a row counted by another kind or limit, tables lent from
-/// anywhere else, or a lend whose tables the ABI never receives.
+/// keep none, larger by those exactly; and the ABI reaches them through the session alone, the
+/// session's place and one claimed of the table each lying in the arena, apart. Turned red by the
+/// ABI's rows left out of the plan the open reserves by, a row counted by another kind or limit,
+/// places lent from anywhere else, or a lend whose places the ABI never receives.
 #[test]
 fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock() {
     use wz_session_core::session_tables::EntityKind;
@@ -6452,30 +6470,34 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
     assert!(publishers > 0, "the session keeps rows of publishers");
     let place_bytes = {
         use wz_session_core::bounded::Arena;
-        let body = |size, count| Arena::cells_body_bytes(size, count).and_then(Arena::span);
-        // Each table's links and places in the body, and its record in a slot of the head's.
-        body(40, 1)
-            .zip(body(24, publishers))
-            .map(|(session, rows)| 2 * crate::arena::RECORD_SLOT + session + rows)
+        // The session's place in the body; the table's links and places there, and its record in a
+        // slot of the head's.
+        Arena::span(40)
+            .zip(Arena::cells_body_bytes(24, publishers).and_then(Arena::span))
+            .map(|(session, rows)| crate::arena::RECORD_SLOT + session + rows)
     };
     assert_eq!(
         Some(placed.arena_bytes()),
         place_bytes.map(|bytes| without.arena_bytes() + bytes),
-        "the ABI's tables are rows of the arena"
+        "the ABI's places are rows of the arena"
     );
 
-    let (counts, lent) = placed.with_places((), |places, ()| {
-        (places.counts, places.lent.map(|table| table.capacity()))
-    });
+    let (counts, lent) =
+        placed.with_places((), |places, ()| (places.counts, places.lent.capacity()));
     assert_eq!(counts, [1, publishers]);
-    assert_eq!(lent, [1, publishers]);
+    assert_eq!(lent, publishers);
 
-    // The arena's place for the session, claimed through the session, is a place of its arena.
-    let at = placed.with_places((), |places, ()| {
-        let place = places.lent[0].claim().expect("its one place");
-        place.raw().0.cast_const()
+    let (own, at) = placed.with_places((), |places, ()| {
+        let place = places.lent.claim().expect("a publisher's place");
+        (places.session, place.raw().0.cast_const())
     });
+    assert_eq!(own.len(), 40);
+    assert!(placed.arena_holds(own.cast::<u8>().as_ptr().cast_const()));
     assert!(placed.arena_holds(at), "the place lies in the arena");
+    assert!(
+        !(own.addr().get()..own.addr().get() + 40).contains(&at.addr()),
+        "a publisher's place lies on the session's"
+    );
 }
 
 /// The ABI's places are reached under the session's lock: a reach made on the thread that holds it
@@ -6528,7 +6550,12 @@ impl Drop for OrderedPlaces {
 impl wz_capi_port::AbiPlaces for OrderedPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
+    type Own = ();
+
+    fn own(_: &wz_session_core::bounded::Laid, _: wz_session_core::bounded::At) {}
+
     fn laid(
+        (): (),
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
@@ -6639,7 +6666,12 @@ impl Drop for HoldPlaces {
 impl wz_capi_port::AbiPlaces for HoldPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
+    type Own = ();
+
+    fn own(_: &wz_session_core::bounded::Laid, _: wz_session_core::bounded::At) {}
+
     fn laid(
+        (): (),
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
