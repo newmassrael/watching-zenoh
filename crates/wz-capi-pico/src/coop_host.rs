@@ -447,12 +447,12 @@ mod scouting {
     /// The group is asked from a socket of its family, IPv4 or IPv6, as the window binds it. The
     /// window is `budget_ms` of `clock`: the host's, or the time base the scout's config names.
     /// Each datagram is read into the bytes of `table`, the caller's, where the Hello it carries
-    /// is kept.
+    /// is kept. Whether the window had a socket to ask from.
     pub(crate) fn scout_window<C: wz_capi_coop::ClockSource>(
         clock: &C,
         ask: ScoutAsk,
         table: &mut HelloTable<'_>,
-    ) {
+    ) -> bool {
         wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(clock, ask, table)
     }
 }
