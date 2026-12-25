@@ -27,15 +27,18 @@ are named where both are red.
 
 ## What a unit says
 
-bx keeps the last line a unit printed, cut to 300 bytes, so that line names every red leg first and then why, as far as it
-goes (`last_line`), and the lines before it say why of each. `postsubmit_forms.py --show` reads it back
+bx keeps the last line a unit printed, cut to 240 characters, so that line tells every red leg first and then why, as far
+as it goes (`last_line`), and the lines before it say why of each. Where the names alone are longer, those it has no room
+for are told by the code of each (`code_of`), four letters and figures. `postsubmit_forms.py --show` reads it back
 (`read_last`) and puts each gate in its table by its own name."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -44,6 +47,7 @@ import sys
 import zlib
 from pathlib import Path
 from typing import Callable, Iterable
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -62,12 +66,14 @@ SLOW = ("lane_verdicts", "tool_memory_gate", "verdict_ledger", "apt_package_cens
 #: once as it has cores.
 ROOM = {ASKED: (12, 6)}
 ROOM_OF_LEGS = (8, 10)
-#: How much of a line bx keeps, less what a character cut in two may cost.
-SAID_BYTES = 296
+#: The characters of a line bx keeps (its `REASON_WIDTH`).
+SAID_CHARS = 240
+CODE_LENGTH = 4
 #: How much of what a red gate said is printed: its end, which holds its verdict.
 GATE_LINES = 200
 _SAID = re.compile(r"^gates: (\d+) of \d+ red: (.*)$")
 _MORE = re.compile(r"^\+(\d+) more$")
+_CODED = re.compile(rf"^\+(\d+): ((?:[0-9a-z]{{{CODE_LENGTH}}} ?)+?)(?: \+(\d+) more)?$")
 
 
 def commands(body: str) -> dict[str, list[str]]:
@@ -110,6 +116,14 @@ def units_of(body: str) -> dict[str, list[str]]:
     return units
 
 
+def legs_here(root: Path, unit: str) -> list[str]:
+    """The legs of `unit` in the tree at `root`, none where the tree says none."""
+    try:
+        return units_of(lane_body(root)).get(unit, [])
+    except (OSError, ValueError):
+        return []
+
+
 def lane_body(root: Path) -> str:
     return runci_plan.lane_bodies((root / runci_plan.RUNCI).read_text(encoding="utf-8")).get(LANE, "")
 
@@ -137,36 +151,65 @@ def lines_of(whole: dict, units: Iterable[str]) -> list[dict]:
     return out
 
 
+def code_of(leg: str) -> str:
+    """The code a leg is told by where its name has no room, of its name alone."""
+    figures = "0123456789abcdefghijklmnopqrstuvwxyz"
+    left, code = int.from_bytes(hashlib.sha256(leg.encode()).digest()[:8], "big"), ""
+    for _ in range(CODE_LENGTH):
+        left, one = divmod(left, len(figures))
+        code += figures[one]
+    return code
+
+
 def last_line(reds: dict[str, str], total: int) -> str:
-    """The line bx keeps: how many of the unit's legs are red, their names, then why of each, as far as `SAID_BYTES` go."""
+    """The line bx keeps: how many of the unit's legs are red; their names, the last of them by their codes where the names
+    have no room, and by their number where the codes have none; then why of each, as far as `SAID_CHARS` go."""
     if not reds:
         return f"gates: none of {total} red"
-    line, named = f"gates: {len(reds)} of {total} red: ", 0
-    for leg in reds:
-        left = len(reds) - named - 1
-        more = f", +{left} more" if left else ""
-        if len(f"{line}{', ' if named else ''}{leg}{more}".encode()) > SAID_BYTES:
-            break
-        line += f"{', ' if named else ''}{leg}"
-        named += 1
-    if named < len(reds):
-        return f"{line}{', ' if named else ''}+{len(reds) - named} more"
+    head, names = f"gates: {len(reds)} of {total} red: ", list(reds)
+
+    def told(named: int, coded: int) -> str:
+        left = len(names) - named
+        more = f" +{left - coded} more" if left > coded else ""
+        codes = f"+{left}: {' '.join(map(code_of, names[named:named + coded]))}{more}"
+        return head + ", ".join(names[:named] + ([codes] if left else []))
+
+    whole = ((named, len(names) - named) for named in range(len(names), -1, -1))
+    part = ((0, coded) for coded in range(len(names) - 1, 0, -1))
+    line = next(line for line in (told(*how) for how in itertools.chain(whole, part)) if len(line) <= SAID_CHARS)
+    if len(names) > 1 and names[-1] not in line:
+        return line
     for leg, why in reds.items():
         said = f"{line} | {leg}: {' '.join(why.replace(' | ', ' / ').split())}"
-        if len(said.encode()) > SAID_BYTES:
-            return said.encode()[:SAID_BYTES].decode("utf-8", "ignore") if len(line.encode()) + len(leg) + 24 < SAID_BYTES else line
+        if len(said) > SAID_CHARS:
+            return said[:SAID_CHARS] if len(line) + len(leg) + 24 < SAID_CHARS else line
         line = said
     return line
 
 
-def read_last(said: str) -> dict[str, str] | None:
-    """The red legs a line of `last_line` names, each with why ("" where the line does not reach it), and those it only
-    counts as `+<n> more`. None for another line."""
+def read_last(said: str, legs: Iterable[str] = ()) -> dict[str, str] | None:
+    """The red legs a line of `last_line` tells, each with why ("" where the line does not reach it): one it names, one of
+    `legs` (the unit's) by its code, a code none of them has as itself, one that two of them have as both; and those it only
+    counts, as `+<n> more`. None for another line."""
     match = _SAID.match(said.strip())
     if match is None:
         return None
     names, *whys = match.group(2).split(" | ")
-    reds = dict.fromkeys(names.split(", "), "")
+    *plain, last = names.split(", ")
+    coded = _CODED.match(last)
+    if coded:
+        by_code: dict[str, list[str]] = {}
+        for leg in legs:
+            by_code.setdefault(code_of(leg), []).append(leg)
+        codes = coded.group(2).split()
+        plain += [" or ".join(by_code.get(code, [code])) for code in codes]
+        if coded.group(3):
+            plain.append(f"+{coded.group(3)} more")
+        if int(coded.group(1)) != len(codes) + int(coded.group(3) or 0):
+            return None
+    else:
+        plain.append(last)
+    reds = dict.fromkeys(plain, "")
     for why in whys:
         leg, _, text = why.partition(": ")
         if leg in reds:
@@ -294,12 +337,24 @@ def selftest() -> int:
     # Red if a long reason takes the place of a name, or a name that found none is not counted.
     long = {f"gate_number_{n}": "x" * 400 for n in range(5)}
     line = last_line(long, 9)
-    expect("the names stand before a reason that is cut", len(line.encode()) <= SAID_BYTES and list(read_last(line) or {}) == list(long)
+    expect("the names stand before a reason that is cut", len(line) <= SAID_CHARS and list(read_last(line) or {}) == list(long)
            and (read_last(line) or {})["gate_number_0"].startswith("xxx"), line)
-    many = {f"gate_number_{n:03}": "why" for n in range(60)}
+    # Red if a gate is lost where the names of the reds are longer than the line, or is told as another.
+    many = {f"gate_number_{n:03}_of_a_long_name": "why" for n in range(20)}
     line = last_line(many, 70)
-    back = read_last(line) or {}
-    expect("names past the line are counted", len(line.encode()) <= SAID_BYTES and line.endswith(f"+{60 - len(back) + 1} more") and len(back) > 9, line)
+    back = read_last(line, [*many, "another"]) or {}
+    expect("a name with no room is told by its code", len(line) <= SAID_CHARS and list(back) == list(many) and "gate_number_000_of" in line, line)
+    expect("a code no leg of the unit has stands as itself", len(set(read_last(line) or {}) - set(many)) == 20 - line.count("gate_number"), line)
+    expect("the line of a turn cut within its names is none", read_last(line[:-2]) is None, line)
+    with mock.patch(f"{__name__}.code_of", lambda leg: "same"):
+        expect("two legs of one code are both told", list(read_last("gates: 1 of 9 red: +1: same", ["a", "b"]) or {}) == ["a or b"])
+    most = {f"gate_number_{n:03}": "why" for n in range(90)}
+    line = last_line(most, 90)
+    back = read_last(line, most) or {}
+    expect("codes past the line are counted", len(line) <= SAID_CHARS and line.endswith(f" +{90 - len(back) + 1} more") and len(back) > 35
+           and list(back)[:-1] == list(most)[:len(back) - 1], line)
+    # A line an earlier turn left, which counted the names it had no room for.
+    expect("a count alone reads", read_last("gates: 3 of 9 red: a, +2 more") == {"a": "", "+2 more": ""})
     # Red if another unit's words, or a line bx cut within its names, is read as gates.
     expect("another line is none", [read_last(said) for said in ("", "runci_plan: C0 is red: x", line[:120])] == [None] * 3)
     expect("nothing red says so", last_line({}, 4) == "gates: none of 4 red" and read_last("gates: none of 4 red") is None)
