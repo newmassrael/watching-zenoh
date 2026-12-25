@@ -14,7 +14,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
 // src/api/handlers/callback.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). It adds
-// `Ordered`, the queue a callback is called from when the item comes from the thread of a face.
+// `Ordered`, the queue a callback is called from when the item comes from the thread of a face, and
+// each call tells the watch of the receive runtime (`receive_watch`).
 
 //! Callback handler trait.
 
@@ -109,6 +110,8 @@ impl<T> Callback<T> {
     /// Call the inner callback.
     #[inline]
     pub fn call(&self, arg: T) {
+        #[cfg(all(unix, feature = "engine-coop", not(feature = "engine-tokio")))]
+        crate::api::receive_watch::called();
         self.callable.call(arg)
     }
 
@@ -116,6 +119,8 @@ impl<T> Callback<T> {
     where
         T: CallbackParameter,
     {
+        #[cfg(all(unix, feature = "engine-coop", not(feature = "engine-tokio")))]
+        crate::api::receive_watch::called();
         self.callable.call_with_message(msg)
     }
 

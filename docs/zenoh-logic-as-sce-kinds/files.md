@@ -2227,6 +2227,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/querier.rs` | S6 | |
 | `crates/wz-zenoh/src/api/query.rs` | S6 | |
 | `crates/wz-zenoh/src/api/queryable.rs` | S6 | |
+| `crates/wz-zenoh/src/api/receive_watch.rs` | S6 | |
 | `crates/wz-zenoh/src/api/runtime.rs` | S6 | |
 | `crates/wz-zenoh/src/api/runtime_admin.rs` | S6 | |
 | `crates/wz-zenoh/src/api/sample.rs` | S6 | |

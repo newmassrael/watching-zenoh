@@ -537,3 +537,128 @@ fn an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_call
         "an undeclaration that waits for callbacks returned beside a blocked one"
     );
 }
+
+/// The workers of the receive runtime all asleep, so that the next input wakes one of them and the
+/// others wait on nothing the host tells: counted asleep, which a worker is a moment before it
+/// sleeps, and their threads asleep in the kernel's eyes.
+#[cfg(target_os = "linux")]
+fn the_receive_workers_asleep() {
+    let workers = zenoh_runtime::ZRuntime::RX.metrics();
+    let thread_asleep = |task: std::io::Result<std::fs::DirEntry>| {
+        let read = |of: &str| std::fs::read_to_string(task.as_ref().ok()?.path().join(of)).ok();
+        // A thread that ended meanwhile is none of the workers'.
+        let (Some(name), Some(stat)) = (read("comm"), read("stat")) else {
+            return true;
+        };
+        !name.starts_with("rx-")
+            || stat
+                .rsplit(") ")
+                .next()
+                .is_some_and(|of| of.starts_with('S'))
+    };
+    until("the workers of the receive runtime asleep", || {
+        let counted = (0..workers.num_workers())
+            .all(|worker| workers.worker_park_unpark_count(worker) % 2 == 1);
+        counted
+            && std::fs::read_dir("/proc/self/task")
+                .expect("the process's threads")
+                .all(thread_asleep)
+    });
+}
+
+/// A subscriber of `of` that says each put of `by` on `key` it is called with, and that publisher.
+fn heard(
+    of: &Session,
+    by: &Session,
+    key: &'static str,
+) -> (Subscriber<()>, Publisher<'static>, mpsc::Receiver<()>) {
+    let (told, hears) = mpsc::channel();
+    let subscriber = of
+        .declare_subscriber(key)
+        .callback(move |_| {
+            let _ = told.send(());
+        })
+        .wait()
+        .expect("declares");
+    let publisher = by.declare_publisher(key).wait().expect("declares");
+    matched(&publisher);
+    (subscriber, publisher, hears)
+}
+
+/// A callback that blocks, and says nothing of it (`wait_for` is not called), keeps no other link's
+/// message from its callback: the message comes while the first callback is inside, and that one is
+/// let go only once the message was heard. The first is called as zenoh calls one, in a task of the
+/// receive runtime woken by one input, so by the worker that waited for the runtime's input; tokio
+/// wakes no other for one task, and nobody waits for the link's. Never answers with a receive
+/// runtime nobody watches (`receive_watch::watch` left out of `start_turns`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_callback_that_blocks_keeps_no_other_links_message() {
+    let _alone = the_receive_runtime_alone();
+    let (listener, at) = listening();
+    let speaks = peer_of_its_own(&at);
+    let (_subscriber, publisher, hears) = heard(&listener, &speaks, "lab/beside/heard");
+    let [entered, release, left] = [(); 3].map(|()| Arc::new(AtomicBool::new(false)));
+    let blocks = zenoh::handlers::Callback::from({
+        let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+        let left = Arc::clone(&left);
+        move |()| {
+            entered.store(true, Ordering::SeqCst);
+            until("the test letting its callback go on", || {
+                release.load(Ordering::SeqCst)
+            });
+            left.store(true, Ordering::SeqCst);
+        }
+    });
+    let (read, mut written) = std::os::unix::net::UnixStream::pair().expect("a pair");
+    read.set_nonblocking(true).expect("a socket to wait on");
+    drop(zenoh_runtime::ZRuntime::RX.spawn(async move {
+        let read = tokio::net::UnixStream::from_std(read).expect("the runtime's reactor");
+        read.readable().await.expect("input");
+        blocks.call(());
+    }));
+    the_receive_workers_asleep();
+    std::io::Write::write_all(&mut written, b"x").expect("a write on the pair");
+    until("the callback that blocks", || {
+        entered.load(Ordering::SeqCst)
+    });
+    publisher.put("go").wait().expect("puts");
+    until("a link's message beside a callback that blocks", || {
+        hears.try_recv().ok()
+    });
+    assert!(!left.load(Ordering::SeqCst), "the callback waits still");
+    release.store(true, Ordering::SeqCst);
+}
+
+/// As many callbacks blocked as the receive runtime has workers, none of them saying so, leave no
+/// worker to read a third session's message, and it is read once one of them returns, the other
+/// blocked still. A program that waits in more callbacks than that waits by zenoh's own calls, which
+/// give the worker's place to another thread
+/// (`replies_waited_for_in_as_many_callbacks_as_there_are_workers_and_one_more_arrive`), or names
+/// more workers (`ZENOH_RUNTIME`). Never answers with a runtime whose input is read by neither once
+/// one returned.
+#[test]
+fn a_message_beside_as_many_blocked_callbacks_as_workers_is_heard_once_one_returns() {
+    let _alone = the_receive_runtime_alone();
+    let (listener, at) = listening();
+    let [one, other, speaks] = [(); 3].map(|()| peer_of_its_own(&at));
+    let (_subscriber, publisher, hears) = heard(&listener, &speaks, "lab/both/heard");
+    let first = Blocked::in_a_callback(&listener, &one, "lab/both/one");
+    let second = Blocked::in_a_callback(&listener, &other, "lab/both/other");
+    let workers = zenoh_runtime::ZRuntime::RX.metrics();
+    assert!(
+        (0..workers.num_workers())
+            .all(|worker| workers.worker_park_unpark_count(worker).is_multiple_of(2)),
+        "CONTROL: each worker is awake, inside a callback that blocks"
+    );
+    publisher.put("go").wait().expect("puts");
+    first.release.store(true, Ordering::SeqCst);
+    until("the message, one callback blocked still", || {
+        hears.try_recv().ok()
+    });
+    assert!(
+        !second.left.load(Ordering::SeqCst),
+        "the second callback waits still"
+    );
+    second.release.store(true, Ordering::SeqCst);
+}
