@@ -51,6 +51,7 @@ enum Side {
     Node,
     Client,
     Member,
+    #[cfg(feature = "key-matching-listener")]
     Gateway,
 }
 
@@ -61,6 +62,7 @@ impl Side {
             Self::Node => 0xa1,
             Self::Member => 0xb2,
             Self::Client => 0xc3,
+            #[cfg(feature = "key-matching-listener")]
             Self::Gateway => 0xd4,
         }
     }
