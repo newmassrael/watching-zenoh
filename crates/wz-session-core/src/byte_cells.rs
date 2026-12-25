@@ -2101,7 +2101,7 @@ mod interpreted {
                 scope.spawn(move || {
                     for _ in 0..CLAIMS {
                         let mut claim = handle.claim().expect("two threads, two buffers");
-                        claim.as_mut_slice().fill(7);
+                        assert!(claim.append(&[7; 4]), "the claimed room");
                     }
                 });
             }

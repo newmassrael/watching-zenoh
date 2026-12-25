@@ -290,7 +290,7 @@ fn released<F: RowCallbacks, P: Storage, K: DeclaredKind>(
 }
 
 /// Callbacks the tests can tell apart: a number each.
-enum Calls {}
+pub(crate) enum Calls {}
 
 impl RowCallbacks for Calls {
     type Subscriber = u32;
