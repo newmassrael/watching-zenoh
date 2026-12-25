@@ -269,7 +269,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
-    // A stream counts its promises in the word its row lends; a datagram socket's are trivial.
+    // A link that keeps frames in its ring counts its promises in the word its row lends; the
+    // promises of any other datagram link hold nothing.
     #[cfg(wz_room_promises)]
     fn lend_promises(&self, word: wz_session_core::promise_word::PromiseLend) {
         on_flow!(self, flow => flow.lend_promises(word))
@@ -641,8 +642,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.leave_lent())
     }
 
-    fn let_go_lent(&self) {
-        on_flow!(self, flow => flow.let_go_lent())
+    fn let_go_lent(&self, reads_on: bool) {
+        on_flow!(self, flow => flow.let_go_lent(reads_on))
     }
 
     #[cfg(feature = "transport-lowlatency")]

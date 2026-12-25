@@ -1708,6 +1708,7 @@ pub(crate) struct LentBody<'f> {
     schema: Option<&'f [u8]>,
     pub(crate) attachment: Option<&'f [u8]>,
     /// The body of the source-info entry.
+    #[cfg(wz_lent_source_info)]
     pub(crate) source_info: Option<&'f [u8]>,
 }
 
@@ -1750,6 +1751,7 @@ impl<'f> LentBody<'f> {
             encoding,
             schema,
             attachment: None,
+            #[cfg(wz_lent_source_info)]
             source_info: None,
         }
     }
@@ -1792,9 +1794,13 @@ impl<'f> LentBody<'f> {
 }
 
 /// An encoding read where its frame lies, as the id word and the schema bytes a lent body carries.
+// Of a Put's encoding, and of an error reply's.
 #[cfg(all(
     feature = "storage-profile",
-    any(feature = "pubsub-encoding", feature = "codec-response")
+    any(
+        feature = "codec-response",
+        all(feature = "pubsub-encoding", feature = "pubsub-put")
+    )
 ))]
 #[cfg_attr(
     not(any(feature = "rx-push", feature = "rx-response")),
@@ -1813,7 +1819,15 @@ pub(crate) fn encoding_parts<'f>(
 }
 
 /// A timestamp read where its frame lies, as its parts.
-#[cfg(all(feature = "storage-profile", feature = "pubsub-timestamp"))]
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "pubsub-timestamp",
+    any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
+    )
+))]
 #[cfg_attr(
     not(any(feature = "rx-push", feature = "rx-response")),
     allow(dead_code)
@@ -1846,6 +1860,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
     pub(crate) fn lent(self) -> Result<Option<LentBody<'f>>, ()> {
+        #[cfg(wz_lent_source_info)]
         use crate::ext_view::ExtEntryBytes;
         match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
@@ -1874,6 +1889,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     ),
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
+                    #[cfg(wz_lent_source_info)]
                     source_info: put
                         .source_info
                         .as_option()
@@ -1895,6 +1911,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     ),
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
+                    #[cfg(wz_lent_source_info)]
                     source_info: del
                         .source_info
                         .as_option()
@@ -2399,6 +2416,8 @@ pub(crate) fn walk_each_record<'f>(
             each,
             ingress,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            rules,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
         };
         pull::hand_records(rules, payload, &mut admitting)
@@ -2430,7 +2449,11 @@ pub(crate) fn walk_each_record<'f>(
             )
         ))
     ))]
-    let each = &mut Counting { each, counted };
+    let each = &mut Counting {
+        rules,
+        each,
+        counted,
+    };
     #[cfg(not(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
@@ -2473,6 +2496,7 @@ pub(crate) fn walk_each_record<'f>(
     ))
 ))]
 struct Counting<'c, E> {
+    rules: crate::ext_admit::ChainRules,
     each: &'c mut E,
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
@@ -2552,6 +2576,24 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
     fn asked_read(&mut self, read: bool, request: bool) -> bool {
         self.each.asked_read(read, request)
     }
+
+    fn take_known(&mut self, rest: &[u8]) -> usize {
+        let known = self.each.take_known(rest);
+        count_known(
+            self.rules,
+            rest.get(..known).unwrap_or_default(),
+            self.counted,
+        );
+        known
+    }
+
+    fn asks_known(&mut self) -> bool {
+        self.each.asks_known()
+    }
+
+    fn read_alone(&mut self, wire: &[u8]) {
+        self.each.read_alone(wire);
+    }
 }
 
 /// The consumer of a walk on a session with a namespace: each record is offered to the namespace
@@ -2582,6 +2624,8 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
 struct Admitting<'c, 'i, E> {
     each: &'c mut E,
     ingress: Option<&'i mut dyn crate::lent_ingress::LentIngress>,
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    rules: crate::ext_admit::ChainRules,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
@@ -2656,7 +2700,14 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     }
 
     fn take_known(&mut self, rest: &[u8]) -> usize {
-        self.each.take_known(rest)
+        let known = self.each.take_known(rest);
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        count_known(
+            self.rules,
+            rest.get(..known).unwrap_or_default(),
+            self.counted,
+        );
+        known
     }
 
     fn asks_known(&mut self) -> bool {
@@ -2713,6 +2764,47 @@ fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass
     if let Some(class) = RecordClass::of_lent(one) {
         counted(&class);
     }
+}
+
+/// Count the Pushes `known` holds, which the consumer knew by their bytes and handed itself
+/// ([`EachRecord::take_known`]), with `counted`: each by the class of its own body, read as the walk
+/// reads one it lends.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "transport-stats",
+    feature = "alloc",
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
+fn count_known(
+    rules: crate::ext_admit::ChainRules,
+    known: &[u8],
+    counted: &mut dyn FnMut(&RecordClass<'_>),
+) {
+    struct Counted<'c>(&'c mut dyn FnMut(&RecordClass<'_>));
+    impl<'f> EachRecord<'f> for Counted<'_> {
+        fn take_record(
+            &mut self,
+            one: WalkedRecord<'_, 'f>,
+        ) -> Result<(), crate::parse_error::InboundParseError> {
+            count_handed(&one, self.0);
+            Ok(())
+        }
+    }
+    let read = pull::hand_records(rules, known, &mut Counted(counted));
+    debug_assert!(
+        matches!(read, Ok((end, false)) if end == known.len()),
+        "a consumer handed what the walk does not read"
+    );
 }
 
 /// What a record walk hands each record to, and what ends the walk: a record not taken

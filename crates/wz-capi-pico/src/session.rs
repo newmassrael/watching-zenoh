@@ -75,7 +75,7 @@ use crate::result::{
 use wz_capi_coop::open_source::RowText;
 use wz_capi_coop::CoopConfig;
 #[cfg(not(feature = "multi-thread"))]
-use wz_capi_coop::{ReadTook, TransportHeld};
+use wz_capi_coop::ReadTook;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -8868,13 +8868,10 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// transport, one closed (its close let its links go) or a client's whose link is gone, answers
 /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
 /// (`vendor/zenoh-pico/src/transport/common/lease.c` @
-/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer whose listen came up holds the
-/// listener as its transport, as zenoh-pico's peer does, and sends nothing: zenoh-pico's writes the
-/// KeepAlive on its listening socket alone, which takes no write, and answers that send's failure,
-/// `_Z_ERR_TRANSPORT_TX_FAILED`, whether or not a peer dialled it
-/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The leases of the peers
-/// that dialled it are the engine's step's to keep. A null session answers
+/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each
+/// node that dialled it, and has none to send while nobody did; zenoh-pico's writes it on its
+/// listening socket, which takes no write, and answers that send's failure: the cell
+/// `zp_send_keep_alive 0 scene-listener`. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
@@ -8888,10 +8885,8 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         };
         driven(handle, || {
             engine_ref(handle).make_first_step();
-            match engine_ref(handle).transport_held() {
-                TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
-                TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-                TransportHeld::Links => {}
+            if !engine_ref(handle).has_transport() {
+                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
             match handle.drive.send_keep_alive() {
                 Ok(()) => Z_OK,

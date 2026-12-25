@@ -7,10 +7,14 @@
 //! and hears nothing of the change, so the router goes on from what the session told:
 //!
 //! - what the peer was told is not told to it again. The first declaration the router makes of a
-//!   key the peer holds is not sent, and its withdrawal names the ids the session told it under
-//!   (`declaration_ids`);
+//!   key the peer holds is not sent, and its withdrawal names the ids the session told it under:
+//!   they are kept where the router keeps its own for that peer (`declaration_ids`, and for a
+//!   client, which is told what it asks for, `future_interest`);
 //! - what the peer holds and the node declares no more, its retraction owed as the router was made,
 //!   is withdrawn once the node's entities are hosted ([`FaceRouter::settle`]);
+//! - a key the session declared to the peer keeps its id: the label is the link's, and the peer goes
+//!   on naming the key by it (`Face::key_spaces`). The router declares no key of its own, so no id
+//!   it gives is one of theirs;
 //! - an interest the session asked of a router is the router's to ask, under an id of its own, so
 //!   the session's ends;
 //! - a query or a liveliness get the session has out is answered to the session still, through its
@@ -23,7 +27,7 @@
 
 use super::*;
 use crate::router_inbound::RouterInbound as _;
-use wz_session_core::wire_id::RequestId;
+use wz_session_core::wire_id::{ExprId, RequestId};
 
 /// A declaration the peer of a face taken over was told of the node before the router held the
 /// face.
@@ -46,6 +50,11 @@ pub struct HeldByPeer {
     pub declared: Vec<ToldBefore>,
     /// The ids of the interests it was asked and not told the end of.
     pub asked: Vec<u64>,
+    /// The keys the session declared to it, by the id each was declared under: the peer names
+    /// those keys by those ids for as long as its link stands.
+    pub named: Vec<(ExprId, String)>,
+    /// The ids of the keys the session declares no more, whose end the peer is owed.
+    pub unnamed: Vec<ExprId>,
     /// Whether it was told the end of the node's initial declarations, or is owed none.
     pub ended: bool,
     /// Whether it is a gateway that was told nothing yet, as the older ones have not handled the
@@ -54,6 +63,18 @@ pub struct HeldByPeer {
     /// The id of the interest that asked it last whether it had handled its list, 0 for none: the
     /// router gives it to none of its own.
     pub question: u64,
+}
+
+impl HeldByPeer {
+    /// Whether `told` is the one its key is held by where a key is held once, however many of the
+    /// session's entities are on it: the first of its kind and key, a complete queryable before
+    /// another.
+    fn stands_for_its_key(&self, told: &ToldBefore) -> bool {
+        let same = |other: &&ToldBefore| other.kind == told.kind && other.keyexpr == told.keyexpr;
+        let of_key = || self.declared.iter().filter(same);
+        let first = of_key().find(|other| other.complete).or(of_key().next());
+        first.is_some_and(|first| first.id == told.id)
+    }
 }
 
 /// A face of the node's session as the session hands it over: what stands between the two ends of its
@@ -124,7 +145,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         let asked = asked.max(held.question);
         self.interest_ids
             .fetch_max(asked, std::sync::atomic::Ordering::Relaxed);
-        self.on_tables().take_told(id, held);
+        self.on_tables_mut().take_told(id, held);
     }
 
     /// The lists this router floods of its node are numbered after `last`, the number of the last
@@ -173,7 +194,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// its session asked end, the router having asked its own, and the end of the initial
     /// declarations is told where it was owed.
     pub fn settle(&self, id: FaceId, held: &HeldByPeer) {
-        self.on_tables().settle(id, held);
+        self.on_tables_mut().settle(id, held);
     }
 
     /// [`register`](crate::router_inbound::RouterInbound::register) of the face `id`, which comes
@@ -209,17 +230,58 @@ impl<
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
-    /// Keep on the face `id` the ids its peer was told the node's entities under.
-    fn take_told(&self, id: FaceId, held: &HeldByPeer) {
+    /// Keep of the face `id` what its peer was told of the node, each where the ids of such
+    /// declarations to it are given: the store of what the face asks for, or the face's own.
+    fn take_told(&mut self, id: FaceId, held: &HeldByPeer)
+    where
+        T: std::ops::DerefMut,
+    {
+        let (by_store, numbered): (Vec<_>, Vec<_>) = held
+            .declared
+            .iter()
+            .map(|told| (told, self.told_by_store(id, told.kind)))
+            .partition(|(_, origin)| origin.is_some());
         if let Some(state) = self.tables.faces.get(&id) {
             L::with(&state.runtime.declaration_ids, |ids| {
-                ids.told_before(&held.declared);
+                ids.told_before(numbered.iter().map(|(told, _)| *told));
             });
+        }
+        for (told, origin) in by_store {
+            let Some(origin) = origin else { continue };
+            // The key is held once there, under one of the ids; settling withdraws the others.
+            let key = told.keyexpr.as_deref();
+            let key = key.filter(|_| held.stands_for_its_key(told));
+            match told.kind {
+                EntityKind::Subscriber => {
+                    let (store, keys) = self.tables.future_subs_mut();
+                    store.told_before(keys, id, origin, told.id, key.map(|key| (key, ())));
+                }
+                EntityKind::Queryable => {
+                    let info = QueryableInfo::local(told.complete);
+                    let (store, keys) = self.tables.future_qabls_mut();
+                    store.told_before(keys, id, origin, told.id, key.map(|key| (key, info)));
+                }
+                EntityKind::Token => {
+                    #[cfg(feature = "routing-token-tables")]
+                    {
+                        let (store, keys) = self.tables.future_tokens_mut();
+                        store.told_before(keys, id, origin, told.id, key.map(|key| (key, ())));
+                    }
+                }
+            }
+        }
+        if !held.named.is_empty() {
+            if let Some(state) = self.tables.face_mut(id) {
+                state.named_before = Some(Arc::new(held.named.iter().cloned().collect()));
+            }
         }
     }
 
     /// [`FaceRouter::settle`] on the tables.
-    fn settle(&self, id: FaceId, held: &HeldByPeer) {
+    fn settle(&mut self, id: FaceId, held: &HeldByPeer)
+    where
+        T: std::ops::DerefMut,
+    {
         let Some((tier, gone)) = self.tables.faces.get(&id).map(|state| {
             let gone = L::with(&state.runtime.declaration_ids, |ids| ids.unclaimed());
             (state.runtime.tier, gone)
@@ -227,13 +289,18 @@ impl<
             return;
         };
         let form = self.declare_form();
-        let went = held.declared.iter().filter(|told| told.keyexpr.is_none());
+        // Those that went, and of a key the store holds once every id but the one it holds it by.
+        let went = held.declared.iter().filter(|told| {
+            told.keyexpr.is_none()
+                || (!held.stands_for_its_key(told) && self.told_by_store(id, told.kind).is_some())
+        });
+        let went: Vec<ToldBefore> = went.cloned().collect();
         for ToldBefore {
             kind,
             id: of,
             keyexpr,
             ..
-        } in went.cloned().chain(gone)
+        } in went.into_iter().chain(gone)
         {
             let withdrawal = match kind {
                 EntityKind::Subscriber => {
@@ -247,6 +314,30 @@ impl<
                     Some(keyexpr) => self.send_one_to_face_about(id, message, &keyexpr),
                     None => self.send_one_to_face(id, message),
                 }
+            }
+        }
+        // What the store holds the peer was told and nothing backs now is withdrawn as it is when
+        // its last holder goes.
+        for told in &held.declared {
+            let Some(key) = told.keyexpr.as_deref() else {
+                continue;
+            };
+            if self.told_by_store(id, told.kind).is_none() {
+                continue;
+            }
+            match told.kind {
+                EntityKind::Subscriber => self.undeclare_push_subs(key),
+                EntityKind::Queryable => self.undeclare_push_qabls(key),
+                EntityKind::Token => {
+                    #[cfg(feature = "routing-token-tables")]
+                    self.undeclare_push_token(key);
+                }
+            }
+        }
+        for &mapping_id in &held.unnamed {
+            let end = LentDeclaration::UndeclareKeyexpr { mapping_id };
+            if let Some(message) = keyless_declaration(form, &end) {
+                self.send_one_to_face(id, message);
             }
         }
         for asked in &held.asked {

@@ -2075,7 +2075,11 @@ mod routed_queries {
 
     /// A queryable of `session` on [`ASKED`] taking what `origin` admits, answering each query
     /// with its `name` under `demo/asked/{name}`: the row it is declared in.
-    fn answering_as(session: &HandedSession, name: &'static str, origin: Locality) -> EntityRow {
+    pub(super) fn answering_as(
+        session: &HandedSession,
+        name: &'static str,
+        origin: Locality,
+    ) -> EntityRow {
         let key = format!("demo/asked/{name}");
         session
             .declare_entity_on_wire(

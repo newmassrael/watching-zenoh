@@ -143,3 +143,23 @@ verdict that asks it next.
 What goes with the three: the count of the declarations a catch-up told, the plane and the row a held event kept, and
 the walk of a peer's declarations that lent the arena's key of each (`iter_declared_held`, three bodies). Memory: a
 filter's row keeps one mark of its key and a held event a mark for each watch.
+
+**Read.** Sections 3 to 5 together, the session that declares, extension profile with many threads (M, `fcc958ef089` over
+`ac6e2f17681`):
+
+| case | before | after | reference |
+|---|---:|---:|---:|
+| a subscriber to a session that writes the key and watches it | 9,943 | 7,359 | 6,709 |
+| its undeclaration | 8,800 | 7,304 | 6,151 |
+| the same with a matching listener | 10,607 | 8,420 | 6,866 |
+| its undeclaration | 9,105 | 8,249 | 6,495 |
+| a queryable to a session that asks the key and watches it | 7,232 | 5,775 | 6,675 |
+| a subscriber undeclared and declared | 3,912 | 2,572 | 2,729 |
+
+The last two are won and the first four are not: what is left of them is the pass the session makes of itself after a
+declaration that met a filter, and the watches' second round.
+
+**Images.** At `c456c6239e2` over main `0f496031e18` (M): nostd +176, pdef -80, api -80 and the DLL -128, static RAM +0 in
+each. The nostd image takes the compare and has no watch whose second judging would leave: `KeyMeets` is 125 more and
+the relation of two keys 50 more. The bytes are owed back by the relation, whose generated body reads the shape of a key
+twice in line, 233 and 257 B: one body for both is 230 less (E), and is SD-2.

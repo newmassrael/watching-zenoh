@@ -104,7 +104,7 @@ fn reaches(kind: DeclEventKind, plane: DeclPlane, keyexpr: &str, watch: &Watch) 
 
 /// Whether a watch that holds `key` is told of `keyexpr`, as the port says
 /// ([`DeclWatchKey::admits_known`]).
-fn admits(key: &Option<RowKey>, keyexpr: &str) -> bool {
+fn admits(key: &Option<WatchedKey>, keyexpr: &str) -> bool {
     key.as_ref().is_none_or(|held| {
         DeclWatchKey {
             keyexpr: Some(&held.text),
@@ -360,7 +360,7 @@ impl<W: DeclWatchCallback> WatchCall<W> {
 type WatchKeyText = KeyRef;
 
 /// A watch's key as its row holds it, with what its text is, read once as the watch is declared.
-struct RowKey {
+struct WatchedKey {
     text: WatchKeyText,
     facts: KeyFacts,
 }
@@ -370,14 +370,14 @@ struct RowKey {
 // (`DeclWatches::add`, the observers a frame's dispatch tells, the catch-up and the deliveries after
 // it, `DeclWatches::undeclare` and `DeclWatches::close`) and is never cloned, so the table moved to,
 // or shared with, another thread never has two threads touch the key at once.
-unsafe impl Send for RowKey {}
+unsafe impl Send for WatchedKey {}
 // SAFETY: as `Send`.
-unsafe impl Sync for RowKey {}
+unsafe impl Sync for WatchedKey {}
 
 /// `text` kept in the session's store of keys, `None` when the store has no room for it.
-fn kept_key(keys: &KeyStore, text: &str) -> Option<RowKey> {
+fn kept_key(keys: &KeyStore, text: &str) -> Option<WatchedKey> {
     let kept = keys.key(text).ok()?;
-    Some(RowKey {
+    Some(WatchedKey {
         text: kept,
         facts: KeyFacts::of(text),
     })
@@ -389,7 +389,7 @@ struct Watch {
     id: DeclWatchId,
     plane: DeclPlane,
     /// The key a declaration must intersect to be told, `None` for every key.
-    key: Option<RowKey>,
+    key: Option<WatchedKey>,
     /// The events the room had no place for since the watch was last told, told ahead of its next.
     lost: u64,
     /// Owed what the peers hold, told before any live event, which it is not told meanwhile.
@@ -777,7 +777,7 @@ struct CaughtUp {
 /// other past the walk or before it. `None` where none is left.
 fn next_held<'f, I>(
     plane: DeclPlane,
-    key: &Option<RowKey>,
+    key: &Option<WatchedKey>,
     faces: &impl Fn() -> I,
     read: Option<(HeldFace, u64)>,
     told: &mut Told,
@@ -1856,7 +1856,7 @@ mod tests {
     fn a_watch_row_holds_no_key() {
         assert!(
             core::mem::size_of::<Option<Watch>>()
-                <= 6 * core::mem::size_of::<u64>() + core::mem::size_of::<Option<RowKey>>()
+                <= 6 * core::mem::size_of::<u64>() + core::mem::size_of::<Option<WatchedKey>>()
         );
     }
 
