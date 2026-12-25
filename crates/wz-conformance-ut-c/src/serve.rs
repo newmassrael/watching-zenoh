@@ -366,6 +366,7 @@ mod tests {
             session_mode: TmpReqSessionOpenSessionMode::Peer,
             connect_to: None,
             listen_on: None,
+            max_message_size: None,
         })
     }
 

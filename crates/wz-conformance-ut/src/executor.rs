@@ -59,7 +59,7 @@ use crate::tmp::tmp_upper::TmpUpper;
 use crate::tmp::tmp_upper_message::TmpUpperMessage;
 
 /// The version of the protocol this upper tester speaks (`tmp.toml`, `version`).
-pub const TMP_VERSION: u64 = 3;
+pub const TMP_VERSION: u64 = 4;
 
 /// A message of the lower tester.
 pub type Lower = TmpLowerMessage<Heap>;
@@ -1105,6 +1105,7 @@ mod tests {
             session_mode: TmpReqSessionOpenSessionMode::Peer,
             connect_to: None,
             listen_on: None,
+            max_message_size: None,
         })
     }
 
