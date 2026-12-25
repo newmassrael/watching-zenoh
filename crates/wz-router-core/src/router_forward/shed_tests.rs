@@ -7,7 +7,6 @@ use super::egress_tests::{client_over, zid, RoomLink};
 use super::test_session::SessionLinkActions;
 use super::test_session::TestRouter as RouterForwarder;
 use super::*;
-use crate::router_inbound::RouterInbound;
 
 /// A router holding `faces` sessions, ids 0 to `faces - 1`, and the actions of each.
 fn router_holding(faces: u8) -> (RouterForwarder, Vec<Arc<SessionLinkActions>>) {
@@ -53,8 +52,9 @@ fn a_registry_asked_for_late_holds_the_sessions_that_were_there() {
     assert_eq!(registry.live(), 3);
     let link = RoomLink::new(false);
     fwd.register(FaceId(9), &client_over(&link, zid(0x40)));
-    fwd.deregister(FaceId(0));
-    fwd.deregister(FaceId(1));
+    for left in [0, 1] {
+        crate::router_inbound::RouterInbound::deregister(&fwd, FaceId(left));
+    }
     assert_eq!(registry.live(), 2);
     assert!(Arc::ptr_eq(&registry, &fwd.shed_registry()));
 }
@@ -147,14 +147,20 @@ fn a_session_ordered_closed_stops_its_keepalives_and_tells_its_peer_at_once() {
 #[test]
 fn a_face_asked_to_close_is_the_one_named_and_one_that_left_is_not_asked() {
     let (fwd, held) = router_holding(3);
-    assert!(RouterInbound::close_face(&fwd, FaceId(1)));
+    assert!(crate::router_inbound::RouterInbound::close_face(
+        &fwd,
+        FaceId(1)
+    ));
     let closing: Vec<bool> = held
         .iter()
         .map(|actions| actions.take_congestion_close())
         .collect();
     assert_eq!(closing, [false, true, false]);
     fwd.deregister(FaceId(1));
-    assert!(!RouterInbound::close_face(&fwd, FaceId(1)), "it left");
+    assert!(
+        !crate::router_inbound::RouterInbound::close_face(&fwd, FaceId(1)),
+        "it left"
+    );
     assert!(held.iter().all(|actions| !actions.take_congestion_close()));
 }
 
