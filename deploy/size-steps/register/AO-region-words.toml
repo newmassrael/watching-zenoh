@@ -11,5 +11,5 @@ owner = "ao-tail-1224"
 # 240 in the form of several threads over a program's transport; the package's extended form holds 14.
 # The images' estimate is a region of theirs for each of the kinds they open.
 estimate = [-1000, 0]
-deletes = ["`ArenaRegion` and the open of one region apart from a set (`Session::open_region`)", "the refusal in each region (`RegionPlan`)", "the links' shape, the lookup's place and the limits' mark in each region (`LaidFrom` of one)", "`ProgramLinks::of` and the quota in the plan"]
+deletes = ["`ArenaRegion` and the open of one region apart from a set (`Session::open_region`)", "the refusal in each region (`RegionPlan`)", "the links' shape, the lookup's place and the limits' mark in each region (`LaidFrom` of one)", "the second record of a program's links' rows (`ProgramLinks::links`), kept in the counts' own width"]
 after = ["AO-const-plan"]
