@@ -33,6 +33,9 @@ pub mod turns;
 // The bytes a frame leaves in a value moved out of it, told by what the stack held before.
 pub mod stack;
 
+// A multicast group of a test's own on the host's loopback.
+pub mod loopback_group;
+
 // What the rounds of an operation allocate, over an allocator that counts.
 pub mod heap_count;
 

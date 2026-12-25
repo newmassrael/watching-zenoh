@@ -10,9 +10,13 @@
  *   ut_pico <tmp-listen-address> <implementation> [<statement-digest>]
  *
  * It listens for the lower tester's TMP connection on <tmp-listen-address> (host:port, an
- * interface other than the test link's) and serves it until the lower tester closes it. Each
- * function maps one abstract service primitive to the pico calls a pico program makes for it, and
- * answers a field the pico API has no place for with unsupported, naming the field.
+ * interface other than the test link's, or "-" for the listening socket that is its standard
+ * input) and serves it until the lower tester closes it. Each function maps one abstract service
+ * primitive to the pico calls a pico program makes for it, and answers a field the pico API has no
+ * place for with unsupported, naming the field.
+ *
+ * pico's undeclarations take their entity whatever they answer, so an undeclaration that fails
+ * leaves no entity: it answers failed, and its handle is gone.
  */
 
 #include <stdio.h>
@@ -44,8 +48,12 @@ static int refuse(wzut_detail *detail, int result, const char *why) {
 
 /* ------------------------------------------------------------------ entities */
 
+/* A session, and how many hold this memory: the session itself while it is open, and every key
+ * expression declared on it, which its undeclaration names the session for. */
 typedef struct {
     z_owned_session_t session;
+    bool open;
+    size_t holders;
 } ut_session;
 
 typedef struct {
@@ -111,28 +119,41 @@ static int session_open(void *context, wzut_observer *observer, uint64_t handle,
         return say(detail, UT_INVALID_ARGUMENT, "zp_config_insert", code);
     }
     ut_session *made = malloc(sizeof *made);
-    if (made == NULL) return refuse(detail, UT_RESOURCES_EXHAUSTED, "malloc");
+    if (made == NULL) {
+        z_drop(z_move(config));
+        return refuse(detail, UT_RESOURCES_EXHAUSTED, "malloc");
+    }
     code = z_open(&made->session, z_move(config), NULL);
     if (code < 0) {
         free(made);
         return say(detail, UT_FAILED, "z_open", code);
     }
+    made->open = true;
+    made->holders = 1;
     *out = made;
     return UT_OK;
 #endif
 }
 
-static void session_drop(ut_session *session) {
-    z_drop(z_move(session->session));
-    free(session);
+static void session_let_go(ut_session *session) {
+    if (--session->holders == 0) free(session);
 }
 
-static int session_close(void *context, void *entity, wzut_detail *detail) {
+/* The library's session goes with the close, not with the last holder: pico ends the link at the
+ * drop. */
+static void session_drop(ut_session *session) {
+    z_drop(z_move(session->session));
+    session->open = false;
+    session_let_go(session);
+}
+
+static int session_close(void *context, void **entity, wzut_detail *detail) {
     (void)context;
-    ut_session *session = entity;
+    ut_session *session = *entity;
     z_result_t code = z_close(z_loan_mut(session->session), NULL);
     if (code < 0) return say(detail, UT_FAILED, "z_close", code);
     session_drop(session);
+    *entity = NULL;
     return UT_OK;
 }
 
@@ -167,29 +188,47 @@ static int keyexpr_declare(void *context, void *entity, const char *keyexpr, voi
         return say(detail, UT_FAILED, "z_declare_keyexpr", code);
     }
     made->session = session;
+    session->holders++;
     *out = made;
     return UT_OK;
 }
 
-static int keyexpr_undeclare(void *context, void *entity, wzut_detail *detail) {
+static int keyexpr_undeclare(void *context, void **entity, wzut_detail *detail) {
     (void)context;
-    ut_keyexpr *keyexpr = entity;
-    z_result_t code =
-        z_undeclare_keyexpr(z_loan(keyexpr->session->session), z_move(keyexpr->keyexpr));
-    if (code < 0) return say(detail, UT_FAILED, "z_undeclare_keyexpr", code);
+    ut_keyexpr *keyexpr = *entity;
+    int result = UT_OK;
+    if (keyexpr->session->open) {
+        z_result_t code =
+            z_undeclare_keyexpr(z_loan(keyexpr->session->session), z_move(keyexpr->keyexpr));
+        if (code < 0) result = say(detail, UT_FAILED, "z_undeclare_keyexpr", code);
+    } else {
+        z_drop(z_move(keyexpr->keyexpr));
+        result = refuse(detail, UT_FAILED, "the session is closed");
+    }
+    session_let_go(keyexpr->session);
     free(keyexpr);
-    return UT_OK;
+    *entity = NULL;
+    return result;
 }
 
 /* ---------------------------------------------------------------- publisher */
 
 #if Z_FEATURE_PUBLICATION == 1
+/* pico writes the priority it is given into the message's QoS byte unread, so one it does not name
+ * would change the bits beside it. */
+static int priority_check(int32_t priority, wzut_detail *detail) {
+    if (priority < 0) return UT_OK;
+    if (priority >= Z_PRIORITY_REAL_TIME && priority <= Z_PRIORITY_BACKGROUND) return UT_OK;
+    return refuse(detail, UT_INVALID_ARGUMENT, "priority: the pico API has 1 to 7");
+}
+
 static int publisher_declare(void *context, void *entity, const wzut_publisher_declare *request,
                              void **out, wzut_detail *detail) {
     (void)context;
     ut_session *session = entity;
     z_view_keyexpr_t key;
     int result = view(&key, request->keyexpr, detail);
+    if (result == UT_OK) result = priority_check(request->priority, detail);
     if (result != UT_OK) return result;
     z_publisher_options_t options;
     z_publisher_options_default(&options);
@@ -218,13 +257,13 @@ static int publisher_declare(void *context, void *entity, const wzut_publisher_d
     return UT_OK;
 }
 
-static int publisher_undeclare(void *context, void *entity, wzut_detail *detail) {
+static int publisher_undeclare(void *context, void **entity, wzut_detail *detail) {
     (void)context;
-    z_owned_publisher_t *publisher = entity;
+    z_owned_publisher_t *publisher = *entity;
     z_result_t code = z_undeclare_publisher(z_move(*publisher));
-    if (code < 0) return say(detail, UT_FAILED, "z_undeclare_publisher", code);
     free(publisher);
-    return UT_OK;
+    *entity = NULL;
+    return code < 0 ? say(detail, UT_FAILED, "z_undeclare_publisher", code) : UT_OK;
 }
 
 /* The encoding and the attachment of a put, owned until the put moves them. */
@@ -299,6 +338,7 @@ static int session_put(void *context, void *entity, const wzut_session_put *requ
     ut_session *session = entity;
     z_view_keyexpr_t key;
     int result = view(&key, request->keyexpr, detail);
+    if (result == UT_OK) result = priority_check(request->priority, detail);
     if (result != UT_OK) return result;
     ut_extras extras;
     result = extras_make(&extras, request->encoding, request->attachment, detail);
@@ -340,6 +380,17 @@ static int session_delete(void *context, void *entity, const char *keyexpr, wzut
 /* --------------------------------------------------------------- subscriber */
 
 #if Z_FEATURE_SUBSCRIPTION == 1
+/* The default encoding is the absence of one, as the protocol states it. pico hands the callback
+ * the default for a sample that carries none, so one stated as the default reads as absent too. */
+static bool is_default(const z_loaned_encoding_t *encoding) {
+#if Z_FEATURE_ENCODING_VALUES == 1
+    return z_encoding_equals(encoding, z_encoding_loan_default());
+#else
+    (void)encoding;
+    return false;
+#endif
+}
+
 static void on_sample(z_loaned_sample_t *sample, void *context) {
     ut_reporter *reporter = context;
     z_view_string_t key;
@@ -347,7 +398,8 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
     z_owned_slice_t payload;
     bool has_payload = z_bytes_to_slice(z_sample_payload(sample), &payload) >= 0;
     z_owned_string_t encoding;
-    bool has_encoding = z_encoding_to_string(z_sample_encoding(sample), &encoding) >= 0;
+    bool has_encoding = !is_default(z_sample_encoding(sample)) &&
+                        z_encoding_to_string(z_sample_encoding(sample), &encoding) >= 0;
     const z_loaned_bytes_t *attachment_bytes = z_sample_attachment(sample);
     z_owned_slice_t attachment;
     bool has_attachment =
@@ -361,7 +413,6 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
         seen.payload.data = z_slice_data(z_loan(payload));
         seen.payload.len = z_slice_len(z_loan(payload));
     }
-    /* The default encoding is the absence of one, as the protocol states it. */
     seen.encoding = no_bytes();
     if (has_encoding && z_string_len(z_loan(encoding)) > 0) {
         seen.encoding = view_of(z_loan(encoding));
@@ -419,13 +470,13 @@ static int subscriber_declare(void *context, void *entity, wzut_observer *observ
     return UT_OK;
 }
 
-static int subscriber_undeclare(void *context, void *entity, wzut_detail *detail) {
+static int subscriber_undeclare(void *context, void **entity, wzut_detail *detail) {
     (void)context;
-    z_owned_subscriber_t *subscriber = entity;
+    z_owned_subscriber_t *subscriber = *entity;
     z_result_t code = z_undeclare_subscriber(z_move(*subscriber));
-    if (code < 0) return say(detail, UT_FAILED, "z_undeclare_subscriber", code);
     free(subscriber);
-    return UT_OK;
+    *entity = NULL;
+    return code < 0 ? say(detail, UT_FAILED, "z_undeclare_subscriber", code) : UT_OK;
 }
 #endif
 
@@ -506,13 +557,13 @@ static int queryable_declare(void *context, void *entity, wzut_observer *observe
     return UT_OK;
 }
 
-static int queryable_undeclare(void *context, void *entity, wzut_detail *detail) {
+static int queryable_undeclare(void *context, void **entity, wzut_detail *detail) {
     (void)context;
-    z_owned_queryable_t *queryable = entity;
+    z_owned_queryable_t *queryable = *entity;
     z_result_t code = z_undeclare_queryable(z_move(*queryable));
-    if (code < 0) return say(detail, UT_FAILED, "z_undeclare_queryable", code);
     free(queryable);
-    return UT_OK;
+    *entity = NULL;
+    return code < 0 ? say(detail, UT_FAILED, "z_undeclare_queryable", code) : UT_OK;
 }
 
 static int query_reply(void *context, void *entity, const wzut_query_reply *request,
@@ -545,12 +596,13 @@ static int query_reply(void *context, void *entity, const wzut_query_reply *requ
 }
 
 /* The last reference to a query, dropped, sends its final reply. */
-static int query_end(void *context, void *entity, wzut_detail *detail) {
+static int query_end(void *context, void **entity, wzut_detail *detail) {
     (void)context;
     (void)detail;
-    z_owned_query_t *query = entity;
+    z_owned_query_t *query = *entity;
     z_drop(z_move(*query));
     free(query);
+    *entity = NULL;
     return UT_OK;
 }
 #endif
@@ -679,13 +731,13 @@ static int token_declare(void *context, void *entity, const char *keyexpr, void 
     return UT_OK;
 }
 
-static int token_undeclare(void *context, void *entity, wzut_detail *detail) {
+static int token_undeclare(void *context, void **entity, wzut_detail *detail) {
     (void)context;
-    z_owned_liveliness_token_t *token = entity;
+    z_owned_liveliness_token_t *token = *entity;
     z_result_t code = z_liveliness_undeclare_token(z_move(*token));
-    if (code < 0) return say(detail, UT_FAILED, "z_liveliness_undeclare_token", code);
     free(token);
-    return UT_OK;
+    *entity = NULL;
+    return code < 0 ? say(detail, UT_FAILED, "z_liveliness_undeclare_token", code) : UT_OK;
 }
 #endif
 
@@ -695,40 +747,27 @@ static void release(void *context, uint8_t kind, void *entity) {
     wzut_detail ignored;
     switch (kind) {
         case WZUT_SESSION:
-            if (session_close(context, entity, &ignored) != UT_OK) session_drop(entity);
+            if (session_close(context, &entity, &ignored) != UT_OK) session_drop(entity);
             break;
         case WZUT_KEYEXPR:
-            if (keyexpr_undeclare(context, entity, &ignored) != UT_OK) {
-                ut_keyexpr *keyexpr = entity;
-                z_drop(z_move(keyexpr->keyexpr));
-                free(keyexpr);
-            }
+            keyexpr_undeclare(context, &entity, &ignored);
             break;
 #if Z_FEATURE_PUBLICATION == 1
         case WZUT_PUBLISHER:
-            if (publisher_undeclare(context, entity, &ignored) != UT_OK) {
-                z_drop(z_move(*(z_owned_publisher_t *)entity));
-                free(entity);
-            }
+            publisher_undeclare(context, &entity, &ignored);
             break;
 #endif
 #if Z_FEATURE_SUBSCRIPTION == 1
         case WZUT_SUBSCRIBER:
-            if (subscriber_undeclare(context, entity, &ignored) != UT_OK) {
-                z_drop(z_move(*(z_owned_subscriber_t *)entity));
-                free(entity);
-            }
+            subscriber_undeclare(context, &entity, &ignored);
             break;
 #endif
 #if Z_FEATURE_QUERYABLE == 1
         case WZUT_QUERYABLE:
-            if (queryable_undeclare(context, entity, &ignored) != UT_OK) {
-                z_drop(z_move(*(z_owned_queryable_t *)entity));
-                free(entity);
-            }
+            queryable_undeclare(context, &entity, &ignored);
             break;
         case WZUT_QUERY:
-            query_end(context, entity, &ignored);
+            query_end(context, &entity, &ignored);
             break;
 #endif
         case WZUT_GET:
@@ -736,10 +775,7 @@ static void release(void *context, uint8_t kind, void *entity) {
             break;
 #if Z_FEATURE_LIVELINESS == 1
         case WZUT_TOKEN:
-            if (token_undeclare(context, entity, &ignored) != UT_OK) {
-                z_drop(z_move(*(z_owned_liveliness_token_t *)entity));
-                free(entity);
-            }
+            token_undeclare(context, &entity, &ignored);
             break;
 #endif
         default:

@@ -1067,6 +1067,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if self.facts.read_wrote(mark, link) || !Self::TELLS {
             return;
         }
+        core::hint::cold_path();
         told.waits_for_place = true;
         self.leave(NEXT_TELL);
     }
@@ -1768,6 +1769,7 @@ impl SiteFacts {
     #[inline]
     pub fn take_sorted(&self) {
         if self.sorted.load(Ordering::Relaxed) == SORT_TOLD {
+            core::hint::cold_path();
             let _ = self.sorted.compare_exchange(
                 SORT_TOLD,
                 SORT_NONE,
@@ -1909,15 +1911,13 @@ impl SiteFacts {
     }
 
     /// Whether the row, turned by the holder of the face's read with no look at its link's life,
-    /// leaves its link waited on for its input alone, as [`Self::look_row`] reads it: whether the
-    /// link is established then, and `None` where it owes a step or waits on more. What the wait
-    /// names is told by that holder alone, as it places a link or lets one go, so the entry the
-    /// row had before the turn is its entry still.
+    /// leaves its link as [`ReadFacts::STANDING`] says and waited on for its input alone, as
+    /// [`Self::look_row`] reads it. What the wait names is told by that holder alone, as it places
+    /// a link or lets one go, so the entry the row had before the turn is its entry still.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    pub fn turned_to_rest(&self) -> Option<bool> {
-        let word = self.read.load(Ordering::Acquire);
-        (self.rests_at(word) && !cfg!(wz_link_steps)).then_some(word & READ_ESTABLISHED != 0)
+    pub fn stands_at_rest(&self) -> bool {
+        self.tells_standing() && self.rests_at(READ_ESTABLISHED) && !cfg!(wz_link_steps)
     }
 
     /// Whether the link is waited on for its input alone, the read's word being `word`: nothing
@@ -3627,6 +3627,12 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     where
         K: 'a;
 
+    /// `read` each row that holds a face, with its place, in the order of their places:
+    /// [`Self::placed`] whole, for a walk whose step is worth no call.
+    fn each_placed<'a>(&'a self, read: impl FnMut(usize, &'a PeerLocked<K>))
+    where
+        K: 'a;
+
     /// The rows that hold a face in the order of their places, the dial role's first.
     fn faces<'a>(&'a self) -> impl Iterator<Item = &'a PeerLocked<K>>
     where
@@ -3783,6 +3789,18 @@ where
         Placed {
             held: self.held_places(),
         }
+    }
+
+    #[inline(always)]
+    fn each_placed<'a>(&'a self, mut read: impl FnMut(usize, &'a PeerLocked<K>))
+    where
+        K: 'a,
+    {
+        self.each_held(|at, row| {
+            if row.held {
+                read(at, row);
+            }
+        });
     }
 
     fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerLocked<K>)>
@@ -11302,15 +11320,16 @@ mod tests {
         }
     }
 
-    /// Every word a read can tell reads back as it was told, and a row turned to rest is one a look
-    /// finds waited on for its input alone, its link established as told. CONTROL: both kinds are
-    /// met. Turned red by a fact left out of the word (`ReadFacts::word`) or out of what keeps a row
-    /// from its rest (`READ_UNREST`).
+    /// Every word a read can tell reads back as it was told, a look finds the row at rest unless a
+    /// fact owes it more than its input, and of all of them one row stands at rest: the one of
+    /// `ReadFacts::STANDING`. Turned red by a fact left out of the word (`ReadFacts::word`) or out of
+    /// what keeps a row from its rest (`READ_UNREST`), and by a rest told of a link that is not
+    /// established or has a Close.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
-    fn a_row_turned_to_rest_is_one_a_look_finds_so() {
+    fn a_row_that_stands_at_rest_is_one_a_look_finds_so() {
         let facts = SiteFacts::new();
-        let mut rested = [0; 2];
+        let mut stood = 0;
         for bits in 0..128_u8 {
             for close_word in [0, 1, READ_CLOSE_MASK] {
                 let set = |at: u8| bits & (1 << at) != 0;
@@ -11328,39 +11347,40 @@ mod tests {
                 assert_eq!(facts.read(), told);
                 let look = facts.look_row();
                 assert_eq!(look.established, told.established, "{told:?}");
-                let rests = facts.turned_to_rest();
+                let owes = set(1) || set(2) || set(3) || set(4) || set(6) || cfg!(wz_link_steps);
+                assert_eq!(look.told.is_none(), owes, "{told:?}");
+                let stands = facts.stands_at_rest();
                 assert_eq!(
-                    rests,
-                    look.told.map(|_| told.established),
+                    stands,
+                    told == ReadFacts::STANDING && !cfg!(wz_link_steps),
+                    "{told:?}"
+                );
+                assert!(
+                    !stands || look.told.is_some(),
                     "{told:?}: as a look reads it"
                 );
-                let owes = set(1) || set(2) || set(3) || set(4) || set(6) || cfg!(wz_link_steps);
-                assert_eq!(rests.is_none(), owes, "{told:?}");
-                rested[usize::from(owes)] += 1;
+                stood += usize::from(stands);
             }
         }
-        assert!(
-            rested[1] > 0 && (rested[0] > 0 || cfg!(wz_link_steps)),
-            "CONTROL: {rested:?}"
-        );
-        facts.tell(ReadFacts::default());
+        assert_eq!(stood, usize::from(!cfg!(wz_link_steps)));
+        facts.tell(ReadFacts::STANDING);
         #[cfg(wz_link_owes)]
         {
             let mark = facts.write_mark();
             let _ = facts.wrote(mark, true);
-            assert_eq!(facts.turned_to_rest(), None, "a write is owed");
+            assert!(!facts.stands_at_rest(), "a write is owed");
             let _ = facts.wrote(facts.write_mark(), false);
         }
         #[cfg(feature = "udp-listen")]
         {
             facts.hear_sorted();
             facts.tell_sorted();
-            assert_eq!(facts.turned_to_rest(), None, "input was sorted for it");
+            assert!(!facts.stands_at_rest(), "input was sorted for it");
             facts.take_sorted();
         }
         assert_eq!(
-            facts.turned_to_rest().is_none(),
-            cfg!(wz_link_steps),
+            facts.stands_at_rest(),
+            !cfg!(wz_link_steps),
             "and it rests again"
         );
     }
@@ -14073,6 +14093,9 @@ mod tests {
         assert!(faces.place_face(1, face(3)).is_ok());
         let placed: Vec<(usize, FaceId)> = faces.placed().map(|(at, face)| (at, face.id)).collect();
         assert_eq!(placed, [(0, 100), (1, 3), (2, 2)]);
+        let mut each = Vec::new();
+        FacePlaces::each_placed(&faces.table, |at, face| each.push((at, face.id)));
+        assert_eq!(each, placed, "the walk read whole");
         assert_eq!(faces.places(), 4);
     }
 
