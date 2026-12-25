@@ -1,0 +1,25 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-21-router"]
+decision = '''
+A peer that listens has the router it becomes a node with from its open (replacement node-on-first-client, step 4 of 4, part b, its first part). Memory is to be taken at the open alone; since part a, a peer took its whole router of the heap as its first client came. The router is now made once the session's ports are bound, with no face, and nothing speaks through it before the first client, so becoming a node with no face takes nothing of the heap. The router is also told the node's ports where they changed and not again for every face: it keeps a digest of the ports it was told, and the host's addresses are read where that differs, as upstream reads them where it binds a port. A port bound after the open is named to the faces that come after it, as before. What the faces themselves take at the first client is left to the next parts.
+'''
+changes = '''
+- wz-capi-coop: Session::ports_bound, called by the open once its ports are bound, makes the router of the node a listening session is to become and tells a node's router its ports; make_node takes the router made there
+- wz-capi-coop: advertise_ports compares a digest of the ports with the one told last, and reads the host's addresses only where it differs
+- wz-capi-coop: tests of the heap a transition takes with no face, of the ports' digest, and of a node dialled at a port bound after its open; a printed reading of what a first client takes beside 0, 1, 2 and 8 peers
+- docs/design/node-on-first-client.md sections 7.1 and 10, the step register row NFC-4b1, one test leg added and one widened
+'''
+verification = '''
+- At 6205007b6f6: wz-capi-coop --lib with gossip, listen-in-background and router, tests::router_role::node_autoconnect 4 passed; with host-locators and router, advertised 4 passed; none failed
+- At a324d990156, which differs from the tip in one test, one leg row and nothing a product build reads: wz-capi-coop --lib in the declared form of the router role, tests::router_role 57 passed, tests::returning_open 9 passed; with liveliness, model and router alone, becomes::searches 2 passed; wz-zenoh coop engine module 109 passed; none failed
+- tests::node_heap 3 passed in two forms on the merged tree before the note and the leg were added
+- Clippy --all-targets with warnings denied, exit 0: wz-capi-coop all features at the tip, default at a324d990156
+- Size at a324d990156 against its merge base: the images nostd, pdef, api and ship +0 in flash and +0 in RAM; none of them carries the router
+- With router and host-pages: a transition with no face takes 0 blocks, where the router took 124 blocks and 12,988 bytes; the first client takes 19 blocks and 3,828 bytes held beside no peer, 85 and 4,568 beside one, over the same client of a session that becomes no node
+- A throw-away tree that told the ports at the open alone turned the late port's test red, and the test of a node dialled where its port is reached with it; the same tree with no router made at the open turned the heap test red
+- The landing preflight of the tip and the static gates of the lane, exit 0
+'''
+carry = '''
+- The faces still take heap at the first client: the first run of seats and the first leaves of the face tables are held, and the peer mesh's lists and the route memos are made and dropped for each face. The next parts of the step move them to the open or make them in place
+- A listening peer that states what node it becomes now holds its router from the open, 12,988 bytes in the narrow form, whether or not a client comes. The design lays the rows in pages it does not touch; until that part is built the bytes are resident
+- The heap reading is of a test form of the engine; the resident memory of a whole process was not measured
+'''
