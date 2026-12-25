@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(feature = "tls-mbedtls", feature = "link-accessors"))]
 
 //! What a `tls/` link of the cooperative engine over Mbed TLS answers through
 //! `z_link_auth_identifier`, reached through the exported `z_*` symbols as a C program reaches
@@ -10,59 +9,32 @@
 //! as a program reads it. Each certificate is self-signed under a common name of its own, so a
 //! name read is the peer's and no fixture's default.
 
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
-use base64::{engine::general_purpose, Engine};
 use wz_capi_pico::connectivity::{
     z_closure_link, z_closure_link_move, z_info_links, z_link_auth_identifier, z_link_priorities,
     z_loaned_link_t, z_owned_closure_link_t,
 };
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_internal_string_check, z_open,
-    z_owned_config_t, z_owned_session_t, z_owned_string_t, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_string_data, z_string_drop, z_string_len, z_string_loan,
-    z_string_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
+    z_string_loan, z_string_move, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
     Z_CONFIG_TLS_ENABLE_MTLS_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, Z_OK,
 };
-use wz_host_test_support::{common_named_cert_key_pem, free_port};
+use wz_host_test_support::common_named_cert_key_pem;
+use wz_host_test_support::kept_port::KeptPort;
+use wz_host_test_support::stall::until;
+
+use crate::links::program_time::ProgramTime;
+use crate::links::session::{base64_of, config, value, Opened};
 
 /// The common name of the listener's certificate.
 const LISTENER_NAME: &str = "router.example";
 /// The common name of the certificate a dial presents under mutual TLS.
 const DIALLER_NAME: &str = "client.example";
-
-/// How long a wait may take before the test calls the run stalled: a guard, never a verdict.
-const STALL: Duration = Duration::from_secs(20);
-
-fn base64_of(pem: &str) -> CString {
-    CString::new(general_purpose::STANDARD.encode(pem)).unwrap()
-}
-
-/// Opens the session the config of `entries` states.
-unsafe fn open(entries: &[(u8, CString)]) -> z_owned_session_t {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, value) in entries {
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
-            Z_OK
-        );
-    }
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
-    assert_eq!(rc, Z_OK, "the session opens");
-    session
-}
-
-unsafe fn close_session(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
-}
 
 /// What one link answers: its auth identifier, and its priorities when it states them.
 type Answer = (Option<String>, Option<(u8, u8)>);
@@ -84,51 +56,40 @@ unsafe extern "C" fn read_link(link: *mut z_loaned_link_t, context: *mut c_void)
 }
 
 /// What each link of `session` answers, read inside `z_info_links` once it holds one.
-fn links_of(session: &z_owned_session_t) -> Vec<Answer> {
-    let deadline = Instant::now() + STALL;
-    loop {
+fn links_of(session: &Opened) -> Vec<Answer> {
+    until("a link to come up", || {
         let read: Mutex<Vec<Answer>> = Mutex::new(Vec::new());
         // SAFETY: a local closure whose context outlives the walk, which consumes it.
         unsafe {
             let mut closure: z_owned_closure_link_t = std::mem::zeroed();
+            let context = std::ptr::from_ref(&read).cast_mut().cast();
             assert_eq!(
-                z_closure_link(
-                    &mut closure,
-                    Some(read_link),
-                    None,
-                    std::ptr::from_ref(&read).cast_mut().cast()
-                ),
+                z_closure_link(&mut closure, Some(read_link), None, context),
                 Z_OK
             );
+            let links = z_closure_link_move(&mut closure);
             assert_eq!(
-                z_info_links(
-                    z_session_loan(session),
-                    z_closure_link_move(&mut closure),
-                    std::ptr::null_mut()
-                ),
+                z_info_links(session.loan(), links, std::ptr::null_mut()),
                 Z_OK
             );
         }
         let read = read.into_inner().unwrap();
-        if !read.is_empty() {
-            return read;
-        }
-        assert!(Instant::now() < deadline, "STALL: a link to come up");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        (!read.is_empty()).then_some(read)
+    })
 }
 
 /// A listener on `tls/127.0.0.1:port` presenting a certificate named [`LISTENER_NAME`], which
 /// requires a certificate of the dial's that `dialler` vouches for when one is given.
-unsafe fn listen(
-    port: u16,
+fn listen(
+    time: &ProgramTime,
+    port: &KeptPort,
     listener: &(String, String),
     dialler: Option<&str>,
-) -> z_owned_session_t {
+) -> Opened {
     let mut entries = vec![
         (
             Z_CONFIG_LISTEN_KEY,
-            CString::new(format!("tls/127.0.0.1:{port}")).unwrap(),
+            value(&format!("tls/127.0.0.1:{}", port.port())),
         ),
         (
             Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
@@ -146,15 +107,15 @@ unsafe fn listen(
             base64_of(dialler),
         ));
     }
-    open(&entries)
+    Opened::of(config(time, &entries), "the listener")
 }
 
 /// A dial of `tls/127.0.0.1:port` that trusts `root` and presents `own` when one is given.
-unsafe fn dial(port: u16, root: &str, own: Option<&(String, String)>) -> z_owned_session_t {
+fn dial(time: &ProgramTime, port: &KeptPort, root: &str, own: Option<&(String, String)>) -> Opened {
     let mut entries = vec![
         (
             Z_CONFIG_CONNECT_KEY,
-            CString::new(format!("tls/127.0.0.1:{port}")).unwrap(),
+            value(&format!("tls/127.0.0.1:{}", port.port())),
         ),
         (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, base64_of(root)),
         (Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, c"false".to_owned()),
@@ -164,7 +125,7 @@ unsafe fn dial(port: u16, root: &str, own: Option<&(String, String)>) -> z_owned
         entries.push((Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, base64_of(cert)));
         entries.push((Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, base64_of(key)));
     }
-    open(&entries)
+    Opened::of(config(time, &entries), "the dial")
 }
 
 /// The dial's link names the common name of the listener's certificate, and the listener's link,
@@ -176,25 +137,20 @@ unsafe fn dial(port: u16, root: &str, own: Option<&(String, String)>) -> z_owned
 #[test]
 fn a_tls_link_names_the_common_name_of_the_certificate_its_peer_presented() {
     let _program = crate::programs::admit();
+    let (time, port) = (ProgramTime::new(), KeptPort::take());
     let listener_pair = common_named_cert_key_pem(LISTENER_NAME);
-    let port = free_port();
-    // SAFETY: local configs, consumed by the opens, and sessions of this test's.
-    unsafe {
-        let mut listener = listen(port, &listener_pair, None);
-        let mut client = dial(port, &listener_pair.0, None);
-        assert_eq!(
-            links_of(&client),
-            [(Some(LISTENER_NAME.to_owned()), None)],
-            "the dial's link"
-        );
-        assert_eq!(
-            links_of(&listener),
-            [(None, None)],
-            "the listener's link: its peer presented no certificate"
-        );
-        close_session(&mut client);
-        close_session(&mut listener);
-    }
+    let listener = listen(&time, &port, &listener_pair, None);
+    let client = dial(&time, &port, &listener_pair.0, None);
+    assert_eq!(
+        links_of(&client),
+        [(Some(LISTENER_NAME.to_owned()), None)],
+        "the dial's link"
+    );
+    assert_eq!(
+        links_of(&listener),
+        [(None, None)],
+        "the listener's link: its peer presented no certificate"
+    );
 }
 
 /// Under mutual TLS each end's link names the common name of the certificate the other end
@@ -205,22 +161,17 @@ fn under_mutual_tls_each_end_names_the_certificate_of_the_other() {
     let _program = crate::programs::admit();
     let listener_pair = common_named_cert_key_pem(LISTENER_NAME);
     let dialler_pair = common_named_cert_key_pem(DIALLER_NAME);
-    let port = free_port();
-    // SAFETY: local configs, consumed by the opens, and sessions of this test's.
-    unsafe {
-        let mut listener = listen(port, &listener_pair, Some(&dialler_pair.0));
-        let mut client = dial(port, &listener_pair.0, Some(&dialler_pair));
-        assert_eq!(
-            links_of(&client),
-            [(Some(LISTENER_NAME.to_owned()), None)],
-            "the dial's link"
-        );
-        assert_eq!(
-            links_of(&listener),
-            [(Some(DIALLER_NAME.to_owned()), None)],
-            "the listener's link"
-        );
-        close_session(&mut client);
-        close_session(&mut listener);
-    }
+    let (time, port) = (ProgramTime::new(), KeptPort::take());
+    let listener = listen(&time, &port, &listener_pair, Some(&dialler_pair.0));
+    let client = dial(&time, &port, &listener_pair.0, Some(&dialler_pair));
+    assert_eq!(
+        links_of(&client),
+        [(Some(LISTENER_NAME.to_owned()), None)],
+        "the dial's link"
+    );
+    assert_eq!(
+        links_of(&listener),
+        [(Some(DIALLER_NAME.to_owned()), None)],
+        "the listener's link"
+    );
 }
