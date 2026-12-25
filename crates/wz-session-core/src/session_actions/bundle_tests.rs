@@ -19790,6 +19790,10 @@ mod ring_lend {
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
@@ -19953,6 +19957,10 @@ mod retraction_naming {
     use crate::policy_binding::PolicyValue;
     use crate::qos::Priority;
     use crate::reliability::Reliability;
+    #[cfg(all(wz_key_beside, feature = "declare-interest"))]
+    use crate::session_actions::InterestAsk;
+    #[cfg(wz_key_beside)]
+    use crate::session_actions::KeyBeside;
     use crate::session_actions::{DeclaredKind, SessionLinkActions};
     use alloc::sync::Arc;
     use alloc::vec::Vec;
@@ -19976,6 +19984,9 @@ mod retraction_naming {
     struct KeptLink {
         slot: Mutex<Vec<u8>>,
         frames: Mutex<Vec<Vec<u8>>>,
+        /// Drops each frame written in its slot.
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+        drops: core::sync::atomic::AtomicBool,
     }
 
     impl BoxedLinkDriver for KeptLink {
@@ -20011,6 +20022,10 @@ mod retraction_naming {
             _reliability: Reliability,
             _priority: Priority,
         ) -> LinkSendOutcome {
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            if self.drops.load(core::sync::atomic::Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(crate::link::LinkDropCause::Oversize);
+            }
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.frames.lock().expect("the frames").push(written);
             LinkSendOutcome::Sent
@@ -20136,6 +20151,232 @@ mod retraction_naming {
                 }
             }
         }
+    }
+
+    /// The messages the frame `frame` carries, as its bytes.
+    #[cfg(wz_key_beside)]
+    fn payload(frame: &[u8]) -> Vec<u8> {
+        match crate::inbound::parse_inbound_consuming(frame) {
+            Ok((crate::inbound::InboundFrame::Frame { payload, .. }, _)) => payload.to_vec(),
+            _ => panic!("a frame of the session's: {frame:02x?}"),
+        }
+    }
+
+    /// One message a test makes on a session's actions, with a key expression's beside it.
+    #[cfg(wz_key_beside)]
+    type SendBeside<'a> = dyn Fn(&Actions, Option<KeyBeside<'_>>) + 'a;
+
+    /// The message of a key expression goes in the frame of the one made on it, the bytes of each
+    /// as they are where the two are sent apart: its declaration ahead of an entity's and of an
+    /// interest, its retraction behind the entity's and behind the interest's end. The CONTROL is
+    /// the session that sends them apart, in two frames. Turned red by a writer that lays the two
+    /// out in the other order, leaves one out, or writes either in another form
+    /// (`SessionLinkActions::dispatch_beside`).
+    #[cfg(wz_key_beside)]
+    #[test]
+    fn a_keys_message_goes_in_the_frame_of_the_one_made_on_it() {
+        const KEY: &str = "lab/six";
+        let id = crate::wire_key::MappedId::new(6).expect("not zero");
+        let named =
+            crate::named_key::NamedKey::under("lab/six/x", crate::named_key::Prefix::of(id, KEY))
+                .expect("a key under its declaration");
+        let judge = |what: &str, key: Option<KeyBeside<'_>>, send: &SendBeside<'_>| {
+            let key = key.expect("the build sends the two in one frame");
+            let session = || session(RetractionNaming::Declared).expect("in the build's domain");
+            let (paired, one) = session();
+            let from = taken(&one);
+            send(&paired, Some(key));
+            let one = one.frames.lock().expect("the frames")[from..].to_vec();
+            let (apart, two) = session();
+            let from = taken(&two);
+            match key {
+                KeyBeside::Declared { id, key, interest } => {
+                    assert_eq!(
+                        apart.send_declare_keyexpr_in(id.get(), key, interest),
+                        Ok(())
+                    );
+                    send(&apart, None);
+                }
+                KeyBeside::Retracted { id } => {
+                    send(&apart, None);
+                    assert_eq!(apart.send_undeclare_kexpr(id), Ok(()));
+                }
+            }
+            let two = two.frames.lock().expect("the frames")[from..].to_vec();
+            assert_eq!((one.len(), two.len()), (1, 2), "{what}: the frames");
+            assert_eq!(
+                payload(&one[0]),
+                [payload(&two[0]), payload(&two[1])].concat(),
+                "{what}"
+            );
+        };
+        let declared = || KeyBeside::declared(6, KEY, None);
+        let retracted = || KeyBeside::retracted(6);
+        for kind in KINDS {
+            judge("a declaration", declared(), &|actions, beside| {
+                let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+            judge("a retraction", retracted(), &|actions, beside| {
+                let sent = actions.send_undeclare_entity_beside(kind, 7, Some((6, "/x")), beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+        }
+        #[cfg(feature = "declare-interest")]
+        {
+            let ask = InterestAsk::tokens(true, true);
+            judge("an interest", declared(), &|actions, beside| {
+                let sent = actions.send_interest(7, ask, 6, Some("/x"), beside);
+                assert_eq!(sent, Ok(()));
+            });
+            judge("an interest's end", retracted(), &|actions, beside| {
+                let sent = actions.send_interest(7, InterestAsk::FINAL, 0, None, beside);
+                assert_eq!(sent, Ok(()));
+            });
+        }
+    }
+
+    /// A pair is kept together up to the frame's bytes less what the heads of the frame and of its
+    /// two messages take at their widest, so none is cut into fragments: a pair at that bound goes
+    /// in one frame, and the widest heads take no more than the bound leaves them. The CONTROL is
+    /// the pair one byte past it, sent apart. Turned red by a bound that counts the heads short
+    /// (`BESIDE_HEADS`).
+    #[cfg(wz_key_beside)]
+    #[test]
+    fn a_pair_kept_together_is_never_cut() {
+        // The bytes a 64-bit frame number takes past the one a session's first takes.
+        const NUMBER_GROWS: usize = 9;
+        let (actions, link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        let (budget, _) = actions.negotiated_tx_limits().expect("established");
+        let most = budget - super::super::BESIDE_HEADS;
+        assert!(actions.keeps_together(most));
+        assert!(!actions.keeps_together(most + 1), "CONTROL");
+        assert!(!actions.keeps_together(usize::MAX));
+
+        let id = crate::wire_id::ExprId::MAX;
+        let mapped = crate::wire_key::MappedId::new(id).expect("not zero");
+        let rest = "/x";
+        let key = "k".repeat(most - rest.len());
+        let whole = [key.as_str(), rest].concat();
+        let named =
+            crate::named_key::NamedKey::under(&whole, crate::named_key::Prefix::of(mapped, &key))
+                .expect("a key under its declaration");
+        let widest = Some(u64::MAX);
+        let heads = |what: &str, text: usize, send: &dyn Fn()| {
+            let from = taken(&link);
+            send();
+            let frames = link.frames.lock().expect("the frames")[from..].to_vec();
+            assert_eq!(frames.len(), 1, "{what}: one frame");
+            let _ = payload(&frames[0]);
+            let heads = frames[0].len() - text + NUMBER_GROWS;
+            assert!(
+                heads <= super::super::BESIDE_HEADS,
+                "{what}: heads of {heads}"
+            );
+        };
+        for kind in KINDS {
+            heads("a declaration", most, &|| {
+                let beside = KeyBeside::declared(id, &key, widest);
+                let sent = actions.send_declare_entity_in(
+                    kind,
+                    crate::wire_id::EntityId::MAX,
+                    named,
+                    true,
+                    widest,
+                    beside,
+                );
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+            heads("a retraction", rest.len(), &|| {
+                let beside = KeyBeside::retracted(id);
+                let sent =
+                    actions.send_undeclare_entity_beside(kind, u64::MAX, Some((id, rest)), beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+        }
+        #[cfg(feature = "declare-interest")]
+        heads("an interest", most, &|| {
+            let ask = InterestAsk::tokens(true, true);
+            let beside = KeyBeside::declared(id, &key, widest);
+            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside);
+            assert_eq!(sent, Ok(()));
+        });
+    }
+
+    /// A link that names keys by the shared dictionary, or each whole, is handed no pair: it may
+    /// keep the key expression's declaration off its wire, or name a longer key. The CONTROL is
+    /// the same link of the declared form. Turned red by a pair kept together on it
+    /// (`SessionLinkActions::keeps_together`).
+    #[cfg(all(wz_key_beside, feature = "shared-key-ids"))]
+    #[test]
+    fn a_link_that_names_keys_in_its_own_form_keeps_no_pair() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::LinkKeys;
+        let (actions, _link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        actions.install_link_keys(LinkKeys::new(None, KeyWireForm::Declared, 1));
+        assert!(actions.keeps_together(8), "CONTROL");
+        for form in [KeyWireForm::Shared, KeyWireForm::Literal] {
+            actions.install_link_keys(LinkKeys::new(None, form, 1));
+            assert!(!actions.keeps_together(8), "{form:?}");
+        }
+    }
+
+    /// A pair in a frame its link lost is two messages lost, sent alone or in the frame a batch
+    /// window holds open, and one written is none. The CONTROL is the entity's message alone,
+    /// which is one. Turned red by a pair counted as the one message its send is
+    /// (`SessionLinkActions::dispatch_beside`).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    #[test]
+    fn a_pair_whose_frame_is_lost_is_two_messages_lost() {
+        use core::sync::atomic::Ordering;
+        const KEY: &str = "lab/six";
+        let id = crate::wire_key::MappedId::new(6).expect("not zero");
+        let named = crate::named_key::NamedKey::under(KEY, crate::named_key::Prefix::of(id, KEY))
+            .expect("a key under its declaration");
+        let lost_of = |drops: bool, window: bool, beside: Option<KeyBeside<'_>>| {
+            let (actions, link) =
+                session(RetractionNaming::Declared).expect("in the build's domain");
+            let before = actions.link_messages_lost_at(0).expect("one link");
+            link.drops.store(drops, Ordering::SeqCst);
+            if window {
+                assert_eq!(actions.batch_start(), Ok(()));
+            }
+            let kind = DeclaredKind::Token;
+            // Answered as the link's loss is told its sender, which is not what is judged here.
+            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            if window {
+                let _ = actions.batch_flush();
+            }
+            actions.link_messages_lost_at(0).expect("one link") - before
+        };
+        let pair = || KeyBeside::declared(6, KEY, None);
+        for window in [false, cfg!(feature = "transport-batching")] {
+            assert_eq!(lost_of(false, window, pair()), 0, "written");
+            assert_eq!(lost_of(true, window, None), 1, "CONTROL: one message");
+            assert_eq!(lost_of(true, window, pair()), 2, "in a window: {window}");
+        }
+    }
+
+    /// The key expression beside an interest the link does not carry is told all the same, in a
+    /// frame of its own: the peer is named keys by it. The CONTROL is the interest alone, which
+    /// writes nothing. Turned red by a send that drops the declaration with the interest
+    /// (`SessionLinkActions::send_interest`).
+    #[cfg(all(wz_key_beside, feature = "declare-interest"))]
+    #[test]
+    fn a_key_beside_an_interest_not_carried_goes_alone() {
+        let (actions, link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        // A peer asks a client nothing.
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Client.to_wire()));
+        let from = taken(&link);
+        let ask = InterestAsk::tokens(true, true);
+        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), None), Ok(()));
+        assert_eq!(taken(&link), from, "CONTROL: the interest is not carried");
+        let beside = KeyBeside::declared(6, "lab/six", None);
+        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), beside), Ok(()));
+        assert_eq!(actions.send_declare_keyexpr(6, "lab/six"), Ok(()));
+        let frames = link.frames.lock().expect("the frames")[from..].to_vec();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(payload(&frames[0]), payload(&frames[1]), "the declaration");
     }
 
     /// A retraction the declaring API hands no key names none under every value. Under `none` a

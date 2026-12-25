@@ -1104,6 +1104,62 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
     });
 }
 
+/// The session's own token, declared and undeclared, judges no write filter again and leaves the
+/// put kept for one: the next bare put is sent as prepared, though the token stands on the
+/// publisher's own key. The CONTROL is a queryable of the session, whose coming a verdict reads, so
+/// the verdicts are judged again and the put kept is forgotten. Turned red by a token counted among
+/// the rows a verdict reads (`ListenerKind::judges_writes`), or by its undeclaration moving the
+/// subscribers' epoch.
+#[cfg(all(wz_prepared_puts, feature = "liveliness", feature = "queryable"))]
+#[test]
+fn the_sessions_own_token_judges_no_write_again_and_keeps_the_put() {
+    use wz_capi_port::ListenerAsk;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        for _ in 0..3 {
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
+        }
+        assert!(engine.prepared_stands(filter), "CONTROL: the put is kept");
+        let judged = engine.verdict_writes();
+        let token = engine
+            .declare_entity_on_wire("demo/x", WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the engine has liveliness");
+        assert!(engine.prepared_stands(filter), "a token declared");
+        assert_eq!(engine.verdict_writes(), judged, "a token declared");
+        engine.undeclare_entity(token.id);
+        assert!(engine.prepared_stands(filter), "a token undeclared");
+        assert_eq!(engine.verdict_writes(), judged, "a token undeclared");
+        let ready = prepared(&engine);
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
+        assert_eq!(prepared(&engine) - ready, 1, "sent as prepared");
+        engine
+            .declare_entity_on_wire(
+                "other/q",
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(
+                        |_query: &wz_session_core::query_sink::QueryRef<'_>,
+                         _row: wz_capi_port::QueryRow,
+                         _queryable: wz_capi_port::QblId| {},
+                    ),
+                ),
+            )
+            .expect("a session with rows left declares");
+        assert!(
+            !engine.prepared_stands(filter),
+            "CONTROL: a queryable declared"
+        );
+        assert_eq!(engine.verdict_writes(), judged + 1, "CONTROL");
+    });
+}
+
 /// A hold that moves what the write filters' words are read off but nothing a plan stands on
 /// (another filter declared and undeclared, which moves the session's own declarations alone)
 /// keeps every plan: the next bare put is written from it, its key named no more. A put the build
