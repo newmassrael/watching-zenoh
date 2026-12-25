@@ -762,8 +762,10 @@ def release_command(manifest: pathlib.Path, crate: str, target: str, feature_arg
                          tool="rustc", rustc_args=(*laid_out, *options.pop("rustc_args", ())), **options)
 
 
-#: The command that makes the plan of a first link: one run of wz's cells against it under the tracer.
-PACKAGE_PLAN = ("bash", str(ROOT / "scripts" / "pico-compare.sh"), "package-plan")
+#: The command that makes the plan of a first link: one run of wz's cells against it under the tracer. Its script is
+#: named from ROOT, where `own_plan` runs it: a literal reads as nothing until code names it, and a path computed here
+#: would make every module that imports this one read the script, and all that its other modes build.
+PACKAGE_PLAN = ("bash", "scripts/pico-compare.sh", "package-plan")
 
 
 def tracer_refusal(which: Callable[[str], str | None] = shutil.which) -> str:
@@ -1291,7 +1293,7 @@ def selftest() -> int:
                and tuple(cmd[:3]) == PACKAGE_PLAN
                and cmd[3:] == ["--first-link", str(where / "lib.so"), "--include", str(where / "inc"), "--out",
                                str(plan_out), "--store", str(store)]
-               and kw["cwd"] == ROOT
+               and kw["cwd"] == ROOT and (kw["cwd"] / cmd[1]).is_file()
                and plan_said.getvalue() == "traced\n")
         with contextlib.redirect_stderr(io.StringIO()):
             expect("no tracer, a tool that made no plan, and a plan that lists nothing are refused, and none leaves a "
