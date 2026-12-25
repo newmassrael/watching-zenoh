@@ -558,8 +558,9 @@ fn worded(name: &str) -> String {
 /// Every violation of the upper testers' file: a row asks for a name of the protocol, once, and
 /// says a result of it, a refusal of the library with its reason; what a tester reads some row
 /// says, and what a row says some tester reads; a tester that is written names a fixture of its own
-/// and one that is not names none; every library the suite has PICS answers of has a tester; and no upper tester refuses, as what its library has no place for, a request the PICS
-/// answers say the library has.
+/// and one that is not names none; every library the suite has PICS answers of has a tester; and no
+/// upper tester refuses, as what its library has no place for, a request the PICS answers say the
+/// library has.
 pub fn check_upper_testers(
     suite: &Suite,
     structure: &Structure,
@@ -940,11 +941,22 @@ mod tests {
                 stands(Selected::Yes)
             );
         }
-        assert_eq!(
-            standing_of(&count, "TP-JOIN-1", "wz-zenoh").pics,
-            Selected::No(vec!["T-MCAST".into()]),
-            "the build the upper tester links has no multicast link"
+        let group = r#"    { asks = "SESSION-OPEN peer listen-on group", said = { every = "Ok" } },
+"#;
+        let alone = count_of(&edited(group, ""));
+        let opening = (
+            "SESSION-OPEN peer listen-on group".into(),
+            Ability::NotBuilt,
         );
+        let lacks = Standing {
+            pics: Selected::Yes,
+            lacks: vec![opening],
+        };
+        for tester in ["zenoh", "wz-zenoh", "zenoh-pico"] {
+            let joins = standing_of(&count, "TP-JOIN-1", tester);
+            assert_eq!(joins, stands(Selected::Yes), "{tester}");
+            assert_eq!(standing_of(&alone, "TP-JOIN-1", tester), lacks, "{tester}");
+        }
         let mute = count_of(&edited(
             r#"    { asks = "GET target consolidation query-timeout payload", said = { every = "Ok" } },
 "#,
@@ -982,8 +994,11 @@ mod tests {
             let rows = rows.iter().filter(|row| row.runs(at));
             rows.map(|row| row.purpose.id.clone()).collect()
         };
-        assert_eq!(runs(&count, "zenoh-pico"), ["TP-OPEN-1"]);
-        assert_eq!(runs(&count, "wz-zenoh"), ["TP-OPEN-1", "TP-ROUTE-1"]);
+        assert_eq!(runs(&count, "zenoh-pico"), ["TP-OPEN-1", "TP-JOIN-1"]);
+        assert_eq!(
+            runs(&count, "wz-zenoh"),
+            ["TP-OPEN-1", "TP-JOIN-1", "TP-ROUTE-1"]
+        );
         let none: [&str; 0] = [];
         assert_eq!(runs(&count, "zenoh-pico-reference"), none);
         assert_eq!(runs(&count, "wz-zenoh-c"), none);
@@ -997,7 +1012,7 @@ mod tests {
         assert!(row("TP-OPEN-1").any(|rest| rest.starts_with("yes |")));
         assert!(row("TP-REQ-1").any(|rest| rest.starts_with("NONE |")));
         assert!(
-            row("wz-zenoh").any(|rest| rest.ends_with("| 3 | 2 |")),
+            row("zenoh-pico").any(|rest| rest.ends_with("| 3 | 2 |")),
             "{printed}"
         );
         count.ats.purposes.clear();
