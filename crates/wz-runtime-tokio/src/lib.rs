@@ -534,8 +534,7 @@ pub use wz_session_core::locality;
 /// R311pk — the locator parse seam (`parse_any_locator` + the `AnyLocator`
 /// sum type its scheme-dispatch produces). Re-exported so a facade consumer
 /// (wz-ap-demo's `establish_link`) can turn a `--connect ws/...` argument
-/// into the typed locator that `session_open::dial_locator` dials — the
-/// same parse path `ws_e2e.rs` exercises in-process. Ungated (the locator
+/// into the typed locator that `session_open::dial_locator` dials. Ungated (the locator
 /// leaves parse-always regardless of which transport BACKEND is compiled),
 /// so naming it never depends on a `transport-link-*` feature.
 pub use wz_session_core::locator;

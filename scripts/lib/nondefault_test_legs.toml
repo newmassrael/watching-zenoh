@@ -9141,33 +9141,35 @@
 # The unicast handshake driven through the session's own receive over the tests' runtime, clock and
 # link (`tests/it/files/handshake`), whose module asks for this whole form: both roles, the codecs of
 # the handshake and of what an established session reads, zenoh's sealed cookie, a node's south
-# partition and every extension two sessions negotiate. The default features beside them hold every
-# value of the policies the tests select.
-"wz-session-core:files::handshake:::0e26ada1" = "wz-session-core|hook|files::handshake::|"
-"wz-session-core:files::handshake:::0e26ada1 accept-cookie" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-close" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-declare" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-frame" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-init-body" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-keep-alive" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-open-body" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-push" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-request" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-response" = ""
-"wz-session-core:files::handshake:::0e26ada1 codec-response-final" = ""
-"wz-session-core:files::handshake:::0e26ada1 session-extcompression" = ""
-"wz-session-core:files::handshake:::0e26ada1 session-extqos" = ""
-"wz-session-core:files::handshake:::0e26ada1 session-extshm" = ""
-"wz-session-core:files::handshake:::0e26ada1 session-unicast" = ""
-"wz-session-core:files::handshake:::0e26ada1 session-unicast-accept" = ""
-"wz-session-core:files::handshake:::0e26ada1 session-unicast-open" = ""
-"wz-session-core:files::handshake:::0e26ada1 south-subregions" = ""
-"wz-session-core:files::handshake:::0e26ada1 transport-batching" = ""
-"wz-session-core:files::handshake:::0e26ada1 transport-fragmentation" = ""
-"wz-session-core:files::handshake:::0e26ada1 transport-keepalive" = ""
-"wz-session-core:files::handshake:::0e26ada1 transport-lowlatency" = ""
-"wz-session-core:files::handshake:::0e26ada1 transport-multilink" = ""
-"wz-session-core:files::handshake:::0e26ada1 transport-qos" = ""
+# partition and every extension two sessions negotiate. `transport-stats` joins them for what a
+# lean unit read in place adds to the counts. The default features beside them hold every value of
+# the policies the tests select.
+"wz-session-core:files::handshake:::7837edb8" = "wz-session-core|hook|files::handshake::|"
+"wz-session-core:files::handshake:::7837edb8 accept-cookie" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-close" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-declare" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-frame" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-init-body" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-keep-alive" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-open-body" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-push" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-request" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-response" = ""
+"wz-session-core:files::handshake:::7837edb8 codec-response-final" = ""
+"wz-session-core:files::handshake:::7837edb8 session-extcompression" = ""
+"wz-session-core:files::handshake:::7837edb8 session-extqos" = ""
+"wz-session-core:files::handshake:::7837edb8 session-extshm" = ""
+"wz-session-core:files::handshake:::7837edb8 session-unicast" = ""
+"wz-session-core:files::handshake:::7837edb8 session-unicast-accept" = ""
+"wz-session-core:files::handshake:::7837edb8 session-unicast-open" = ""
+"wz-session-core:files::handshake:::7837edb8 south-subregions" = ""
+"wz-session-core:files::handshake:::7837edb8 transport-batching" = ""
+"wz-session-core:files::handshake:::7837edb8 transport-fragmentation" = ""
+"wz-session-core:files::handshake:::7837edb8 transport-keepalive" = ""
+"wz-session-core:files::handshake:::7837edb8 transport-lowlatency" = ""
+"wz-session-core:files::handshake:::7837edb8 transport-multilink" = ""
+"wz-session-core:files::handshake:::7837edb8 transport-qos" = ""
+"wz-session-core:files::handshake:::7837edb8 transport-stats" = ""
 
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
@@ -11816,19 +11818,6 @@
 "zenoh:from_outside:::298af32d test-support" = ""
 "zenoh:from_outside:::298af32d transport_tcp" = ""
 
-# The cooperative engine's tls/ and quic/ links made of the document's certificate material
-# (`files::secure_links`): two sessions meet over each, and material that cannot make a channel
-# refuses the open; with them the words of a PEM error and the place each link's sockets have
-# (`coop_engine::links`). Its own leg, so the module's wide legs do not build rustls and quinn.
-"zenoh:links:::1b663ecf" = "zenoh|hook|links::|"
-"zenoh:links:::1b663ecf -default" = ""
-"zenoh:links:::1b663ecf engine-coop" = ""
-"zenoh:links:::1b663ecf transport_quic" = ""
-"zenoh:links:::1b663ecf transport_tcp" = ""
-"zenoh:links:::1b663ecf transport_tls" = ""
-"zenoh:links:::1b663ecf transport_udp" = ""
-"zenoh:links:::1b663ecf unstable" = ""
-
 # The cooperative engine's ws/, serial/, unixpipe/ and unixsock-stream/ links beside the host's IP
 # sockets (`files::links`): a put crosses each both ways, and a unixpipe listener's FIFO is made
 # with the document's mode. The legs without them run the refusals of their endpoints instead. The
@@ -11845,3 +11834,18 @@
 "zenoh:links:::2043d774 transport_vsock" = ""
 "zenoh:links:::2043d774 transport_ws" = ""
 "zenoh:links:::2043d774 unstable" = ""
+
+# The cooperative engine's tls/ and quic/ links made of the document's certificate material
+# (`files::secure_links`): two sessions meet over each, and over `quic/` on datagrams
+# (`transport_quic_datagram`), and material that cannot make a channel
+# refuses the open; with them the words of a PEM error and the place each link's sockets have
+# (`coop_engine::links`). Its own leg, so the module's wide legs do not build rustls and quinn.
+"zenoh:links:::cb9002a0" = "zenoh|hook|links::|"
+"zenoh:links:::cb9002a0 -default" = ""
+"zenoh:links:::cb9002a0 engine-coop" = ""
+"zenoh:links:::cb9002a0 transport_quic" = ""
+"zenoh:links:::cb9002a0 transport_quic_datagram" = ""
+"zenoh:links:::cb9002a0 transport_tcp" = ""
+"zenoh:links:::cb9002a0 transport_tls" = ""
+"zenoh:links:::cb9002a0 transport_udp" = ""
+"zenoh:links:::cb9002a0 unstable" = ""

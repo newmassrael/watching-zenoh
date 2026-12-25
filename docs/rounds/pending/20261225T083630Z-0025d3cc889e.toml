@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The zenoh crate on the cooperative engine carries a quic link on datagrams, as upstream's default build does, before that engine becomes its default. The table of what the move of the default waits on is read again by opening a session on every endpoint it names: each row that stays is refused by its key, and two rows written from reading alone named no lack and are gone. Five features stop naming engine features that the tokio engine's own defaults already turn on.
+'''
+changes = '''
+- wz-zenoh: the feature transport_quic_datagram turns on the cooperative engine's quic/ ?rel=0 link; the facade and the demo's quic-datagram forward to it
+- wz-zenoh: transport_udp, transport_tls, transport_quic and transport_ws no longer forward to the tokio engine, nor advanced-host to its query plane; the ratchet's list of forwards goes from 13 to 9
+- docs/design/tokio-engine-exit.md, 3.8: rows for a quic endpoint's material and tuning, the socket place of an endpoint, reliable udp and a wait inside a callback, each with its owner; the lane that pays a row closes it
+- the test leg of the secure links takes the new feature and is renamed by it
+'''
+verification = '''
+- zenoh: the datagram test was red with the feature's edge cut, the routing/peer test red with the section written into the document the plan reads; at the tip 1 unit and 7 system tests passed
+- a probe opened each endpoint of the rows that stay: every one was refused by the key the row names, and a udp endpoint's iface opened, as the row says
+- clippy of all targets with warnings denied, exit 0: zenoh by default and on the secure links' leg, wz with the new feature, wz-ap-demo on the cooperative engine with quic-datagram
+- the door's verdict on the tip against main, exit 0
+- not run: the other forms the change reaches; no image was measured, the change being in the zenoh crate, its facade forward and the demo
+'''
+carry = '''
+- the default stays on the tokio engine: its move waits on the open rows at the end of 3.8, on the liveliness and regions defects and on the four measured cells
+'''
