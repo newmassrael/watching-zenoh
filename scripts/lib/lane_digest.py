@@ -6298,8 +6298,10 @@ class _LegReach(NamedTuple):
     blob (`lane_graph.test_free`), its gitlinks and its lock entries. `sources` are the Rust
     sources among them of each package the form compiles, by its key, and `named` those a source
     names (`lane_graph.named_sources`): what `lane_graph.gated_off` narrows by the features.
+    `outside` are those of `files` that no package the form compiles holds: one of them names each.
     `reads` are the paths whose content decided it, as `Analysis.reads`."""
     files: frozenset[str]
+    outside: frozenset[str]
     views: dict[str, str]
     links: frozenset[str]
     lock: list[str]
@@ -6332,14 +6334,15 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_Leg
     tree = ctx.tree
     asks = {key: ask}
     sets = lane_graph.feature_sets(tree, ctx.spaces[root], asks)
-    memo = _sha("\0".join((tree.commit, root, key, *sorted(sets))))
+    targets = "all" if ask.targets is None else ",".join(sorted(ask.targets))
+    memo = _sha("\0".join((tree.commit, root, key, targets, str(ask.dev), *sorted(sets))))
 
     def made() -> _LegReach:
         paths, links, lock = lane_graph.inputs(tree, ctx.spaces[root], {key}, asks)
         dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, paths, {root: asks})
         kept = paths - dropped
         named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept, views)
-        return _LegReach(frozenset(kept | named), views, frozenset(links) | frozenset(named_links),
+        return _LegReach(frozenset(kept | named), frozenset(named), views, frozenset(links) | frozenset(named_links),
                          sorted({f"{root}: {e}" for e in lock}),
                          lane_graph.package_sources(ctx.spaces, root, sets, kept),
                          frozenset(lane_graph.named_sources(tree, ctx.spaces, kept | named, views)),
@@ -9775,6 +9778,102 @@ def _build_inputs(ctx: Ctx, call: Call) -> tuple[list[str], dict]:
     links.update(named_links)
     listed = Analysis({}, {}, files | named, links, sorted(lock), [], views)
     return [], _listing(tree, listed)
+
+
+#: Where a source has the compiler open a file: an `include!` of any kind, and the path a `mod` is given.
+_OPENS = re.compile(r"\binclude(?:_str|_bytes)?\s*!\s*[(\[{]|#\s*\[\s*path\s*=\s*")
+#: A string literal, or a bracket.
+_OPENED = re.compile(r'r(#*)"(.*?)"\1|"((?:[^"\\]|\\.)*)"|([(\[{])|([)\]}])', re.S)
+#: What the source of each blob has the compiler open, by its id: a turn asks for the forms of a package one after another.
+_INCLUDED: dict[str, tuple[str, ...]] = {}
+#: What a compile opens of the files outside its packages, by the `_LegReach` it is of.
+_OPENED_OUTSIDE = git_tree.Bounded(4 << 20, lambda key, found: git_tree.held_bytes((key, found)))
+
+
+def _included(text: str) -> tuple[str, ...]:
+    """The string literals of a Rust source inside each `include!`, `include_str!`, `include_bytes!` and
+    `#[path = ..]`: what it has the compiler open. One in a comment counts too."""
+    out: list[str] = []
+    for m in _OPENS.finditer(text):
+        depth = 1
+        for word in _OPENED.finditer(text, m.end()):
+            depth += bool(word.group(4)) - bool(word.group(5))
+            if not depth:
+                break
+            if word.group(4) is None and word.group(5) is None:
+                out.append(word.group(3) if word.group(3) is not None else word.group(2))
+    return tuple(dict.fromkeys(out))
+
+
+def _run_by_build(tree: GitTree, ws: lane_graph.Workspace, compiled: Iterable[str]) -> tuple[set[str], set[str]]:
+    """(the local packages of `compiled` whose code a compile runs, those with a build script): a package a build
+    script or a procedural macro is built of, whatever kind of edge leads on from it, and the macro's own."""
+    held = {k for k in compiled if not ws.packages[k].source and ws.packages[k].dirs}
+    top = tree.text(f"{ws.root}/Cargo.toml" if ws.root else "Cargo.toml") or ""
+    scripted = {k for k in held if lane_graph.runs_build_script(tree, ws.packages[k])}
+    roots: set[str] = set()
+    for k in held:
+        text = tree.text(posixpath.join(ws.packages[k].dirs[0], "Cargo.toml"))
+        model = lane_graph.feature_model(text, top) if text is not None else None
+        if model is None or re.search(r"^\s*proc[-_]macro\s*=\s*true", text or "", re.M):
+            roots.add(k)
+            continue
+        builds = {d.package for d in model.deps if d.kind == "build"}
+        roots |= {t for t in ws.edges[k] if ws.packages[t].name in builds}
+    run: set[str] = set()
+    while roots:
+        k = roots.pop()
+        run.add(k)
+        # A package's own dev-dependencies are its tests' (`lane_graph.closure` follows a root's).
+        roots |= (ws.edges[k] - ws.dev_only[k]) - run
+    return run & held, scripted
+
+
+def unopened(root: Path, rev: str, call: Call) -> frozenset[str]:
+    """Of the files `build_record` lists for `call`, a compile of one package that runs no test of it, those the
+    compile opens none of: a module the features leave off (`lane_graph.gated_off`), and a file outside the packages it
+    builds that a source names and no `include!` does, so that it is read by a program that is not run. What a build script
+    or a procedural macro names is read, since those run.
+
+    It is a selection, as `gated_off` says, and no proof: a verdict may be kept by it only where the run is given
+    the rest alone, so that a file left out by mistake is an error of the build that names it, or a read the run is held
+    to (`shape_runner.unkeyed`). None is left out of a call that is not of one package."""
+    ctx = context(root, rev)
+    pairs, _, why = _resolve_call(ctx, call)
+    if why or len(pairs) != 1:
+        return frozenset()
+    tree = ctx.tree
+    (space, key), = pairs
+    ws = ctx.spaces[space]
+    reach, left_out = _leg_reach(ctx, space, key, call.ask())
+    sets = lane_graph.feature_sets(tree, ws, {key: call.ask()})
+
+    def made() -> frozenset[str]:
+        run, scripted = _run_by_build(tree, ws, sets)
+        within = tuple(f"{d}/" for k in run for d in ws.packages[k].dirs)
+        scripts = tuple(posixpath.join(d, "build") for k in scripted for d in ws.packages[k].dirs)
+        starts: set[str] = set()
+        places: set[str] = set()
+        level = {d: 0 for held in ctx.spaces.values() for p in held.packages.values() for d in p.dirs}
+        for path in reach.files - reach.outside:
+            if posixpath.basename(path) == "Cargo.toml":
+                starts.add(path)
+            elif path.endswith(".rs"):
+                if path.startswith(within) or path.startswith(scripts):
+                    starts.add(path)
+                oid = tree.entries[path].oid
+                if oid not in _INCLUDED:
+                    _INCLUDED[oid] = _included(tree.text(path) or "")
+                owner = lane_graph._owner(path, level)
+                for said in _INCLUDED[oid]:
+                    lane_graph._string_places(path, posixpath.dirname(path) if owner is None else owner, said, places)
+        held = {p for place in places for p in ([place] if place in tree.entries else tree.under(place))} & reach.outside
+        # A script that is included is a text to the compile, and what it imports is read by its own runs.
+        found, _ = lane_graph.named_reach(tree, ctx.spaces, starts | {p for p in held if p.endswith(".rs")}, reach.views)
+        return frozenset((held | found) & reach.outside)
+
+    opened = _OPENED_OUTSIDE.take(_sha("\0".join((tree.commit, space, key, repr(call.ask()._replace(features=None)), *sorted(sets)))), made)
+    return frozenset(left_out) | (reach.outside - opened)
 
 
 def build_digest(root: Path, rev: str, call: Call, *, argv: list[str], runner: str,
@@ -13854,6 +13953,30 @@ def selftest() -> int:
                digest(fx7.root, brevs[-2], "C", env_reader=reader) != digest(fx7.root, brevs[-1], "C", env_reader=reader))
         expect("a package outside the closure does not", not bmoved({"crates/leaf/src/lib.rs": "pub fn g2() {}\n"},
                                                                   app_call))
+        # What a compile alone opens of what its record lists. Red if a file a source only names is still listed, or if one it
+        # includes, one its build script names or the script itself is left out; the test of the tool's lane reads the name.
+        core_toml = lane_graph.FIXTURE["crates/core/Cargo.toml"]
+        brevs.append(fx7.commit({
+            "crates/core/Cargo.toml": core_toml.replace('version = "0.1.0"', 'version = "0.1.0"\nbuild = "build.rs"', 1) + "\n[features]\nwide = []\n",
+            "crates/core/build.rs": 'fn main() { println!("cargo:rerun-if-changed=../../gen/built.txt"); let _ = "../../gen/built.txt"; }\n',
+            "crates/core/src/lib.rs": core_src + 'pub const N: &str = "../../gen/said.txt";\n#[cfg(feature = "wide")]\nmod wide;\n',
+            "crates/core/src/wide.rs": "pub fn w() {}\n", "gen/built.txt": "b\n", "gen/said.txt": "s\n"}))
+        core_files = {row[0] for row in build_record(fx7.root, brevs[-1], core_call, argv=plain, runner="scripts/lib/runner.py",
+                                                     env_reader=reader)["inputs"]["files"]}
+        shut = {c: unopened(fx7.root, brevs[-1], c) for c in (core_call, core_call._replace(features=("wide",)))}
+        expect("a compile opens neither a file its sources only name nor a module its features leave off",
+               {"gen/said.txt", "gen/built.txt", "gen/core.txt", "crates/core/src/wide.rs"} <= core_files
+               and shut[core_call] == {"gen/said.txt", "crates/core/src/wide.rs"}, (sorted(core_files), sorted(shut[core_call])))
+        expect("one with the feature on opens the module", shut[core_call._replace(features=("wide",))] == {"gen/said.txt"},
+               sorted(shut[core_call._replace(features=("wide",))]))
+        expect("nothing is said to be unopened of a call of no package here",
+               unopened(fx7.root, brevs[-1], core_call._replace(packages=("nowhere",))) == frozenset())
+        # Red if an include whose argument goes over lines, a raw string or a path attribute is not read as opened.
+        expect("what a source has the compiler open is the argument of an include and the path of a module",
+               _included('read(include_bytes!(\n    "../a.bin"\n)); let x = "b"; include!(concat!(env!("D"), r#"/c"#));\n'
+                         '#[path = "d.rs"]\nmod d;\nconst E: &str = "e";\n') == ("../a.bin", "D", "/c", "d.rs"))
+        brevs.append(fx7.commit({"crates/core/Cargo.toml": core_toml, "crates/core/build.rs": None, "crates/core/src/wide.rs": None,
+                                 "crates/core/src/lib.rs": core_src}))
         # Red if a dependency's test-only code is an input of a build that compiles none of it, or
         # the dependency's own build does not hold it.
         brevs.append(fx7.commit({"crates/core/src/lib.rs": core_src.replace("fn t() {}", "fn t() { f(); }")}))

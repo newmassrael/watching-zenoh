@@ -1686,12 +1686,18 @@ def _listing(d: str) -> str:
 
 class Reads(NamedTuple):
     """What a form's compile reads of a tree, by path: what a file holds, a submodule's commit, the names
-    in a directory, and the names below one that is only looked at."""
+    in a directory, and the names below one that is only looked at. `lock` is the lock's entries of what it builds.
+
+    `beside` are files its run is given and `beside_dirs` directories whose names it is, of which its verdict is not: they are in its
+    patterns and in no key (`reads`)."""
 
     files: set[str]
     links: set[str]
     listed: set[str]
     looked: set[str]
+    lock: tuple[str, ...] = ()
+    beside: frozenset[str] = frozenset()
+    beside_dirs: frozenset[str] = frozenset()
 
 
 def reads(form: Form, tree: GitTree) -> Reads:
@@ -1700,7 +1706,14 @@ def reads(form: Form, tree: GitTree) -> Reads:
     the same build by (`build_record`), what cargo touches of the packages it loads
     (`lane_graph.loaded`), and the runner's own files. A file cargo only looks at is given by its
     name: a copy shows it empty and of one time, so what it holds cannot reach the verdict, and an open
-    of it leaves the run unmeasured. Unread where that listing is the whole tree or cannot be made."""
+    of it leaves the run unmeasured. Unread where that listing is the whole tree or cannot be made.
+
+    Of that listing it is given what its compile opens alone (`lane_digest.unopened`): the module of a feature it leaves
+    off is not there, nor a script a test names, so one left out by mistake is an error of the compile that names it.
+
+    Three things its run needs do not decide its verdict, and its key holds none (`Reads.beside`): the manifest of a package it does not
+    build, which cargo reads to learn the workspace, and which each form of that package is judged by; the lock's entries of
+    the others; and the names beside the runner, where Python looks for what it imports. One change of any of them moved every form."""
     if form.run:
         raise Unread("its program reads the whole tree")
     import lane_digest  # noqa: PLC0415 -- the reader of a build's inputs, for units alone
@@ -1714,25 +1727,32 @@ def reads(form: Form, tree: GitTree) -> Reads:
         record = lane_digest.build_record(tree.root, tree.commit, call, argv=[], runner=preflight_shapes.RUNNER,
                                           env_reader=lambda _channel: {})
         space = lane_digest.context(tree.root, tree.commit).spaces[form.root]
+        unopened = lane_digest.unopened(tree.root, tree.commit, call)
     except (lane_digest.DigestError, lane_graph.GraphError, KeyError) as err:
         raise Unread(f"its build is not read: {err}") from err
     if record["opaque"]:
         raise Unread("; ".join(record["opaque"]))
     # The record's lock entries of this workspace name the packages the form builds.
     mine = f"{form.root}: "
-    built = [e[len(mine):] for e in record["inputs"]["lock"] if e.startswith(mine)]
-    files, looked, listed, links = lane_graph.loaded(tree, space, built)
-    files |= {row[0] for row in record["inputs"]["files"]}
+    mine_lock = record["inputs"]["lock"]
+    built = [e[len(mine):] for e in mine_lock if e.startswith(mine)]
+    loaded, looked, listed, links = lane_graph.loaded(tree, space, built)
+    files = {row[0] for row in record["inputs"]["files"]} - unopened
+    lock = posixpath.join(form.root, "Cargo.lock")
+    beside = {p for p in loaded - files if p == lock or posixpath.basename(p) == "Cargo.toml"}
+    files = (files | loaded) - beside - {lock}
     # Python lists the runner's directory to find what it imports.
     place = posixpath.dirname(preflight_shapes.RUNNER)
     files |= {p for p in (preflight_shapes.RUNNER, shape_runner.BUILD_EVIDENCE, f"{place}/tool_memory.py",
                           f"{place}/{tool_memory.TABLE}") if p in tree.entries}
-    return Reads(files, links | {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place}, looked)
+    return Reads(files, links | {row[0] for row in record["inputs"]["gitlinks"]}, listed, looked, tuple(sorted(mine_lock)),
+                 frozenset(beside), frozenset({place} - listed))
 
 
 def inputs(form: Form, tree: GitTree) -> list[str]:
     """What the form's unit reads of `tree` (`reads`) as bx's input patterns."""
-    return patterns(tree.entries, *reads(form, tree))
+    read = reads(form, tree)
+    return patterns(tree.entries, read.files | read.beside, read.links, read.listed | read.beside_dirs, read.looked)
 
 
 def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
@@ -1744,6 +1764,7 @@ def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
     | the command | the package, its features, whether its defaults are on, and its `env` words |
     | files | the mode and bytes of each source of the packages the form builds, of what their code names outside them (an `include!`, a generated source), of each `build.rs` and of what lies in the directory of a package that has one, of every local manifest up to the root, of `Cargo.lock`, of the toolchain pin and cargo's configuration, and of the runner |
     | links | the commit of each submodule a built package lies in |
+    | lock | the lock's entry of each package the form builds |
     | listed | the names in each directory a build script's package is listed from, and in the runner's |
     | looked | every name below each directory whose files are asked for their time or their being there |
 
@@ -1759,6 +1780,7 @@ def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
     rows = [["command", command],
             ["files", sorted([p, e.mode, e.oid] for p, e in held.items() if e is not None and p in read.files)],
             ["links", sorted([p, e.oid] for p, e in held.items() if e is not None and p in read.links)],
+            ["lock", list(read.lock)],
             ["listed", [[d, below(d, False)] for d in sorted(read.listed)]],
             ["looked", [[d, below(d, True)] for d in sorted(read.looked)]]]
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -3408,14 +3430,32 @@ def selftest() -> None:
         assert keyed({"w/tool/src/more.rs": "pub fn n() {}\n", "w/tool/tests/t.rs": "\n", "w/tool/src/lib.rs": "pub fn m() {}\n",
                       "docs/x.md": "y"}) == first
         words = {"w/app/src/lib.rs": 'pub const W: &str = include_str!("../../../docs/x.md");\n'}
+        other = FIXTURE["w/Cargo.lock"] + '\n[[package]]\nname = "apart"\nversion = "0.1.0"\nsource = "registry+https://x"\nchecksum = "1"\n'
+        # Each is given to the run, which needs it, and is in no key, since no verdict is of it. Red if the patterns lose one, or if
+        # one change of a manifest, of the lock or of the scripts moves every form again.
+        for what, moved in (
+                ("the manifest of a member it does not build", {"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"] + "y = []\n"}),
+                ("the lock's entry of a package it does not build", {"w/Cargo.lock": other}),
+                ("the name of another script", {"scripts/lib/another.py": ""})):
+            after = keyed(moved)
+            assert after != first and after["key"] == first["key"], f"{what}: {after == first}, {after['key'] == first['key']}"
+            first = after
+        # The compile opens neither a module of a feature the form leaves off nor a file a test only names. Red if one moves the form,
+        # or if the form that turns the feature on does not hold it.
+        held, named = "w/engine/src/group.rs", {"w/app/tests/t.rs": 'const S: &str = "../../scripts/lib/another.py";\n'}
+        group = Form("w", "", "engine", ("group",))
+        first, with_group = keyed(named), keyed({}, group)
+        unopened = keyed({held: FIXTURE[held] + "\n", "scripts/lib/another.py": "pass\n"})
+        assert unopened == first, sorted(set(unopened.items()) ^ set(first.items()))
+        assert keyed({}, group)["key"] != with_group["key"]
         # Each line is an input the key must hold. Red if one is left out of the patterns or of the key.
         for what, moved in (
                 ("a dependency's source", {"w/core/src/more.rs": "pub fn n() {}\n"}),
                 ("a new source", {"w/engine/src/new.rs": ""}),
                 ("its own source", {"w/app/src/lib.rs": ""}),
-                ("the manifest of a member it does not build", {"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"] + "y = []\n"}),
+                ("the manifest of a package it builds", {"w/core/Cargo.toml": FIXTURE["w/core/Cargo.toml"] + "\n"}),
                 ("the names of a member's targets", {"w/tool/tests/u.rs": ""}),
-                ("the lock file", {"w/Cargo.lock": FIXTURE["w/Cargo.lock"] + "\n"}),
+                ("the lock's entry of a package it builds", {"w/Cargo.lock": other.replace('name = "core"\nversion = "0.1.0"', 'name = "core"\nversion = "0.1.1"')}),
                 ("the runner", {"scripts/lib/shape_runner.py": "pass\n"}),
                 ("the toolchain pin", {"rust-toolchain.toml": "\n"}),
                 ("cargo's configuration", {".cargo/config.toml": "[env]\nA = '1'\n"}),
@@ -3434,10 +3474,11 @@ def selftest() -> None:
         # the script has run: the names from the root down, the whole package and the repository's
         # submodule list. Red if `lane_graph.loaded` leaves one out, or reads a package with a build
         # script the form does not build (tool, given one here) whole. The form's own package (app) is
-        # whole by its sources already.
+        # whole by its sources already, and of engine the module of a feature left off is only looked at.
         repo.commit({".gitmodules": "", "w/tool/build.rs": "fn main() {}\n"})
         scripted = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
-        assert {ROOT_LISTING, "w/", "w/core/**", "w/engine/**", ".gitmodules"} <= set(scripted), scripted
+        assert {ROOT_LISTING, "w/", "w/core/**", "w/engine/src/lib.rs", f"{LOOK}w/engine/**/", ".gitmodules"} <= set(scripted), scripted
+        assert held not in scripted, scripted
         assert "w/tool/**" not in scripted, scripted
         # Red if what cargo only looks at is given as names alone: the copy would refuse the look.
         assert f"{LOOK}w/tool/**/" in scripted, scripted
