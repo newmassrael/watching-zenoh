@@ -42,6 +42,15 @@ impl<E> EngineHold<E> {
         Shared::ptr_eq(&this.0, &other.0)
     }
 
+    /// A holder of the engine `this` names, taken while one of its holders is left: `None` for a
+    /// copy of a holder that counts nothing (what the row of an entity names its session's engine
+    /// by) once the last let go. The memory the engine lies in stands for the call.
+    pub fn standing(this: &Self) -> Option<Self> {
+        // SAFETY: the engine is the value of a `Shared`, whose place stands: a holder that counts
+        // keeps it, and one that does not is read while its memory is kept, as said above.
+        unsafe { Shared::retain_live(Shared::as_ptr(&this.0)) }.map(Self)
+    }
+
     /// How many holders the engine has now, `this` among them.
     pub fn holders(this: &Self) -> usize {
         Shared::holders(&this.0)

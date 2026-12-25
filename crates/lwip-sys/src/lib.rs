@@ -36,6 +36,9 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::all)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
 // lwIP host-build port: sys_now().

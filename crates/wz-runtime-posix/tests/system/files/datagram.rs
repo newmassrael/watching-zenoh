@@ -26,7 +26,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(windows)]
 use wz_host_test_support::stall::until;
 
-use super::{codes, option, raw, sys};
+use super::named::{codes, option, raw, sys};
 
 /// The IPv4 loopback, on a port the kernel picks.
 const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);

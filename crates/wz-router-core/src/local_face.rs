@@ -291,6 +291,12 @@ impl<H> LocalFace<H> {
         });
     }
 
+    /// The next interest the session asks the router for tokens under is numbered after `last`, the
+    /// number of one the session asked its faces itself.
+    pub fn interests_after(&self, last: u64) {
+        self.next_interest.fetch_max(last, Ordering::Relaxed);
+    }
+
     /// The id of an interest the session asks the router for tokens under: never zero.
     pub fn interest(&self) -> u64 {
         self.next_interest

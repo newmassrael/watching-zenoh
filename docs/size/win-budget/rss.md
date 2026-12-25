@@ -594,7 +594,8 @@ size reading is read again. None of the three changes what the library does, onl
 section is not aligned to a window: aligning it would pad the file by up to 64 KiB, which the size gate counts,
 for at most one window a process.
 
-**The list's place, how it is made again, and what catches a stale one.**
+**The list's place, how it is made again, and what catches a stale one.** As it was built first; no list is
+committed any more, and each build is laid out by its own plan (docs/design/rss-parity.md sections 7.6 and 7.7).
 
 - The place. `crates/wz-capi-pico/link/run-text.ld` is the list: its SECTIONS statement, one line a function
   sorted by name, is generated, and its head comment is written by hand and kept. It is the one artifact of the
@@ -658,13 +659,13 @@ from the link cargo holds and writes neither again. Each is kept under the conte
 read from there, and a link whose copy is gone is made again (`linked_with`).
 
 `pico_windows_package.py --build` runs the two: the one library is linked twice in any event, again under
-the name the package gives it (`named_link`), so the layout costs no link. `--run-text LIST` names the list, wz's
-committed one when it is not given; a repository whose library has other features names its own. The order
-file is not committed: it is the build's own names. `--dll-check-release` reads the map of the DLL it links
-on Linux the same way, so a map that no longer reads is found there. The split form's two DLLs keep the
-linker's order. Nothing of this has been run on Windows: whether the DLL's working set falls with the layout
-is read there, not carried over from the Linux reading, and a function of the system layer that Windows alone
-compiles is on no list a Linux run made.
+the name the package gives it (`named_link`), so the layout costs no link. The list is the plan of the build itself,
+made on a Linux host (`--plan PLAN`), or a repository's own (`--run-text LIST`); this tree commits none
+(docs/design/rss-parity.md section 7.7). The order file is not committed either: it is the build's own names.
+`--dll-check-release` reads the map of the DLL it links on Linux and holds it to name every exported function, so
+a map that no longer reads is found there. The split form's two DLLs keep the linker's order. Whether the DLL's
+working set falls with the layout is read on Windows, not carried over from the Linux reading, and a function of
+the system layer that Windows alone compiles is on no list a Linux run made.
 
 ## 6. Measurement cells
 
@@ -713,7 +714,6 @@ compiles is on no list a Linux run made.
 
   ```
   bash scripts/pico-compare.sh run-text
-  # commit crates/wz-capi-pico/link/run-text.ld as the run wrote it
   PERF_SMAPS=1 bash scripts/pico-compare.sh perf
   python3 -I scripts/host-bench/perf_matrix.py resident-text <run>/perf.json <perf>/lib-W/libwz_capi_pico.so
   python3 -I scripts/lib/capability_cost_gate.py --measure pico-client-coop-nostd

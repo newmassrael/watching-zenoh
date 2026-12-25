@@ -1,0 +1,18 @@
+title = "a peer has the router it becomes a node with from its open"
+design = "docs/design/node-on-first-client.md"
+section = "7.1"
+status = "branch"
+branch = "node-rows-at-open-1225"
+change = "I655d38dbadbf8c039bb7cdcd4d49ca60db0953a9"
+families = ["declare", "peers", "query"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-4a"]
+# Step 4 of 4 of the replacement node-on-first-client, the first part of its part b, judged with the
+# replacement finished. The 124 blocks and 12,988 bytes of the router are taken at the open and not
+# at the first client; a listening peer no client comes to holds them too, until its rows lie in
+# pages it does not touch. No image of the verdict carries a router.
+deletes = [
+  "The router of a peer made at its first client",
+  "The host's addresses read again for every face that comes up",
+]

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A Fragment after the first of its message, with the bytes `payload` of it; `more` follow or none.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_fragment"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="reliable" sce:type="bool" sce:direction="in"/>
+    <data id="more" sce:type="bool" sce:direction="in"/>
+    <data id="sn" sce:type="uint64" sce:direction="in"/>
+    <data id="payload" sce:type="bytes[65535]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="fragment">
+            <sce:record-match>
+              <sce:specific field="header_r" param="reliable"/>
+              <sce:specific field="header_m" param="more"/>
+              <sce:specific field="sn" param="sn"/>
+              <sce:omit field="extensions"/>
+              <sce:specific field="payload" param="payload"/>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

@@ -96,6 +96,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 /// What `std`'s prelude gave every module and `alloc` does not: brought in by the modules that
@@ -305,6 +308,16 @@ compile_error!(
     "wz-capi-pico: `single-thread` and `multi-thread` each name the threading arm the library is \
      the drop-in for; a build names one (the default features name `multi-thread`, so build the \
      single-threaded arm with `--no-default-features`)"
+);
+
+// The single-threaded arm's program steps the engine itself, and an engine that runs a read task is
+// built without the steps it would make. Any crate of the graph turns that engine on (the zenoh
+// crate on the cooperative engine does), so the engine's own build says which it is.
+#[cfg(all(wz_engine_threads, not(feature = "multi-thread")))]
+compile_error!(
+    "wz-capi-pico: the cooperative engine of this build runs a read task (`wz-capi-coop`'s \
+     `threads`, which another crate of the graph may turn on), and this library is the \
+     single-threaded arm, whose program steps the engine itself: build it with `multi-thread`"
 );
 
 // A library is for one system: `os-host` a POSIX host's or Windows', `os-zephyr` a Zephyr

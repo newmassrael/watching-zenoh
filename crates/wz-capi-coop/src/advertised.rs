@@ -85,6 +85,32 @@ fn expanded(port: PortLocator<'_>, local: &[IpAddr], exclude_loopback: bool) -> 
         .collect()
 }
 
+/// A digest of the ports `listening`, as bound and in their order: what says whether the list
+/// [`Advertised::of`] made of them last still stands, with no copy of them kept and nothing of the
+/// heap taken.
+#[cfg(feature = "router")]
+pub(crate) fn digest_of(listening: impl Iterator<Item = Locator>) -> u64 {
+    use core::fmt::Write;
+    use core::hash::Hasher;
+
+    struct Digest(std::hash::DefaultHasher);
+
+    impl Write for Digest {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+
+    let mut digest = Digest(std::hash::DefaultHasher::new());
+    for locator in listening {
+        // A locator's text holds no line end, so no two lists run together. The writer above
+        // refuses nothing.
+        let _ = writeln!(digest, "{locator}");
+    }
+    digest.0.finish()
+}
+
 /// `locator` reaching `end` in place of its own end.
 fn with_end(locator: Locator, end: SocketAddr) -> Locator {
     if let Some(ip) = locator.as_ip() {
@@ -152,6 +178,25 @@ mod tests {
             Advertised::on(&ports, &LOCAL).remote,
             ["tcp/192.0.2.7:7447?prio=0-3", "tcp/192.0.2.9:7448?prio=4-7"]
         );
+    }
+
+    /// The digest of a list of ports is another's where a port of it is bound again elsewhere, is
+    /// gone or is moved in the list, and the same where nothing changed. Turned red by a digest
+    /// that leaves a port out, or its end.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_digest_is_of_every_port_where_it_is_bound() {
+        let digest = |ports: &[&str]| digest_of(ports.iter().map(|at| tcp(at)));
+        let two = ["192.0.2.7:7447", "192.0.2.7:7448"];
+        assert_eq!(digest(&two), digest(&two), "CONTROL");
+        for other in [
+            &["192.0.2.7:7447", "192.0.2.7:7449"][..],
+            &["192.0.2.7:7448", "192.0.2.7:7447"],
+            &["192.0.2.7:7447"],
+            &[],
+        ] {
+            assert_ne!(digest(&two), digest(other), "{other:?}");
+        }
     }
 
     /// A text two ports expand to is listed once. Turned red by a list that appends each port's
