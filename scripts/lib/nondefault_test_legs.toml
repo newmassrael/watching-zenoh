@@ -3023,9 +3023,11 @@
 
 # A path's dispatch task (`link-dispatch`): its callbacks run on a thread of its own, in order,
 # and the path's read waits while samples wait outside its lane, over loopback, in the receive
-# task's form with the dispatch task on.
+# task's form with the dispatch task on. The facts of the path's link (`link-facts`) say what the
+# lane lost.
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb" = "wz-capi-coop|hook|tests::listen_host::path_task_dispatch|"
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb link-dispatch" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb link-facts" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb listen" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb query" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb queryable" = ""
@@ -3089,9 +3091,11 @@
 "wz-capi-coop:tests::multilink_join:::47c847bd transport-multilink" = ""
 
 # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
-# the link whose settled band holds it, both ways.
+# the link whose settled band holds it, both ways, and each link's row says what it lost
+# (`link-facts`).
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e link-facts" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""

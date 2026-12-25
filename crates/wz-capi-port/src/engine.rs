@@ -1089,7 +1089,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The session's own zid, zero-padded to 16 bytes: [`Self::session_zid`] in the form a
     /// C ABI's id holds, so the two cannot disagree.
     fn zid(&self) -> [u8; 16] {
-        self.session_zid().to_padded()
+        self.session_zid().into_padded()
     }
 
     /// The engine's own clock, in whole milliseconds since an epoch of its choosing: monotonic,
@@ -1164,11 +1164,20 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         })
     }
 
-    /// What the engine counts of its links as a whole, beside any one link's facts
-    /// ([`crate::SessionLinkCounts`]). The provided answer counts nothing, for an engine that
-    /// keeps none.
+    /// The session's links counted ([`crate::SessionLinkCounts`]), with no row read and no
+    /// callback; nothing is counted of a closed session. An engine that holds its faces counts them
+    /// in one hold, so the links it says are up were up at one moment. The provided answer, for an
+    /// engine that counts none of its own, counts what [`Self::face_link_facts_at`] says of each,
+    /// a link that comes up or goes down between two of which may be left out or counted twice.
     fn session_link_counts(&self) -> crate::SessionLinkCounts {
-        crate::SessionLinkCounts::default()
+        let mut counts = crate::SessionLinkCounts::default();
+        let mut at = 0;
+        while let Some((_, _, facts)) = self.face_link_facts_at(at) {
+            counts.count(&facts, 1);
+            // No engine holds a row at `usize::MAX`, so the walk ends there.
+            at = at.saturating_add(1);
+        }
+        counts
     }
 
     /// What the session counted since its open, with no callback ([`crate::SessionCounts`]),

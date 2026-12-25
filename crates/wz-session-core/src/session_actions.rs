@@ -4936,11 +4936,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = self.link.tx.with_ends(&mut visit);
     }
 
-    /// The frames the session handed its link `at` that the link did not write
-    /// ([`crate::transport_tx::LinkTx::lost_frames`]), the links taken in the order
-    /// [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// `read` on the transmit half of the session's link `at`, the links taken in the order
+    /// [`Self::visit_link_ends`] walks them; `None`, `read` not called, past the last.
     #[cfg(feature = "link-loss-count")]
-    pub fn link_lost_frames_at(&self, at: usize) -> Option<u64> {
+    pub fn with_link_tx_at<U>(
+        &self,
+        at: usize,
+        read: impl FnOnce(&crate::transport_tx::LinkTx<R>) -> U,
+    ) -> Option<U> {
         #[cfg(feature = "transport-multilink")]
         {
             let links = self
@@ -4948,48 +4951,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !links.is_empty() {
-                return links.get(at).map(|link| link.tx.lost_frames());
+                return links.get(at).map(|link| read(&link.tx));
             }
         }
-        (at == 0).then(|| self.link.tx.lost_frames())
+        (at == 0).then(|| read(&self.link.tx))
+    }
+
+    /// The frames the session handed its link `at` that the link did not write
+    /// ([`crate::transport_tx::LinkTx::lost_frames`]), as [`Self::with_link_tx_at`] finds it.
+    #[cfg(feature = "link-loss-count")]
+    pub fn link_lost_frames_at(&self, at: usize) -> Option<u64> {
+        self.with_link_tx_at(at, |tx| tx.lost_frames())
     }
 
     /// The messages the session accepted for its link `at` that did not reach the wire in that
-    /// link's current life ([`crate::transport_tx::LinkTx::messages_lost_this_life`]), the links
-    /// taken in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// link's current life ([`crate::transport_tx::LinkTx::messages_lost_this_life`]), as
+    /// [`Self::with_link_tx_at`] finds it.
     #[cfg(feature = "link-loss-count")]
     pub fn link_messages_lost_at(&self, at: usize) -> Option<u64> {
-        #[cfg(feature = "transport-multilink")]
-        {
-            let links = self
-                .links
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !links.is_empty() {
-                return links.get(at).map(|link| link.tx.messages_lost_this_life());
-            }
-        }
-        (at == 0).then(|| self.link.tx.messages_lost_this_life())
+        self.with_link_tx_at(at, |tx| tx.messages_lost_this_life())
     }
 
     /// The data messages the session's link `at` lost after a frame took them, in that link's
-    /// current life ([`crate::transport_tx::LinkTx::framed_data_lost_this_life`]), the links taken
-    /// in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// current life ([`crate::transport_tx::LinkTx::framed_data_lost_this_life`]), as
+    /// [`Self::with_link_tx_at`] finds it.
     #[cfg(feature = "link-loss-detail")]
     pub fn link_framed_data_lost_at(&self, at: usize) -> Option<u64> {
-        #[cfg(feature = "transport-multilink")]
-        {
-            let links = self
-                .links
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !links.is_empty() {
-                return links
-                    .get(at)
-                    .map(|link| link.tx.framed_data_lost_this_life());
-            }
-        }
-        (at == 0).then(|| self.link.tx.framed_data_lost_this_life())
+        self.with_link_tx_at(at, |tx| tx.framed_data_lost_this_life())
     }
 
     /// `resource-snapshot` — what this session's receive path has counted: the

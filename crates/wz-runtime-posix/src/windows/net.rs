@@ -366,6 +366,7 @@ impl WindowsUdpSocket {
     /// as `recvfrom` does, telling none.
     pub(crate) fn receive_to(
         &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
         buf: &mut [u8],
         wait: bool,
     ) -> Result<Option<Arrival>, WindowsNetError> {
@@ -375,7 +376,7 @@ impl WindowsUdpSocket {
             }
             return self.receive_to_now(buf, true);
         }
-        self.posted.read_in_call(|| {
+        self.posted.read_in_call(right, || {
             if !self.nonblocking.load(Ordering::Relaxed) && !poll_readable(self.socket, 0) {
                 return Ok(None);
             }
@@ -462,8 +463,16 @@ impl DatagramSocket for WindowsUdpSocket {
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
+        poll_readable(self.socket, timeout_ms);
+    }
+
+    fn wait_readable_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        timeout_ms: c_int,
+    ) {
         // A receive standing into the link's buffer would take the datagram the poll waits for.
-        if self.posted.settle_read() {
+        if self.posted.settle_read(right) {
             return;
         }
         poll_readable(self.socket, timeout_ms);
@@ -514,20 +523,28 @@ impl DatagramSocket for WindowsUdpSocket {
 
     // A poll of the armed wait, and the read of what it reported. A datagram a receive standing
     // into the link's buffer completed with is that buffer's, which the link's next receive takes.
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
-        if self.posted.settle_read()
+    fn recv_waiting_by(
+        &self,
+        mut right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, WindowsNetError> {
+        if self.posted.settle_read(right.lend())
             || !poll_readable(self.socket, self.wait_ms.load(Ordering::Relaxed))
         {
             return Ok(None);
         }
-        self.posted.read_in_call(|| self.receive(buf))
+        self.posted.read_in_call(right, || self.receive(buf))
     }
 
     // A socket that does not block is read at once and answers `WSAEWOULDBLOCK` when nothing is
     // queued: one call for each datagram, where a poll before the read made two. One that blocks
     // is asked first, so the read does not wait.
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
-        self.posted.read_in_call(|| {
+    fn try_recv_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, WindowsNetError> {
+        self.posted.read_in_call(right, || {
             if !self.nonblocking.load(Ordering::Relaxed) && !poll_readable(self.socket, 0) {
                 return Ok(None);
             }
@@ -538,11 +555,15 @@ impl DatagramSocket for WindowsUdpSocket {
     const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
 
     // A datagram longer than `buf` is the buffer's length, told cut, as `receive` reads one.
-    unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
+    unsafe fn recv_posted_by(
+        &self,
+        mut right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, WindowsNetError> {
         // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
         // posted into it needs.
-        let (got, cut) = match unsafe { self.posted.read(buf) } {
-            None => return self.try_recv(buf),
+        let (got, cut) = match unsafe { self.posted.read(right.lend(), buf) } {
+            None => return self.try_recv_by(right, buf),
             Some(Ok(None)) => return Ok(None),
             Some(Ok(Some(got))) => (got, false),
             Some(Err(ws::WSAEMSGSIZE)) => (buf.len(), true),
@@ -674,7 +695,7 @@ mod tests {
     /// nothing at the end of its armed wait.
     #[test]
     fn a_quiet_socket_answers_nothing_yet_both_ways() {
-        let socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
+        let mut socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
         let mut buf = [0u8; 16];
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
         assert_eq!(socket.recv_waiting(&mut buf), Ok(None));
@@ -684,7 +705,7 @@ mod tests {
     /// Turned red by a `try_recv` that reads a socket that blocks with no poll first.
     #[test]
     fn a_blocking_socket_is_asked_before_a_read_that_must_not_wait() {
-        let socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
+        let mut socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
         let mut buf = [0u8; 16];
         let polls = super::super::readable_polls();
         assert_eq!(
@@ -705,7 +726,7 @@ mod tests {
     #[cfg(feature = "host-multicast")]
     #[test]
     fn a_socket_made_non_blocking_is_read_with_no_poll_before_it() {
-        let (a, b) = pair();
+        let (a, mut b) = pair();
         b.make_nonblocking().expect("non-blocking");
         let mut buf = [0u8; 16];
         let polls = super::super::readable_polls();
@@ -746,7 +767,7 @@ mod tests {
     #[cfg(feature = "host-multicast")]
     #[test]
     fn a_receive_that_waits_waits_in_a_poll() {
-        let (_a, b) = pair();
+        let (_a, mut b) = pair();
         b.make_nonblocking().expect("non-blocking");
         assert!(b.set_receive_timeout(30));
         assert_eq!(
@@ -776,7 +797,7 @@ mod tests {
     #[test]
     fn a_longer_wait_is_taken_and_a_datagram_still_ends_it() {
         const HOUR_MS: c_int = 3_600_000;
-        let (a, b) = pair();
+        let (a, mut b) = pair();
         assert!(b.set_receive_timeout(HOUR_MS));
         assert!(!b.set_receive_timeout(0), "a wait of no length is refused");
         assert_eq!(b.wait_ms.load(Ordering::Relaxed), HOUR_MS);
@@ -926,7 +947,7 @@ mod tests {
 
     /// `sender` sends to `group` on `member`'s port, and `member` reads that datagram.
     fn the_member_hears_the_sender(
-        member: &WindowsUdpSocket,
+        member: &mut WindowsUdpSocket,
         sender: &WindowsUdpSocket,
         group: Ipv4Addr,
     ) {
@@ -949,8 +970,9 @@ mod tests {
     fn a_member_joined_on_the_loopback_hears_the_group() {
         let loopback = super::super::loopback_v4().expect("the host's loopback adapter");
         let group = Ipv4Addr::new(239, 255, 71, 23);
-        let member = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
-            .expect("a member");
+        let mut member =
+            WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+                .expect("a member");
         member
             .join_group(IpAddr::V4(group), GroupInterface::V4(loopback))
             .expect("the join on the loopback");
@@ -958,7 +980,7 @@ mod tests {
         sender
             .set_multicast_interface(GroupInterface::V4(loopback))
             .expect("the loopback's egress");
-        the_member_hears_the_sender(&member, &sender, group);
+        the_member_hears_the_sender(&mut member, &sender, group);
     }
 
     /// A join on the interface the routing picks is what the host's routing makes of it: where the
@@ -970,8 +992,9 @@ mod tests {
     #[test]
     fn a_join_on_the_routings_interface_hears_the_group_or_finds_no_route() {
         let group = Ipv4Addr::new(239, 255, 71, 24);
-        let member = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
-            .expect("a member");
+        let mut member =
+            WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+                .expect("a member");
         match member.join_group(IpAddr::V4(group), GroupInterface::Routing) {
             Err(refused) => {
                 std::println!("this host routes no group: {refused:?}");
@@ -988,7 +1011,7 @@ mod tests {
                 sender
                     .set_multicast_interface(GroupInterface::Routing)
                     .expect("the routing's egress");
-                the_member_hears_the_sender(&member, &sender, group);
+                the_member_hears_the_sender(&mut member, &sender, group);
             }
         }
     }
@@ -1001,7 +1024,7 @@ mod tests {
 
         /// `socket`'s entry, held by `waits`, read once in the call so a receive of no bytes
         /// stands for it: quiet until a datagram comes.
-        fn quiet_entry(waits: &super::super::WindowsWaits, socket: &WindowsUdpSocket) -> LinkWait {
+        fn quiet_entry(waits: &super::super::WindowsWaits, socket: &mut WindowsUdpSocket) -> LinkWait {
             let on = LinkWait::input(socket.input_wait().expect("a socket names itself"));
             waits.attach(on.on);
             assert_eq!(
@@ -1035,9 +1058,9 @@ mod tests {
         #[test]
         fn a_drop_while_another_thread_dequeues_returns_once_that_thread_took_its_receive() {
             let waits = super::super::WindowsWaits::holding(8);
-            let (kept, dropped) = pair();
-            let kept_on = quiet_entry(&waits, &kept);
-            quiet_entry(&waits, &dropped);
+            let (mut kept, mut dropped) = pair();
+            let kept_on = quiet_entry(&waits, &mut kept);
+            quiet_entry(&waits, &mut dropped);
             let waiting = dequeuing(&waits, kept_on);
             drop(dropped);
             let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
@@ -1053,10 +1076,10 @@ mod tests {
         #[test]
         fn a_second_threads_wait_is_answered_by_what_the_first_took() {
             let waits = super::super::WindowsWaits::holding(8);
-            let (first, second) = pair();
+            let (mut first, mut second) = pair();
             let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
-            let first_on = quiet_entry(&waits, &first);
-            let second_on = quiet_entry(&waits, &second);
+            let first_on = quiet_entry(&waits, &mut first);
+            let second_on = quiet_entry(&waits, &mut second);
             let waiting = dequeuing(&waits, first_on);
             sender.send_to(second.local(), b"2").expect("a send");
             assert_eq!(waits.wait_ready(&mut [second_on], HOUR_US), 1);
