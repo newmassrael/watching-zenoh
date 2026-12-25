@@ -70,8 +70,8 @@ requirements = ["B-INT-2", "B-INT-1", "B-DECL-6"]
 configuration = "CF-UC-LT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
 with = "The UT has opened a peer session that listens, declared subscribers on a/b and c/d, and the LT has established a session with it."
-when = "The LT sends an Interest of mode current, restricted to a/**, for subscribers, with interest id 9."
-then = "The LT reads a Declare of the subscriber on a/b carrying interest id 9, no declaration of c/d, then a Declare of the final declaration carrying interest id 9."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for subscribers, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the subscriber on a/b and none of c/d, then the final declaration."
 
 [[purpose]]
 id = "TP-KE-1"

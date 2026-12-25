@@ -25,10 +25,10 @@ lower = [{ name = "lt", role = "router", link = "stream", end = "accepts" }]
 
 [[configuration]]
 id = "CF-UC-LT-DIALS"
-summary = "One lower tester component dials the implementation, which listens, on a stream link."
+summary = "One lower tester component dials the implementation, which listens, on a stream link, as a client."
 iut = "peer"
 selection = "T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
-lower = [{ name = "lt", role = "peer", link = "stream", end = "dials" }]
+lower = [{ name = "lt", role = "client", link = "stream", end = "dials" }]
 
 [[configuration]]
 id = "CF-UC-DGRAM"

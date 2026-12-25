@@ -107,7 +107,7 @@ fn batch_size_of_a_link() -> u32 {
     (most - 1) / half * half
 }
 
-/// The answers of this environment: the lower tester's locator, the batch size its link makes, and
+/// The answers of this environment: the locators of the two ends, the batch size its link makes, and
 /// every other value a session of zenoh's configuration takes when nothing is configured, since no
 /// upper tester configures one.
 fn environment() -> Pixit {
@@ -118,12 +118,16 @@ fn environment() -> Pixit {
         .answers
         .iter()
         .filter_map(|row| Some((row.pixit.clone()?, row.default.clone()?)));
-    let locator = ("X-LT-LOCATORS".to_owned(), "tcp/127.0.0.1:7447".to_owned());
+    let locators = [
+        ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
+        ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
+    ]
+    .map(|(item, locator)| (item.to_owned(), locator.to_owned()));
     let batch = (
         "X-IUT-BATCH-UNICAST".to_owned(),
         batch_size_of_a_link().to_string(),
     );
-    configured.chain([locator, batch]).collect()
+    configured.chain(locators).chain([batch]).collect()
 }
 
 /// Each test case of the suite with its verdict on the library of the upper tester `id`, or
@@ -206,6 +210,13 @@ fn hold(ids: &[&str], table: &[&str]) {
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), and wz's library does as it does under the
 /// `fin` of the policy `establishment-failure`.
+///
+/// TP-OPEN-2 and TP-INT-1 fail on both. A listening zenoh-pico states an empty cookie and reads none
+/// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `_z_slice_t cookie = _z_slice_null();`), and it takes an Interest over a unicast link without an
+/// answer (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`). wz's library
+/// does both as it does without `accept-cookie` and `interest-answer`, which its default build
+/// leaves off.
 // wz-proves: none -- the suite judges wz's library here and the table states each verdict; no claim of the store names it yet
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1cc"]
@@ -222,6 +233,7 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-INIT-2 pass pass",
             "TP-INIT-3 fail fail",
             "TP-OPEN-1 pass pass",
+            "TP-OPEN-2 fail fail",
             "TP-EXT-1 pass pass",
             "TP-EXT-2 pass pass",
             "TP-BATCH-2 pass pass",
@@ -233,6 +245,7 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-DECL-2 pass pass",
             "TP-REQ-1 pass pass",
             "TP-REQ-2 pass pass",
+            "TP-INT-1 fail fail",
             "TP-KE-1 pass pass",
         ],
     );
@@ -260,6 +273,7 @@ fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
             "TP-INIT-2 pass pass pass pass",
             "TP-INIT-3 pass pass pass pass",
             "TP-OPEN-1 pass pass pass pass",
+            "TP-OPEN-2 pass pass pass pass",
             "TP-EXT-1 pass pass pass pass",
             "TP-EXT-2 pass pass pass pass",
             "TP-BATCH-2 pass pass pass pass",
@@ -271,6 +285,7 @@ fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
             "TP-DECL-2 pass pass pass pass",
             "TP-REQ-1 pass pass pass pass",
             "TP-REQ-2 pass pass pass pass",
+            "TP-INT-1 pass pass pass pass",
             "TP-KE-1 pass pass pass pass",
         ],
     );
