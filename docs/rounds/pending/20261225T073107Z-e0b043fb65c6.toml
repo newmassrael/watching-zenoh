@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine's last session tests of its links, its TLS and its two ways to open are taken out. Each promise was read beside a test of the cooperative engine, or of the core both engines run, that a defect turned red; where none stood, one was written first. What the cooperative engine does not carry keeps its test, a quic endpoint's own keys and reliable udp, and so do the multicast planes, whose targets are taken later. The new serial tests also tell a lost put by the put sent behind it, where they waited on a clock before.
+'''
+changes = '''
+- wz-runtime-tokio tests: tls_e2e, vsock_e2e, ws_e2e, unixsock_e2e, unixpipe_e2e, udp_seam_e2e, serial_link_e2e, lowlatency_e2e, connect_and_open_session and accept_and_open_session go, with their legs in run-ci.sh
+- wz-runtime-coop, wz-open-plan: a handshake that goes nowhere is dropped past the listener's bound, an endpoint's own close at expiry wins over the session's, and its own client identity is laid over the session's
+- wz-session-core: a lean unit is read in place in the core's own pair of sessions, in a build that counts too: the handshake files' leg takes transport-stats
+- wz-capi-c, wz-capi-coop: the serial tests send a put behind the long one, so a lost put is red at once
+- inventory: the reason of the vsock link names the session test that holds it now
+- deploy/test-sets/removed.toml: each recorded test that went names what holds its promise
+'''
+verification = '''
+- each deleted test's twin was red once under a defect put in the cooperative, the posix or the core's code; one twin first survived its defect and was extended until it was red
+- wz-capi-c 11 passed, wz-capi-coop 3, wz-runtime-coop 14, wz-open-plan 2, wz-session-core 165
+- clippy of all targets with warnings denied, exit 0: wz-runtime-tokio in three forms, wz-capi-c in two, wz-capi-coop in two, wz-runtime-coop, wz-open-plan, wz-session-core, wz-ap-demo, wz-integration-tests, wz-host-test-support
+- the door's verdict on the tip against main, exit 0
+- not run: run-ci.sh itself, whose edits no shell has read, and the legs on macOS and Windows
+- no image was measured: what ships changed in comments and one help text
+'''
+carry = '''
+- a quic endpoint's own keys (its certificates, enable_mtls, close_link_on_expiration, iface, bind, dscp, initial_mtu) are refused by name on the cooperative engine; quic_e2e and quic_datagram_e2e stay until they are carried or let go
+- the vsock session is run by bx's vsock-loopback command and by no lane
+- the cooperative engine's tests over the host (host_*.rs of wz-capi-coop, nine files) still read the clock to bound or judge a wait
+'''
