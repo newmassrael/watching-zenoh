@@ -10,10 +10,10 @@
 //! `coop_node_clock_ask`'s, asked by its own tests. The open runs in a child process of this test
 //! binary, because the variable and the runtime's limits are the process's.
 //!
-//! An executable of its own and no file of `it/files/`: that one reserves its pools before `main`,
+//! An executable of its own and no file of `files/`: that one reserves its pools before `main`,
 //! which is the process's first object, and in a build with `event-ring` or `clock-source` the first
 //! object takes the runtime's limits, so its tests state none.
-#![cfg(feature = "link-tcp")]
+#![cfg(all(target_os = "linux", feature = "link-tcp"))]
 #![cfg(all(
     feature = "peer",
     any(
@@ -38,16 +38,16 @@ use wz_capi_pico::{
     z_owned_config_t, z_owned_session_t, z_session_drop, z_session_move, zp_config_insert,
     Z_CONFIG_LISTEN_KEY,
 };
-use wz_host_test_support::free_port;
+use wz_host_test_support::child_test;
+use wz_host_test_support::kept_port::KeptPort;
 
 /// Set on the child process: it opens and prints what came of it.
 const CHILD: &str = "WZ_CAPI_PICO_CLOCK_BOUND_CHILD";
 
-const NAME: &str = "a_program_states_the_clocks_bound_and_the_environment_none";
-
-/// A peer listening on a port of its own: what `z_open` answered, and whether a session was made.
+/// A peer listening on a port the test keeps: what `z_open` answered, and whether a session was made.
 fn open_alone() -> (i8, bool) {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+    let port = KeptPort::take();
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", port.port())).unwrap();
     // SAFETY: live locals, handed to the doors as they document.
     unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -122,11 +122,9 @@ fn a_program_states_the_clocks_bound_and_the_environment_none() {
         println!("CLOCK-BOUND-OPEN {code} {made}");
         return;
     }
-    let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
-        .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+    let output = child_test("a_program_states_the_clocks_bound_and_the_environment_none")
         .env(CHILD, "1")
         .env("UHLC_MAX_DELTA_MS", "soon")
-        .stdin(std::process::Stdio::null())
         .output()
         .expect("run the open in a process of its own");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();

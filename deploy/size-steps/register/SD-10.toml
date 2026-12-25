@@ -1,0 +1,19 @@
+title = "a key equal to a watched one is known by its text"
+design = "docs/size/steps/session-declares.md"
+section = "3"
+status = "branch"
+branch = "drx-filter-once-1226"
+change = "If71aad8c3620e7262a8aa16a56fbddb5c669ca01"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-15-listeners"]
+# A step for instructions: a build without declaration watches and without filters holds none of it but the compare.
+# Read at c456c6239e2 over main 0f496031e18 with SD-3 and SD-4, static RAM 0 in each. The nostd image grows in two
+# bodies: the walk of the filters for a declaration 225 to 350, which keeps that a filter's key met itself, and the
+# relation of two keys 960 to 1,010, its compare of the texts. It comes back where the relation reads the shape of a
+# key: the generated body holds that read twice, 233 and 257 B, and one body of about 220 with its two calls is
+# 230 B less (E). SD-2 is the step.
+measured = ["nostd=+176", "pdef=-80", "api=-80", "ship=-128"]
+estimate = [-64, 96]
+deletes = ["the walk of a filter's key, a watch's and an entity's against the key equal to it"]
