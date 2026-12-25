@@ -1605,8 +1605,12 @@ impl PayloadCensus {
         // together with the `ResponseFinal` that closes it, because only that
         // plane knows how the exchange turned out. What this plane keeps of a
         // `Request` is its payload, when it carries one; a `Query` or a `Del`
-        // has none, so there is nothing here for it.
+        // has none, so there is nothing here for it. A walk that takes the
+        // payloads asks for no row's verdict, and one kept for every row it ever
+        // read would grow with the capture.
         let judges_row = !matches!(message, NetworkMessage::Request(_));
+        #[cfg(feature = "dissect")]
+        let judges_row = judges_row && sink.is_none();
         if !judges_row && payload.is_none() {
             return;
         }
@@ -2285,6 +2289,21 @@ impl PayloadFold {
         self.spaces.fix_key_ids(bindings);
     }
 
+    /// Give the key ids this fold knows to one that begins again over the same
+    /// lists ([`Self::know`]).
+    #[cfg(feature = "dissect")]
+    pub(crate) fn into_known(self) -> crate::agg::KeyexprSpaces {
+        self.spaces
+    }
+
+    /// Begin knowing the ids `known` declares, each from the packet that declared
+    /// it on: the declarations whose rows a ceiling took are in no list this fold
+    /// will read. Before [`Self::fix_key_ids`], whose ids it replaces.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn know(&mut self, known: crate::agg::KeyexprSpaces) {
+        self.spaces = known;
+    }
+
     /// The census as it stands, for a caller that keeps folding.
     pub(crate) fn census(&self) -> PayloadCensus {
         self.census.clone()
@@ -2355,6 +2374,12 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
         spaces.relist(moves);
         if let Some(judging) = e2e {
             judging.relist(moves);
+        }
+    }
+
+    fn let_go(&mut self, list: usize) {
+        if let Some(judging) = &mut self.e2e {
+            judging.let_go(list);
         }
     }
 

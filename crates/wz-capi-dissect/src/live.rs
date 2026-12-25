@@ -2484,6 +2484,23 @@ impl wz_capture::fields_json::RowCoordinates for HandleIds {
         )
     }
 
+    /// The rows still held among the numbers of a window, summed over the runs in
+    /// place for [`Self::held_row_count`]'s reasons.
+    fn held_rows_between(&self, after: u64, through: u64) -> Option<u64> {
+        let within = |runs: &[SeqRun]| -> u64 {
+            runs.iter()
+                .filter(|run| run.len > 0)
+                .map(|run| {
+                    let last = run.first_seq + run.len - 1;
+                    wz_capture::fields_json::numbers_between(run.first_seq, last, after, through)
+                })
+                .sum()
+        };
+        let messages: u64 = self.lists.iter().flatten().map(|n| within(&n.runs)).sum();
+        let scouting: u64 = self.scouting.values().map(|n| within(&n.runs)).sum();
+        Some(messages + scouting)
+    }
+
     /// The numbers of the rows this handle still holds: the runs of every list,
     /// which a front trim has already cut down to what is held, merged into
     /// ascending ranges.

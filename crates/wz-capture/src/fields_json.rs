@@ -1715,6 +1715,17 @@ pub trait RowCoordinates {
         self.held_seq_ranges()
             .map(|ranges| ranges.iter().map(|(first, last)| last - first + 1).sum())
     }
+    /// How many of the rows numbered after `after` and up to `through` the caller
+    /// STILL HOLDS, or `None` for a numbering that cannot say: what a window's
+    /// document says is missing from it. The default counts the ranges'.
+    fn held_rows_between(&self, after: u64, through: u64) -> Option<u64> {
+        self.held_seq_ranges().map(|ranges| {
+            ranges
+                .iter()
+                .map(|&(first, last)| numbers_between(first, last, after, through))
+                .sum()
+        })
+    }
     /// The number the first packet of the container the document is handed
     /// takes in the rows' numbering: `0` for a dissection read from one
     /// container from its first packet, and for a live handle that went on into a
@@ -1724,6 +1735,12 @@ pub trait RowCoordinates {
     fn container_first_packet(&self) -> usize {
         0
     }
+}
+
+/// How many of the numbers `first..=last` come after `after` and up to `through`.
+pub fn numbers_between(first: u64, last: u64, after: u64, through: u64) -> u64 {
+    let from = first.max(after.saturating_add(1));
+    last.min(through).saturating_add(1).saturating_sub(from)
 }
 
 /// The position, in a list whose oldest held message has produced-index

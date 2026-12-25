@@ -167,6 +167,13 @@ pub(crate) trait OrderedFold: Clone {
     /// compile error until someone says whether it names a list.
     fn relist(&mut self, moves: &ListMoves);
 
+    /// A ceiling took messages of the list at `list` before any walk of this
+    /// fold read them: called before the walk that finds them gone feeds what
+    /// follows, and of a fold that begins, for every list whose front is gone. A
+    /// fold whose readings depend on what came before says so by it. Nothing by
+    /// default: a table counts what it took, and `Observed` says what it did not.
+    fn let_go(&mut self, _list: usize) {}
+
     /// Called once a walk has fed every message it took, before the fold is
     /// kept and read: where a fold settles what a reading would otherwise work
     /// out again at every call from what it holds (the exchange plane's verdict
@@ -301,11 +308,22 @@ impl<F: OrderedFold> Saved<F> {
         origin_ms: Option<u64>,
     ) -> Option<Self> {
         let going = self.goes_on(dissection, grouping, origin_ms)?;
-        self.observed.unobserved += dissection.trimmed_unwalked(&self.marks);
-        self.marks = going.new.marks_after(0);
         self.fold.relist(&going.moves);
+        self.observed.unobserved += self.step_over(dissection);
+        self.marks = going.new.marks_after(0);
         self.grouping = grouping.clone();
         Some(self)
+    }
+
+    /// Tell the fold, which names the lists as they stand now, of the messages a
+    /// ceiling took past where it stopped, and say how many they are.
+    fn step_over(&mut self, dissection: &Dissection) -> u64 {
+        let mut all = 0;
+        for (list, gone) in dissection.trimmed_unwalked(&self.marks) {
+            self.fold.let_go(list);
+            all += gone;
+        }
+        all
     }
 }
 
@@ -415,6 +433,20 @@ impl<F: OrderedFold> Resumable<F> {
             .map(|saved| &saved.fold)
     }
 
+    /// The fold as it stands, naming the lists and the sessions as `dissection`
+    /// does now, for an owner that begins another and hands it something this one
+    /// learnt. `None` where it could not have gone on.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn into_fold_named_as_now(
+        self,
+        dissection: &Dissection,
+        grouping: &SessionGrouping,
+    ) -> Option<F> {
+        self.saved?
+            .named_as_now(dissection, grouping, dissection.capture_origin_ms())
+            .map(|saved| saved.fold)
+    }
+
     /// The rows an earlier call took that the last one folded again, their lists
     /// named as they stand now: the ones that follow a message read since. What
     /// was said of any other row still stands, but for what the fold says of a
@@ -502,20 +534,22 @@ impl<F: OrderedFold> Resumable<F> {
                         .filter_map(|copy| copy.named_as_now(dissection, grouping, origin_ms))
                         .collect();
                 }
-                let unobserved = dissection.trimmed_unwalked(&saved.marks);
+                let unobserved = saved.step_over(dissection);
                 (saved, copies, going.new, unobserved)
             }
             None => {
                 let new = dissection
                     .new_messages_since(None)
                     .expect("a walk with nothing remembered has nothing to disagree with");
-                let saved = Saved {
+                let mut saved = Saved {
                     fold: begin(),
                     grouping: grouping.clone(),
                     origin_ms,
                     marks: OrderMarks::default(),
                     observed: Observed::default(),
                 };
+                // Gone before the fold began, so no hole in what it observed.
+                let _ = saved.step_over(dissection);
                 (saved, Vec::new(), new, 0)
             }
         };

@@ -14542,6 +14542,53 @@ mod tests {
             .unwrap_or_else(|| panic!("no records array closing the document: {doc}"))
     }
 
+    /// A HANDLE AT ITS CEILING GOES ON: each call folds what arrived, and the
+    /// window says how many of its numbers are rows no longer held, a scouting
+    /// message's among them, the numbers of the flow's list and of the scouting
+    /// list lying among each other.
+    #[test]
+    fn the_values_window_of_a_full_handle_counts_the_rows_gone_and_folds_no_row_twice() {
+        let mut handle = live::LiveDissection::new(wz_capture::DissectionLimits {
+            frames_per_flow: Some(3),
+            ..wz_capture::DissectionLimits::default()
+        });
+        let any = wz_capture::filter::Filter::any();
+        let scout = scout_to_group([192, 168, 1, 5], 43210);
+        let mut stream = framed_init(&ZID_A);
+        let (mut seq, mut sent) = (1000u32, 0u64);
+        let mut cursor = 0;
+        for step in 0..12u64 {
+            for part in 0..2 {
+                let body = format!("{{\"temp\":{}}}", step * 2 + part);
+                stream.extend_from_slice(&declaring_put(5, body.as_bytes()));
+            }
+            handle.push(LINKTYPE_ETHERNET, sent, &tcp_packet(seq, &stream));
+            handle.push(LINKTYPE_ETHERNET, sent + 1, &scout);
+            seq += stream.len() as u32;
+            sent += 2;
+            stream.clear();
+            // Every third step only, so the cursor falls behind the front.
+            if step % 3 != 2 {
+                continue;
+            }
+            let doc = handle
+                .field_values_since("demo/sensor=json", "", &any, "$.temp", cursor)
+                .expect("a document");
+            let through = json_count(&doc, "through_seq") as u64;
+            // What the handle holds is the newest three of each list, and nine
+            // or ten rows were numbered since the last call.
+            assert_eq!(
+                json_count(&doc, "rows_trimmed") as u64,
+                through - cursor - 6,
+                "step {step}: {doc}"
+            );
+            assert_eq!(doc.matches("\"typed_value\":").count(), 3, "{doc}");
+            cursor = through;
+        }
+        assert_eq!(handle.values_work().restarts, 1);
+        assert!(handle.values_work().messages_folded <= cursor, "each once");
+    }
+
     /// (ABI 59) THE VALUES WINDOW WRITES EACH RECORD ONCE, A WINDOW AT A TIME,
     /// and hands back the cursor that starts the next.
     ///
@@ -14577,7 +14624,7 @@ mod tests {
                 .expect("the window answers");
             assert!(
                 doc.contains(&format!(
-                    "\"window\":{{\"after_seq\":{after},\"through_seq\":{}}}",
+                    "\"window\":{{\"after_seq\":{after},\"through_seq\":{},\"rows_trimmed\":0}}",
                     after + 1
                 )),
                 "a window of one number ends one past its cursor: {doc}"
@@ -14598,7 +14645,7 @@ mod tests {
             .expect("a window past the end answers");
         assert!(
             past.contains(&format!(
-                "\"window\":{{\"after_seq\":{last},\"through_seq\":{last}}}"
+                "\"window\":{{\"after_seq\":{last},\"through_seq\":{last},\"rows_trimmed\":0}}"
             )),
             "a window never passes the last number issued: {past}"
         );

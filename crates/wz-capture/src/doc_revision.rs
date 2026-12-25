@@ -6680,6 +6680,20 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: FIELD_VALUES_R7_CARRIES,
     },
+    // Revision 9: WHAT A CEILING TOOK IS SAID. `window` says how many of its rows
+    // the handle no longer holds (`rows_trimmed`), whose records are not written,
+    // and a piece says whether the front its message misses may have gone with
+    // rows or payloads taken before the walk read them (`front_trimmed`, in
+    // `segment` and in `transfer_message`). Two keys arrive; nothing retires.
+    DocumentShape {
+        document: FIELD_VALUES,
+        revision: 9,
+        keys: FIELD_VALUES_R9_KEYS,
+        retiring: &[],
+        families: FIELD_VALUES_R7_FAMILIES,
+        planes: &[],
+        carries: FIELD_VALUES_R7_CARRIES,
+    },
     // A ZONE THAT CHANGES ITS CLOCK JOINS THE LANGUAGE, and no key moves on
     // either document.
     //
@@ -14536,6 +14550,58 @@ pub const FIELD_VALUES_R4_CARRIES: &[KeyCarries] = &[
         key: "unjoined",
         shape: CarriesShape::Passenger,
     },
+];
+
+/// The keys the `field_values` document carries at revision 9: revision 8's PLUS
+/// what a ceiling took before the reader had it.
+pub const FIELD_VALUES_R9_KEYS: &[&str] = &[
+    "after_seq",
+    "chosen_by",
+    "cut",
+    "declared",
+    "document",
+    "encoding_schema",
+    "ended_transfers",
+    "enum_number",
+    "evicted",
+    "fault",
+    "front_trimmed",
+    "id",
+    "joined",
+    "keyexpr",
+    "keyexpr_source",
+    "missing_ranges",
+    "name",
+    "path",
+    "paths",
+    "place",
+    "profile",
+    "protocol",
+    "received_bytes",
+    "record",
+    "records",
+    "revision",
+    "rows_trimmed",
+    "schema",
+    "segment",
+    "seq",
+    "state",
+    "target",
+    "target_cause",
+    "target_keyexpr",
+    "through_seq",
+    "time_ns",
+    "transfer",
+    "transfer_message",
+    "type",
+    "type_hash",
+    "typed",
+    "typed_value",
+    "unjoined",
+    "values",
+    "whole_bytes",
+    "why",
+    "window",
 ];
 
 /// The keys the `field_values` document carries at revision 8: revision 7's PLUS

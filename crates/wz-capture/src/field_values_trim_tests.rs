@@ -14,6 +14,7 @@ use crate::exchange::tests::declare_kexpr;
 use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
 use crate::field_values_tests::{declarations, pose};
 use crate::fields_json::RowCoordinates;
+use crate::filter::Filter;
 use crate::link::{FlowKey, LINKTYPE_ETHERNET};
 use crate::segment_row_tests::piece;
 use crate::{Dissection, DissectionLimits, E2eMemory};
@@ -104,13 +105,28 @@ impl Tap {
 
     /// The values of path `paths` in the window `after..=through`.
     fn ask(&mut self, text: &str, paths: &str, after_seq: u64, through_seq: u64) -> String {
+        self.ask_of(text, "", paths, (after_seq, through_seq))
+    }
+
+    /// [`Self::ask`] of the records `selector` picks.
+    fn ask_of(
+        &mut self,
+        text: &str,
+        selector: &str,
+        paths: &str,
+        (after_seq, through_seq): (u64, u64),
+    ) -> String {
+        let filter = match selector {
+            "" => Filter::any(),
+            text => Filter::parse(text).expect("parses"),
+        };
         field_values_since(
             &self.d,
             &Handle::of(&self.d),
             ValuesAsk {
                 declarations: text,
-                selector: "",
-                filter: &crate::filter::Filter::any(),
+                selector,
+                filter: &filter,
                 asked: paths.into(),
                 limit: crate::value_limit::ValueLimit::NONE,
                 after_seq,
@@ -219,6 +235,80 @@ fn a_message_whose_first_piece_went_is_joined_when_a_walk_took_it_and_told_when_
         let said = alloc::format!("\"front_trimmed\":{},", !walked);
         assert!(doc.contains(&said), "walked {walked}: {doc}");
     }
+}
+
+/// A walk begun again (another selector, a cursor behind the last) reads what is
+/// held, and knows the ids the rows no longer held declared, as of where each
+/// declaration stood: the id is bound to one key and then to another.
+#[test]
+fn a_walk_begun_again_knows_the_keys_the_one_before_it_read() {
+    let text = declarations();
+    let mut tap = Tap::new();
+    tap.send(&declare_kexpr(7, "demo/pose"));
+    tap.pose(1);
+    let first = tap.ask(&text, "1", 0, 2);
+    assert_eq!(first.matches("\"typed_value\":").count(), 1, "{first}");
+    for x in 2..9 {
+        tap.pose(x);
+    }
+    let through = tap.packets as u64;
+    let _ = tap.ask(&text, "1", 2, through);
+    let want = tap.ask(&text, "1", 0, through);
+    assert_eq!(want.matches("\"typed_value\":").count(), KEPT, "{want}");
+    let other = tap.ask_of(&text, "key == demo/pose", "1", (0, through));
+    assert_eq!(
+        other, want,
+        "the key of every record picked is the declared one"
+    );
+    assert_eq!(tap.values.stats().restarts, 3, "one for each walk begun");
+
+    // The rows of a new binding are held and read again: said once, in force
+    // from where it was made, and the older one before it.
+    tap.send(&declare_kexpr(7, "demo/other"));
+    tap.pose(9);
+    let through = tap.packets as u64;
+    let _ = tap.ask(&text, "1", through, through);
+    let again = tap.ask_of(&text, "key == demo/pose", "1", (0, through));
+    assert_eq!(
+        again.matches("\"typed_value\":").count(),
+        KEPT - 2,
+        "{again}"
+    );
+}
+
+/// The rule for a piece of a described transfer: its message's first piece went
+/// with a row no walk took, or no ceiling took anything.
+#[test]
+fn a_piece_of_a_transfer_whose_first_piece_went_unread_says_so() {
+    use crate::transfer_ledger_tests as sent;
+    let text = crate::transfer_rule_tests::declarations();
+    let part = |index: u64| {
+        push(
+            sender_space(0, Some("demo/ctl/part")),
+            &sent::piece(7, index, false, b"0123"),
+        )
+    };
+    let other = push(sender_space(0, Some("demo/other")), b"{}");
+    for (others, trimmed) in [(1, false), (KEPT, true)] {
+        let mut tap = Tap::new();
+        tap.send(&part(0));
+        for _ in 0..others {
+            tap.send(&other);
+        }
+        // The one after the first is at hand only where the list kept it.
+        tap.send(&part(if trimmed { 1 } else { 2 }));
+        let seq = tap.packets as u64;
+        let doc = tap.ask(&text, "1", seq - 1, seq);
+        let said = alloc::format!("\"front_trimmed\":{trimmed},");
+        assert!(doc.contains(&said), "{others} between: {doc}");
+        let fault = "\"fault\":\"first_piece_missing\"";
+        assert_eq!(doc.contains(fault), trimmed, "{doc}");
+    }
+    let mut tap = Tap::new();
+    tap.send(&part(1));
+    let doc = tap.ask(&text, "1", 0, 1);
+    assert!(doc.contains("\"fault\":\"first_piece_missing\""), "{doc}");
+    assert!(doc.contains("\"front_trimmed\":false,"), "{doc}");
 }
 
 /// A front that is missing with no row let go of unread was lost elsewhere.

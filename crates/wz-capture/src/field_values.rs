@@ -51,6 +51,13 @@
 //! or below the cursor a call is asked at are given up: the caller has moved
 //! past them.
 //!
+//! A ceiling that takes the oldest rows is not among what begins the walk again:
+//! the walk goes on with what it learnt from them (a key id declared in one, the
+//! first pieces of a message), and a walk begun for another selector is given the
+//! key ids the one before it knew. What went before a walk read it is said and not
+//! left out: `window.rows_trimmed` counts the window's rows no longer held, and a
+//! piece's `front_trimmed` says that its message may have begun in one.
+//!
 //! # A message moved by a transfer
 //!
 //! A transfer ([`crate::transfer_ledger`]) is announced on one key and moved on
@@ -79,6 +86,7 @@
 //! as it was before there was a limit.
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -348,6 +356,9 @@ struct HeldPiece {
     whole_bytes: u64,
     /// The ledger's verdict, the joined message on the piece that completed it.
     verdict: crate::segment_chain::Verdict,
+    /// Whether the message still misses its front on a list a ceiling took
+    /// messages or payloads of before this walk read them.
+    front_trimmed: bool,
 }
 
 /// The fold: the payload plane's walk ([`crate::payload::PayloadFold`]),
@@ -367,9 +378,37 @@ pub(crate) struct ValuesFold {
     kept: usize,
     held: Vec<Held>,
     segments: crate::segment_chain::SegmentLedger,
+    /// The lists a ceiling took messages or payloads of before this walk read
+    /// them: a message met first past its front may have begun in one of them.
+    trimmed: BTreeSet<usize>,
 }
 
 impl ValuesFold {
+    /// A fold that has taken nothing, of the payloads `filter` picks, reading
+    /// references by `map` and by the ids `known` declares.
+    fn begin(
+        dissection: &crate::Dissection,
+        filter: &crate::filter::Filter,
+        grouping: &crate::node::SessionGrouping,
+        map: &FormatMap<'_>,
+        known: Option<crate::agg::KeyexprSpaces>,
+    ) -> Self {
+        let mut plane = crate::payload::PayloadFold::begin(dissection, filter, grouping);
+        if let Some(known) = known {
+            plane.know(known);
+        }
+        plane.fix_key_ids(map.key_bindings());
+        let mut fold = Self {
+            plane,
+            kept: usize::MAX,
+            held: Vec::new(),
+            segments: crate::segment_chain::SegmentLedger::new(),
+            trimmed: BTreeSet::new(),
+        };
+        fold.keep(map);
+        fold
+    }
+
     /// Keep, in the walk that feeds the fold next, as much of each payload as a
     /// reader of its values under `map`'s limit begins with; the rest is read
     /// when a record's value needs it. A payload that may be a piece is joined
@@ -393,9 +432,17 @@ impl ValuesFold {
     /// piece may ride in (a request's put, an error's) is joined into nothing,
     /// as the field document joins nothing out of it.
     fn join(&mut self, map: &FormatMap<'_>) {
-        let Self { held, segments, .. } = self;
+        let Self {
+            held,
+            segments,
+            trimmed,
+            ..
+        } = self;
         for held in held.iter_mut().filter(|h| !h.fed) {
             held.fed = true;
+            if held.slot == Slot::Retired {
+                trimmed.insert(held.list);
+            }
             // A final lets go of its query's reply streams. This document
             // writes no record for it, so a reply message it left unfinished is
             // told only by its pieces, none of which completed it.
@@ -440,6 +487,8 @@ impl ValuesFold {
                 profile: String::from(matched.profile.name()),
                 transfer: verdict.values[matched.profile.transfer()],
                 whole_bytes: verdict.values[matched.profile.total()],
+                front_trimmed: crate::segment_chain::front_is_missing(&verdict.missing)
+                    && trimmed.contains(&held.list),
                 verdict,
             });
             held.bytes = Vec::new();
@@ -454,12 +503,19 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
             kept: _,
             held,
             segments,
+            trimmed,
         } = self;
+        *trimmed = trimmed.iter().map(|list| moves.list(*list)).collect();
         plane.relist(moves);
         for held in held {
             held.list = moves.list(held.list);
         }
         segments.renumber_lists(|list| moves.list(list));
+    }
+
+    fn let_go(&mut self, list: usize) {
+        self.trimmed.insert(list);
+        self.plane.let_go(list);
     }
 
     fn settle(&mut self) {
@@ -955,7 +1011,7 @@ impl ValuesMemory {
     /// Bytes the memory holds that follow the row count, allocated: the
     /// payloads the selector picked past the cursor (each one's bytes, key and
     /// declared schema, and for a piece the verdict and the message it
-    /// completed), and the payload plane's verdict for every record it judged.
+    /// completed).
     ///
     /// The segment ledger is not counted. Its open transfers are bounded by its
     /// held-bytes bound; its verdict per judged piece is a B-tree, which a report
@@ -966,8 +1022,7 @@ impl ValuesMemory {
             wz_session_core::heap_account::vec_bytes(&fold.held)
                 + fold.held.iter().map(Held::heap_bytes).sum::<usize>()
         };
-        self.fold.fold().map_or(0, |fold| fold.plane.memory())
-            + self.fold.copies().map(held).sum::<usize>()
+        self.fold.copies().map(held).sum::<usize>()
     }
 }
 
@@ -1069,30 +1124,26 @@ pub fn field_values_since(
     // the walk, as the selection doors read it. Places that moved since the
     // last call judge the payloads already walked differently: another walk.
     let read = crate::fields_json::read_against_the_documents(dissection, ask.filter, Some(ids));
+    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(dissection));
+    // What the walk before knew of the key ids is a fact about the capture and not
+    // about its selector: the row that declared one may be gone by now.
+    let mut known = None;
     if memory.selector.as_deref() != Some(ask.selector)
         || memory.read.as_ref() != Some(&read)
         || ask.after_seq < memory.asked_from
         || memory.keying != keying
     {
-        memory.fold = crate::ordered_fold::Resumable::default();
+        known = core::mem::take(&mut memory.fold)
+            .into_fold_named_as_now(dissection, &grouping)
+            .map(|fold| fold.plane.into_known());
     }
-    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(dissection));
     for copy in memory.fold.copies_mut() {
         copy.keep(&map);
     }
     memory
         .fold
         .advance(dissection, &grouping, &mut memory.stats, progress, || {
-            let mut plane = crate::payload::PayloadFold::begin(dissection, &read, &grouping);
-            plane.fix_key_ids(map.key_bindings());
-            let mut fold = ValuesFold {
-                plane,
-                kept: usize::MAX,
-                held: Vec::new(),
-                segments: crate::segment_chain::SegmentLedger::new(),
-            };
-            fold.keep(&map);
-            fold
+            ValuesFold::begin(dissection, &read, &grouping, &map, known)
         })
         .ok_or(ValuesError::Cancelled)?;
     memory.selector = Some(String::from(ask.selector));
@@ -1113,12 +1164,15 @@ pub fn field_values_since(
     } else {
         E2eTable::default()
     };
-    // The payloads the cursor has passed are the caller's now.
+    // The payloads the cursor has passed are the caller's now. One whose row the
+    // caller holds no more has no number to be written under or passed by: the
+    // window counts it, and it goes, or a list a ceiling keeps full would leave
+    // every payload it let go of here.
     let after = ask.after_seq;
     for copy in memory.fold.copies_mut() {
         copy.held.retain(|h| {
             ids.row_seq(h.list, h.produced)
-                .is_none_or(|seq| seq > after)
+                .is_some_and(|seq| seq > after)
         });
     }
     let Some(fold) = memory.fold.fold() else {
@@ -1131,7 +1185,7 @@ pub fn field_values_since(
         lists: &lists,
     };
     map.lend_buffer(core::mem::take(&mut memory.buffer));
-    let document = render(&reading, ids, &ask, &fold.held, &judged);
+    let document = render(&reading, ids, &ask, fold, &judged);
     memory.buffer = map.take_buffer();
     Ok(document)
 }
@@ -1142,16 +1196,23 @@ fn render(
     reading: &Reading<'_>,
     ids: &dyn RowCoordinates,
     ask: &ValuesAsk<'_>,
-    held: &[Held],
+    fold: &ValuesFold,
     judged: &E2eTable,
 ) -> String {
     let mut out = String::from("{");
     crate::doc_revision::envelope_into(crate::doc_revision::FIELD_VALUES, &mut out);
     let _ = write!(
         out,
-        ",\"window\":{{\"after_seq\":{},\"through_seq\":{}}},\"paths\":[",
+        ",\"window\":{{\"after_seq\":{},\"through_seq\":{},\"rows_trimmed\":",
         ask.after_seq, ask.through_seq
     );
+    match rows_trimmed(ids, ask) {
+        Some(rows) => {
+            let _ = write!(out, "{rows}");
+        }
+        None => out.push_str("null"),
+    }
+    out.push_str("},\"paths\":[");
     for (i, path) in reading.questions.paths.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -1159,7 +1220,8 @@ fn render(
         escape_into(path, &mut out);
     }
     out.push_str("],\"records\":[");
-    let mut rows: Vec<(u64, &Held)> = held
+    let mut rows: Vec<(u64, &Held)> = fold
+        .held
         .iter()
         .filter_map(|h| {
             let seq = ids.row_seq(h.list, h.produced)?;
@@ -1182,6 +1244,15 @@ fn render(
     }
     out.push_str("]}");
     out
+}
+
+/// How many rows numbered in the window the caller holds no more, or `None` where
+/// it cannot say what it holds. A record of one is not in the document, whether or
+/// not a walk read it before it went.
+fn rows_trimmed(ids: &dyn RowCoordinates, ask: &ValuesAsk<'_>) -> Option<u64> {
+    let held = ids.held_rows_between(ask.after_seq, ask.through_seq)?;
+    let numbered = ask.through_seq.saturating_sub(ask.after_seq);
+    Some(numbered.saturating_sub(held))
 }
 
 fn push_record(
@@ -1326,7 +1397,7 @@ fn push_piece(piece: &HeldPiece, out: &mut String) {
         Some(why) => escape_into(why.word(), out),
         None => out.push_str("null"),
     }
-    push_joining(&verdict.missing, &verdict.ended, out);
+    push_joining(&verdict.missing, piece.front_trimmed, &verdict.ended, out);
     out.push('}');
 }
 
@@ -1348,7 +1419,8 @@ fn push_moved(moved: &Moved<'_>, out: &mut String) {
     push_opt_text(message.fault.map(|fault| fault.word()), out);
     out.push_str(",\"place\":");
     push_opt_text(message.taken.place.map(|place| place.word()), out);
-    push_joining(&message.taken.missing, &message.taken.ended, out);
+    let taken = &message.taken;
+    push_joining(&taken.missing, message.front_trimmed, &taken.ended, out);
     out.push_str(",\"joined\":");
     match &message.whole {
         Some(whole) => {
@@ -1370,9 +1442,15 @@ fn push_moved(moved: &Moved<'_>, out: &mut String) {
     out.push('}');
 }
 
-/// What joining has of a message and what it gave up: the ranges still missing
-/// and the transfers ended before they were whole.
-fn push_joining(missing: &[(u64, u64)], ended: &[crate::segment_chain::Ended], out: &mut String) {
+/// What joining has of a message and what it gave up: the ranges still missing,
+/// whether its front may have gone with rows or payloads a ceiling took before
+/// they were read, and the transfers ended before they were whole.
+fn push_joining(
+    missing: &[(u64, u64)],
+    front_trimmed: bool,
+    ended: &[crate::segment_chain::Ended],
+    out: &mut String,
+) {
     let integer = push_piece_integer;
     out.push_str(",\"missing_ranges\":[");
     for (i, (from, to)) in missing.iter().enumerate() {
@@ -1385,7 +1463,10 @@ fn push_joining(missing: &[(u64, u64)], ended: &[crate::segment_chain::Ended], o
         integer(*to, out);
         out.push(']');
     }
-    out.push_str("],\"ended_transfers\":[");
+    let _ = write!(
+        out,
+        "],\"front_trimmed\":{front_trimmed},\"ended_transfers\":["
+    );
     for (i, ended) in ended.iter().enumerate() {
         if i > 0 {
             out.push(',');

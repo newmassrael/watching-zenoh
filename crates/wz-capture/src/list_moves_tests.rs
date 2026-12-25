@@ -337,7 +337,7 @@ fn every_kept_reading_goes_on_behind_forty_reconnections() {
         );
         assert_eq!(
             alloc::format!("{:?}", nodes(&c.d)),
-            ours[SELECTORS.len() + 2].1,
+            ours[SELECTORS.len() + 1].1,
             "after {step} connections: the nodes of the capture"
         );
         cursor = c.numbering.issued;

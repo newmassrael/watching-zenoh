@@ -9101,29 +9101,33 @@ impl Dissection {
     /// front trim took before any walk reached them: for a list `prev` names,
     /// the ones between where that walk stopped and the oldest message held now;
     /// for a list it does not name (one that appeared since), every one no
-    /// longer held. 0 when the lists are not the ones `prev` was taken over,
-    /// which no walk from it goes on across.
-    pub(crate) fn trimmed_unwalked(&self, prev: &OrderMarks) -> u64 {
+    /// longer held. By the list's place now, and only the lists that lost some;
+    /// none when the lists are not the ones `prev` was taken over, which no walk
+    /// from it goes on across.
+    pub(crate) fn trimmed_unwalked(&self, prev: &OrderMarks) -> alloc::vec::Vec<(usize, u64)> {
         let current: alloc::vec::Vec<(FlowKey, MessageListOrigin, messages::Messages<'_>)> =
             self.message_lists_with_origin().collect();
         let Some(continues) = list_continuations(&current, Some(&prev.lists)) else {
-            return 0;
+            return alloc::vec::Vec::new();
         };
         current
             .iter()
             .zip(&continues)
-            .map(|((_, _, frames), at)| {
+            .enumerate()
+            .map(|(list, ((_, _, frames), at))| {
                 let first_held = frames.produced() - frames.len() as u64;
-                match at {
+                let gone = match at {
                     Some(at) => {
                         let mark = &prev.lists[*at];
                         let taken = mark.also.partition_point(|&at| at < first_held);
                         first_held.saturating_sub(mark.produced + taken as u64)
                     }
                     None => first_held,
-                }
+                };
+                (list, gone)
             })
-            .sum()
+            .filter(|(_, gone)| *gone > 0)
+            .collect()
     }
 
     /// Whether every message of the list at `list` that the walk which left
