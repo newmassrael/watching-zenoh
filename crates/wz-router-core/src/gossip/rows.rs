@@ -1364,6 +1364,12 @@ impl<S: GossipStore> GossipTable<S> {
         self.counts
     }
 
+    /// The number of the session's own entry as it now stands: another speaker for the node numbers
+    /// its lists after it.
+    pub fn own_number(&self) -> u64 {
+        self.node(SELF_ROW).map_or(0, |own| own.sn)
+    }
+
     /// How many nodes the table holds, the session's own among them.
     pub fn node_count(&self) -> usize {
         self.held_rows().count()

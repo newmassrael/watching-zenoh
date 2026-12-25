@@ -583,6 +583,9 @@ router = [
     "std",
     "threads",
     "listen",
+    # A session that becomes a node moves the legs of each get it has out from the faces that owe
+    # them to the router, which a count of Finals does not name.
+    "get-legs-by-face",
     # The router writes through the faces' own send places with nothing of the session held, so
     # its faces keep their locks (`src/engine.rs`).
     "face-send-places",

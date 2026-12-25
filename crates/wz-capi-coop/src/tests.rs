@@ -3126,6 +3126,7 @@ pub(crate) fn client_config() -> Stated {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,

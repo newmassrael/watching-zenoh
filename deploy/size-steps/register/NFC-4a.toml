@@ -1,0 +1,17 @@
+title = "a peer becomes a node as its first client comes"
+design = "docs/design/node-on-first-client.md"
+section = "7.1"
+status = "branch"
+branch = "node-on-south-1225"
+change = "I2a392c25de724df4f488c20cd600c91df3ee90e4"
+families = ["declare", "peers", "query"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-3c"]
+# Step 4 of 4 of the replacement node-on-first-client, its part a, judged with the replacement
+# finished. It pays for what upstream does and a peer here did not: a client whose one link is to a
+# peer hears what stands beyond it. It takes heap at the first client until part b lays the rows at
+# the open. No image of the verdict carries a router.
+deletes = [
+  "A session's faces told again whole by a router made after its links came up",
+]
