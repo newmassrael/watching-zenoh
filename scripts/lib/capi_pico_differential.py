@@ -282,10 +282,53 @@ def option_values(headers: list[str]) -> dict[str, str]:
     return out
 
 
+def _members(body: str) -> list[tuple[str, str, str]]:
+    """The type and the name of each member the struct `body` declares by one word each, and the
+    condition of the preprocessor it stands under, `1` where none."""
+    out, under = [], []
+    for line in body.splitlines():
+        if at := re.match(r"\s*#\s*(if|ifdef|ifndef|else|endif)\b\s*(.*\S)?", line):
+            word, asked = at[1], at[2] or ""
+            if word == "endif":
+                under.pop()
+            elif word == "else":
+                under.append(f"!{under.pop()}")
+            else:
+                under.append({"if": f"({asked})", "ifdef": f"(defined({asked}))",
+                              "ifndef": f"(!defined({asked}))"}[word])
+        elif got := re.match(r"\s*(?:const\s+)?(\w+)\s+(\w+)\s*;", line):
+            out.append((got[1], got[2], " && ".join(under) or "1"))
+    return out
+
+
+def enum_members(headers: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """The members of an enum's type each `..._options_t` holds, itself or through a struct it holds, as
+    C reaches them from a value of it (`consolidation.mode`), each with the condition a build has it
+    under, read from the texts of the headers."""
+    enums = {name for text in headers for name, _ in _declared("enum", text)}
+    plain = [re.sub(r"/[*].*?[*]/|//[^\n]*", " ", text, flags=re.S) for text in headers]
+    members = {m[2]: _members(m[1]) for text in plain
+               for m in re.finditer(r"\btypedef\s+struct\b[^{;]*{([^{}]*)}\s*(\w+)\s*;", text)}
+
+    def of(struct: str) -> list[tuple[str, str]]:
+        out = []
+        for ctype, name, asked in members.get(struct, ()):
+            out += [(name, asked)] if ctype in enums else [(f"{name}.{inner}", f"{asked} && {also}")
+                                                           for inner, also in of(ctype)]
+        return out
+
+    return {name: of(name) for name in members if name.endswith("_options_t")}
+
+
+def header_texts(root: pathlib.Path) -> list[str]:
+    """The headers of the zenoh-pico checked out in the tree at `root`."""
+    return [path.read_text(encoding="utf-8")
+            for path in sorted((root / PICO_PIN / OPTION_HEADERS).glob("*.h"))]
+
+
 def header_values(root: pathlib.Path) -> dict[str, str]:
     """`option_values` of the headers of the zenoh-pico checked out in the tree at `root`."""
-    return option_values([path.read_text(encoding="utf-8")
-                          for path in sorted((root / PICO_PIN / OPTION_HEADERS).glob("*.h"))])
+    return option_values(header_texts(root))
 
 
 def comment_paragraphs(text: str) -> list[tuple[int, str]]:
@@ -938,6 +981,16 @@ def run_draw(top: str, judge: bool) -> int:
 _P = "wzd"
 #: The byte an object of the junk class is filled with, and the length of the over-limit text.
 JUNK = 0xA5
+#: The defaults no function of zenoh-pico writes: the close's, whose one member is a filler and whose
+#: door no header declares, and the scout's, whose door its library does not define and whose values
+#: its config's keys state.
+_DEFAULTS = {
+    "z_close_options_t": "memset(&{v}, 0, sizeof {v});",
+    "z_scout_options_t": "memset(&{v}, 0, sizeof {v}); {v}.what = (z_what_t)atoi(Z_CONFIG_SCOUTING_WHAT_DEFAULT); "
+                         "{v}.timeout_ms = (uint32_t)atoi(Z_CONFIG_SCOUTING_TIMEOUT_DEFAULT);",
+}
+#: What a member of an enum's type out of its range holds: past the greatest value of each.
+PAST_ENUM = 0x7F
 OVER_LIMIT = 65536
 #: How long a cell's child may run before it is stopped, in seconds: a stop is its outcome.
 CELL_SECONDS = 10
@@ -965,20 +1018,66 @@ TYPICAL = {
 #: memory neither library owns, so such a cell is not run.
 LENGTH_OF = {
     ("z_bytes_copy_from_buf", 3): 2,
+    ("z_get_with_parameters_substr", 4): 3,
     ("z_keyexpr_is_canon", 2): 1,
+    ("z_querier_get_with_parameters_substr", 3): 2,
     ("z_slice_copy_from_buf", 3): 2,
     ("z_string_copy_from_substr", 3): 2,
     ("z_view_slice_from_buf", 3): 2,
 }
 #: A role: a parameter that is a key of a config, whose typical value is one a config has.
 CONFIG_KEY = frozenset({("zp_config_get", 2), ("zp_config_insert", 2)})
+#: A role: a config the call opens a session by, whose live one names the peer of the cell.
+DIALS = frozenset({("z_open", 2)})
 #: A role: a returned text that ends at a NUL, so it is read and not only placed.
 TEXT_RETURNS = frozenset({"zp_config_get"})
 PAST_BUFFER = "a length past its buffer reads memory neither library owns"
 
+#: The entities a session declares, by the stem of the owned type: the declaration on the cell's
+#: session at the key {key}, a counting closure in it where it takes one.
+_ENTITIES = {
+    "publisher": "z_declare_publisher({p}_session(), &{v}, {p}_key_of({key}), NULL)",
+    "querier": "z_declare_querier({p}_session(), &{v}, {p}_key_of({key}), NULL)",
+    "subscriber": "z_declare_subscriber({p}_session(), &{v}, {p}_key_of({key}), {p}_quiet_sample(), NULL)",
+    "queryable": "z_declare_queryable({p}_session(), &{v}, {p}_key_of({key}), {p}_quiet_query(), NULL)",
+    "liveliness_token": "z_liveliness_declare_token({p}_session(), &{v}, {p}_key_of({key}), NULL)",
+    "advanced_publisher": "ze_declare_advanced_publisher({p}_session(), &{v}, {p}_key_of({key}), NULL)",
+    "advanced_subscriber": "ze_declare_advanced_subscriber({p}_session(), &{v}, {p}_key_of({key}), {p}_quiet_sample(), NULL)",
+    "link_events_listener": "z_declare_link_events_listener({p}_session(), &{v}, {p}_quiet_link_event(), NULL)",
+    "transport_events_listener":
+        "z_declare_transport_events_listener({p}_session(), &{v}, {p}_quiet_transport_event(), NULL)",
+    "query": "{p}_query(&{v}, {key})",
+}
+#: The closures a cell counts the calls and the drops of, by stem, and what a call hands each.
+_CLOSURES = {
+    "closure_hello": "z_loaned_hello_t *", "closure_link": "z_loaned_link_t *",
+    "closure_link_event": "z_loaned_link_event_t *",
+    "closure_matching_status": "const z_matching_status_t *", "closure_miss": "const ze_miss_t *",
+    "closure_query": "z_loaned_query_t *", "closure_reply": "z_loaned_reply_t *",
+    "closure_sample": "z_loaned_sample_t *", "closure_transport": "z_loaned_transport_t *",
+    "closure_transport_event": "z_loaned_transport_event_t *", "closure_zid": "const z_id_t *",
+}
+
 #: How a value of an owned type is made, by the type's stem: live, live-empty and boundary (one
-#: byte). A stem absent here (a reply error, which only a session makes) has those classes unmade.
+#: byte). A handle has no empty state and no length, so its three are the states of 3.3: open or
+#: declared; with its session closed under it, or itself closed; and, of a session, opened with no
+#: task of the library's, of an entity, declared on a key of one byte. A stem absent here (a reply
+#: error) has those classes unmade.
 _LIVE = {
+    # zenoh-pico's null key is the key of no text, so its empty one is that state.
+    "keyexpr": ('z_keyexpr_from_str(&{v}, "demo/example/a")', "z_internal_keyexpr_null(&{v})",
+                'z_keyexpr_from_str(&{v}, "a")'),
+    "session": ("{p}_open(&{v}, 1)", "({p}_open(&{v}, 1), z_close(z_session_loan_mut(&{v}), NULL))",
+                "{p}_open(&{v}, 0)"),
+    **{stem: (made.replace("{key}", '"demo/example/a"'),
+              "(" + made.replace("{key}", '"demo/example/a"') + ", z_close(z_session_loan_mut(&{p}_shared), NULL))",
+              made.replace("{key}", '"a"') if "{key}" in made else None)
+       for stem, made in _ENTITIES.items()},
+    # A closure of no function is its empty state, and one of no drop its boundary.
+    **{stem: (f"{ns}_{stem}(&{{v}}, {{p}}_on_{stem}, {{p}}_dropped, &{{p}}_counts[{{at}}])",
+              f"{ns}_{stem}(&{{v}}, NULL, NULL, NULL)",
+              f"{ns}_{stem}(&{{v}}, {{p}}_on_{stem}, NULL, &{{p}}_counts[{{at}}])")
+       for stem, ns in ((stem, "ze" if stem == "closure_miss" else "z") for stem in _CLOSURES)},
     "string": ('z_string_copy_from_str(&{v}, "live")', "z_string_empty(&{v})", 'z_string_copy_from_str(&{v}, "a")'),
     "slice": ('z_slice_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_slice_empty(&{v})",
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
@@ -998,6 +1097,14 @@ _READERS = {
     "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));',),
     "reply_err": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_reply_err_payload({l})));',),
     "config": ('{p}_config({k}, "{f}", {l});',),
+    "keyexpr": ('{p}_key({k}, "{f}.key", {l});',),
+    "session": ('{p}_int({k}, "{f}.closed", z_session_is_closed({l}));',),
+    "publisher": ('{p}_key({k}, "{f}.key", z_publisher_keyexpr({l}));',),
+    "querier": ('{p}_key({k}, "{f}.key", z_querier_keyexpr({l}));',),
+    "subscriber": ('{p}_key({k}, "{f}.key", z_subscriber_keyexpr({l}));',),
+    "queryable": ('{p}_key({k}, "{f}.key", z_queryable_keyexpr({l}));',),
+    "advanced_publisher": ('{p}_key({k}, "{f}.key", ze_advanced_publisher_keyexpr({l}));',),
+    "advanced_subscriber": ('{p}_key({k}, "{f}.key", ze_advanced_subscriber_keyexpr({l}));',),
 }
 #: What is read of a plain value an out parameter receives, by its type.
 _VALUE_READERS = {
@@ -1011,30 +1118,34 @@ _TEXT = {"null": ("NULL", 14), "empty": ('""', 0), "one-byte": ('"a"', 1), "typi
 _BYTES = {"null": ("NULL", 10), "one-byte": ('(const uint8_t *)"\\x01"', 1), "typical": ('(const uint8_t *)"live-bytes"', 10)}
 _UNSIGNED_MAX = {"size_t": "SIZE_MAX", "unsigned long": "ULONG_MAX", "uint32_t": "UINT32_MAX", "uint8_t": "UINT8_MAX"}
 _SIGNED = {"int": ("INT_MIN", "INT_MAX"), "int64_t": ("INT64_MIN", "INT64_MAX")}
-_STEM = re.compile(r"(?:const )?z_(owned|loaned|moved|view)_([a-z0-9_]+)_t [*]")
+_STEM = re.compile(r"(?:const )?ze?_(owned|loaned|moved|view)_([a-z0-9_]+)_t [*]")
 _PLAIN = re.compile(r"(?:const )?([a-z_0-9]+) [*]")
 
 
 @dataclass
 class Made:
     """One argument of a cell: the C that makes it, the expression passed, the object behind it a
-    returned pointer is placed against, what is read of it after the call, and, for a buffer, its
-    length."""
+    returned pointer is placed against, what is read of it after the call, for a buffer its length,
+    and what lets go of it once all is read, for a value that is a session's or holds a closure."""
 
     decls: list[str]
     arg: str
     base: str | None = None
     after: list[str] | None = None
     length: int | None = None
+    ends: list[str] | None = None
 
 
 def _readers(stem: str, loan: str, field: str, key: str) -> list[str]:
     return [r.format(p=_P, k=key, f=field, l=loan) for r in _READERS.get(stem, ())]
 
 
-def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffers: dict[int, int]) -> Made | str:
-    """The argument of parameter 'at' of 'fn' in the class 'cls', or why it cannot be made."""
+def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffers: dict[int, int],
+         enums: dict[str, list[tuple[str, str]]]) -> Made | str:
+    """The argument of parameter 'at' of 'fn' in the class 'cls', or why it cannot be made. 'enums' is
+    the members of an enum's type of each options struct (`enum_members`)."""
     v, f = f"a{at}", f"a{at}"
+    ns = "ze" if re.match(r"(?:const )?ze_", spelling) else "z"
     stem_m = _STEM.fullmatch(spelling)
     stem = stem_m.group(2) if stem_m else ""
     if family == "text":
@@ -1062,45 +1173,67 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             value = {"min": low, "minus-one": "-1", "zero": "0", "one": "1", "max": top}[cls]
         return Made([], f"({ctype})({value})")
     if family in ("owned-target", "owned-read", "moved", "loaned-read", "loaned-write"):
-        owned = f"z_owned_{stem}_t"
+        owned = f"{ns}_owned_{stem}_t"
         o = v if family == "owned-target" else f"o{at}"
-        decls = [f"{owned} {o};", f"z_internal_{stem}_null(&{o});"]
+        decls = [f"{owned} {o};", f"{ns}_internal_{stem}_null(&{o});"]
         made = {"live": 0, "typical": 0, "live-empty": 1, "boundary": 2}
+        states = [state and state.format(v=o, p=_P, at=at) for state in _LIVE.get(stem, ())]
+        if (fn, at) in DIALS:
+            states[0] = f"{_P}_dials(&{o})"
+        # A session, what one declares and a closure outlive the call: each is let go of once all is
+        # read, so the records hold the drops their end brings.
+        ends = [f"{ns}_{stem}_drop({ns}_{stem}_move(&{o}));"] if stem in ("session", *_ENTITIES) else None
+        if stem in _CLOSURES:
+            ends = [f'{_P}_counted({key}, "{f}", {at});']
         if cls == "junk":
             decls = [f"{owned} {o};", f"memset(&{o}, {JUNK}, sizeof {o});"]
         elif cls in made:
-            if stem not in _LIVE:
+            if not states:
                 return f"no {cls} {stem} is made without a session"
-            decls.append(_LIVE[stem][made[cls]].format(v=o) + ";")
+            if states[made[cls]] is None:
+                return f"there is no {cls} {stem}"
+            decls.append(states[made[cls]] + ";")
         elif cls in ("moved-from", "dropped"):
-            if stem in _LIVE:
-                decls.append(_LIVE[stem][0].format(v=o) + ";")
+            if states:
+                decls.append(states[0] + ";")
             if cls == "moved-from":
-                decls += [f"{owned} {o}_to;", f"z_{stem}_take(&{o}_to, z_{stem}_move(&{o}));"]
+                decls += [f"{owned} {o}_to;", f"{ns}_{stem}_take(&{o}_to, {ns}_{stem}_move(&{o}));"]
             else:
-                decls.append(f"z_{stem}_drop(z_{stem}_move(&{o}));")
+                decls.append(f"{ns}_{stem}_drop({ns}_{stem}_move(&{o}));")
         elif cls not in ("gravestone", "loan-of-gravestone"):
             return f"the class {cls} of {family} is not made yet"
         if family == "owned-target":
-            after = [f'{_P}_int({key}, "{f}.check", z_internal_{stem}_check(&{o}));',
-                     f"if (z_internal_{stem}_check(&{o}) && {_P}_ok) {{",
-                     *("    " + r for r in _readers(stem, f"z_{stem}_loan(&{o})", f, key)), "}"]
-            return Made(decls, f"&{o}", f"&{o}", after)
+            after = [f'{_P}_int({key}, "{f}.check", {ns}_internal_{stem}_check(&{o}));',
+                     f"if ({ns}_internal_{stem}_check(&{o}) && {_P}_ok) {{",
+                     *("    " + r for r in _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)), "}"]
+            # A target a refused call left unwritten holds what the class put there.
+            return Made(decls, f"&{o}", f"&{o}", after, ends=ends and [f"if ({_P}_ok) {ends[0]}"])
         if family == "owned-read":
-            return Made(decls, f"&{o}", f"&{o}")
+            return Made(decls, f"&{o}", f"&{o}", ends=ends)
         if family == "moved":
-            return Made(decls, f"z_{stem}_move(&{o})", f"&{o}",
-                        [f'{_P}_int({key}, "{f}.source-check", z_internal_{stem}_check(&{o}));'])
+            return Made(decls, f"{ns}_{stem}_move(&{o})", f"&{o}",
+                        [f'{_P}_int({key}, "{f}.source-check", {ns}_internal_{stem}_check(&{o}));'], ends=ends)
         if family == "loaned-read":
-            return Made(decls, f"z_{stem}_loan(&{o})", f"&{o}")
+            return Made(decls, f"{ns}_{stem}_loan(&{o})", f"&{o}", ends=ends)
         # What a call leaves of a value it may write.
-        return Made(decls, f"z_{stem}_loan_mut(&{o})", f"&{o}",
-                    [f'{_P}_int({key}, "{f}.source-check", z_internal_{stem}_check(&{o}));',
-                     *_readers(stem, f"z_{stem}_loan(&{o})", f, key)])
+        return Made(decls, f"{ns}_{stem}_loan_mut(&{o})", f"&{o}",
+                    [f'{_P}_int({key}, "{f}.source-check", {ns}_internal_{stem}_check(&{o}));',
+                     *_readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)], ends=ends)
     if family == "options":
         ctype = spelling.removeprefix("const ").removesuffix(" *")
-        fill = {"zeroed": f"memset(&{v}, 0, sizeof {v});", "defaulted": f"{ctype.removesuffix('_t')}_default(&{v});",
+        default = _DEFAULTS.get(ctype, f"{ctype.removesuffix('_t')}_default(&{{v}});").format(v=v)
+        fill = {"zeroed": f"memset(&{v}, 0, sizeof {v});", "defaulted": default,
                 "member-out-of-range": f"memset(&{v}, 0xff, sizeof {v});"}[cls]
+        # A target is a struct of ones. Of what a call reads, the members of an enum alone have a
+        # range: a pointer of ones is one no library can tell from a live one.
+        if cls == "member-out-of-range" and not fn.endswith("_options_default"):
+            past = enums.get(ctype, ())
+            if not past:
+                return f"no member of a {ctype} has a range"
+            fill = "\n".join([default, *(f"#if {asked}\n{v}.{m} = {PAST_ENUM};\n#endif" for m, asked in past),
+                              "#if !(" + " || ".join(f"({asked})" for _, asked in past) + ")",
+                              f'{_P}_say({key}, "unmade", "no member of a {ctype} of this build has a range");',
+                              "return;", "#endif"])
         # The members and not the padding: a store of each member and a copy of a whole struct leave
         # the padding differently, and no program reads it.
         after = [f"__builtin_clear_padding(&{v});", f'{_P}_bytes({key}, "{f}", &{v}, sizeof {v});']
@@ -1141,7 +1274,8 @@ def _aliased(at: int, params: list[str], made: dict[int, Made]) -> Made | str:
         other_m = _STEM.fullmatch(params[other - 1])
         if other != at and got.base and other_m and other_m.group(2) == stem:
             # No base of its own: a returned pointer is placed against the object it aliases.
-            return Made([], f"z_{stem}_loan_mut({got.base})")
+            ns = "ze" if params[at - 1].startswith("ze_") else "z"
+            return Made([], f"{ns}_{stem}_loan_mut({got.base})")
     return f"no other parameter holds a {stem or 'value'} to alias"
 
 
@@ -1153,7 +1287,8 @@ def _return_type(fn: str, proto: str) -> str:
     return proto[:proto.index(f"{fn}(")].strip()
 
 
-def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]]) -> list[str]:
+def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]],
+              enums: dict[str, list[tuple[str, str]]]) -> list[str]:
     """The C statements of one cell, which print its record under the key '<fn> <cell>'."""
     key = f'"{fn} {cell}"'
     params = parameters(fn, proto) or []
@@ -1174,13 +1309,13 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
             if isinstance(got, str):
                 return [f'{_P}_say({key}, "unmade", "{got}");']
         elif i == varied:
-            got = make(fn, i, spelling, family, cls, key, buffers)
+            got = make(fn, i, spelling, family, cls, key, buffers, enums)
             if isinstance(got, str):
                 return [f'{_P}_say({key}, "unmade", "{got}");']
         else:
             got = "no typical class is made"
             for typical in TYPICAL.get(family, ()):
-                got = make(fn, i, spelling, family, typical, key, buffers)
+                got = make(fn, i, spelling, family, typical, key, buffers, enums)
                 if isinstance(got, Made):
                     used.append(f"{i}:{typical}")
                     break
@@ -1236,16 +1371,26 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         for i in range(1, len(params) + 1):
             out += made[i].after or []
     out.append(f"(void){_P}_ok;")
+    ends = [end for i in range(1, len(params) + 1) for end in made[i].ends or () if "_counted(" not in end]
+    counted = [end for i in range(1, len(params) + 1) for end in made[i].ends or () if "_counted(" in end]
+    # The closures are read twice: what the call itself made of each, and what is left once every
+    # value of the cell and its session are gone.
+    if ends or counted:
+        out += [line.replace("_counted(", "_counted_now(") for line in counted]
+        out += [*ends, f"{_P}_over();", *counted]
     return out
 
 
 _PRELUDE = r'''// Written by scripts/lib/capi_pico_differential.py --program; compiled once and linked twice.
+#include <arpa/inet.h>
 #include <limits.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1286,13 +1431,174 @@ static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
 }
 '''
 
+#: The world of a cell that needs a session: the peer its sessions dial, a process the cell forks
+#: that plays one script on both arms, and what the cell opens, declares and counts. The peer answers
+#: the handshake (an InitAck of a peer whose id is a0a1a2a3, sequence numbers and request ids of 32
+#: bits, batches of 1,024 bytes; an OpenAck of a lease of 600 s and the sequence number 0), asks one
+#: query of @_asked once the session first says a frame, where the cell set one, and says no more.
+#: It ends once the session's end of the link does.
+_WORLD = r'''
+static struct { int called, dropped; } @_counts[16];
+static const char *@_asked;
+static z_owned_session_t @_shared;
+static int @_is_shared;
 
-def program(inputs: Inputs, functions: list[str]) -> str:
+static void @_dropped(void *c) { ((int *)c)[1]++; }
+static void @_counted_now(const char *k, const char *f, int at) {
+    char field[32];
+    snprintf(field, sizeof field, "%s.dropped", f);
+    @_int(k, field, @_counts[at].dropped);
+}
+static void @_counted(const char *k, const char *f, int at) {
+    char field[32];
+    snprintf(field, sizeof field, "%s.called-at-end", f);
+    @_int(k, field, @_counts[at].called);
+    snprintf(field, sizeof field, "%s.dropped-at-end", f);
+    @_int(k, field, @_counts[at].dropped);
+}
+static void @_key(const char *k, const char *f, const z_loaned_keyexpr_t *key) {
+    z_view_string_t s;
+    if (key == NULL) {
+        @_say(k, f, "null");
+    } else if (z_keyexpr_as_view_string(key, &s) != 0) {
+        @_say(k, f, "no text");
+    } else {
+        const z_loaned_string_t *l = z_view_string_loan(&s);
+        @_hex(k, f, z_string_data(l), z_string_len(l));
+    }
+}
+static void @_no_world(const char *why, int rc) {
+    printf("harness\t%s=%d\n", why, rc);
+    _exit(97);
+}
+static void @_send(int s, const uint8_t *b, uint8_t n) {
+    uint8_t framed[2 + UINT8_MAX] = {n, 0};
+    memcpy(framed + 2, b, n);
+    if (write(s, framed, 2u + n) != 2 + n) _exit(0);
+}
+static uint8_t @_heard(int s) {
+    uint8_t part[2048];
+    if (recv(s, part, 2, MSG_WAITALL) != 2) _exit(0);
+    size_t n = (size_t)(part[0] | part[1] << 8);
+    if (n == 0 || n > sizeof part || recv(s, part, n, MSG_WAITALL) != (ssize_t)n) _exit(0);
+    return part[0] & 0x1f;
+}
+static void @_peer(int listener) {
+    static const uint8_t init[] = {0x61, 0x09, 0x31, 0xa0, 0xa1, 0xa2, 0xa3, 0x0a, 0x00, 0x04, 0x02, 0xc0, 0x01};
+    static const uint8_t open[] = {0x22, 0xc0, 0xcf, 0x24, 0x00};
+    for (int fd = 0; fd < 256; fd++)
+        if (fd != listener) close(fd);
+    alarm(@SECONDS);
+    int s = accept(listener, NULL, NULL);
+    if (s < 0) _exit(0);
+    @_heard(s);
+    @_send(s, init, sizeof init);
+    @_heard(s);
+    @_send(s, open, sizeof open);
+    if (@_asked != NULL) {
+        while (@_heard(s) != 0x05) {
+        }
+        size_t n = strlen(@_asked);
+        uint8_t query[64] = {0x25, 0x00, 0x7c, 0x01, 0x00, (uint8_t)n};
+        memcpy(query + 6, @_asked, n);
+        query[6 + n] = 0x03;
+        @_send(s, query, (uint8_t)(7 + n));
+    }
+    for (;;) @_heard(s);
+}
+static void @_dials(z_owned_config_t *c) {
+    struct sockaddr_in at;
+    socklen_t n = sizeof at;
+    memset(&at, 0, sizeof at);
+    at.sin_family = AF_INET;
+    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    if (bind(listener, (struct sockaddr *)&at, sizeof at) != 0 || listen(listener, 1) != 0 ||
+        getsockname(listener, (struct sockaddr *)&at, &n) != 0)
+        @_no_world("no-port", listener);
+    pid_t peer = fork();
+    if (peer == 0) @_peer(listener);
+    if (peer < 0) @_no_world("no-peer", (int)peer);
+    close(listener);
+    char where[32];
+    snprintf(where, sizeof where, "tcp/127.0.0.1:%u", (unsigned)ntohs(at.sin_port));
+    z_config_default(c);
+    zp_config_insert(z_config_loan_mut(c), Z_CONFIG_MODE_KEY, "client");
+    zp_config_insert(z_config_loan_mut(c), Z_CONFIG_CONNECT_KEY, where);
+}
+static void @_open(z_owned_session_t *s, int tasks) {
+    z_owned_config_t c;
+    @_dials(&c);
+    z_open_options_t o;
+    z_open_options_default(&o);
+#if Z_FEATURE_MULTI_THREAD == 1
+    o.auto_start_read_task = tasks != 0;
+    o.auto_start_lease_task = tasks != 0;
+#endif
+    z_result_t rc = z_open(s, z_config_move(&c), &o);
+    if (rc != 0) @_no_world("no-session", (int)rc);
+}
+static const z_loaned_session_t *@_session(void) {
+    if (!@_is_shared) {
+        @_open(&@_shared, 1);
+        @_is_shared = 1;
+    }
+    return z_session_loan(&@_shared);
+}
+static void @_over(void) {
+    if (@_is_shared) z_session_drop(z_session_move(&@_shared));
+}
+static const z_loaned_keyexpr_t *@_key_of(const char *text) {
+    static z_view_keyexpr_t k;
+    if (z_view_keyexpr_from_str(&k, text) != 0) @_no_world("no-key", 0);
+    return z_view_keyexpr_loan(&k);
+}
+@CLOSURES
+static int @_asks[2];
+static z_owned_query_t @_taken;
+static void @_takes(z_loaned_query_t *q, void *c) {
+    (void)c;
+    char told = (char)z_query_clone(&@_taken, q);
+    if (write(@_asks[1], &told, 1) != 1) _exit(97);
+}
+static z_result_t @_query(z_owned_query_t *q, const char *key) {
+    char told = 1;
+    z_owned_closure_query_t taking;
+    @_asked = key;
+    z_closure_query(&taking, @_takes, NULL, NULL);
+    if (pipe(@_asks) != 0) @_no_world("no-pipe", 0);
+    z_result_t rc = z_declare_background_queryable(@_session(), @_key_of(key), z_closure_query_move(&taking), NULL);
+    if (rc != 0) @_no_world("no-queryable", (int)rc);
+    if (read(@_asks[0], &told, 1) != 1 || told != 0) @_no_world("no-query", told);
+    memcpy(q, &@_taken, sizeof *q);
+    return 0;
+}
+'''
+
+
+def _world() -> str:
+    """The C of the sessions' world, a counting function for each kind of closure and, for those an
+    entity of the harness's own is declared with, a closure that counts nothing."""
+    out = []
+    for stem, handed in _CLOSURES.items():
+        out.append(f"static void {_P}_on_{stem}({handed}x, void *c) {{\n    (void)x;\n"
+                   f"    if (c != NULL) ((int *)c)[0]++;\n}}")
+    for kind in ("sample", "query", "link_event", "transport_event"):
+        out.append(f"static z_moved_closure_{kind}_t *{_P}_quiet_{kind}(void) {{\n"
+                   f"    static z_owned_closure_{kind}_t c;\n"
+                   f"    z_closure_{kind}(&c, {_P}_on_closure_{kind}, NULL, NULL);\n"
+                   f"    return z_closure_{kind}_move(&c);\n}}")
+    return (_WORLD.replace("@CLOSURES", "\n".join(out)).replace("@SECONDS", str(CELL_SECONDS))
+            .replace("@", _P))
+
+
+def program(inputs: Inputs, functions: list[str], enums: dict[str, list[tuple[str, str]]] | None = None) -> str:
     """The C program of every cell of 'functions': one child a cell, a record line a field, the
-    cells an exemption row names left out, and a last line that counts the cells."""
+    cells an exemption row names left out, and a last line that counts the cells. 'enums' is
+    `enum_members` of the headers it is compiled with."""
     families, _ = families_of(inputs.families)
     cells, _ = cells_of(inputs)
-    out = [_PRELUDE.replace("@OVER", str(OVER_LIMIT)).replace("@", _P)]
+    out = [_PRELUDE.replace("@OVER", str(OVER_LIMIT)).replace("@", _P), _world()]
     table = []
     for fn in functions:
         for n, cell in enumerate(cells[fn]):
@@ -1301,7 +1607,7 @@ def program(inputs: Inputs, functions: list[str]) -> str:
             if inputs.cells.get(key, "").startswith("exempt "):
                 body = [f'{_P}_say("{key}", "skipped", "exempt");']
             else:
-                body = cell_body(fn, inputs.inventory[fn], cell, families)
+                body = cell_body(fn, inputs.inventory[fn], cell, families, enums or {})
             out += [f"static void {name}(void) {{", *("    " + line for line in body), "}", ""]
             table.append((key, name))
     out += ["static const struct {", "    const char *key;", "    void (*run)(void);", f"}} {_P}_cells[] = {{",
@@ -1431,7 +1737,7 @@ def run_program(root: pathlib.Path, out: str, functions: list[str]) -> int:
         for line in findings + unknown:
             print(f"capi-pico-differential: {line}", file=sys.stderr)
         return 2
-    pathlib.Path(out).write_text(program(inputs, functions), encoding="utf-8")
+    pathlib.Path(out).write_text(program(inputs, functions, enum_members(header_texts(root))), encoding="utf-8")
     return 0
 
 
