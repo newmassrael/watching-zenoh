@@ -300,7 +300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     /// hold (`owe_lists`).
     pub(super) fn gossip_face_up(&mut self, face: FaceId, who: &GossipFace) {
         if let Some(gossip) = self.gossip.as_mut() {
-            gossip.face_up(face, who, self.transport.links.listening());
+            gossip.face_up(face, who, self.transport.port_locators());
         }
     }
 

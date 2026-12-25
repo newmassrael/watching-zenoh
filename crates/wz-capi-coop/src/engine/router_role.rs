@@ -2496,7 +2496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the last leaves it as it was. Called with nothing of the session held.
     fn advertise_ports(&self, router: &CoopRouter<L, C, Abi>) {
         let Some(listening) = self.live().map(|held| {
-            crate::advertised::Advertised::of(held.0.engine.transport.links.listening()).remote
+            crate::advertised::Advertised::of(held.0.engine.transport.port_locators()).remote
         }) else {
             return;
         };
