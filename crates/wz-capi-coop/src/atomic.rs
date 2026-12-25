@@ -18,13 +18,13 @@ pub(crate) use wz_host_sync::atomic::*;
 /// taker's look before it takes one, are ordered with it by a fence of their own where they have to
 /// be (`Session::try_send_for_read`).
 #[cfg(any(
-    all(wz_send_lock, wz_owes_answers),
+    all(wz_send_lock, not(wz_in_place)),
     all(feature = "threads", feature = "udp-listen")
 ))]
 pub(crate) struct Tell(portable::AtomicBool);
 
 #[cfg(any(
-    all(wz_send_lock, wz_owes_answers),
+    all(wz_send_lock, not(wz_in_place)),
     all(feature = "threads", feature = "udp-listen")
 ))]
 impl Tell {
@@ -72,7 +72,7 @@ pub(crate) mod portable {
 #[cfg(all(
     test,
     any(
-        all(wz_send_lock, wz_owes_answers),
+        all(wz_send_lock, not(wz_in_place)),
         all(feature = "threads", feature = "udp-listen")
     )
 ))]
