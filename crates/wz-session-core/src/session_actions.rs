@@ -2665,14 +2665,15 @@ pub enum UnsentShared {
 /// What a message its link had no room for, and which is not its sender's again, is answered on the
 /// conduit `($reliability, $priority)` of `$route`: a congestion drop, refused as another sender's
 /// lane where that is what it met (`$lane_held`), told as no room where a group's
-/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. The body of the
-/// send's own arm, written once for it and for a send held back, and not a function: one inlined
-/// there grows the send of every build that holds none back.
+/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. One answered as
+/// sent is `$messages` lost. The body of the send's own arm, written once for it and for a send held
+/// back, and not a function: one inlined there grows the send of every build that holds none back.
 #[cfg(wz_data_send)]
 macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
-        lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr $(,)?
+        lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
+        messages: $messages:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
@@ -2690,7 +2691,7 @@ macro_rules! answer_no_room {
         // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
         // above holds no message the session accepted.
         #[cfg(feature = "link-loss-count")]
-        Self::count_lost_message($actions, &$route, $reliability, $priority);
+        Self::count_lost($actions, $messages, &$route, $reliability, $priority);
         Ok(Dispatched::Sent)
     }};
 }
@@ -12263,6 +12264,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     lane_held: held_dropped,
                     of_group: of_group,
                     droppable: droppable,
+                    messages: messages,
                 )
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -17290,6 +17292,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if again {
             return Ok(Dispatched::NoRoom);
         }
+        // What the send's own body counts lost of it.
+        #[cfg(all(feature = "link-loss-count", wz_key_beside))]
+        let messages = if message.pair { 2 } else { 1 };
+        #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
+        let messages = 1;
         let _route = self.route();
         let _reliability = crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
         answer_no_room!(
@@ -17301,6 +17308,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             lane_held: false,
             of_group: of_group,
             droppable: droppable,
+            messages: messages,
         )
     }
 
