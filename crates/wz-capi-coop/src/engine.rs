@@ -48,6 +48,8 @@ use crate::arena::HandedTable;
 use crate::arena::LaidFrom;
 #[cfg(any(feature = "runtime-plan", test))]
 use crate::arena::OpenPlan;
+#[cfg(wz_rows_held)]
+use crate::arena::PlanAgain;
 #[cfg(not(feature = "runtime-plan"))]
 use crate::arena::PlanFrom;
 use crate::arena::SessionArena;
@@ -3277,10 +3279,10 @@ pub struct Session<
     longest_key: wz_session_core::limit_binding::Quota,
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     arena_bytes: usize,
-    /// What the open took of memory, part by part ([`Self::memory_rows`]), written by the lend
-    /// (`lend_session`).
+    /// What the plan the open reserved by is read again from ([`Self::memory_rows`]), written by the
+    /// lend (`lend_session`).
     #[cfg(feature = "memory-rows")]
-    memory: crate::held_memory::HeldMemory,
+    plan_again: PlanAgain<crate::arena::LaidConfig>,
     /// The condition paired with the session's lock: a reader that must read waits on it for the
     /// reader's seat (`seat::SeatMonitor`), and a stand-up that finds one waiting, or what ends
     /// what the reader waits for, tells it under the lock.
@@ -11442,6 +11444,8 @@ impl<S: RegionSet + ?Sized> OpenGround for RegionGround<S> {
             plan: region.plan(),
             handles: region.handles(),
             counts: CountedRows::by_region(asks.limits, asks.counts)?,
+            #[cfg(wz_rows_held)]
+            from: PlanAgain::Region(region.plan()),
         })
     }
 }
@@ -15285,7 +15289,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "runtime-plan", test))]
     fn from_config<'p>(
         laid_out: &'p mut core::mem::MaybeUninit<OpenPlan>,
-        asked: &LaidFrom,
+        asked: &'p LaidFrom,
         limits: &SessionLimits,
         counts: &'p Result<CountedRows, ArenaRefused>,
     ) -> Result<LaidOpen<'p>, ArenaRefused> {
@@ -15312,6 +15316,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             plan,
             handles,
             counts: CountedRows::lent(counts)?,
+            #[cfg(wz_rows_held)]
+            from: PlanAgain::Config(asked),
         })
     }
 
@@ -15735,6 +15741,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             plan,
             handles,
             counts,
+            #[cfg(wz_rows_held)]
+                from: plan_again,
         } = ground.rows(
             #[cfg(not(feature = "runtime-plan"))]
             RegionAsks {
@@ -15853,6 +15861,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 clock: &clock,
                 handles,
                 ahead,
+                #[cfg(feature = "memory-rows")]
+                plan_again,
             },
             #[cfg(feature = "link-admission")]
             admit,
@@ -17079,7 +17089,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     rows_moved: _,
                 arena_bytes: _,
                 #[cfg(feature = "memory-rows")]
-                    memory: _,
+                    plan_again: _,
                 #[cfg(test)]
                     takes: _,
                 #[cfg(any(feature = "engine-rows", test))]
@@ -17254,7 +17264,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// rows for the engine's whole life, its close included.
     #[cfg(feature = "memory-rows")]
     pub fn memory_rows(&self, each: &mut dyn FnMut(wz_session_core::session_memory::MemoryRow)) {
-        self.memory.rows::<Abi>(each);
+        let taken = {
+            let held = self.lock_called();
+            let state = &held.0.holds._state;
+            crate::held_memory::BlockTaken {
+                bytes: state.block_bytes(),
+                keys: held.0.engine.limits.key_arena_bytes(),
+                #[cfg(wz_queues_parted)]
+                queues_apart: state.queues_apart(),
+            }
+        };
+        match &self.plan_again {
+            PlanAgain::Region(plan) => crate::held_memory::rows::<Abi>(plan, &taken, each),
+            #[cfg(any(feature = "runtime-plan", test))]
+            PlanAgain::Config(from) => {
+                let limits = self.lock_called().0.engine.limits;
+                let counts = CountedRows::of(LaidLimits::of(&limits));
+                let mut laid_out = core::mem::MaybeUninit::uninit();
+                // The open laid these rows out of the same config, so nothing refuses them here.
+                match Self::from_config(&mut laid_out, from, &limits, &counts) {
+                    Ok(laid) => crate::held_memory::rows::<Abi>(laid.plan, &taken, each),
+                    Err(refused) => debug_assert!(false, "an open's own rows: {refused:?}"),
+                }
+            }
+            #[cfg(not(any(feature = "runtime-plan", test)))]
+            PlanAgain::Config(none) => match *none {},
+        }
     }
 
     /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the rows of its
@@ -17263,7 +17298,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// without that feature. It only falls for the engine's whole life.
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
-        self.memory.waiting_bytes()
+        #[cfg(wz_rows_late)]
+        if let Some((_, late)) = self.lock_called().0.holds._state.late() {
+            return late.block().waiting();
+        }
+        0
     }
 
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
