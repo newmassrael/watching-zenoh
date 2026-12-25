@@ -16127,6 +16127,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_leaders)]
         let entropy =
             unsafe { SessionEntropy::<SharedCount>::placed_drawn_beside(entropy, entropy_at) };
+        // SAFETY: the reserve kept the rooms where the engine keeps them, for its life.
+        #[cfg(any(feature = "threads", feature = "time-base"))]
+        let rooms = unsafe { &(*at).engine.rooms };
+        // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, taken with
+        // the session's other holds wherever another thread can cause the session work: a get asked
+        // from another thread wakes its wait through the ledger, and a clock the program moves
+        // wakes it by its word.
+        #[cfg(feature = "threads")]
+        let wake = rooms.waits().wake();
+        // SAFETY: the owner is a field of the session's state declared before its wake
+        // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+        ))]
+        let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
+        #[cfg(all(feature = "time-base", not(feature = "threads")))]
+        let wake = time.as_ref().and_then(|_| rooms.waits().wake());
         // SAFETY: `at` is the place of the state beside the lock, valid for writes of a state that
         // stays there, and so is each field below, written once, here, and read by nothing before the
         // build (`Self::build_over`).
@@ -16154,6 +16172,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).key_ids).write(key_ids.at_open.ids);
             #[cfg(not(feature = "shared-key-ids"))]
             addr_of_mut!((*at).key_ids).write(());
+            #[cfg(all(
+                feature = "threads",
+                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+            ))]
+            addr_of_mut!((*at).engine.port_wake).write(port_wake);
+            #[cfg(any(feature = "time-base", feature = "threads"))]
+            addr_of_mut!((*at).engine.wake).write(wake);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             #[cfg(feature = "routing-namespace")]
@@ -16294,30 +16319,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
         #[cfg(feature = "entity-link-rules")]
         let peer_table = link_sets::table_of(peer_rows(config));
-        // SAFETY: the reserve kept the rooms where the engine keeps them, for its life.
-        #[cfg(any(feature = "threads", feature = "time-base"))]
-        let rooms = unsafe { &(*at).engine.rooms };
-        // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, made with the
-        // session's other holds wherever another thread can cause the session work: a get asked
-        // from another thread wakes its wait through the ledger, and a clock the program moves
-        // wakes it by its word.
-        #[cfg(feature = "threads")]
-        let wake = rooms.waits().wake();
-        // SAFETY: the owner is a field of the session's state declared before its wake
-        // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
-        #[cfg(all(
-            feature = "threads",
-            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
-        ))]
-        let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
-        // A clock the program moves wakes the session by its word, whose watch the prepare made.
-        #[cfg(all(feature = "time-base", not(feature = "threads")))]
-        // SAFETY: the watch was written by the prepare, and nothing writes it again.
-        let wake = unsafe { (*at).holds.time.as_ref() }.and_then(|_| rooms.waits().wake());
+        // SAFETY: the prepare wrote the wake at its place, which nothing writes again.
+        #[cfg(all(feature = "threads", feature = "query"))]
+        let wake = unsafe { (*at).engine.wake.as_ref() };
         #[cfg(all(feature = "threads", feature = "query"))]
         // SAFETY: the ledger is a field of the session's state declared before its wake
         // (`EngineHalf::wake`), and a local declared after it until it is written there.
-        let ledger = Ledger::watching(wake.as_ref().map(|wake| unsafe { wake.waker() }));
+        let ledger = Ledger::watching(wake.map(|wake| unsafe { wake.waker() }));
         #[cfg(not(all(feature = "threads", feature = "query")))]
         let ledger = Ledger::new();
         let OpenPlaces {
@@ -16508,13 +16516,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).replay_pacing).write(ReplayPacing::of_snapshot(policy, limits));
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*at).plane).write(());
-            #[cfg(all(
-                feature = "threads",
-                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
-            ))]
-            addr_of_mut!((*at).engine.port_wake).write(port_wake);
-            #[cfg(any(feature = "time-base", feature = "threads"))]
-            addr_of_mut!((*at).engine.wake).write(wake);
             #[cfg(feature = "listen")]
             addr_of_mut!((*at).engine.besides).write(faces_added::Besides::at_open(
                 config.dial_set,
