@@ -12,7 +12,6 @@
 use crate::entity_handle::{entity_of, EntityHandle};
 pub use crate::link_slots::zext_link_set_t;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
-use crate::session::EngineHold;
 use crate::sized::{Out, SizedOut};
 
 /// A liveliness token's phase, as `zext_liveliness_token_get_state` writes it. A later release may add
@@ -123,21 +122,25 @@ unsafe fn token_state(
     let Some(token) = token else {
         return Z_ERR_NULL;
     };
-    let engine = token.engine();
-    let state = match engine.as_ref().map(EngineHold::as_ref) {
-        Some(engine) if !wz_capi_port::SessionApi::is_closed(engine) => {
-            match wz_capi_port::SessionApi::token_state(engine, token.row()) {
-                Some(state) => token_state_of(state),
-                None => return ZEXT_ERR_UNSUPPORTED,
-            }
-        }
+    let row = token.row();
+    // An engine that answers nothing is asked whether its session closed only then: a session that
+    // answers stands.
+    // SAFETY: the engine reads its tables and its links, and calls nothing.
+    let read = unsafe {
+        token.read_engine(|engine| {
+            wz_capi_port::SessionApi::token_state(engine, row)
+                .ok_or_else(|| wz_capi_port::SessionApi::is_closed(engine))
+        })
+    };
+    match read {
+        Some(Ok(state)) => out.put_in_line(|| token_state_of(state)),
+        Some(Err(false)) => return ZEXT_ERR_UNSUPPORTED,
         // A session gone is one closed before it.
-        _ => zext_liveliness_token_state_t {
+        Some(Err(true)) | None => out.put(&zext_liveliness_token_state_t {
             phase: ZEXT_TOKEN_CLOSED,
             ..UNTOLD
-        },
-    };
-    out.put(&state);
+        }),
+    }
     Z_OK
 }
 
