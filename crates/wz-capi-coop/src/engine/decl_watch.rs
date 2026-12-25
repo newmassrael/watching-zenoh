@@ -592,8 +592,28 @@ pub(super) struct DeclWatches<W> {
 }
 
 /// The hand-out of the watches' calls, claimed by one caller ([`DeclWatches::tell`]) and let go
-/// of as it drops, so a sink that unwinds lets it go too.
+/// of once nothing is owed ([`Self::goes_on`]), or as it drops, so a sink that unwinds lets it go
+/// too.
 pub(super) struct Telling<'a, W>(&'a DeclWatches<W>);
+
+impl<W> Telling<'_, W> {
+    /// The claim, kept while a watch is owed anything still, and let go of under the lock that
+    /// found nothing owed: what a caller that found the hand-out taken left owed is handed out
+    /// here, or was held after the let-go and is its own to hand.
+    pub(super) fn goes_on(self) -> Option<Self> {
+        let watches = self.0;
+        let mut table = lock(&watches.table);
+        if watches.owed(&table) {
+            drop(table);
+            return Some(self);
+        }
+        table.telling = false;
+        drop(table);
+        // Let go of above: its drop would let go of the claim another caller made since.
+        core::mem::forget(self);
+        None
+    }
+}
 
 impl<W> DeclWatches<W> {
     /// The rows made, each watch read through `held`, the token of the table's lock, which is held
@@ -611,6 +631,14 @@ impl<W> DeclWatches<W> {
                 (unsafe { &*row.watch.get() }, &row.cell)
             },
         )
+    }
+
+    /// Whether a watch of `table`, this one's, is owed anything ([`Self::owes`]).
+    fn owed(&self, table: &Table) -> bool {
+        table.room.len != 0
+            || self
+                .watches(&table.held)
+                .any(|watch| watch.catching_up || watch.lost != 0)
     }
 
     /// The rows made, each watch written through `held`, the token of the table's lock, which is
@@ -1099,26 +1127,26 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     /// out.
     pub(super) fn owes(&self) -> bool {
         let table = lock(&self.table);
-        if table.room.len != 0 {
-            return true;
-        }
-        // Read into a value before the guard goes: the walk's iterator borrows the table, and a
-        // tail expression's temporaries outlive the guard.
-        let owed = self
-            .watches(&table.held)
-            .any(|watch| watch.catching_up || watch.lost != 0);
+        // Read into a value before the guard goes, which a tail expression's temporaries outlive.
+        let owed = self.owed(&table);
         drop(table);
         owed
     }
 
     /// Claim the hand-out of the watches' calls, which one caller makes at a time: a sink is out of
     /// its cell for its call, so a second caller would hand it nothing (`WatchCall::hand`), and two
-    /// callers would tell one watch its events out of order. `None` while another caller holds it,
-    /// whether on another thread or below on this one's stack inside a sink: that caller hands out
-    /// what is owed, and looks again once it lets the claim go.
+    /// callers would tell one watch its events out of order. `None` where nothing is owed, and
+    /// while another caller holds it, whether on another thread or below on this one's stack inside
+    /// a sink: that caller hands out what is owed before it lets the claim go
+    /// ([`Telling::goes_on`]).
     pub(super) fn tell(&self) -> Option<Telling<'_, W>> {
         let mut table = lock(&self.table);
-        (!core::mem::replace(&mut table.telling, true)).then(|| Telling(self))
+        if table.telling || !self.owed(&table) {
+            return None;
+        }
+        table.telling = true;
+        drop(table);
+        Some(Telling(self))
     }
 
     /// The next call a watch is owed ([`Self::next_call`]), the peers read off `faces`, the
@@ -2144,16 +2172,34 @@ mod tests {
     }
 
     /// One caller hands the watches' calls out at a time: a second finds the hand-out taken until
-    /// the first lets it go. The CONTROL is the first claim, made on a hand-out no one holds.
-    /// Turned red by a claim that does not mark the table, or a let-go that leaves it marked.
+    /// the first lets it go, which it does once nothing is owed, an event held meanwhile handed out
+    /// by it. The CONTROL is the first claim, made on a hand-out no one holds with an event owed.
+    /// Turned red by a claim that does not mark the table or that is made with nothing owed, by one
+    /// that goes on with nothing owed or ends with an event owed, or by a let-go that leaves the
+    /// table marked.
     #[test]
     fn one_caller_hands_the_watches_calls_out_at_a_time() {
         let watches = watches_of(1);
-        let first = watches.tell();
-        assert!(first.is_some(), "CONTROL: a hand-out no one holds is taken");
+        assert!(watches.tell().is_none(), "nothing is owed");
+        let mut app = SlotObserver::new();
+        let (sink, log) = recording();
+        added(watches, &mut app, DeclPlane::Subscribers, sink);
+        watches.hear_link(|| None);
+        declared(watches, DeclPlane::Subscribers, 1, "demo/one");
+        let first = watches.tell().expect("CONTROL: a hand-out no one holds");
         assert!(watches.tell().is_none(), "a second caller finds it taken");
-        drop(first);
-        assert!(watches.tell().is_some(), "taken again once let go of");
+        assert_eq!(hand_all(watches), 1);
+        declared(watches, DeclPlane::Subscribers, 2, "demo/two");
+        let first = first.goes_on().expect("an event was held meanwhile");
+        assert!(watches.tell().is_none(), "the claim is kept");
+        assert_eq!(hand_all(watches), 1);
+        assert!(first.goes_on().is_none(), "nothing is owed");
+        assert_eq!(lock(&log).len(), 2);
+        declared(watches, DeclPlane::Subscribers, 3, "demo/three");
+        let again = watches.tell();
+        assert!(again.is_some(), "taken again once let go of");
+        drop(again);
+        assert!(watches.tell().is_some(), "a claim dropped is let go of");
     }
 
     /// The session's `MAX_KEYEXPR_BYTES`, lowered under the build's, refuses a watch on a key one

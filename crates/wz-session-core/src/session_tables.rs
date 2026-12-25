@@ -7486,7 +7486,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// asks nothing and takes no id where it counts the session's own entities alone, as zenoh's
     /// status of an entity that sends to its own session alone reads that session's subscribers
     /// and queryables (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). Either starts
-    /// as not matching: the first [`Self::next_matching_change`] tells it otherwise where it
+    /// as not matching: the first [`Self::matching_moved`] tells it otherwise where it
     /// matches. Refused, the callback written to `left` and nothing held, where its table or the
     /// key listeners' filters have no room, the key arena none for its key, or no id is left for
     /// its Interest; a build that keeps no filter of a listener on a key (`key-matching-listener`)
@@ -7641,7 +7641,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::write_filter_open`] of a filter whose row the caller holds already: a write that
     /// reads the row for its plain way too looks it up once, and the read of its listeners' verdict
-    /// is this answer too ([`Self::next_matching_change`]), as zenoh-pico's listeners read
+    /// is this answer too ([`Self::matching_moved`]), as zenoh-pico's listeners read
     /// their filter's state
     /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`).
     // Not held out of line: in line at each reader the peers' reads keep the face table's type,
@@ -7794,7 +7794,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// declared with them would. The answer kept for the reach before is let go of, and so is the
     /// plain way, which was worked out from that reach. Whether the tables hold the filter; one
     /// they do not keeps nothing. The caller reads the listeners again
-    /// ([`Self::next_matching_change`]) and writes the words a write reads.
+    /// ([`Self::matching_moved`]) and writes the words a write reads.
     pub fn reach_write_filter(
         &self,
         filter: WriteFilterHandle,
@@ -7985,32 +7985,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.set_write_filter_plain(filter, plain, bodied);
     }
 
-    /// The next write filter at or after `cursor` that has a listener and whose status changed,
-    /// with its new status, now recorded as the one its listeners are owed: a filter is read once
-    /// however many listeners it has, as zenoh-pico's filter updates its state once and calls each
-    /// of its callbacks (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `_z_write_filter_ctx_update_state`).
-    pub fn next_matching_change(
+    /// Whether the status of write filter `row` changed for its listeners, the new one now recorded
+    /// as the one they are owed: a filter is read once however many listeners it has, as
+    /// zenoh-pico's filter updates its state once and calls each of its callbacks
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`). One no
+    /// listener is declared on is not read.
+    pub fn matching_moved(
         &self,
-        cursor: &mut usize,
+        row: &WriteFilterRow<P::Key>,
         peers: &impl PeerDeclarations,
-    ) -> Option<(WriteFilterHandle, bool)> {
-        while let Some((handle, row)) = self.next_kept_write_filter(cursor) {
-            if row.listeners == 0 {
-                continue;
-            }
-            let now = self.write_filter_row_open(row, peers);
-            if now != row.matching.get() {
-                row.matching.set(now);
-                return Some((handle, now));
-            }
+    ) -> bool {
+        if row.listeners == 0 {
+            return false;
         }
-        None
+        let now = self.write_filter_row_open(row, peers);
+        row.matching.replace(now) != now
+    }
+
+    /// [`Self::matching_moved`] of the filter the matching listener `listener` is declared on: what
+    /// a listener declared now is owed is read of its filter's status now.
+    pub fn read_listened(
+        &self,
+        listener: MatchingListenerHandle,
+        peers: &impl PeerDeclarations,
+    ) -> bool {
+        self.matching_listeners()
+            .get(listener)
+            .and_then(|listener| self.kept_write_filter(listener.filter))
+            .is_some_and(|row| self.matching_moved(row, peers))
     }
 
     /// The status the matching listener `row` is owed, `None` for a row of another kind, one owed
     /// nothing, or one a call of which runs: owed is its filter's status (the one
-    /// [`Self::next_matching_change`] recorded) when it is not the one it was last told. A
+    /// [`Self::matching_moved`] recorded) when it is not the one it was last told. A
     /// listener whose call runs stays owed, for the walk its caller makes after that call ends to
     /// find, so two calls of one never overlap and each is told the status it is owed last.
     fn owed_status<'r>(&self, row: &'r Subscriber<F, P>) -> Option<(&'r Matching<F>, bool)> {

@@ -317,7 +317,7 @@ use reach::ReachEngine;
 pub use reach::{RowClaim, RowsRefused};
 
 mod ledger;
-use ledger::{Due, Ledger, Seen};
+use ledger::{Due, Ledger};
 
 // A subscriber's machine whose get found no row, told once there is one.
 #[cfg(all(feature = "advanced", feature = "query"))]
@@ -5012,28 +5012,62 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     CoreGuard<'a, L, C, Abi>
 {
     /// What a hold does before the lock is let go of, by its drop or by a wait: the filters'
-    /// verdicts published and the session's due written where what they are read off moved since
-    /// they were last written (`EngineHalf::verdicts_at`, `EngineHalf::due_at`), and the key arena
-    /// marked let go.
+    /// verdicts published and the session's due written, each where what it is read off moved since
+    /// it was last written (`EngineHalf::verdicts_at`, `EngineHalf::due_at`), and the key arena
+    /// marked let go. Whether a matching listener is owed a telling, taken where `tells` says this
+    /// hold's thread makes it once the lock is let go of; one left owed is the session's due.
     #[inline(always)]
-    fn letting_go(&mut self) {
+    fn letting_go(&mut self, tells: bool) -> bool {
         let lock = self.lock;
         // Each part of what both are read off compared, as it is read, with what it was last
         // written at: a hold that moved none of it, as most holds of a get do, writes neither
         // again, as zenoh-pico's unlock writes nothing, and keeps no copy of what it read. The memos
         // are the session's, not the hold's, so what they name is what this let-go would write.
-        if !Self::due_stands(&self.0) {
-            Self::let_go_moved(&self.0, lock);
-        } else if !self.0.verdicts_stand() {
-            // The due is no part of what a declaration moves, so its word stands.
+        // The verdicts first: a listener whose filter moved with them is part of the due.
+        let judges = !self.0.verdicts_stand();
+        if judges {
             self.0.write_verdicts_at(lock.published());
-            #[cfg(all(test, feature = "std"))]
+        }
+        let owed = tells && self.0.matching.take_owed();
+        let due = !Self::due_stands(&self.0);
+        if due {
+            Self::leave_due(&self.0, lock);
+        }
+        #[cfg(all(test, feature = "std"))]
+        if judges || due {
             Self::count_let_go(&self.0);
         } else {
-            #[cfg(all(test, feature = "std"))]
             Self::check_let_go_skipped(&self.0, lock);
         }
         self.0.keys.owner_lock_released();
+        owed
+    }
+
+    /// The end of every hold but a read's: what it writes as it lets go (`Self::letting_go`), and
+    /// the lock let go of. Called once, last, by the guard's drop or by
+    /// `Self::let_go_telling`.
+    // Out of line: every hold of the session is let go through it, and each writes the filters'
+    // verdicts when what they are read off moved.
+    #[inline(never)]
+    fn let_go(&mut self, tells: bool) -> bool {
+        let owed = self.letting_go(tells);
+        // SAFETY: each caller calls this once and nothing reads the guard after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.guard) };
+        owed
+    }
+
+    /// Let the lock go at the end of a hold whose thread tells the program what it moved with the
+    /// session free. Whether a matching listener is owed its telling (`Session::tell_matching`),
+    /// which the caller makes now, as zenoh-pico calls it where the filter's state changed
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`).
+    #[inline(always)]
+    fn let_go_telling(self) -> bool {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        let owed = this.let_go(true);
+        // SAFETY: `this` is never dropped, so each mark of the thread's is read out of it once and
+        // let go of here, after the lock's guard, as the guard's own drop lets them go.
+        drop(unsafe { (core::ptr::read(&this._held), core::ptr::read(&this._rank)) });
+        owed
     }
 
     /// Let the lock go at the end of a hold that changed nothing of the state: the verdicts and the
@@ -5086,23 +5120,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// The let-go of a hold that moved what the due is read off: the due written
-    /// (`direct::SessionDue`), and the verdicts where theirs moved too
-    /// (`Declarations::publish_verdicts`), before the lock is let go of, so a put that finds the
-    /// session held by a later holder, and a read of the due's word, read at least what this hold
-    /// left.
-    // Out of line: every hold's drop inlines the let-go, and only a hold that moved the due comes
+    /// The session's due written (`direct::SessionDue`) as a hold that moved what it is read off
+    /// lets go: before the lock is let go of, so a read of the due's word reads at least what this
+    /// hold left.
+    // Out of line: every hold's end inlines the let-go, and only a hold that moved the due comes
     // here, so the copy of what it read is made here alone.
     #[inline(never)]
-    fn let_go_moved(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>) {
-        core.publish_verdicts(lock.published());
+    fn leave_due(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>) {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
             core.engine.due_at.set(Some(core.due_inputs()));
             lock.due.leave(core);
         }
-        #[cfg(all(test, feature = "std"))]
-        Self::count_let_go(core);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = (core, lock);
     }
 
     /// Count a let-go that wrote the verdicts, the due or both, which the tests read.
@@ -5136,9 +5167,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "threads")]
     fn wait(self, changed: &os::monitor::Condvar) -> Self {
         let this = core::mem::ManuallyDrop::new(self);
-        // Written whether or not what they are read off moved: a wait blocks, so a comparison
-        // would save it nothing, and the hold's drop keeps the one copy of it.
-        Self::let_go_moved(&this.0, this.lock);
+        this.0.publish_verdicts(this.lock.published());
+        // Written whether or not what it is read off moved: a wait blocks, so a comparison would
+        // save it nothing.
+        Self::leave_due(&this.0, this.lock);
         this.0.keys.owner_lock_released();
         let lock = this.lock;
         // SAFETY: `this` is never dropped, so each field is read out of it once and owned here
@@ -5209,14 +5241,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
     for CoreGuard<'_, L, C, Abi>
 {
-    // Out of line: every hold of the session is let go through it, and each writes the filters'
-    // verdicts when what they are read off moved.
-    #[inline(never)]
+    #[inline(always)]
     fn drop(&mut self) {
-        // Before the lock is let go of, just below.
-        self.letting_go();
-        // SAFETY: the guard is let go of once, here, and nothing reads it after.
-        unsafe { core::mem::ManuallyDrop::drop(&mut self.guard) };
+        self.let_go(false);
     }
 }
 
@@ -7467,13 +7494,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The hold as a step keeps one between two records ([`Self::of`]): made by [`Session::live`] or
     /// by `of`, so it took no send lock.
-    #[cfg(any(
-        feature = "threads",
-        feature = "query",
-        feature = "link-facts",
-        all(feature = "link-sets", feature = "liveliness"),
-        wz_push_runs
-    ))]
     #[inline(always)]
     fn into_guard(self) -> CoreGuard<'a, L, C, Abi> {
         let mut this = core::mem::ManuallyDrop::new(self);
@@ -7485,6 +7505,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // SAFETY: `this` is never dropped, so its hold is taken out once and let go of by the guard
         // handed back alone.
         unsafe { core::mem::ManuallyDrop::take(&mut this.core) }
+    }
+
+    /// Let the hold go, its thread the one that tells the program what it moved
+    /// (`CoreGuard::let_go_telling`).
+    #[inline(always)]
+    fn let_go_telling(self) -> bool {
+        self.into_guard().let_go_telling()
     }
 
     /// Whether another thread may be waiting for the session's lock.
@@ -8131,17 +8158,18 @@ struct PlanInputs {
 
 /// What the session's own due (`Timing::quiet_due_us`) is read off, as one hold leaves it: for each
 /// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
-/// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
-/// the part is read as cheaply as a count would be, the part itself (when the router's next tick
-/// is due). The rest of what the due is read off (the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
-/// second (`Timing::left_due_us`), so a let-go that finds it equal to the last one that wrote the
-/// word leaves that word as it stands.
+/// the periodic jobs', the lost tokens' retractions'), and where the part is read as cheaply as a
+/// count would be, the part itself (whether a matching listener is owed a telling, when the
+/// router's next tick is due). The rest of what the due is read off (the epoch) is fixed at the
+/// open. Equal at two holds, the due read at the first is the due at the second
+/// (`Timing::left_due_us`), so a let-go that finds it equal to the last one that wrote the word
+/// leaves that word as it stands.
 #[cfg(any(feature = "listen", feature = "group"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DueInputs {
     ledger: u32,
     links: u32,
-    written: u64,
+    matching: bool,
     #[cfg(feature = "ticker")]
     tickers: u32,
     #[cfg(feature = "liveliness")]
@@ -8155,8 +8183,11 @@ struct DueInputs {
 pub(crate) enum BetweenLetGoes {
     /// Nothing.
     Nothing,
-    /// A write of the faces' peer tables, which moves what the verdicts and the due are read off.
+    /// A write of the faces' peer tables, which moves what the verdicts are read off.
     FacesWritten,
+    /// A matching listener left owed its telling, which moves what the due is read off.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    ListenerOwed,
     /// What a write of a filter's row asks: the next let-go publishes (`EngineHalf::republish`).
     Republished,
     /// The part at this index of what the let-go's memos hold moved alone, the session left as it
@@ -8198,7 +8229,7 @@ impl LetGoInputs {
         #[cfg(any(feature = "listen", feature = "group"))]
         |at| at.due.links ^= 1,
         #[cfg(any(feature = "listen", feature = "group"))]
-        |at| at.due.written ^= 1,
+        |at| at.due.matching ^= true,
         #[cfg(all(any(feature = "listen", feature = "group"), feature = "ticker"))]
         |at| at.due.tickers ^= 1,
         #[cfg(all(any(feature = "listen", feature = "group"), feature = "liveliness"))]
@@ -13530,6 +13561,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 &self.engine.policy,
             ),
         };
+        // A listener's status is of its filter's peers whatever holds the filter's writes back, and
+        // what moves it moves what this hold judges the filters by, so it is read beside each.
+        let mut moved = false;
         published
             .verdicts
             .publish(tables.kept_write_filter_rows(), |row, before| {
@@ -13537,6 +13571,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 if forget {
                     row.forget_plan();
                 }
+                moved |= tables.matching_moved(row, &peers);
                 match before {
                     Some(before) if stands => before,
                     _ => {
@@ -13545,6 +13580,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                     }
                 }
             });
+        if moved {
+            self.matching.owe();
+        }
     }
 
     #[cfg(feature = "key-set-closed")]
@@ -13871,8 +13909,8 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     #[cfg(feature = "scout-answer")]
     fn answer_scouts(&mut self, found: bool);
 
-    /// The counts of the changes the step's bookkeeping follows, as they stand.
-    fn seen(&self) -> Seen;
+    /// The count of the links' moves, which the step's bookkeeping follows, as it stands.
+    fn links_moves(&self) -> u32;
 
     /// Settle the ledger after the bookkeeping ran: due at the earliest of the links' due time
     /// and the gets' deadlines, and owed at once while the links are not settled, which a step
@@ -13931,7 +13969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     fn quiet_due_us(&self, timers_us: u64) -> u64 {
         use wz_session_core::due_word::{DUE_READING, DUE_READ_ANEW, NO_DUE};
-        let owed = self.engine.ledger.owed() || self.engine.ledger.counts_moved(self.seen());
+        let owed = self.engine.ledger.links_moved(self.links_moves()) || self.matching.owed();
         #[cfg(feature = "liveliness")]
         let owed = owed || self.faces.retracting();
         // What the session's gossip answered is carried out where its own entry is served.
@@ -13957,8 +13995,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn due_inputs(&self) -> DueInputs {
         DueInputs {
             ledger: self.engine.ledger.moves(),
-            links: self.engine.transport.links.moves(),
-            written: self.matching.written(),
+            links: self.links_moves(),
+            matching: self.matching.owed(),
             #[cfg(feature = "ticker")]
             tickers: self.engine.tickers.moves(),
             #[cfg(feature = "liveliness")]
@@ -13975,7 +14013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let DueInputs {
             ledger,
             links,
-            written,
+            matching,
             #[cfg(feature = "ticker")]
             tickers,
             #[cfg(feature = "liveliness")]
@@ -13983,15 +14021,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             router_tick_us,
         } = *at;
-        let unmoved =
-            ledger == self.engine.ledger.moves() && links == self.engine.transport.links.moves();
+        let unmoved = ledger == self.engine.ledger.moves() && links == self.links_moves();
         #[cfg(feature = "ticker")]
         let unmoved = unmoved && tickers == self.engine.tickers.moves();
         #[cfg(feature = "liveliness")]
         let unmoved = unmoved && retractions == self.departed.retractions_moved();
         #[cfg(feature = "router")]
         let unmoved = unmoved && router_tick_us == self.engine.router_tick_us;
-        unmoved && written == self.matching.written()
+        unmoved && matching == self.matching.owed()
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -14133,11 +14170,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
-    fn seen(&self) -> Seen {
-        Seen {
-            moves: self.engine.transport.links.moves(),
-            written: self.matching.written(),
-        }
+    #[inline(always)]
+    fn links_moves(&self) -> u32 {
+        self.engine.transport.links.moves()
     }
 
     // Out of line: the open and the session's bookkeeping each settle the ledger, and each inlined
@@ -14155,14 +14190,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map_or(u64::MAX, |turn_ms| turn_ms.saturating_mul(1000)),
             false,
         );
-        let seen = self.seen();
+        let links = self.links_moves();
         self.engine.ledger.settle(
             Due {
                 links_us: links_due_us,
                 #[cfg(feature = "query")]
                 gets_us: gets_due_us,
             },
-            seen,
+            links,
         );
         if unsettled {
             self.engine.ledger.owe();
@@ -18238,12 +18273,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn let_goes_written(&self, between: BetweenLetGoes) -> usize {
         let mut core = self.lock();
-        core.letting_go();
+        core.letting_go(false);
         core.0.keys.owner_lock_taken();
         let before = core.0.engine.let_go_runs.get();
         match between {
             BetweenLetGoes::Nothing => {}
             BetweenLetGoes::FacesWritten => core.0.matching.wrote(),
+            #[cfg(any(feature = "listen", feature = "group"))]
+            BetweenLetGoes::ListenerOwed => core.0.matching.owe(),
             BetweenLetGoes::Republished => core.0.engine.republish(),
             BetweenLetGoes::PartMoved(part) => {
                 let engine = &core.0.engine;
@@ -18261,7 +18298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 engine.due_at.set(Some(at.due));
             }
         }
-        core.letting_go();
+        core.letting_go(false);
         core.0.keys.owner_lock_taken();
         core.0.engine.let_go_runs.get() - before
     }
@@ -19559,41 +19596,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lock held, so a sink may reach back into the session. One caller hands them out at a time
     /// (`DeclWatches::tell`), so no event is handed to a sink out for another call: a caller that
     /// finds the hand-out taken, on another thread or below on its own stack, leaves what is owed
-    /// to it, and that caller looks again once it lets go.
+    /// to it, and that caller asks after each call whether anything is owed still, with the
+    /// session's lock taken again only where something is.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
     #[inline(never)]
     fn tell_decl_watches(&self) {
-        let mut told = decl_watch::Told::default();
-        while self.decl_watches.owes() {
-            let Some(_telling) = self.decl_watches.tell() else {
-                return;
-            };
-            let closed = self.deliveries.within(|_| loop {
-                let call = match self.live() {
-                    Some(core) => core.0.decl_watches.next_call_on(&core.0.faces, &mut told),
-                    None => break true,
-                };
-                let Some(call) = call else {
-                    break false;
-                };
-                let handed_back = call.hand(told.event());
-                call.end();
-                // The undeclare that waits for the call takes the sink back once told. With one
-                // thread no undeclare waits on a call.
-                #[cfg(feature = "threads")]
-                if handed_back {
-                    self.deliveries.tell_let_go();
-                }
-                #[cfg(not(feature = "threads"))]
-                let _ = handed_back;
-            });
-            if closed {
-                return;
-            }
+        let mut claim = self.decl_watches.tell();
+        if claim.is_none() {
+            return;
         }
+        let mut told = decl_watch::Told::default();
+        self.deliveries.within(|_| {
+            while let Some(telling) = claim.take() {
+                // A session closed since tells no watch, and the claim goes with it.
+                let Some(core) = self.live() else {
+                    return;
+                };
+                let call = core.0.decl_watches.next_call_on(&core.0.faces, &mut told);
+                drop(core);
+                if let Some(call) = call {
+                    let handed_back = call.hand(told.event());
+                    call.end();
+                    // The undeclare that waits for the call takes the sink back once told. With one
+                    // thread no undeclare waits on a call.
+                    #[cfg(feature = "threads")]
+                    if handed_back {
+                        self.deliveries.tell_let_go();
+                    }
+                    #[cfg(not(feature = "threads"))]
+                    let _ = handed_back;
+                }
+                claim = telling.goes_on();
+            }
+        });
     }
 
     /// See the build with declaration watches: one without holds none to tell.
@@ -19687,7 +19725,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand out the gets `held` ended, the first taken out of the table under it, as zenoh-pico
+    /// End `held`, the hold a record was dispatched under, and tell the program with the session free
+    /// the matching statuses it moved. Hand out the gets it ended, the first taken out of the table under it, as zenoh-pico
     /// counts a Final and takes its query out in one hold (`vendor/zenoh-pico/src/session/query.c` @
     /// `bool do_finalize = (pen_qry->_remaining_finals == 0);`), or let go of it where it ended none.
     // Out of line: a hold that ends with nothing else to do after it is let go of by this one body.
@@ -19695,17 +19734,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn end_held<'a>(&'a self, mut held: LiveCore<'a, L, C, Abi>) {
         let Some(ended) = self.ended_gets(&mut held.0) else {
-            drop(held);
+            self.tell_matching(held.let_go_telling());
             return;
         };
         self.hand_ended_gets(ended, Some(held.into_guard()));
     }
 
-    /// See the build with gets: one without lets go of the hold alone.
+    /// See the build with gets: one without ends none.
     #[cfg(not(feature = "query"))]
     #[inline(always)]
     fn end_held(&self, held: LiveCore<'_, L, C, Abi>) {
-        drop(held);
+        self.tell_matching(held.let_go_telling());
     }
 
     /// See the build with gets: one without hands none out.
@@ -19742,10 +19781,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .hand(|| self.retire_gets_by(GetsPicked::Claim(ended), false, core));
     }
 
-    /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): a read of
-    /// the listeners that found a change (`Self::read_matching`), or a listener's declaration,
-    /// which is owed its first verdict whether or not a filter's status changed. Called by the
-    /// producer on its own thread once it let go of that hold, as zenoh-pico calls each callback
+    /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): the hold
+    /// that judged the filters found a listener's status moved (`CoreGuard::let_go_telling`,
+    /// `Self::matching_moved`), or it declared a listener, which is owed its first verdict whether
+    /// or not a filter's status changed. Called by the producer on its own thread once it let go of
+    /// that hold, as zenoh-pico calls each callback
     /// where the filter's state changed (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `_z_write_filter_ctx_update_state`). Each listener owed its verdict is told one at a time,
     /// by the one hand-out every sample, token and query takes (`Self::call_pinned`): a call of
@@ -21047,7 +21087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
             if self.counted_locally(row.table) {
-                matched = self.read_matching(core);
+                matched = self.matching_moved(core);
             }
             Ok((declared, made.made, entity_row(&core.app, row)))
         };
@@ -21239,7 +21279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A row that stood in no slot changed nothing more; a listener that counted one that
                 // did may now match no more.
                 if removed.is_ok() && self.counted_locally(row.table) {
-                    matched = self.read_matching(core);
+                    matched = self.matching_moved(core);
                 }
                 removed
             }) {
@@ -23313,7 +23353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
             // its row is owed its first verdict whether or not a filter's status changed here.
-            self.read_matching(core);
+            tables(&core.app).read_listened(watching.handle, &core.peers());
             // One on a filter is named by its word, as an entity is (`SessionTables::entity_word`),
             // so the one undeclaration of every entity retracts it; one on a key by its handle's.
             Ok(if on_filter {
@@ -23335,23 +23375,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Read the verdict of every matching listener off what the peers and the session itself
-    /// declare now, each one that changed owed to its callback in its row: after a step that wrote
-    /// the faces' tables, and after each declaration of the session's own that may move a verdict.
-    /// Whether one changed, which the caller hands out once it lets the lock go
-    /// (`Self::tell_matching`).
-    fn read_matching(&self, core: &EngineState<L, C, Abi>) -> bool {
-        let peers = core.peers();
-        core.matching.read_at(core.matching.written());
-        let mut cursor = 0;
-        let mut changed = false;
-        while tables(&core.app)
-            .next_matching_change(&mut cursor, &peers)
-            .is_some()
-        {
-            changed = true;
-        }
-        changed
+    /// Judge the filters by what the peers and the session itself declare now, the status of each
+    /// that a matching listener listens on read with it, after a declaration of the session's own
+    /// that may move one. Whether a listener is owed its telling, which the caller makes once it
+    /// lets the lock go (`Self::tell_matching`).
+    #[inline(never)]
+    fn matching_moved(&self, core: &EngineState<L, C, Abi>) -> bool {
+        core.publish_verdicts(self.published());
+        core.matching.take_owed()
     }
 
     /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
@@ -24845,7 +24876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             destination.allows_remote(),
         );
         core.engine.republish();
-        self.read_matching(core)
+        self.matching_moved(core)
     }
 
     /// The session's [`SessionApi::limit_write_filter_links`].
@@ -25308,7 +25339,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 if self.counted_locally(declared.table) {
-                    matched = self.read_matching(core);
+                    matched = self.matching_moved(core);
                 }
                 Ok(())
             })
