@@ -29,9 +29,10 @@
 //! [`crate::abi::z_loaned_condvar_t`]). A handle does not fit, so a condvar is a
 //! `u32` key into a process-wide registry and `z_condvar_loan` stays a plain
 //! cast because the key sits at offset 0 of the owned form too. The registry is a
-//! list of the live condvars under the host's lock, each state allocated once and
-//! never freed, so it grows no table: an insertion is a link, not a reservation
-//! that could overflow.
+//! list of the live condvars under the host's lock, so it grows no table: an
+//! insertion is a link, not a reservation that could overflow. A dropped
+//! condvar's state is kept for the next one made ([`Registry`]), so the blocks
+//! are as many as the condvars a program held at once.
 //!
 //! ## `wait` is a real condvar, and TWO mechanisms cover TWO different gaps
 //!
@@ -166,16 +167,54 @@ impl MutexState {
 /// `wait_while` re-parks whenever the flag is clear, which `z_ping.c` needs
 /// because it calls `z_condvar_wait` with no predicate loop of its own.
 struct CondvarState {
-    /// The key a `z_owned_condvar_t` names this state by.
-    key: u32,
-    /// Held while `pending` is read or written, and released by a wait on
-    /// `changed`.
+    /// The key a `z_owned_condvar_t` names this state by, 0 while no condvar holds it. Written
+    /// under `guard`, so whoever holds `guard` and reads the key it came with acts on the condvar
+    /// it means, and not on a later one in the same block.
+    key: AtomicU32,
+    /// Held while `key` and `pending` are written, and released by a wait on `changed`.
     guard: HostLock,
     /// Whether a signal came that no wait has taken. Under `guard`, so relaxed.
     pending: AtomicBool,
     changed: RawCondvar,
-    /// The next live condvar of [`REGISTRY`], read and written under its lock.
+    /// The next state of the list of [`REGISTRY`] this one is in, read and written under its lock.
     next: Cell<Option<&'static CondvarState>>,
+}
+
+impl CondvarState {
+    /// A state no condvar holds, in a block of its own.
+    fn made() -> &'static Self {
+        Box::leak(Box::new(Self {
+            key: AtomicU32::new(0),
+            guard: HostLock::new(),
+            pending: AtomicBool::new(false),
+            changed: RawCondvar::new(),
+            next: Cell::new(None),
+        }))
+    }
+
+    /// Run `f` with `guard` held.
+    fn under_guard<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.guard.lock();
+        let out = f();
+        // SAFETY: taken above, on this thread.
+        unsafe { self.guard.unlock() };
+        out
+    }
+
+    /// Give the state to the condvar `key` names, or to none (0). Whoever still waits here waits
+    /// for the condvar that held it: each is woken, and reads that the key is no longer its own.
+    fn hand_to(&self, key: u32) {
+        self.under_guard(|| {
+            self.key.store(key, Ordering::Relaxed);
+            self.pending.store(false, Ordering::Relaxed);
+            self.changed.notify_all();
+        });
+    }
+
+    /// Whether the condvar `key` names holds this state. Read with `guard` held.
+    fn is_of(&self, key: u32) -> bool {
+        self.key.load(Ordering::Relaxed) == key
+    }
 }
 
 // SAFETY: `next`, the one field that is not `Sync` by itself, is read and written only
@@ -186,45 +225,51 @@ unsafe impl Sync for CondvarState {}
 /// under the host's lock, made in a `const` context, so neither its first use nor
 /// an insertion takes a step that could fail.
 ///
+/// Beside it the states of the dropped ones, which the next condvars take. A state is not freed:
+/// a signal that reached it before the drop may still be at its lock, and the `&'static` it
+/// holds has to stay good.
+///
 /// A registry rather than a boxed handle because the LOANED form is four bytes
 /// wide and a pointer does not fit in it — see the module doc.
 struct Registry {
     lock: HostLock,
-    head: Cell<Option<&'static CondvarState>>,
+    live: Cell<Option<&'static CondvarState>>,
+    spare: Cell<Option<&'static CondvarState>>,
 }
 
-// SAFETY: `head` is read and written only under `lock` (`Registry::with`).
+// SAFETY: `live` and `spare` are read and written only under `lock` (`Registry::with`).
 unsafe impl Sync for Registry {}
 
 static REGISTRY: Registry = Registry {
     lock: HostLock::new(),
-    head: Cell::new(None),
+    live: Cell::new(None),
+    spare: Cell::new(None),
 };
 
 impl Registry {
-    /// Run `f` with the lock held, over the list's head.
-    fn with<R>(&self, f: impl FnOnce(&Cell<Option<&'static CondvarState>>) -> R) -> R {
+    /// Run `f` with the lock held.
+    fn with<R>(&self, f: impl FnOnce() -> R) -> R {
         self.lock.lock();
-        let out = f(&self.head);
+        let out = f();
         // SAFETY: taken above, on this thread.
         unsafe { self.lock.unlock() };
         out
     }
 
-    /// Link `state` in at the head.
-    fn insert(&self, state: &'static CondvarState) {
-        self.with(|head| {
-            state.next.set(head.get());
-            head.set(Some(state));
+    /// Link `state` in at the head of `list`, one of this registry's own.
+    fn insert(&self, list: &Cell<Option<&'static CondvarState>>, state: &'static CondvarState) {
+        self.with(|| {
+            state.next.set(list.get());
+            list.set(Some(state));
         });
     }
 
     /// The live state of `key`.
     fn find(&self, key: u32) -> Option<&'static CondvarState> {
-        self.with(|head| {
-            let mut at = head.get();
+        self.with(|| {
+            let mut at = self.live.get();
             while let Some(state) = at {
-                if state.key == key {
+                if state.is_of(key) {
                     return Some(state);
                 }
                 at = state.next.get();
@@ -233,18 +278,35 @@ impl Registry {
         })
     }
 
-    /// Unlink the state of `key`, which stays allocated (see [`z_condvar_init`]).
-    fn remove(&self, key: u32) {
-        self.with(|head| {
-            let mut link = head;
+    /// Hold a condvar of `key`: in a dropped one's state, or in a new one where none is spare.
+    fn hold(&self, key: u32) {
+        let spare = self.with(|| {
+            let state = self.spare.get()?;
+            self.spare.set(state.next.get());
+            Some(state)
+        });
+        let state = spare.unwrap_or_else(CondvarState::made);
+        state.hand_to(key);
+        self.insert(&self.live, state);
+    }
+
+    /// Let the condvar of `key` go, whose state is spare from here on.
+    fn retire(&self, key: u32) {
+        let unlinked = self.with(|| {
+            let mut link = &self.live;
             while let Some(state) = link.get() {
-                if state.key == key {
+                if state.is_of(key) {
                     link.set(state.next.get());
-                    return;
+                    return Some(state);
                 }
                 link = &state.next;
             }
+            None
         });
+        if let Some(state) = unlinked {
+            state.hand_to(0);
+            self.insert(&self.spare, state);
+        }
     }
 }
 
@@ -404,21 +466,8 @@ pub unsafe extern "C" fn z_condvar_init(this_: *mut z_owned_condvar_t) {
         if this_.is_null() {
             return Z_ENULL;
         }
-        // Leaked deliberately: the registry hands out `&'static` references and
-        // `z_condvar_drop` removes the entry without freeing, because a waiter
-        // parked inside `z_condvar_wait` still holds that reference. A condvar
-        // dropped while a thread waits on it is the C program's error; leaking
-        // one small allocation is the safe direction to be wrong in, and the
-        // count is bounded by how many condvars the program ever creates.
         let key = next_condvar_key();
-        let state: &'static CondvarState = Box::leak(Box::new(CondvarState {
-            key,
-            guard: HostLock::new(),
-            pending: AtomicBool::new(false),
-            changed: RawCondvar::new(),
-            next: Cell::new(None),
-        }));
-        REGISTRY.insert(state);
+        REGISTRY.hold(key);
         // SAFETY: the caller's contract.
         unsafe { *this_ = z_owned_condvar_t { key, _pad: 0 } };
         Z_OK
@@ -491,12 +540,14 @@ pub unsafe extern "C" fn z_condvar_signal(this_: *const z_loaned_condvar_t) -> Z
         let Some(state) = condvar_state(key) else {
             return Z_EINVAL_MUTEX;
         };
-        state.guard.lock();
-        state.pending.store(true, Ordering::Relaxed);
-        state.changed.notify_one();
-        // SAFETY: taken above, on this thread.
-        unsafe { state.guard.unlock() };
-        Z_OK
+        state.under_guard(|| {
+            if !state.is_of(key) {
+                return Z_EINVAL_MUTEX;
+            }
+            state.pending.store(true, Ordering::Relaxed);
+            state.changed.notify_one();
+            Z_OK
+        })
     })
 }
 
@@ -530,18 +581,23 @@ pub unsafe extern "C" fn z_condvar_wait(
         // that arrived BEFORE this call is consumed here instead of being lost.
         // Together they mean no ordering of the two threads drops the wakeup,
         // which is what the generation counter this replaces could not do.
-        state.guard.lock();
-        mutex.unlock();
-        while !state.pending.load(Ordering::Relaxed) {
-            // SAFETY: this thread holds `state.guard`, taken above.
-            unsafe { state.changed.wait(&state.guard) };
-        }
-        state.pending.store(false, Ordering::Relaxed);
-        // SAFETY: held, as above.
-        unsafe { state.guard.unlock() };
+        let woken = state.under_guard(|| {
+            mutex.unlock();
+            loop {
+                // Before the flag: the flag of a state handed on is the next condvar's.
+                if !state.is_of(key) {
+                    return Z_EINVAL_MUTEX;
+                }
+                if state.pending.swap(false, Ordering::Relaxed) {
+                    return Z_OK;
+                }
+                // SAFETY: this thread holds `state.guard` (`CondvarState::under_guard`).
+                unsafe { state.changed.wait(&state.guard) };
+            }
+        });
         // Upstream's contract: the mutex is held again on return.
         mutex.lock();
-        Z_OK
+        woken
     })
 }
 
@@ -572,8 +628,9 @@ pub unsafe extern "C" fn z_internal_condvar_null(this_: *mut z_owned_condvar_t) 
 
 /// Retire a condvar (zenoh-c `z_condvar_drop`).
 ///
-/// Removes the registry entry and zeroes the key. The state itself is not freed
-/// — see [`z_condvar_init`] for why that is the safe direction.
+/// Removes the registry entry and zeroes the key; the next condvar made takes the state. A
+/// thread that waits on the condvar as it is dropped, which is the program's error, is woken and
+/// told `Z_EINVAL_MUTEX`.
 ///
 /// # Safety
 /// `this_` must be null or a valid moved condvar.
@@ -590,7 +647,7 @@ pub unsafe extern "C" fn z_condvar_drop(this_: *mut z_moved_condvar_t) {
         // SAFETY: the caller's contract; a live key is one the registry issued.
         unsafe {
             crate::abi::retire(this_, |v| {
-                REGISTRY.remove(v.key);
+                REGISTRY.retire(v.key);
             })
         };
         Z_OK
@@ -749,6 +806,53 @@ mod tests {
                 "dropped in turn"
             );
         }
+    }
+
+    /// A drop wakes the thread that waits on the condvar, which is told the condvar is gone and
+    /// holds the mutex again, and a signal meant for the dropped one does not reach the next, which
+    /// may lie in the same state: in every order of the two threads. Turned red by a drop that wakes
+    /// nobody, or a signal that does not ask whose state it is at.
+    #[test]
+    fn a_dropped_condvar_wakes_its_waiter_and_its_signal_reaches_no_later_one() {
+        // SAFETY: live locals driven exactly as a C caller would, but for the one dropped while a
+        // thread uses it, which the doors answer.
+        model::check(|| unsafe {
+            let mut m_owned = z_owned_mutex_t::null_value();
+            assert_eq!(z_mutex_init(&mut m_owned), Z_OK);
+            let mut first = z_owned_condvar_t::null_value();
+            z_condvar_init(&mut first);
+            let m = z_mutex_loan_mut(&mut m_owned) as usize;
+            let gone = first.key;
+
+            model::scope(|scope| {
+                scope.spawn(|| {
+                    let of_the_first = z_loaned_condvar_t { key: gone };
+                    let m = m as *mut z_loaned_mutex_t;
+                    assert_eq!(z_mutex_lock(m), Z_OK);
+                    assert_eq!(z_condvar_wait(&of_the_first, m), Z_EINVAL_MUTEX);
+                    assert_eq!(z_mutex_try_lock(m), crate::result::Z_EBUSY_MUTEX);
+                    assert_eq!(z_mutex_unlock(m), Z_OK);
+                });
+                z_condvar_drop(&mut z_moved_condvar_t { _this: first });
+            });
+
+            let mut last = z_owned_condvar_t::null_value();
+            z_condvar_init(&mut last);
+            let key = last.key;
+            model::scope(|scope| {
+                scope.spawn(|| {
+                    // Taken while the condvar is live or not found once it is dropped.
+                    let _ = z_condvar_signal(&z_loaned_condvar_t { key });
+                });
+                z_condvar_drop(&mut z_moved_condvar_t { _this: last });
+                let mut next = z_owned_condvar_t::null_value();
+                z_condvar_init(&mut next);
+                let state = condvar_state(next.key).expect("the condvar just made is live");
+                assert!(!state.under_guard(|| state.pending.load(Ordering::Relaxed)));
+                z_condvar_drop(&mut z_moved_condvar_t { _this: next });
+            });
+            z_mutex_drop(&mut z_moved_mutex_t { _this: m_owned });
+        });
     }
 
     /// Every export answers a NULL rather than dereferencing it.

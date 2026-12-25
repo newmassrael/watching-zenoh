@@ -1132,7 +1132,8 @@ pub type KeyexprHolds = u16;
 /// Where a key expression declaration stands toward the peers: the one state of its life on the
 /// wire. A declaration is made `Local` or `OnWire` as the session's `declared-key-announce`
 /// says ([`SessionTables::rule`]); the first entity named on a `Local` one moves it
-/// `OnWire` ([`SessionTables::tell_keyexpr`]); its last holder's going removes it, or keeps an
+/// `OnWire` ([`SessionTables::tell_keyexpr`]), and one moved for a declaration no peer is told yet
+/// is held `Local` again until it is ([`SessionTables::untell_keyexprs`]); its last holder's going removes it, or keeps an
 /// `OnWire` one `Retired` as `declared-key-retire` says, until the next declaration of its
 /// key holds it `OnWire` again. Only a declaration past `Local` names a key on the wire
 /// ([`KeyDeclarationRow::told`]).
@@ -2859,6 +2860,30 @@ impl Quota {
     }
 }
 
+/// How many times a table's rows were counted under a quota on this thread
+/// ([`SessionTables::counted_under`]), which a test of a declaration's cost reads.
+#[cfg(test)]
+mod quota_counts {
+    std::thread_local! {
+        static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One more.
+    pub(super) fn one() {
+        MADE.with(|made| made.set(made.get().wrapping_add(1)));
+    }
+
+    /// How many `path` makes, with what it answers.
+    pub(super) fn of<T>(path: impl FnOnce() -> T) -> (usize, T) {
+        let before = MADE.with(core::cell::Cell::get);
+        let answer = path();
+        (
+            MADE.with(core::cell::Cell::get).wrapping_sub(before),
+            answer,
+        )
+    }
+}
+
 /// Whether a row finds room under a bound of `bound` rows, `held` of them standing and `kept`
 /// slots kept past rows that went until their retractions are told: refused as waiting on those
 /// retractions where the standing rows alone leave room, as full where they do not.
@@ -4058,6 +4083,10 @@ pub struct KeyexprDeclared {
     pub id: ExprId,
     /// Whether it is new, and so to be declared on every link.
     pub new: bool,
+    /// Whether it stood past [`KeyexprStage::Local`] as it was made or found, so that an entity
+    /// named on it moves it to the wire no more: read where the hold was taken, with no second look
+    /// at the row.
+    pub told: bool,
     /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
     /// names its row with no second look at the table ([`KeyHold::taken`]). It reaches the row past
     /// the tables' borrow only where they keep their rows apart from themselves ([`Keyexprs`]'
@@ -5479,6 +5508,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// stand, each under the quota its own facts name, and the slots kept past rows that went
     /// until their retractions are told. The one count every kind's bound is judged by.
     fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
+        #[cfg(test)]
+        quota_counts::one();
         let held = if table == ToldTable::Filters {
             self.kept_write_filter_rows()
                 .filter(|(_, row)| Quota::of_filter(row.plane, row.owner) == quota)
@@ -5595,6 +5626,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // the declaration found by it; a key is made only once the table has room for its row, so
         // a refusal is counted where the caller is refused for it alone.
         let mut lookup = KeyMaker::lookup(&self.keys, key);
+        let holds_local = self.holds_local();
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction takes the row out of every lookup, and a count that holds none even so
@@ -5617,6 +5649,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     handle,
                     id: row.id(),
                     new: false,
+                    told: true,
                     at: row.held_at(),
                 });
             }
@@ -5626,6 +5659,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         handle,
                         id: row.id(),
                         new: false,
+                        told: !holds_local || row.told(),
                         at: row.held_at(),
                     })
                 }
@@ -5671,6 +5705,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             handle,
             id,
             new: true,
+            told: !holds_local || row.told(),
             at: row.held_at(),
         })
     }
@@ -5760,13 +5795,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Move the declaration in row `handle` from `Local` to `OnWire`, as the first entity named on
     /// it does: that row, for the caller to tell the peers before the entity; `None` for one told
-    /// already, and for a row that stands no more.
+    /// already, and for a row that stands no more. Read off the row whatever the session's
+    /// `declared-key-announce` says: a session that tells each as it is declared holds one back
+    /// too ([`Self::untell_keyexprs`]).
     // Out of line: the declaration moves two keys to the wire, and inlined each move laid out the
     // table's lookup of its row again.
     #[inline(never)]
     pub fn tell_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
-        // None is held `Local` where each is told as it is declared.
-        if self.keyexpr_rules.made() == KeyexprStage::OnWire {
+        if !self.holds_local() {
             return None;
         }
         let row = self.keyexpr(handle)?;
@@ -5777,17 +5813,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(handle)
     }
 
+    /// [`Self::tell_keyexpr`] of a declaration the program holds with no entity named on it: `None`
+    /// too where the session tells one with its first entity alone.
+    pub fn tell_held_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
+        match self.keyexpr_rules.made() {
+            KeyexprStage::Local => None,
+            _ => self.tell_keyexpr(handle),
+        }
+    }
+
+    /// Whether a declaration of these tables may stand [`KeyexprStage::Local`] as another entity
+    /// names it: where each waits for its first entity, and where what each face was told is kept,
+    /// so that one is held back for a later telling ([`Self::untell_keyexprs`]). Known as the build is
+    /// made where neither can be, whose declarations then read no row for it.
+    #[inline(always)]
+    pub(super) fn holds_local(&self) -> bool {
+        Self::TOLD_KEPT || self.keyexpr_rules.made() == KeyexprStage::Local
+    }
+
     /// Whether the peers are told a key declared again again (`redeclared-key-announce`).
     pub fn tells_again(&self) -> bool {
         self.keyexpr_rules.again()
     }
 
-    /// Hold the declaration in row `handle` `Local` again, as it was before
-    /// [`Self::tell_keyexpr`] moved it, when no peer could be told it ([`Going::Untold`]).
-    fn untell_keyexpr(&mut self, handle: KeyexprHandle) {
-        if let Some(row) = self.keyexpr(handle) {
-            if row.stage() == KeyexprStage::OnWire {
-                row.stage.set(KeyexprStage::Local);
+    /// Hold the declarations in the rows `handles` `Local` again, as they were before a
+    /// declaration moved them to the wire ([`own_key::Made::told`]) that no peer was told of: one
+    /// taken back ([`Going::Untold`]), and one the peers are told later, before which the next
+    /// entity named on a row moves it, and tells it ahead of itself ([`Self::tell_keyexpr`]).
+    pub fn untell_keyexprs(&mut self, handles: &[Option<KeyexprHandle>]) {
+        for handle in handles.iter().flatten() {
+            if let Some(row) = self.keyexpr(*handle) {
+                if row.stage() == KeyexprStage::OnWire {
+                    row.stage.set(KeyexprStage::Local);
+                }
             }
         }
     }
@@ -6123,9 +6181,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Admit a row counted under `quota`, of which the open left `bound`, with `key` named as
     /// `form` asks: the one admission of an entity and of a write filter. Its bound and its table's
-    /// rows are read first, then its slot is taken, then its key, its id where it `spends` one, and
-    /// its hold ([`admit_key`]), past which nothing refuses it. The slot is one of the write
-    /// filters' table for a filter's quota and one of the table of entities for every other.
+    /// rows are read first, the rows counted only where the table's slots taken reach the bound, then
+    /// its slot is taken, then its key, its id where it `spends` one, and its hold ([`admit_key`]),
+    /// past which nothing refuses it. The slot is one of the write filters' table for a filter's
+    /// quota and one of the table of entities for every other.
     // Out of line: each row's declaration carried the count, the take and the key's admission.
     #[inline(never)]
     fn admit(
@@ -6137,16 +6196,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
     ) -> Result<AdmittedRow<'_, P::Key>, RegisterError> {
         let filter = quota.is_filter();
-        let (table, full) = match filter {
-            // Tables that keep no write filter have no room for one.
-            true => (
-                ToldTable::Filters,
-                self.write_filters_table()
-                    .is_none_or(|table| table.is_full()),
+        // Whether the table is full is read apart from the take of a slot only where a slot may be
+        // kept past its row, which the refusal names; the take refuses a full one either way.
+        let (table, taken, full) = match filter {
+            true => {
+                let filters = self.write_filters_table();
+                (
+                    ToldTable::Filters,
+                    filters.map_or(0, |filters| filters.len()),
+                    Self::TOLD_KEPT && filters.is_some_and(|filters| filters.is_full()),
+                )
+            }
+            false => (
+                ToldTable::Entities,
+                self.subscribers.len(),
+                Self::TOLD_KEPT && self.subscribers.is_full(),
             ),
-            false => (ToldTable::Entities, self.subscribers.is_full()),
         };
         match quota {
+            // What counts under a quota, a row or a slot kept past one, has a slot of the table,
+            // so a bound past every slot taken has room whatever kinds took them.
+            _ if taken < bound => {}
             Quota::Queryables | Quota::HistoryQueryables if Self::QUERYABLE_ROWS => {
                 self.queryables_room(bound, quota == Quota::HistoryQueryables)?;
             }
@@ -6611,9 +6681,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let tell = match going {
             Going::Told => true,
             Going::Untold(untold) => {
-                for handle in untold.iter().flatten() {
-                    self.untell_keyexpr(*handle);
-                }
+                self.untell_keyexprs(untold);
                 false
             }
             #[cfg(feature = "carries-zenoh-session-rules")]

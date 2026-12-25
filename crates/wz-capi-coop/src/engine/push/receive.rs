@@ -120,7 +120,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
-        let mut source_info = None;
         let mut key = KeyexprRow::new_static();
         let mut came = (
             None,
@@ -132,7 +131,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut push = held.0.hand().lend_push(
             face,
             record,
-            &mut source_info,
             &mut key,
             &mut came,
             #[cfg(wz_pushes_apart)]
@@ -364,9 +362,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the sample, which may borrow it.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
-        let mut source_info = None;
         // The sample is worked where the lend wrote it, and handed from there.
-        let mut lent = apart.naming.lend(record, &mut source_info);
+        let mut lent = apart.naming.lend(record);
         let sample = match &mut lent {
             Ok(Some(sample)) => sample,
             // Nothing to hand anyone, as the hand with the session held finds.

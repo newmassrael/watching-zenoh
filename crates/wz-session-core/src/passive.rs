@@ -2355,9 +2355,11 @@ pub enum DesyncReason {
         /// The byte that cannot be a transport header.
         header: u8,
     },
-    /// The length prefix framed an EMPTY body. Every transport message is at
-    /// least its own header byte, so a zero-length frame is a boundary error
-    /// rather than a message.
+    /// The length prefix framed an EMPTY body where no sender writes one: at the
+    /// first unit of a stream, which is an Init, and on a stream whose batches
+    /// carry a `BatchHeader`, where a batch is at least that byte. Anywhere else
+    /// an empty body is a batch of no message, which a sender that gave up a
+    /// chain of fragments writes, and the reader passes over it.
     EmptyFrame,
     /// R311y610 — the SOURCE of the bytes said it lost some, before this reader
     /// looked at them ([`PassiveSession::note_gap`]).
@@ -3317,16 +3319,40 @@ impl PassiveSession {
         self.read_unit(direction, instant_of)
     }
 
-    /// Read the next framing unit of `direction`'s stream, every record of it.
+    /// Read the next framing unit of `direction`'s stream that carries a
+    /// record, every record of it.
     ///
-    /// The body of [`Self::next_frame_with`] and [`Self::next_unit_with`]: frame
-    /// the unit off the stream (resynchronising first where the direction lost
-    /// its framing), then walk it. The unit handed back is never empty.
+    /// The body of [`Self::next_frame_with`] and [`Self::next_unit_with`]. The
+    /// unit handed back is never empty: a batch of no message is passed over,
+    /// and what follows it is read in the same call, since a caller that drains
+    /// a direction stops at [`PassiveStall::NeedMoreBytes`] and may have no more
+    /// bytes to hand it.
     fn read_unit(
         &mut self,
         direction: Direction,
         instant_of: &dyn Fn(usize) -> Option<u64>,
     ) -> Result<ReadUnit, PassiveStall> {
+        loop {
+            if let Some(unit) = self.read_batch(direction, instant_of)? {
+                return Ok(unit);
+            }
+        }
+    }
+
+    /// Take one batch off `direction`'s stream (resynchronising first where the
+    /// direction lost its framing) and walk it: `None` for a batch of no message,
+    /// whose bytes are consumed.
+    ///
+    /// A sender writes such a batch: the stop fragment zenoh ends a given-up chain
+    /// with encodes to nothing, and its batch leaves all the same
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `fragment.ext_drop = Some(fragment::ext::Drop::new());`).
+    /// Its receivers read no message there (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `while !batch.is_empty() {`).
+    fn read_batch(
+        &mut self,
+        direction: Direction,
+        instant_of: &dyn Fn(usize) -> Option<u64>,
+    ) -> Result<Option<ReadUnit>, PassiveStall> {
         let width = self.context.prefix_width(direction);
         // R2803 — WHICH MESSAGE SET may begin here. Read beside `width` and for
         // the same reason: both are facts about the LINK, and the borrow below
@@ -3388,7 +3414,13 @@ impl PassiveSession {
             }));
         }
         if payload_len == 0 {
-            return Err(stream.desynchronise(DesyncReason::EmptyFrame));
+            // Nothing consumed yet: the first unit, no boundary before it.
+            if headed || stream.consumed == 0 {
+                return Err(stream.desynchronise(DesyncReason::EmptyFrame));
+            }
+            stream.buf.drain(..width);
+            stream.consumed = stream.consumed.saturating_add(width);
+            return Ok(None);
         }
         // The header byte decides the boundary, and it arrives long before the
         // rest of the body — so it is judged HERE rather than after the wait.
@@ -3467,16 +3499,16 @@ impl PassiveSession {
             LinkHandshake::Present,
             resync,
         );
-        // A unit that is a batch header alone yields no record. It was answered
-        // `NeedMoreBytes` before units were handed out whole, and is still: the
-        // bytes are consumed and the next call reads on.
+        // A batch header alone. A recovery it was read after is told by the next
+        // record.
         if frames.is_empty() {
-            return Err(PassiveStall::NeedMoreBytes);
+            self.stream_mut(direction).pending_resync = resync;
+            return Ok(None);
         }
-        Ok(ReadUnit {
+        Ok(Some(ReadUnit {
             start: Some(start),
             frames,
-        })
+        }))
     }
 
     /// R311y631 (§1.2b) — decode EVERY transport message in one framing unit.
@@ -5442,6 +5474,10 @@ enum Candidate {
 }
 
 /// R311y609 — test the bytes at `at` as one framed transport message.
+///
+/// A batch of no message is refuted: it is two zero bytes, and a run of zeros in
+/// a payload would confirm a boundary at every offset. A scan that meets one
+/// resumes after it.
 fn candidate_at(buf: &[u8], at: usize, width: usize, headed: bool) -> Candidate {
     // Offsets into one buffer: the sums do not saturate.
     let head_end = at.saturating_add(width);
@@ -7586,11 +7622,11 @@ mod tests {
         // The deadline was armed at the clock's value when the chain opened,
         // which is 0 — nothing has advanced it yet.
         assert_eq!(
-            s.observe_at(4_999),
+            s.observe_at(5_000),
             0,
-            "a chain inside its window must not be aborted"
+            "a whole millisecond of the window may still be running"
         );
-        assert_eq!(s.observe_at(5_000), 1, "the deadline is reached AT 5_000");
+        assert_eq!(s.observe_at(5_001), 1, "the window has passed whole");
         assert_eq!(
             s.observe_at(60_000),
             0,
@@ -8016,8 +8052,8 @@ mod tests {
         );
     }
 
-    /// A zero-length frame is a boundary error, not a message: every transport
-    /// message is at least its own header byte.
+    /// The first unit of a stream is an Init, so an empty one there is a
+    /// boundary error.
     #[test]
     fn a_zero_length_prefix_desynchronises() {
         let mut s = PassiveSession::new();
@@ -8029,6 +8065,67 @@ mod tests {
                 reason: DesyncReason::EmptyFrame,
             })
         );
+    }
+
+    /// Past a stream's first unit, an empty batch is one a sender wrote for a
+    /// chain it gave up: the reader passes over it and reads the unit behind it
+    /// in the same call, at either prefix width. Turned red by a reader that
+    /// takes it for a lost boundary, or that waits for more bytes after it.
+    #[test]
+    fn an_empty_batch_is_passed_over_and_the_unit_behind_it_is_read() {
+        for (exts, width) in [
+            (vec![], PREFIX_WIDTH_UNIVERSAL),
+            (vec![unit_ext(est_ext::LOWLATENCY)], PREFIX_WIDTH_LOWLATENCY),
+        ] {
+            let mut s = established(exts);
+            let empty = framed(&[], width);
+            let last = framed(&[wz_codecs::wire_const::T_MID_KEEP_ALIVE], width);
+            s.push(Direction::A, &[&empty[..], &empty, &last].concat());
+            let f = s
+                .next_frame(Direction::A)
+                .expect("the unit behind two empty batches");
+            assert!(matches!(f.frame, Ok(InboundFrame::KeepAlive { .. })));
+            assert_eq!(f.prefix_width, width, "CONTROL: the width of this link");
+            assert_eq!(f.resync, None);
+            assert_eq!(
+                s.resync_accounting(Direction::A),
+                ResyncAccounting::default()
+            );
+            s.push(Direction::A, &empty);
+            assert_eq!(
+                s.next_frame(Direction::A).err(),
+                Some(PassiveStall::NeedMoreBytes),
+                "an empty batch is no record"
+            );
+        }
+    }
+
+    /// On a stream whose batches carry a `BatchHeader`, the batch of no message
+    /// is that byte alone, passed over in the same way, and a body of nothing at
+    /// all is a lost boundary, as zenoh refuses it (`Batch header not present`).
+    /// Turned red by a reader that waits for more bytes behind the header alone,
+    /// or that passes over the body of nothing.
+    #[test]
+    fn a_batch_header_alone_is_passed_over_and_a_body_without_one_is_not() {
+        let mut s = established(vec![unit_ext(est_ext::COMPRESSION)]);
+        let alone = framed(&[0x00], 2);
+        s.push(
+            Direction::A,
+            &[&alone[..], &framed(&headed_frame(0), 2)].concat(),
+        );
+        let f = s
+            .next_frame(Direction::A)
+            .expect("the unit behind the header alone");
+        assert!(matches!(f.frame, Ok(InboundFrame::Frame { sn: 0, .. })));
+        assert_eq!(s.resync_accounting(Direction::A).desyncs, 0);
+        s.push(Direction::A, &framed(&[], 2));
+        assert!(matches!(
+            s.next_frame(Direction::A),
+            Err(PassiveStall::Desynchronised {
+                reason: DesyncReason::EmptyFrame,
+                ..
+            })
+        ));
     }
 
     /// THE RECOVERY. A capture with a hole desynchronises, scans, and resumes
