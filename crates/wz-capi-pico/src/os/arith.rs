@@ -143,7 +143,7 @@ pub fn wall_elapsed_s(now: Stamp, then: Stamp) -> u32 {
 
 /// How many bytes `%Y-%m-%dT%H:%M:%SZ` takes, terminator included: twenty characters
 /// and the NUL.
-pub const ISO_LOCAL_BYTES: usize = 21;
+pub const ISO_BYTES: usize = 21;
 
 /// What `%Y-%m-%dT%H:%M:%SZ` renders, NUL-terminated. `None` when a field cannot be
 /// written in the width the format gives it, which a real `SYSTEMTIME` never produces
@@ -155,7 +155,7 @@ pub fn format_iso(
     hour: u16,
     minute: u16,
     second: u16,
-) -> Option<[u8; ISO_LOCAL_BYTES]> {
+) -> Option<[u8; ISO_BYTES]> {
     if year > 9999 || month > 99 || day > 99 || hour > 99 || minute > 99 || second > 99 {
         return None;
     }
@@ -300,11 +300,11 @@ mod tests {
     }
 
     #[test]
-    fn the_local_time_renders_as_pico_formats_it() {
+    fn a_time_renders_as_pico_formats_it() {
         let out = format_iso(2026, 10, 3, 9, 5, 7).expect("in range");
         assert_eq!(&out[..20], b"2026-10-03T09:05:07Z");
         assert_eq!(out[20], 0, "NUL-terminated");
-        assert_eq!(out.len(), ISO_LOCAL_BYTES);
+        assert_eq!(out.len(), ISO_BYTES);
         assert_eq!(format_iso(10_000, 1, 1, 0, 0, 0), None);
         assert_eq!(format_iso(2026, 100, 1, 0, 0, 0), None);
     }

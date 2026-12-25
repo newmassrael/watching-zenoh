@@ -499,6 +499,11 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         self.below.socket.hold_for(timeout_us)
     }
 
+    // A record is sent by the socket below, whose room it takes.
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        self.below.socket.wait_to_send(timeout_us)
+    }
+
     // The bound a waiting read waits by, which the sealed socket's own wait reads.
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         let took = self.below.socket.set_receive_timeout(ms);
@@ -980,6 +985,11 @@ where
     #[cfg(feature = "fragment-pacing")]
     fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
         self.memory.below.socket.hold_for(timeout_us)
+    }
+
+    // As a session's own sealed socket.
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        self.memory.below.socket.wait_to_send(timeout_us)
     }
 
     fn set_receive_timeout(&self, ms: c_int) -> bool {

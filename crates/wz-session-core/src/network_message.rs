@@ -1708,6 +1708,7 @@ pub(crate) struct LentBody<'f> {
     schema: Option<&'f [u8]>,
     pub(crate) attachment: Option<&'f [u8]>,
     /// The body of the source-info entry.
+    #[cfg(wz_lent_source_info)]
     pub(crate) source_info: Option<&'f [u8]>,
 }
 
@@ -1750,6 +1751,7 @@ impl<'f> LentBody<'f> {
             encoding,
             schema,
             attachment: None,
+            #[cfg(wz_lent_source_info)]
             source_info: None,
         }
     }
@@ -1792,9 +1794,13 @@ impl<'f> LentBody<'f> {
 }
 
 /// An encoding read where its frame lies, as the id word and the schema bytes a lent body carries.
+// Of a Put's encoding, and of an error reply's.
 #[cfg(all(
     feature = "storage-profile",
-    any(feature = "pubsub-encoding", feature = "codec-response")
+    any(
+        feature = "codec-response",
+        all(feature = "pubsub-encoding", feature = "pubsub-put")
+    )
 ))]
 #[cfg_attr(
     not(any(feature = "rx-push", feature = "rx-response")),
@@ -1813,7 +1819,15 @@ pub(crate) fn encoding_parts<'f>(
 }
 
 /// A timestamp read where its frame lies, as its parts.
-#[cfg(all(feature = "storage-profile", feature = "pubsub-timestamp"))]
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "pubsub-timestamp",
+    any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
+    )
+))]
 #[cfg_attr(
     not(any(feature = "rx-push", feature = "rx-response")),
     allow(dead_code)
@@ -1846,6 +1860,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
     pub(crate) fn lent(self) -> Result<Option<LentBody<'f>>, ()> {
+        #[cfg(wz_lent_source_info)]
         use crate::ext_view::ExtEntryBytes;
         match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
@@ -1874,6 +1889,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     ),
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
+                    #[cfg(wz_lent_source_info)]
                     source_info: put
                         .source_info
                         .as_option()
@@ -1895,6 +1911,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     ),
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
+                    #[cfg(wz_lent_source_info)]
                     source_info: del
                         .source_info
                         .as_option()
