@@ -15,7 +15,8 @@
 //! 2. A refused run is an error with the Python's `RuntimeError` text, which the caller prints;
 //!    the Python raises it.
 //! 3. [`metadata`] is the whole document, and [`merged_active`] cuts it to the package built
-//!    ([`BUILT_PACKAGE`]), which is the only reader of a workspace so cut.
+//!    ([`BUILT_PACKAGE`]), which is the only reader of a workspace so cut. The Python's cut drops the
+//!    packages the built one does not reach too, which is what the activation leaves out here.
 //! 4. The script's `--selftest` reads the real workspaces and is no CI leg; it is not a cargo
 //!    test, which reads no work tree.
 

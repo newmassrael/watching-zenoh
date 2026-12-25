@@ -67,12 +67,22 @@ BUILT_PACKAGE: dict[str, str] = {
 
 
 def built_part(meta: dict, package: str) -> dict:
-    """`meta` with `package` as its one member, which is where `cargo_activation` starts."""
+    """`meta` with `package` as its one member, which is where `cargo_activation` starts, and with the
+    packages it reaches alone: a name only another member pulls in is none of this repository's."""
     members = set(meta["workspace_members"])
     kept = [p["id"] for p in meta["packages"] if p["id"] in members and p["name"] == package]
     if not kept:
         raise RuntimeError(f"no member of the workspace is `{package}`, the package built from it")
-    return {**meta, "workspace_members": kept}
+    pulled = {node["id"]: [dep["pkg"] for dep in node["deps"]] for node in meta["resolve"]["nodes"]}
+    reached, todo = set(kept), list(kept)
+    while todo:
+        for dep in pulled[todo.pop()]:
+            if dep not in reached:
+                reached.add(dep)
+                todo.append(dep)
+    return {**meta, "workspace_members": kept,
+            "packages": [p for p in meta["packages"] if p["id"] in reached],
+            "resolve": {**meta["resolve"], "nodes": [n for n in meta["resolve"]["nodes"] if n["id"] in reached]}}
 
 
 @functools.lru_cache(maxsize=None)
@@ -143,11 +153,18 @@ def selftest() -> int:
         failures.append(f"the members taken from SCE's workspace are {sorted(of_sce)}")
 
     whole = {
-        "packages": [{"id": i, "name": i.split(" ")[0]} for i in ("gen 1", "other 1", "dep 1")],
+        "packages": [{"id": i, "name": i.split(" ")[0]} for i in ("gen 1", "other 1", "dep 1", "far 1", "side 1")],
         "workspace_members": ["gen 1", "other 1"],
+        "resolve": {"nodes": [{"id": i, "deps": [{"pkg": d} for d in deps]} for i, deps in (
+            ("gen 1", ["dep 1"]), ("other 1", ["dep 1", "side 1"]), ("dep 1", ["far 1"]),
+            ("far 1", []), ("side 1", []))]},
     }
-    if built_part(whole, "gen")["workspace_members"] != ["gen 1"]:
+    cut = built_part(whole, "gen")
+    if cut["workspace_members"] != ["gen 1"]:
         failures.append("a workspace cut to one package kept another member")
+    if not ([p["name"] for p in cut["packages"]] == ["gen", "dep", "far"]
+            and [n["id"] for n in cut["resolve"]["nodes"]] == ["gen 1", "dep 1", "far 1"]):
+        failures.append(f"a workspace cut to one package holds {cut['packages']}, {cut['resolve']}")
     for absent in ("gone", "dep"):
         try:
             built_part(whole, absent)
