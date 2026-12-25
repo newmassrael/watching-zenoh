@@ -727,7 +727,13 @@ for it.
 
 [[unasked]]
 requirement = "B-PUT-1"
-text = "when E is set, the encoding (B-ZENC-1); the extensions when Z is set;"
+text = "E (bit 6, an encoding follows) and Z."
+because = "unwritten"
+why = "No case sends or judges a Put with an encoding or an extension."
+
+[[unasked]]
+requirement = "B-PUT-1"
+text = "when E is set, ... the extensions when Z is set;"
 because = "unwritten"
 why = "No case sends or judges a Put with an encoding or an extension."
 
@@ -738,9 +744,21 @@ why = "No case sends or judges an extension of a Put."
 
 [[unasked]]
 requirement = "B-DEL-1"
-text = "source info id 0x1 byte sequence"
+text = "bit 6 reserved."
+because = "unwritten"
+why = "No case judges the reserved bit."
+
+[[unasked]]
+requirement = "B-DEL-1"
+text = "source info id 0x1 byte sequence and"
 because = "unwritten"
 why = "No case sends or judges a Del with a source info."
+
+[[unasked]]
+requirement = "B-DEL-1"
+text = "each with M = 0."
+because = "unwritten"
+why = "The case that reads the attachment does not judge the flag M of its header."
 
 [[unasked]]
 requirement = "B-QUERY-1"
@@ -777,12 +795,6 @@ requirement = "B-REPLY-1"
 text = "Then the consolidation ... when Z is set,"
 because = "unwritten"
 why = "No case sends or judges a Reply with a consolidation or an extension."
-
-[[unasked]]
-requirement = "B-REPLY-1"
-text = "or one Del (B-BODY-1)."
-because = "unwritten"
-why = "No case sends or reads a Del."
 
 [[unasked]]
 requirement = "B-ERR-1"

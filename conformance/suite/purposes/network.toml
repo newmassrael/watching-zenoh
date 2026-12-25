@@ -42,7 +42,13 @@ then = "The Push the LT reads carries its own network QoS extension (id 0x1) who
 
 [[purpose]]
 id = "TP-PUSH-3"
-requirements = ["B-PUT-3", "B-PUT-1", "B-DEL-1", "B-BODY-1", "B-ENC-1"]
+asks = [
+    { of = "B-PUT-3", words = ["A Put or a Del ... the id of its clock:"] },
+    { of = "B-PUT-1", words = ["Put: header flags T (bit 5, a timestamp follows)", "Then, when T is set, ... no length before the two;"] },
+    { of = "B-DEL-1", words = ["Del: header flags T (bit 5, a timestamp follows, as in B-PUT-1)", "Then the timestamp when T is set"] },
+    { of = "B-BODY-1", words = ["The body of a Push ... or one Del (id 0x02)"] },
+    { of = "B-ENC-1", words = ["A 64-bit value takes ... a continuation bit."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "TIMESTAMP-NEW", "PUBLISHER-PUT", "PUBLISHER-DELETE"]
 with = "A session is established, the UT has declared a publisher on a/b and made a timestamp, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
@@ -51,7 +57,11 @@ then = "The Put, and then the Del, that the LT reads carries the timestamp: its 
 
 [[purpose]]
 id = "TP-PUSH-4"
-requirements = ["B-PUT-3", "B-PUT-1", "B-DEL-1"]
+asks = [
+    { of = "B-PUT-3", words = ["A Put or a Del ... gave no timestamp."] },
+    { of = "B-PUT-1", words = ["Put: header flags T (bit 5, a timestamp follows)", "Then, when T is set, ... no length before the two;"] },
+    { of = "B-DEL-1", words = ["Del: header flags T (bit 5, a timestamp follows, as in B-PUT-1)", "Then the timestamp when T is set"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "TIMESTAMP-NEW", "PUBLISHER-PUT", "PUBLISHER-DELETE"]
 with = "A session is established, the UT has declared an advanced publisher on a/b and made a timestamp, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
@@ -248,7 +258,12 @@ then = "The UT indicates one query on a/b."
 
 [[purpose]]
 id = "TP-REPLY-1"
-requirements = ["B-REPLY-2", "B-REPLY-1", "B-DEL-1", "B-BODY-1"]
+asks = [
+    { of = "B-REPLY-2", words = ["A Reply ... carries that attachment", "or its Del."] },
+    { of = "B-REPLY-1", words = ["Reply: header flags", "or one Del (B-BODY-1)."] },
+    { of = "B-DEL-1", words = ["and Z,", "and the extensions when Z is set:", "attachment id 0x2 byte sequence,"] },
+    { of = "B-BODY-1", words = ["and so is the body of a Reply.", "and bit 7 the flag Z ... its fixed fields)."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERYABLE"
 primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY"]
