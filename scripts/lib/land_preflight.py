@@ -1453,7 +1453,7 @@ def to_generate(root: Path, changed: list[str], head: str) -> list[Generator]:
     except ValueError:
         return []
     # Here and not above: it imports what every derive files with, which no other item needs.
-    from derive_outputs_gate import may_overlap
+    from bx_patterns import may_overlap
 
     asks: list[Generator] = []
     for name, stale in GENERATORS:
