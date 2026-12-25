@@ -2119,6 +2119,7 @@
 "zp_hello_locators 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "zp_hello_locators 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "zp_hello_locators 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"zp_send_keep_alive 0 scene-listener" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `to execute the send for.` by crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::the_program_driven_reads_answer_as_zenoh_pico_does"
 "zp_start_lease_task 1 aliased" = "exempt no other parameter holds a session to alias"
 "zp_start_lease_task 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "zp_start_lease_task 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"

@@ -459,8 +459,6 @@ pub use engine::RuntimeVariableRefused;
 pub use engine::SessionPhase;
 #[cfg(feature = "task-attributes")]
 pub use engine::TaskAttributesRefused;
-/// What a session's transport is, which the doors a program steps answer by.
-pub use engine::TransportHeld;
 #[cfg(feature = "query")]
 pub use engine::{get_row_fits, GetRowReading};
 /// A callback's mark that it is about to wait, and why one is refused.
