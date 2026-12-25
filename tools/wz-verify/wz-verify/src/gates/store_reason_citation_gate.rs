@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::Value;
 use wz_corpus::{py, Corpus, Tracer};
 
+use crate::counts::Parts;
 use crate::gate::{standard_main, Context, Gate, Origin, Reads, Report, Tallies, Tally, NO_BASE};
 use crate::gates::upstream_citation_anchor_gate::{
     own_directory_names, pinned, prose_files, rootless_locations, scan, tallies, tracked_files,
@@ -280,7 +281,7 @@ impl Gate for StoreReasonCitation {
         selftest(cx.tracer())
     }
 
-    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
         let own_dirs = own_directory_names(&prose_files(tree));
         Some(reasons_of(tree).map(|reasons| tallies(&cited(&reasons), &own_dirs)))
     }
@@ -752,7 +753,7 @@ mod tests {
         };
         let held = |files: Vec<(String, String)>| {
             let tallies = GATE
-                .counts(&Corpus::in_memory(files))
+                .counts(&Corpus::in_memory(files), &Parts::none())
                 .expect("the gate holds counts")
                 .expect("the store reads");
             let held = tallies.into_iter().map(|(name, tally)| (name, tally.held));
@@ -783,7 +784,7 @@ mod tests {
         );
         // Red when a tree with no store counts as one whose reasons claim nothing.
         let none = Corpus::in_memory([("docs/a.md", "prose\n")]);
-        assert!(matches!(GATE.counts(&none), Some(Err(_))));
+        assert!(matches!(GATE.counts(&none, &Parts::none()), Some(Err(_))));
     }
 
     #[test]

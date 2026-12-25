@@ -120,6 +120,7 @@ use wz_corpus::type_graph::{
 };
 use wz_corpus::Corpus;
 
+use crate::counts::Parts;
 use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report, Tallies, Tally, NO_BASE};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -2195,7 +2196,7 @@ impl Gate for FactOwnerGate {
         Some(COUNT_READS)
     }
 
-    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
         Some(repay_tallies(tree))
     }
 
@@ -2792,7 +2793,7 @@ mod tests {
     fn fact_owner_gate_counts_each_holder_repay_lists() {
         let held = |files| {
             let tallies = GATE
-                .counts(&Corpus::in_memory(files))
+                .counts(&Corpus::in_memory(files), &Parts::none())
                 .expect("the gate holds a count")
                 .expect("the register reads");
             let keys: Vec<String> = tallies["waiting in repay"].held.keys().cloned().collect();
@@ -2811,7 +2812,7 @@ mod tests {
         let mut files = fixture();
         files.remove(REGISTER);
         assert!(matches!(
-            GATE.counts(&Corpus::in_memory(files)),
+            GATE.counts(&Corpus::in_memory(files), &Parts::none()),
             Some(Err(_))
         ));
     }
