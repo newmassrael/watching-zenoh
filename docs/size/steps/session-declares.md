@@ -31,7 +31,11 @@ first line above that walk is 3,018 instructions (M, many threads, main of `f3ac
 changed since), and it grows as the square of the faces.
 
 It stands at a place now, and passes each place once: about 400 is left (E), which would take the one
-thread's case under the reference. The cell is not read yet.
+thread's case under the reference.
+
+**Read.** On main of `4a2f91890ec` (M) a history that meets no token is 18,033 with one thread against
+18,203, so that cell is won. One that meets tokens moved from 12,383 to 12,142 with one thread and from
+13,142 to 12,904 with many, against 9,470 and 11,332, so it is not.
 
 **A place is given on, and a number is not.** A face that goes while a token is handed may leave its
 place to one that comes. The peer of that face declares its tokens to a subscriber that stands already,
@@ -82,5 +86,6 @@ nothing under either. No row is read under them yet.
 
 **What SD-4 is worth.** It moves the first session alone. The verdict's walk is 564 instructions there and
 the listener's own reading of the same rows a part of 239 (M, one thread, main of `f3acc11be02`), so one
-walk for both saves 300 to 500 (E) of the 2,192 the case is over the reference. The rest is mostly the
-message: writing it is 621, and numbering it and handing it to the link are counted beside.
+walk for both saves 300 to 500 (E) of the 1,349 the case is over the reference (12,619 against 11,270, M,
+one thread, main of `4a2f91890ec`). The rest is mostly the message: writing it is 621, and numbering it
+and handing it to the link are counted beside.
