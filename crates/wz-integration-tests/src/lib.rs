@@ -7186,7 +7186,7 @@ pub mod common {
     /// acceptor (`-e vsock/<cid>:<port>`) while listening on an OS-assigned tcp port (RETURNED beside the guard) for a
     /// pico client. The AF_VSOCK DIALER twin of [`spawn_zenohd_unixsock_dialer`],
     /// verifying wz's vsock ACCEPTOR (`BoundListener::Vsock` / `bind_vsock` — direct
-    /// wrap, no post-accept handshake — proven wz<->wz by `vsock_e2e`). Needs the
+    /// wrap, no post-accept handshake). Needs the
     /// SEPARATE [`zenohd_vsock_binary`] oracle: zenoh's `default` omits
     /// `transport_vsock` (and `cargo install` cannot add it), so a vsock zenohd needs
     /// a source build — the same reason unixpipe needs its own oracle. The caller

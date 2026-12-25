@@ -14,8 +14,11 @@ owner = "ao-tail-1224"
 # A run of three pages, 10 and 9 in all, is the step after: the first link is read where its queue
 # holds the bytes, and about 1 KB of fields leaves the run, each named with its size in the design
 # before that step is built.
-# Its steps are rows of their own, each with its pages and its images; no step of it takes RAM in a
-# build whose block is not the system's pages. The images' estimate is the finished replacement's.
+# Its steps are rows of their own, each with its pages and its images. Complete also means no RAM taken
+# in a build whose block is not the system's pages. The 40 B of .bss AO-process-page reads in pdef and
+# api are the rows of two engines of a build whose block is the system's pages (`host-pages`, which
+# `os-host` turns on and both images name); that build mapped a page of 4,096 B for the same rows
+# before, and maps none now. nostd names no such pages, keeps its rows as it did and reads 0. The images' estimate is the finished replacement's.
 estimate = [-600, 0]
 deletes = ["the marks read of rows never made", "the log's ring between the context's head and the pools", "a mapping of its own for the first row of the table of engines", "a plan's words in its slot", "both copies of the limits in the engine and in a face's row", "the owner of each face and the reason of the end among the engine's written fields", "the pages of the state's and the engine's tables between their heads"]
 after = ["AO-dial-place"]

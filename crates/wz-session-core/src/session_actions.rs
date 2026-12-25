@@ -3174,7 +3174,7 @@ impl HeadWrite<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let HeadPut { head, value } = self.put;
         match self.body {
-            KeptBody::Said(body) => head.write_body(out, body.kind, value, &body.metadata(None)),
+            KeptBody::Said(body) => head.write_body(out, value, body),
             KeptBody::Laid(laid) => head.write_laid(out, laid, value),
         }
     }
@@ -12161,9 +12161,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        // What this sender counts lost where no frame took its message.
-        #[cfg(feature = "link-loss-count")]
-        let messages = u64::from(conduit.rides.messages());
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -12269,7 +12266,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     lane_held: held_dropped,
                     of_group: of_group,
                     droppable: droppable,
-                    messages: messages,
+                    messages: u64::from(conduit.rides.messages()),
                 )
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -12289,7 +12286,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost(messages, &route, wire_reliability, priority);
+                self.count_lost(
+                    u64::from(conduit.rides.messages()),
+                    &route,
+                    wire_reliability,
+                    priority,
+                );
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
