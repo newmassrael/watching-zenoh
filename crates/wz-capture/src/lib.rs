@@ -581,6 +581,12 @@ mod payload_typed;
 mod payload_typed_tests;
 pub mod pcap;
 pub mod pcapng;
+// How many bytes of a container its walks went over, for a test that holds a
+// step to the bytes that arrived.
+#[cfg(test)]
+mod container_reads;
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod container_reads_tests;
 // Open-debt item 924, step 1 — the differential gate of the two-pass
 // dissection: every unit of a set of captures read a second time, from its
 // bytes and its first reading's facts, must produce the same records.
@@ -12231,9 +12237,12 @@ impl Dissection {
                     CaptureEvent::Interface(i) => {
                         dissection.interface_names.push(pcapng::InterfaceName {
                             section: first_section + i.section,
-                            ..i
+                            ..i.into()
                         })
                     }
+                    // A classic pcap names no interface, and its packets carry
+                    // their section's link type.
+                    CaptureEvent::Section(_) => {}
                 }
                 core::ops::ControlFlow::Continue(())
             })
@@ -12510,10 +12519,15 @@ impl CaptureCursor {
                 // A classic pcap declares ONE link type for each section (one
                 // file, or each of files joined end to end) and carries no
                 // interface, no statistics and no secrets, so its events are
-                // frames and only frames, on interface 0 of their section.
+                // its file headers and its frames, on interface 0 of their
+                // section.
                 let walk = self
                     .pcap_mut()
-                    .advance_with(bytes, |link_type, unit, p| {
+                    .walk(bytes, |y| {
+                        let (link_type, unit, p) = match y {
+                            pcap::Yield::Section(s) => return on(CaptureEvent::Section(s)),
+                            pcap::Yield::Packet(link_type, unit, p) => (link_type, unit, p),
+                        };
                         on(CaptureEvent::Frame(CapturedFrame {
                             index: p.index,
                             section: p.section,
@@ -12612,8 +12626,12 @@ pub enum CaptureEvent<'a> {
     /// A drop count taken from an obsolete Packet Block — an INCREMENT, not a
     /// total (pcapng only).
     Drops(u64),
-    /// An Interface Description Block's interface and name (pcapng only).
-    Interface(pcapng::InterfaceName),
+    /// An Interface Description Block's interface (pcapng only).
+    Interface(pcapng::InterfaceDescription),
+    /// The file header a section of a classic pcap begins with (classic pcap
+    /// only): one for a single file, and one for each of files joined end to
+    /// end.
+    Section(pcap::SectionHeader),
 }
 
 /// Why [`CaptureCursor::walk`] stopped.

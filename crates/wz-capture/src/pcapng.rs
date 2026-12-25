@@ -1059,9 +1059,8 @@ struct ScannedBlock<'a> {
 }
 
 /// The blocks of a pcapng capture in file order, read by the block walk's
-/// byte-order and length rules, for the scans that read metadata and no packet
-/// ([`interface_descriptions`], [`comment_census`]). A block that breaks the
-/// rules ends the walk where it stands, and a growing capture's partial last
+/// byte-order and length rules, for the scan that reads metadata and no packet
+/// ([`comment_census`]). A block that breaks the rules ends the walk where it stands, and a growing capture's partial last
 /// block is simply not reached yet. Nothing for a container that is not
 /// pcapng.
 struct ScannedBlocks<'a> {
@@ -1119,6 +1118,8 @@ impl<'a> Iterator for ScannedBlocks<'a> {
         if total < MIN_BLOCK_LEN || !total.is_multiple_of(4) || off + total > bytes.len() {
             return self.stop();
         }
+        #[cfg(test)]
+        crate::container_reads::note(total);
         self.off = off + total;
         Some(ScannedBlock {
             section,
@@ -1151,8 +1152,8 @@ pub struct InterfaceDescription {
 }
 
 /// The interface an Interface Description Block numbers, and the name it
-/// states: what a walk yields for each IDB it reads, so a reader that keeps
-/// no capture bytes can still say which interface a packet's id names.
+/// states: what a dissection keeps of an [`InterfaceDescription`], to say
+/// which interface a packet's id names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceName {
     /// The section, counted from 0 as [`InterfaceDescription::section`] counts.
@@ -1163,10 +1164,19 @@ pub struct InterfaceName {
     pub name: Option<alloc::string::String>,
 }
 
+impl From<InterfaceDescription> for InterfaceName {
+    fn from(described: InterfaceDescription) -> Self {
+        Self {
+            section: described.section,
+            id: described.id,
+            name: described.name,
+        }
+    }
+}
+
 /// The `if_name` an IDB's `options` state, with the NUL padding some writers
 /// leave inside the value taken off; `None` where there is none or it is not
-/// UTF-8. The one reading of the option, for the walk and for
-/// [`interface_descriptions`].
+/// UTF-8.
 fn if_name(options: &OptionList<'_>) -> Option<alloc::string::String> {
     options
         .iter()
@@ -1175,26 +1185,11 @@ fn if_name(options: &OptionList<'_>) -> Option<alloc::string::String> {
         .map(|s| alloc::string::String::from(s.trim_end_matches('\0')))
 }
 
-/// Every interface a pcapng capture's IDBs describe, in file order, read by
-/// the block walk's byte-order and length rules. A block that breaks them ends
-/// the scan where it stands: the interfaces before it are returned, and a
-/// growing capture's partial last block is simply not reached yet. Empty for
-/// a container that is not pcapng.
-pub fn interface_descriptions(bytes: &[u8]) -> Vec<InterfaceDescription> {
-    let mut out = Vec::new();
-    let mut section: Option<usize> = None;
-    let mut next_id = 0u32;
-    for block in ScannedBlocks::new(bytes) {
-        if section != Some(block.section) {
-            section = Some(block.section);
-            next_id = 0;
-        }
-        let (body, swapped) = (block.body, block.swapped);
-        if block.block_type != BT_IDB || body.len() < 8 {
-            continue;
-        }
+impl InterfaceDescription {
+    /// What an IDB's `body` says (link type, reserved, snaplen, then options;
+    /// at least eight bytes), as interface `id` of `section`.
+    fn of_block(body: &[u8], swapped: bool, section: usize, id: u32) -> Self {
         let options = OptionList::new(&body[8..], swapped);
-        let name = if_name(&options);
         let ts_offset = options
             .iter()
             .find(|o| o.code == OPT_IF_TSOFFSET && o.value.len() == 8)
@@ -1207,17 +1202,27 @@ pub fn interface_descriptions(bytes: &[u8]) -> Vec<InterfaceDescription> {
                 }
             })
             .unwrap_or(0);
-        out.push(InterfaceDescription {
-            section: block.section,
-            id: next_id,
+        Self {
+            section,
+            id,
             link_type: u32::from(u16_at(body, 0, swapped)),
-            name,
+            name: if_name(&options),
             ts_resol: scan_tsresol(&body[8..], swapped).unwrap_or(Interface::DEFAULT_TSRESOL),
             ts_offset,
             comments: options.comments().map(Comment::of).collect(),
-        });
-        next_id += 1;
+        }
     }
+}
+
+/// The interfaces a walk of `bytes` describes, up to where it stops.
+#[cfg(test)]
+pub(crate) fn interfaces_walked(bytes: &[u8]) -> Vec<InterfaceDescription> {
+    let mut out = Vec::new();
+    let _ = PcapngCursor::new().advance(bytes, |y| {
+        if let PcapngYield::Interface(i) = y {
+            out.push(i);
+        }
+    });
     out
 }
 
@@ -1249,9 +1254,8 @@ pub struct CommentCensus {
 }
 
 /// The comments of a pcapng capture, counted for its packets and carried for
-/// its sections, read by the block walk's rules as
-/// [`interface_descriptions`] reads them, so a cut or broken block ends the
-/// count where it stands. Empty for a container that is not pcapng: a classic
+/// its sections, read by the block walk's rules, so a cut or broken block ends
+/// the count where it stands. Empty for a container that is not pcapng: a classic
 /// pcap has no options.
 ///
 /// A Simple Packet Block has no option list. A packet block whose captured
@@ -1499,8 +1503,9 @@ pub enum PcapngYield {
         /// How many, since the previous packet on that interface.
         dropped: u64,
     },
-    /// An Interface Description Block: the interface it numbers and its name.
-    Interface(InterfaceName),
+    /// An Interface Description Block: the interface it numbers, as it
+    /// describes it.
+    Interface(InterfaceDescription),
 }
 
 /// R2373 (open-debt item 661) — why a walk stopped.
@@ -1561,8 +1566,9 @@ pub enum PcapngYieldRef<'a> {
         /// How many, since the previous packet on that interface.
         dropped: u64,
     },
-    /// An Interface Description Block: the interface it numbers and its name.
-    Interface(InterfaceName),
+    /// An Interface Description Block: the interface it numbers, as it
+    /// describes it.
+    Interface(InterfaceDescription),
 }
 
 /// R2373 (open-debt item 661) — a RESUMABLE walk over a pcapng container.
@@ -1843,6 +1849,8 @@ impl PcapngCursor {
             // Block's drop count, then its packet) must not be cut between the
             // two, and the cursor must not stop mid-block.
             let mut stop = false;
+            #[cfg(test)]
+            crate::container_reads::note(total);
 
             // From here the block is COMPLETE, so every remaining failure is a
             // malformed block rather than a short container. `self.consumed` is
@@ -1864,22 +1872,18 @@ impl PcapngCursor {
                         self.consumed = off;
                         return Err(PcapngError::Truncated { offset: off });
                     }
-                    let link_type = u32::from(u16_at(body, 0, swapped));
-                    let snaplen = u32_at(body, 4, swapped);
-                    let ts_resol =
-                        scan_tsresol(&body[8..], swapped).unwrap_or(Interface::DEFAULT_TSRESOL);
-                    let id = self.interfaces.len() as u32;
+                    let described = InterfaceDescription::of_block(
+                        body,
+                        swapped,
+                        self.sections.saturating_sub(1),
+                        self.interfaces.len() as u32,
+                    );
                     self.interfaces.push(Interface {
-                        link_type,
-                        ts_resol,
-                        snaplen,
+                        link_type: described.link_type,
+                        ts_resol: described.ts_resol,
+                        snaplen: u32_at(body, 4, swapped),
                     });
-                    stop |= on(PcapngYieldRef::Interface(InterfaceName {
-                        section: self.sections.saturating_sub(1),
-                        id,
-                        name: if_name(&OptionList::new(&body[8..], swapped)),
-                    }))
-                    .is_break();
+                    stop |= on(PcapngYieldRef::Interface(described)).is_break();
                 }
                 BT_EPB => {
                     // interface_id u32, ts_high u32, ts_low u32, captured u32,
@@ -2159,7 +2163,7 @@ pub fn parse(bytes: &[u8]) -> Result<PcapngFile, PcapngError> {
         PcapngYield::PacketBlockDrops { dropped, .. } => {
             reported_drops.note_block_increment(dropped);
         }
-        PcapngYield::Interface(i) => interface_names.push(i),
+        PcapngYield::Interface(i) => interface_names.push(i.into()),
     })?;
     // A FILE does not grow, so the tail a follower would wait for is this
     // reader's truncation.
@@ -4640,7 +4644,7 @@ mod comment_tests {
             &[(OPT_COMMENT, b"left port"), (OPT_COMMENT, b"\xc3")],
         ));
         file.extend(idb(ByteOrder::Big, &[]));
-        let got = interface_descriptions(&file);
+        let got = interfaces_walked(&file);
         assert_eq!(got.len(), 2);
         assert_eq!(
             got[0].comments,
