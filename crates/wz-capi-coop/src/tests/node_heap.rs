@@ -115,8 +115,9 @@ fn a_peer_becomes_a_node_with_the_router_of_its_open() {
 }
 
 /// What a listening peer takes of the heap as its first client comes, beside each of [`FACES`]
-/// peers it holds: printed, over what the same client costs a peer that becomes no node. The CONTROL
-/// is that it is a node by then.
+/// peers it holds: printed, over what the same client costs a peer that becomes no node, and no
+/// more than that where it holds no peer. The CONTROL is that it is a node by then. Turned red by a
+/// place of the first face, or a list of the faces taken over, that is made as the client comes.
 #[test]
 fn what_a_first_client_takes_of_the_heap_by_the_peers_beside_it() {
     for faces in FACES {
@@ -142,10 +143,10 @@ fn what_a_first_client_takes_of_the_heap_by_the_peers_beside_it() {
             assert_eq!(peer.router_made(), becomes);
             (blocks, held)
         };
+        let (node, none) = (read(true), read(false));
         println!(
-            "first client beside {faces} peer(s): {:?} blocks and bytes, {:?} of no node",
-            read(true),
-            read(false)
+            "first client beside {faces} peer(s): {node:?} blocks and bytes, {none:?} of no node"
         );
+        assert!(faces > 0 || node.0 == none.0, "{node:?} against {none:?}");
     }
 }

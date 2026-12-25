@@ -805,6 +805,11 @@ type HeldSlot<'a, L, C, Abi> = RankedGuard<StateGuard<'a, Confined<RowRead<L, C,
 #[cfg(not(any(wz_leaders, test, debug_assertions)))]
 type HeldSlot<'a, L, C, Abi> = SeatSlot<'a, L, C, Abi>;
 
+/// One value for each face of a session, made as it becomes a node: a session of no more than eight
+/// takes nothing of the heap for it.
+#[cfg(feature = "router")]
+pub(super) type FewFaces<T> = wz_session_core::few::Few<T, 8>;
+
 /// The read slot of a face's row as the one reader of a session reaches it, in the reader's seat,
 /// with no take of its own (`Session::seat_slot`).
 type SeatSlot<'a, L, C, Abi> = LentGuarded<'a, Confined<RowRead<L, C, Abi>>>;
@@ -14909,13 +14914,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn with_faces_lent<U>(
         &self,
         waits: bool,
-        f: impl FnOnce(&[&DirectFace<L, C, Abi>]) -> U,
+        f: impl FnOnce(&FewFaces<&DirectFace<L, C, Abi>>) -> U,
     ) -> Option<U> {
         #[cfg(test)]
         if !waits && self.takes.lends_no_slot.load(Ordering::Relaxed) {
             return None;
         }
-        let (mut faces, mut slots) = (Vec::new(), Vec::new());
+        let (mut faces, mut slots) = (FewFaces::default(), FewFaces::default());
         for face in self.turned() {
             #[cfg(wz_leaders)]
             let slot = if waits {
