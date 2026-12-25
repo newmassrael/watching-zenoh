@@ -155,8 +155,11 @@ pub fn text(value: &str) -> Text {
     Text::from_text(&value[..end]).unwrap_or_default()
 }
 
-/// An entity a request to end it handed back, and why it was not ended.
-pub type Kept<E> = (E, Failure);
+/// Why a request to end an entity failed, and the entity, when it is there still.
+///
+/// None where the entity is over all the same: an API whose undeclaration takes its entity
+/// whatever it answers leaves nothing to hand back.
+pub type Kept<E> = (Option<E>, Failure);
 
 /// What the upper tester says of itself in a `hello-reply`.
 #[derive(Debug, Clone, PartialEq)]
@@ -177,8 +180,9 @@ pub struct Identity {
 ///
 /// A request that makes an entity is given the handle the entity will have, so that what the
 /// adapter observes of it later (a sample, a query, a reply) names it. A request that ends an
-/// entity is given the entity, and either ends it, and its handle is gone, or hands it back with
-/// why not ([`Kept`]), and the entity stays under its handle: `unsupported` changed nothing.
+/// entity is given the entity, and either ends it, and its handle is gone, or says why not
+/// ([`Kept`]): an entity it hands back stays under its handle, as `unsupported` leaves it, and
+/// the handle of one that is over all the same is gone.
 /// Every request but
 /// [`Adapter::identity`], [`Adapter::release`] and the clock is answered `unsupported` where
 /// the adapter does not implement it.
@@ -208,7 +212,7 @@ pub trait Adapter {
     }
 
     fn session_close(&mut self, session: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((session, Failure::unsupported()))
+        Err((Some(session), Failure::unsupported()))
     }
 
     /// The session's zenoh id, which the confirm carries as its answer.
@@ -226,7 +230,7 @@ pub trait Adapter {
     }
 
     fn keyexpr_undeclare(&mut self, keyexpr: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((keyexpr, Failure::unsupported()))
+        Err((Some(keyexpr), Failure::unsupported()))
     }
 
     fn publisher_declare(
@@ -239,7 +243,7 @@ pub trait Adapter {
     }
 
     fn publisher_undeclare(&mut self, publisher: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((publisher, Failure::unsupported()))
+        Err((Some(publisher), Failure::unsupported()))
     }
 
     fn publisher_put(
@@ -284,7 +288,7 @@ pub trait Adapter {
     }
 
     fn subscriber_undeclare(&mut self, subscriber: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((subscriber, Failure::unsupported()))
+        Err((Some(subscriber), Failure::unsupported()))
     }
 
     fn queryable_declare(
@@ -297,7 +301,7 @@ pub trait Adapter {
     }
 
     fn queryable_undeclare(&mut self, queryable: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((queryable, Failure::unsupported()))
+        Err((Some(queryable), Failure::unsupported()))
     }
 
     fn query_reply(
@@ -310,7 +314,7 @@ pub trait Adapter {
 
     /// Ends a query with its final reply; the query is gone after it.
     fn query_end(&mut self, query: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((query, Failure::unsupported()))
+        Err((Some(query), Failure::unsupported()))
     }
 
     fn get(
@@ -332,7 +336,7 @@ pub trait Adapter {
     }
 
     fn token_undeclare(&mut self, token: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((token, Failure::unsupported()))
+        Err((Some(token), Failure::unsupported()))
     }
 }
 
@@ -843,7 +847,7 @@ fn entity<E>(
 }
 
 /// Hands the entity of `handle`, which must be of `kind`, to `ending`: its handle is gone once it
-/// is ended, and names it still when `ending` hands it back.
+/// is over, and names it still when `ending` hands it back.
 fn end<E>(
     entities: &mut Handles<(EntityKind, E)>,
     handle: u64,
@@ -856,7 +860,7 @@ fn end<E>(
     }
     entities
         .end_with(handle, |(kind, made)| {
-            ending(made).map_err(|(made, failure)| ((kind, made), failure))
+            ending(made).map_err(|(kept, failure)| (kept.map(|made| (kind, made)), failure))
         })
         .ok_or_else(|| unknown(handle, kind))??;
     Ok(Done::default())
@@ -918,6 +922,7 @@ mod tests {
         statement_breaks: bool,
         now: u64,
         put_fails_at: Option<usize>,
+        close_fails: bool,
         puts: Vec<(Vec<u8>, u64)>,
     }
 
@@ -958,6 +963,9 @@ mod tests {
         fn session_close(&mut self, session: Made) -> Result<(), Kept<Made>> {
             assert!(matches!(session, Made::Session(_)));
             self.calls.push("close");
+            if self.close_fails {
+                return Err((None, Failure::with_detail(TmpResult::Failed, "link down")));
+            }
             Ok(())
         }
 
@@ -1271,6 +1279,22 @@ mod tests {
         let again = confirm(executor.receive(&command(4, close)));
         assert_eq!(again.result, TmpResult::UnknownHandle);
         assert!(executor.adapter().released.is_empty());
+    }
+
+    #[test]
+    fn a_failed_ending_that_took_the_entity_leaves_no_handle() {
+        let mut executor = with_publisher();
+        executor.adapter().close_fails = true;
+        let close = TmpRequest::SESSIONCLOSE(TmpReqSessionClosePayload { session: 1 });
+        let failed = confirm(executor.receive(&command(3, close.clone())));
+        assert_eq!(
+            (failed.result, detail(&failed).as_str()),
+            (TmpResult::Failed, "link down")
+        );
+        let again = confirm(executor.receive(&command(4, close)));
+        assert_eq!(again.result, TmpResult::UnknownHandle);
+        executor.close();
+        assert_eq!(executor.adapter().released, [Made::Publisher(2)]);
     }
 
     #[test]

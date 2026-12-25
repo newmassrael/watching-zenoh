@@ -1,0 +1,18 @@
+title = "a marked turn folds one instant a row, until when it rests"
+design = "docs/size/steps/turn-work.md"
+section = "9.2"
+status = "branch"
+branch = "st-rx-turn-1225"
+change = "I85aad18194d3d44b6f03aa814f820104e8a966dc"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the L1 misses of a received message in the build whose program steps: the three images make no such step.
+# Of the step's own bodies, nostd's `row_turn` and pdef's `row_step` are what they were at 1b8fb0a3319. The images of
+# 2fc1eb59808 against main 4eaeb3c1b3b, nostd +120, pdef +1,212, api +1,244, RAM +0, hold two lanes joined with it that
+# main did not have yet: the closes of a session's links and the asking side's step.
+estimate = [-100, 100]
+deletes = [
+    "`SiteFacts::turned_to_rest`, and the flag of what a marked turn leaves beside the due it leaves",
+]
+after = ["ST-RX3-9"]

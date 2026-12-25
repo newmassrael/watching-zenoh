@@ -796,6 +796,7 @@ mod tests {
     /// life.
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1_000,
+        open_counts: crate::link_life::OpenCounts::APART,
         redial_ms: None,
         dial_look_ms: 10,
         accept_timeout_ms: 1_000,
