@@ -445,7 +445,12 @@ Built, OC-1: nostd -80, pdef -112, api -240, ship -96, static RAM 0 **M** (4eb19
 where several threads call **M** (d3999379911): the walk of a held key, a body of its own, gave 264
 back.
 
-Built, OC-3a, OC-4, OC-5a and OC-7: neither their images nor their instructions are measured whole.
+Built, OC-3a, OC-4, OC-5a and OC-7 in one: nostd +176, pdef +224, api +304, ship +264, static RAM 0 **M**
+(e04440d8fa3 on d3999379911). Of it the ASCII check is 188 of each and 270 of ship, the reading of
+the endpoints 61 to 119, the write of a key 95. OC-3b and OC-5b are the first of what is deleted for
+it, and OC-2 is to follow. Their instructions are not measured.
+
+Built, OC-3b, OC-5b and OC-6: neither their images nor their instructions are measured.
 
 ## 8. The steps
 
