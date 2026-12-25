@@ -4727,18 +4727,19 @@ mod repeats_tests {
         assert_eq!((host.handed, host.asked, host.ended), (1, 1, 1));
     }
 
-    /// Repeats before a Request answer as any walk that stops at one: up to it, stopped, and the
-    /// records not ended, which the lend of the Request does. Red on a walk that takes the
-    /// repeats for the whole of the payload, whose Request nobody would lend.
+    /// A Request behind repeats is read by the walk that handed them: the host is handed it after
+    /// them, asked of the repeats once, and its records are ended once behind it. Red on a walk that
+    /// takes the repeats for the whole of the payload, whose Request nobody would lend.
     #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     #[test]
-    fn repeats_before_a_request_stop_the_walk_at_it() {
+    fn a_request_behind_repeats_is_read_by_their_walk() {
         let known = push("demo/known");
         let mut payload = known.repeat(2);
-        payload.push(wz_codecs::wire_const::N_MID_REQUEST);
+        payload.extend_from_slice(&crate::request_build::laid_out::literal(3, "q/1"));
         let (answer, host) = walked(&payload, &known, 8, usize::MAX, false);
-        assert_eq!(answer, (2 * known.len(), true));
-        assert_eq!((host.repeated, host.asked, host.ended), (2, 1, 0));
+        assert_eq!(answer, (payload.len(), false));
+        assert_eq!((host.repeated, host.handed), (2, 1));
+        assert_eq!((host.asked, host.ended), (1, 1));
     }
 
     /// A walk that asks another of each record before it is handed, as a session's namespace does,
