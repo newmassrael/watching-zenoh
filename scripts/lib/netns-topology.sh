@@ -405,6 +405,24 @@ netns_net_multicast_loopback() {
     return 0
 }
 
+# scouting-interfaces: the stack of multicast-loopback, its default-route device holding an IPv6
+# address as well, and beside it `wzbare0` (a dummy, up, multicast on), which holds no IPv4 address:
+# the devices a node is told to scout by, by name or by address, in every form a name can end in.
+# A stack with no IPv6 is a defect of this network: a test in it names the address.
+netns_net_scouting_interfaces() {
+    netns_net_multicast_loopback || return
+    if ! ip -6 addr add fd00:250:255::1/64 dev wzhost0 nodad 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`wzhost0\` takes no IPv6 address"
+        return 4
+    fi
+    if ! ip link add wzbare0 type dummy 2>/dev/null || ! ip link set wzbare0 multicast on 2>/dev/null \
+        || ! ip link set wzbare0 up 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="no dummy device \`wzbare0\` could be made beside \`wzhost0\`"
+        return 4
+    fi
+    return 0
+}
+
 # isolated: `lo` alone, up, with no other device, no route off the loopback and no multicast flag.
 # The stack a lane runs every test in (NETNS_BASE_NETWORK): a test that opens a group or reaches
 # past the loopback without entering a network of its own fails there, at the call, instead of

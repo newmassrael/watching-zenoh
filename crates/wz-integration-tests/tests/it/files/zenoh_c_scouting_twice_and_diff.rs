@@ -36,8 +36,10 @@
 //! as a number: it is the thing scouting exists to make short, and the two libraries do not take
 //! the same milliseconds.
 //!
-//! The group is the only thing isolating these nodes from the rest of the host, so each row has
-//! one of its own.
+//! Every test runs in a network stack of its own ([`wz_codegen_build::enter_network`]), whose
+//! devices and addresses are declared: what a node on the wildcard names, and what a gossiped
+//! listener is reached at, is the stack's and not the machine's. The group is what isolates the
+//! nodes of one row from another's, so each row has one of its own.
 
 use std::io::{BufRead, BufReader, Lines};
 use std::net::TcpListener;
@@ -47,8 +49,8 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 use wz_integration_tests::bounded::{BoundedChild as _, BoundedOutput as _};
 use wz_integration_tests::common::{
-    assert_zenoh_c_arm_pairing, compile_zenoh_c_example, host_addresses, wz_capi_c_cdylib,
-    zenoh_c_oracle, zenoh_c_shared_library, NetnsPair, PortReservation,
+    assert_zenoh_c_arm_pairing, compile_zenoh_c_example, wz_capi_c_cdylib, zenoh_c_oracle,
+    zenoh_c_shared_library, NetnsPair, PortReservation, ZENOH_C_FIXTURE,
 };
 
 /// A node: it opens a session of the given mode on the endpoints stated (a port of 0 states none)
@@ -509,6 +511,16 @@ fn find_a_router(y: &Built, reference: &Built, y_mode: &str, key: &str) -> (Outc
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     for (n, mode) in ["peer", "client"].into_iter().enumerate() {
         let key = format!("wz/scouting/router/{n}");
@@ -552,6 +564,16 @@ fn a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libz
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let run = |built: &Built, key: &str| -> Outcome {
         let group = next_group();
@@ -658,6 +680,16 @@ fn alone_with(
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     for (n, (mode, row, at_least, below)) in [
         ("peer", ALONE, 250u64, 2_500u64),
@@ -734,6 +766,16 @@ fn peer_spec<'a>(key: &'a str, tag: &'a str, group: &'a str) -> Spec<'a> {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn two_peers_that_scout_find_each_other_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            two_peers_that_scout_find_each_other_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let expect = "open=0 | declare=0 senders=X,Y dups=0";
     for (n, y_first) in [false, true].into_iter().enumerate() {
@@ -1098,6 +1140,16 @@ fn hellos_of(built: &Built, reference: &Built, probe: &Built, shape: Shape) -> V
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let loopback_peer = ["hello whatami=peer locators=[tcp/127.0.0.1:PORT]"];
     let loopback_client = ["hello whatami=client locators=[tcp/127.0.0.1:PORT]"];
@@ -1126,81 +1178,39 @@ fn a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzen
         (Shape::ClientConnectedWithNone, Some(&no_locator_client[..])),
         (Shape::ClientStillSearching, Some(&[][..])),
     ] {
-        // The two Hellos are read one after the other, and a node on the wildcard names the
-        // host's own addresses in them, so they are comparable only while those did not move.
-        // They do move on a shared lab host (an address given to a link for a while: the lab
-        // run that read `192.168.100.1` in the real library's Hello and not in wz's had it
-        // there at one read and gone at the next). A window in which the set moved is read
-        // again, and one in which it held is the comparison, so a difference that survives a
-        // steady host is still a difference.
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let before = host_addresses();
-            let oracle = hellos_of(
-                &programs.reference,
-                &programs.reference,
-                &programs.probe,
-                shape,
-            );
-            match expected {
-                Some(rows) => assert_eq!(
-                    oracle, rows,
-                    "the REAL library's Hello for {shape:?} is not what this file expects"
-                ),
-                // The wildcard row names the host's own addresses, so what is fixed is its
-                // SHAPE: one peer Hello of IPv4 and IPv6 locators and not one of them on
-                // loopback.
-                None => {
-                    assert_eq!(oracle.len(), 1, "one Hello for {shape:?}: {oracle:?}");
-                    assert!(
-                        oracle[0].starts_with("hello whatami=peer locators=[tcp/")
-                            && !oracle[0].contains("127.0.0.1")
-                            && !oracle[0].contains("[::1]")
-                            && !oracle[0].contains("locators=[]"),
-                        "the real wildcard Hello is the host's own non-loopback addresses: \
-                         {oracle:?}"
-                    );
-                }
-            }
-            let between = host_addresses();
-            let wz = hellos_of(&programs.wz, &programs.reference, &programs.probe, shape);
-            let after = host_addresses();
-            if wz == oracle {
-                break;
-            }
-            let steady = before == between && between == after;
-            if !steady && attempt < HOST_ADDRESS_RETRIES {
-                eprintln!(
-                    "the host's addresses moved while {shape:?} was read ({before:?} -> \
-                     {between:?} -> {after:?}); reading it again (attempt {attempt})"
+        let oracle = hellos_of(
+            &programs.reference,
+            &programs.reference,
+            &programs.probe,
+            shape,
+        );
+        match expected {
+            Some(rows) => assert_eq!(
+                oracle, rows,
+                "the REAL library's Hello for {shape:?} is not what this file expects"
+            ),
+            // The wildcard row names the stack's own addresses, so what is fixed is its
+            // SHAPE: one peer Hello of IPv4 and IPv6 locators and not one of them on
+            // loopback.
+            None => {
+                assert_eq!(oracle.len(), 1, "one Hello for {shape:?}: {oracle:?}");
+                assert!(
+                    oracle[0].starts_with("hello whatami=peer locators=[tcp/")
+                        && !oracle[0].contains("127.0.0.1")
+                        && !oracle[0].contains("[::1]")
+                        && !oracle[0].contains("locators=[]"),
+                    "the real wildcard Hello is the host's own non-loopback addresses: \
+                     {oracle:?}"
                 );
-                continue;
             }
-            assert_eq!(
-                wz,
-                oracle,
-                "§5.27 api-compat-c: a wz node of shape {shape:?} does not answer a Scout with \
-                 the Hello the real library's does (the host's addresses were {} over the \
-                 window, attempt {attempt})",
-                if steady { "steady" } else { "still moving" }
-            );
         }
+        let wz = hellos_of(&programs.wz, &programs.reference, &programs.probe, shape);
+        assert_eq!(
+            wz, oracle,
+            "§5.27 api-compat-c: a wz node of shape {shape:?} does not answer a Scout with the \
+             Hello the real library's does"
+        );
     }
-}
-
-/// How many times a Hello comparison is read again when the host's addresses moved under it.
-const HOST_ADDRESS_RETRIES: u32 = 5;
-
-/// Whether `addresses` (as `host_addresses` reads them) holds an IPv4 address of the device
-/// `name`.
-fn holds_ipv4(addresses: &Option<std::collections::BTreeSet<String>>, name: &str) -> bool {
-    let prefix = format!("{name}=");
-    addresses.iter().flatten().any(|entry| {
-        entry
-            .strip_prefix(&prefix)
-            .is_some_and(|address| address.parse::<std::net::Ipv4Addr>().is_ok())
-    })
 }
 
 /// The two directions of scouting, scouting and being found, in a network namespace with NO
@@ -1321,6 +1331,16 @@ fn real_finds(
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let expect = "open=0 | declare=0 senders=F,Y dups=0";
     // The found node states a loopback listener, or states none and binds its own (R3071).
@@ -1377,6 +1397,16 @@ fn a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenoh
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_real_peer_that_dials_a_node_opens_at_once_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_real_peer_that_dials_a_node_opens_at_once_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let expect = "open=0 | declare=0 senders=F,Y dups=0";
     let run = |built: &Built, key: &str| -> (Outcome, Outcome) {
@@ -1546,6 +1576,16 @@ fn placements(programs: &Programs) -> [(&'static str, [&Built; 3]); 5] {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let expect = "open=0 | declare=0 senders=A,B,C dups=0 peers=2";
     for (n, (name, [hub, b, c])) in placements(&programs).into_iter().enumerate() {
@@ -1579,6 +1619,16 @@ fn two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc() {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn leaves_that_cannot_be_dialled_are_not_introduced_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            leaves_that_cannot_be_dialled_are_not_introduced_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let expect = [
         "open=0 | declare=0 senders=A,B,C dups=0 peers=2",
@@ -1682,6 +1732,16 @@ const NO_TARGET: NodeEnv = &[("GOSSIP_TARGET", "{router:[],peer:[]}")];
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     run_settings(
         &programs,
@@ -1716,6 +1776,14 @@ fn a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc()
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_wz_and_libzenohc),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     run_settings(
         &programs,
@@ -1763,6 +1831,16 @@ fn a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     const GREATER: &str = "{router:\"greater-zid\",peer:\"greater-zid\",client:\"greater-zid\"}";
     const ALWAYS: &str = "{router:\"always\",peer:\"always\",client:\"always\"}";
@@ -1809,6 +1887,16 @@ fn the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzen
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_gossip_target_that_names_clients_fails_the_open_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_gossip_target_that_names_clients_fails_the_open_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let open_of = |built: &Built, key: &str, target: &'static str| -> String {
         let group = next_group();
@@ -1979,6 +2067,16 @@ fn open_code_of(built: &Built, key: &str, listen: &str, extra: &[(&str, &str)]) 
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_peer_that_states_two_listeners_is_reached_at_both_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_peer_that_states_two_listeners_is_reached_at_both_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     for (n, (name, hub)) in [
         ("the real library", &programs.reference),
@@ -2042,6 +2140,16 @@ struct SkipRow<'a> {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let taken = TcpListener::bind("127.0.0.1:0").expect("a port to hold");
     let taken_port = taken.local_addr().expect("the held port").port();
@@ -2106,6 +2214,16 @@ fn a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc() 
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_listener_that_cannot_bind_is_skipped_when_told_to_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_listener_that_cannot_bind_is_skipped_when_told_to_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let taken = TcpListener::bind("127.0.0.1:0").expect("a port to hold");
     let taken_port = taken.local_addr().expect("the held port").port();
@@ -2280,6 +2398,16 @@ fn budget_run(
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     const ALONE: &str = "open=0 | declare=0 senders=A dups=0 peers=0";
     const REACHED: &str = "open=0 | declare=0 senders=A,B dups=0 peers=1";
@@ -2463,6 +2591,14 @@ fn late_hub_line(hub: &Built, b: &Built, c: &Built, key: &str) -> [Outcome; 3] {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_and_libzenohc),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let (r, w) = (&programs.reference, &programs.wz);
     for (n, (name, [hub, b, c])) in [
@@ -2512,6 +2648,16 @@ fn a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_an
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     let shape = Shape::PeerWalkingItsConnects;
     let expected = ["after the walk: hello whatami=peer locators=[tcp/127.0.0.1:PORT]"];
@@ -2545,6 +2691,16 @@ fn a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc()
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_router_holds_its_open_for_scouting_delay_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_router_holds_its_open_for_scouting_delay_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     for (n, env) in [&[][..], &[("SCOUTING_OFF", "1")][..]]
         .into_iter()
@@ -2656,6 +2812,14 @@ fn client_whose_node_is_lost(client: &Built, reference: &Built, key: &str) -> St
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     // The client hears its own samples and the first router's, and never the second router's.
     let expected = "open=0 | declare=0 senders=A,C dups=0";
@@ -2709,6 +2873,16 @@ fn two_peers_on(y: &Built, reference: &Built, key: &str, group: &str) -> (Outcom
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
     for (n, (group, link_local)) in [
         ("[ff02::231]:7601", true),
@@ -2750,39 +2924,13 @@ fn a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc() {
     }
 }
 
-/// The addresses of this host that an IPv6 Scout can leave by: an address of an interface that is
-/// up and multicast-capable, read from the kernel's own tables (`/proc/net/if_inet6`, and the
-/// interface flags under `/sys/class/net`) and not from a name the row types. Loopback is not one.
-fn host_ipv6_multicast_addresses() -> Vec<String> {
-    const IFF_UP: u32 = 0x1;
-    const IFF_MULTICAST: u32 = 0x1000;
-    let Ok(table) = std::fs::read_to_string("/proc/net/if_inet6") else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    for line in table.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let [hex, _idx, _plen, scope, _flags, name] = fields[..] else {
-            continue;
-        };
-        if scope == "10" {
-            continue; // host scope: the loopback address
-        }
-        let flags = std::fs::read_to_string(format!("/sys/class/net/{name}/flags"))
-            .ok()
-            .and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok())
-            .unwrap_or(0);
-        if flags & IFF_UP == 0 || flags & IFF_MULTICAST == 0 || hex.len() != 32 {
-            continue;
-        }
-        let groups: Vec<u16> = (0..8)
-            .map(|i| u16::from_str_radix(&hex[i * 4..i * 4 + 4], 16).unwrap_or(0))
-            .collect();
-        let octets: [u16; 8] = groups.try_into().expect("eight groups");
-        found.push(std::net::Ipv6Addr::from(octets).to_string());
-    }
-    found
-}
+/// The devices of the `scouting-interfaces` network (`scripts/lib/netns-topology.sh` @
+/// `netns_net_scouting_interfaces() {`), both up and multicast-capable: one that holds an IPv4 and
+/// an IPv6 address, and one that holds no IPv4 address.
+const DEVICE: &str = "wzhost0";
+const DEVICE_V4: &str = "10.250.255.1";
+const DEVICE_V6: &str = "fd00:250:255::1";
+const DEVICE_WITH_NO_V4: &str = "wzbare0";
 
 /// [`two_peers_on`] with the Scout pinned to `iface` by `scouting/multicast/interface`.
 fn two_peers_on_iface(
@@ -2800,97 +2948,48 @@ fn two_peers_on_iface(
     (a.finish(open_a), b.finish(open_b))
 }
 
-/// An IPv6 interface named for an IPv6 group, on every address of this host that can carry one.
-/// Measured on the real library: the interface key takes the address literal as it is, and the
-/// Scout then leaves for the group by that interface, so two peers CAN find each other on an IPv6
-/// group. Whether they do is the host's, because upstream joins an IPv6 group once, on interface 0,
-/// and a Scout sent by another interface is heard only when the two are the same one: on the host
-/// this was written on the two `tailscale0` addresses find each other and the Wi-Fi address does
-/// not, with the same group and the same code. So the real library's rows are taken per address
-/// and the wz arm must end each one the same way, whichever way that is.
-///
-/// A host with no multicast-capable IPv6 interface (a hosted runner may be one) grades NOTHING and
-/// says so; the row prints how many addresses it graded so that a pass over none is not read as a
-/// pass.
+/// An IPv6 interface named for an IPv6 group. Measured on the real library: the interface key
+/// takes the address literal as it is, and the Scout then leaves for the group by that interface.
+/// Upstream joins an IPv6 group once, on interface 0, and a Scout sent by another interface is
+/// heard only when the two are the same one. In the `scouting-interfaces` network they are: every
+/// IPv6 group is routed to the device that holds the address, so two peers find each other.
 // wz-proves: api-compat-c zenoh-c->wz partial
 #[test]
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_scouting_on_an_ipv6_group_by_an_ipv6_interface_behaves_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "scouting-interfaces",
+        &wz_codegen_build::libtest_name!(a_node_scouting_on_an_ipv6_group_by_an_ipv6_interface_behaves_identically_on_wz_and_libzenohc),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
-    let addresses = host_ipv6_multicast_addresses();
-    for (n, iface) in addresses.iter().enumerate() {
-        let key = format!("wz/scouting/v6iface/{n}");
-        let group = format!("[ff05::232]:{}", 7620 + n);
-        let (oracle_y, oracle_x) = two_peers_on_iface(
-            &programs.reference,
-            &programs.reference,
-            &key,
-            &group,
-            iface,
-        );
-        let met = "open=0 | declare=0 senders=X,Y dups=0";
-        for (row, tag) in [(&oracle_y.row, "Y"), (&oracle_x.row, "X")] {
-            let alone = format!("open=0 | declare=0 senders={tag} dups=0");
-            assert!(
-                row == met || *row == alone,
-                "the REAL library's row for a peer on {group} by {iface} is neither met nor alone: \
-                 {row}"
-            );
-        }
-        let (wz_y, wz_x) =
-            two_peers_on_iface(&programs.wz, &programs.reference, &key, &group, iface);
-        assert_eq!(
-            (wz_y.row.as_str(), wz_x.row.as_str()),
-            (oracle_y.row.as_str(), oracle_x.row.as_str()),
-            "§5.27 api-compat-c: a wz peer (first) and a real peer on the IPv6 group {group} by \
-             the interface {iface} do not end as two real peers do"
-        );
-    }
-    eprintln!(
-        "graded {} IPv6 interface address(es) of this host: {addresses:?}",
-        addresses.len()
+    let key = "wz/scouting/v6iface";
+    let group = "[ff05::232]:7620";
+    let met = "open=0 | declare=0 senders=X,Y dups=0";
+    let (oracle_y, oracle_x) = two_peers_on_iface(
+        &programs.reference,
+        &programs.reference,
+        key,
+        group,
+        DEVICE_V6,
     );
-}
-
-/// The interfaces of this host a Scout can leave by, read from the kernel's own tables: up,
-/// multicast-capable, not loopback, each with its FIRST IPv4 address in the kernel's order (or
-/// none). The names are the host's, never typed by the row.
-fn host_multicast_interfaces() -> Vec<(String, Option<String>)> {
-    const IFF_UP: u32 = 0x1;
-    const IFF_LOOPBACK: u32 = 0x8;
-    const IFF_MULTICAST: u32 = 0x1000;
-    let Ok(dir) = std::fs::read_dir("/sys/class/net") else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = dir
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    let mut found = Vec::new();
-    for name in names {
-        let flags = std::fs::read_to_string(format!("/sys/class/net/{name}/flags"))
-            .ok()
-            .and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok())
-            .unwrap_or(0);
-        if flags & IFF_UP == 0 || flags & IFF_MULTICAST == 0 || flags & IFF_LOOPBACK != 0 {
-            continue;
-        }
-        let first_v4 = std::process::Command::new("ip")
-            .args(["-o", "-4", "addr", "show", "dev", &name])
-            .output_bounded()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .and_then(|text| {
-                text.split_whitespace()
-                    .skip_while(|word| *word != "inet")
-                    .nth(1)
-                    .and_then(|cidr| cidr.split('/').next().map(str::to_owned))
-            });
-        found.push((name, first_v4));
-    }
-    found
+    assert_eq!(
+        (oracle_y.row.as_str(), oracle_x.row.as_str()),
+        (met, met),
+        "the REAL library's rows for two peers on {group} by {DEVICE_V6} are not what this file \
+         expects"
+    );
+    let (wz_y, wz_x) = two_peers_on_iface(&programs.wz, &programs.reference, key, group, DEVICE_V6);
+    assert_eq!(
+        (wz_y.row.as_str(), wz_x.row.as_str()),
+        (met, met),
+        "§5.27 api-compat-c: a wz peer (first) and a real peer on the IPv6 group {group} by the \
+         interface {DEVICE_V6} do not end as two real peers do"
+    );
 }
 
 /// The interface key as a list and as a name. Upstream's `get_interfaces` splits the text on commas,
@@ -2898,129 +2997,64 @@ fn host_multicast_interfaces() -> Vec<(String, Option<String>)> {
 /// FIRST IPv4 address of the interface of that name; a part that finds nothing is logged and
 /// dropped (`zenoh/src/net/runtime/orchestrator.rs` @ `pub fn get_interfaces`). So a name that
 /// matches nothing, and an interface that holds no IPv4 address, leave the node with no interface
-/// to scout by: the open succeeds, nothing is sent, and the node ends alone. Those two are asserted
-/// from the source, as the real library's rows; every other string reaches a host's interface, and
-/// whether two peers then meet is the host's (as it is in the IPv6 row), so the real library's row
-/// for it is taken as it is and the wz arm must end the same way.
-///
-/// A host with no such interface grades NOTHING and says so.
+/// to scout by: the open succeeds, nothing is sent, and the node ends alone. Every other text
+/// reaches the device that holds the address, which carries every group of the stack, and two peers
+/// that scout by it meet.
 // wz-proves: api-compat-c zenoh-c->wz partial
 #[test]
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc() {
+    if wz_codegen_build::enter_network(
+        "scouting-interfaces",
+        &wz_codegen_build::libtest_name!(
+            a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let programs = programs();
-    let interfaces = host_multicast_interfaces();
-    let mut cases: Vec<(String, bool)> = Vec::new();
-    for (name, first_v4) in &interfaces {
-        match first_v4 {
-            Some(address) => {
-                for text in [
-                    name.clone(),
-                    format!("  {name}  "),
-                    format!("{name},{address}"),
-                    format!("{address},{name}"),
-                    format!("no-such-nic0,{address}"),
-                    format!("{address},no-such-nic0"),
-                ] {
-                    cases.push((text, false));
-                }
-            }
-            // Up and multicast-capable, and no IPv4 address to scout by.
-            None => cases.push((name.clone(), true)),
-        }
-    }
-    cases.push(("no-such-nic0".to_owned(), true));
+    // Each text with whether two peers that scout by it meet.
+    let cases = [
+        (DEVICE.to_owned(), true),
+        (format!("  {DEVICE}  "), true),
+        (format!("{DEVICE},{DEVICE_V4}"), true),
+        (format!("{DEVICE_V4},{DEVICE}"), true),
+        (format!("no-such-nic0,{DEVICE_V4}"), true),
+        (format!("{DEVICE_V4},no-such-nic0"), true),
+        (DEVICE_WITH_NO_V4.to_owned(), false),
+        ("no-such-nic0".to_owned(), false),
+    ];
     let mut mismatches: Vec<String> = Vec::new();
-    // Texts whose host never held still across a read, after `HOST_ADDRESS_RETRIES` of them.
-    let mut moved: Vec<String> = Vec::new();
-    for (n, (text, alone_by_source)) in cases.iter().enumerate() {
+    for (n, (text, meet)) in cases.iter().enumerate() {
         let key = format!("wz/scouting/ifacelist/{n}");
-        // The two arms run one after the other, and what a text reaches is the host's own
-        // interfaces: an address given to a link for a while and taken away again (a USB
-        // adapter on a shared lab host did exactly that to the one text that names it, `open=-4`
-        // at one arm and `open=0` at the other) is the host changing between them and says
-        // nothing of either arm. A window in which the addresses moved is read again, and a text
-        // the host never held still for is named and not graded.
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let before = host_addresses();
-            let group = next_group();
-            let (oracle_y, oracle_x) =
-                two_peers_on_iface(&programs.reference, &programs.reference, &key, &group, text);
-            let between = host_addresses();
-            let (wz_y, wz_x) =
-                two_peers_on_iface(&programs.wz, &programs.reference, &key, &group, text);
-            let after = host_addresses();
-            // A text that names an interface with no IPv4 address is graded as "ends alone" from
-            // the host as it was when the texts were listed, so a window in which that interface
-            // held an address is a different case than the one listed, and is read again too.
-            let held_an_address = *alone_by_source
-                && text != "no-such-nic0"
-                && [&before, &between, &after]
-                    .into_iter()
-                    .any(|set| holds_ipv4(set, text));
-            if !(before == between && between == after) || held_an_address {
-                if attempt < HOST_ADDRESS_RETRIES {
-                    eprintln!(
-                        "the host's addresses moved while {text:?} was read ({before:?} -> \
-                         {between:?} -> {after:?}); reading it again (attempt {attempt})"
-                    );
-                    continue;
-                }
-                eprintln!("{text:?} was never read on a host that held still; not graded");
-                moved.push(text.clone());
-                break;
-            }
-            let met = "open=0 | declare=0 senders=X,Y dups=0";
-            for (row, tag) in [(&oracle_y.row, "Y"), (&oracle_x.row, "X")] {
-                let alone = format!("open=0 | declare=0 senders={tag} dups=0");
-                if *alone_by_source {
-                    assert_eq!(
-                        *row, alone,
-                        "the REAL library, given {text:?}, has no interface to scout by, so its \
-                         node ends alone (orchestrator.rs @ get_interfaces)"
-                    );
-                } else {
-                    assert!(
-                        row == met || *row == alone,
-                        "the REAL library's row for a peer on {group} by {text:?} is neither met \
-                         nor alone: {row}"
-                    );
-                }
-            }
-            // Every text is graded before the row decides: which texts differ, and how, is the
-            // finding, and the first one alone hides the rest.
-            if (wz_y.row.as_str(), wz_x.row.as_str())
-                != (oracle_y.row.as_str(), oracle_x.row.as_str())
-            {
-                mismatches.push(format!(
-                    "{text:?}: wz {} / {}, real {} / {}",
-                    wz_y.row, wz_x.row, oracle_y.row, oracle_x.row
-                ));
-            }
-            eprintln!("graded {text:?}: {} / {}", oracle_y.row, oracle_x.row);
-            break;
+        let group = next_group();
+        let expect = |tag: &str| {
+            let senders = if *meet { "X,Y" } else { tag };
+            format!("open=0 | declare=0 senders={senders} dups=0")
+        };
+        let rows = (expect("Y"), expect("X"));
+        let (oracle_y, oracle_x) =
+            two_peers_on_iface(&programs.reference, &programs.reference, &key, &group, text);
+        assert_eq!(
+            (&oracle_y.row, &oracle_x.row),
+            (&rows.0, &rows.1),
+            "the REAL library's rows for two peers on {group} by {text:?} are not what this file \
+             expects"
+        );
+        let (wz_y, wz_x) =
+            two_peers_on_iface(&programs.wz, &programs.reference, &key, &group, text);
+        // Every text is graded before the row decides: which texts differ, and how, is the
+        // finding, and the first one alone hides the rest.
+        if (&wz_y.row, &wz_x.row) != (&rows.0, &rows.1) {
+            mismatches.push(format!(
+                "{text:?}: wz {} / {}, real {} / {}",
+                wz_y.row, wz_x.row, rows.0, rows.1
+            ));
         }
     }
-    if !moved.is_empty() {
-        eprintln!(
-            "{} of {} interface text(s) were not graded because the host's addresses kept \
-             moving: {moved:?}",
-            moved.len(),
-            cases.len()
-        );
-    }
-    assert!(
-        moved.len() < cases.len(),
-        "not one interface text was read on a host that held still: {moved:?}"
-    );
-    eprintln!(
-        "graded {} interface text(s) over {} multicast interface(s) of this host: {interfaces:?}",
-        cases.len(),
-        interfaces.len()
-    );
     assert!(
         mismatches.is_empty(),
         "§5.27 api-compat-c: a wz peer (first) and a real peer do not end as two real peers do \
