@@ -3212,7 +3212,7 @@ mod open_persistence_tests {
         let judged_on = |listen: &str| {
             let mut cfg = config(&[(Z_CONFIG_LISTEN_KEY, listen)]);
             cfg.policies
-                .state_policy("listen-port-zero", "on")
+                .state_policy(b"listen-port-zero", b"on")
                 .expect("a policy of the build at a value of its domain");
             let open = open_config(&cfg).expect("a mode pico takes");
             let mut stated = crate::config_limits::Stated::OPENING;
@@ -3903,7 +3903,7 @@ mod read_open_tests {
         };
         assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
         cfg.policies
-            .state_policy("multicast-link-requires-iface", "off")
+            .state_policy(b"multicast-link-requires-iface", b"off")
             .expect("a policy of the build at a value of its domain");
         #[cfg(feature = "multicast-transport")]
         assert_eq!(open(&cfg), Ok(true));
