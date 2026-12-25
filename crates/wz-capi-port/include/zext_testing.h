@@ -33,9 +33,9 @@ extern "C" {
  * ZEXT_ERR_GENERIC when a link was not taken in time, none then held;
  * Z_EINVAL for a take while a hold is held, a let go with none held or
  * from another thread; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_UNSUPPORTED where the
- * engine keeps no such hold (the tokio engine, the single-threaded arm);
- * ZEXT_ERR_NULL for a NULL session. The hold is kept by a build with
- * transmit-hold in the multi-threaded arm (Z_FEATURE_MULTI_THREAD).
+ * engine keeps no such hold (the tokio engine, a build without
+ * Z_FEATURE_MULTI_THREAD); ZEXT_ERR_NULL for a NULL session. The hold is kept
+ * by a build with transmit-hold and Z_FEATURE_MULTI_THREAD.
  * Requires: testing-doors. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_hold_transmit(const z_loaned_session_t *session, bool hold,

@@ -54,9 +54,13 @@ extern "C" {
  * THREADS. One sender may be called from several threads: a message's pieces
  * are written and handed on under one lock, so two messages on one sender never
  * interleave. A split callback runs on the calling thread, inside that lock, so
- * it must not call its own sender. In the single-threaded arm a call of a
- * session's functions on another thread meanwhile, another sender's put among
- * them, is a second call at once (session.h). */
+ * it must not call its own sender.
+ * @arm(single-threaded)
+ * In the single-threaded arm a call of a session's functions on another thread
+ * meanwhile, another sender's put among them, is a second call at once
+ * (session.h).
+ * @arm-end
+ */
 
 /* What a sender does after the largest transfer number (THE TRANSFER NUMBER,
  * above). */

@@ -1206,6 +1206,25 @@ reads with `READ_TEAM` readers on the leaders' seat. Three conditions hold:
   The test is `an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks`.
   Its control waits with `wait_callbacks`.
 
+What a callback that blocks without saying so holds (a program's own channel, lock or sleep), on a
+POSIX host:
+
+- Its own link, and the other links and the timers of the receive runtime for 20 ms at the most.
+  The worker it holds is the one that waited for the runtime's input, and tokio wakes no other for
+  one task (`src/runtime/scheduler/multi_thread/worker.rs` of tokio 1.54.1, `should_notify_others`
+  and `transition_from_parked`), so a thread that runs no callback does
+  (`crates/wz-zenoh/src/api/receive_watch.rs`). Without it nothing was read until something else
+  woke a worker.
+- That holds while fewer such callbacks than the runtime's workers block, 2 unless `ZENOH_RUNTIME`
+  names them. With every worker inside one, the links are read again once one of them returns.
+- The thread looks every 10 ms while callbacks are called and sleeps after a second without one. A
+  callback pays one load.
+- A program that needs 0 ms in place of 20 would need the runtime's input waited for on a thread of
+  its own, or each turn handed its worker (`block_in_place`). Both cost every message a thread's
+  wake, so neither is built, and no switch names them.
+- A program that turns its session itself (`for_driver`) runs it on its own runtime, which nothing
+  here watches.
+
 What a blocking receive inside a callback answers (`wait_for`, `wz_capi_coop::mark_wait_in_callback`):
 
 - What has arrived is given at once, wherever the call is made.
