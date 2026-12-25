@@ -32,7 +32,7 @@ pub mod face;
 
 // The atomics threads share with no lock held: the host's own, which are the model checker's in a
 // run of a test that searches its threads' schedules, and the core's where there is no host.
-#[cfg(any(feature = "routing-peer", feature = "access-downsampling"))]
+#[cfg(feature = "access-downsampling")]
 mod atomic {
     #[cfg(not(any(test, feature = "std")))]
     pub(crate) use core::sync::atomic::*;
@@ -57,9 +57,9 @@ pub mod session_auth;
 pub mod gossip;
 
 // The allocator of the unit-test binary, which refuses a thread's allocations while a test asks it
-// to: what the gossip rows are held to taking nothing of the heap by; and counts what a call of
-// the router keeps of it.
-#[cfg(all(test, feature = "gossip"))]
+// to: what the gossip rows and the rows of pending queries are held to taking nothing of the heap
+// by; and counts what a call of the router keeps of it.
+#[cfg(all(test, any(feature = "gossip", feature = "routing-peer")))]
 mod test_heap;
 
 // The hashers of the tables, by who chooses the keys they hash.
@@ -149,6 +149,10 @@ pub mod router_locks;
 
 #[cfg(feature = "routing-peer")]
 pub mod router_engine;
+
+// What outlives the read a face was found under: its gate's wake, its chains and its link's room.
+#[cfg(feature = "routing-peer")]
+pub mod face_marks;
 
 #[cfg(feature = "routing-peer")]
 pub mod router_inbound;

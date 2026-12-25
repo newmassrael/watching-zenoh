@@ -197,17 +197,22 @@ pub fn reported_witnesses(
 ) -> (Vec<String>, Vec<String>) {
     let mut hits: Vec<String> = Vec::new();
     let mut unjoinable = Vec::new();
+    // Many files drive one binary.
+    let mut reports: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for path in corpus {
         // `dict(sources)`: a later entry of a path is the one read.
         let Some((_, text)) = sources.iter().rev().find(|(p, _)| p == path) else {
             continue;
         };
         for binary in binaries.get(path).into_iter().flatten() {
-            for prefix in reported_prefixes(accessor, &crate_sources(binary)) {
+            let prefixes = reports
+                .entry(binary.as_str())
+                .or_insert_with(|| reported_prefixes(accessor, &crate_sources(binary)));
+            for prefix in prefixes.iter() {
                 let mut best = 0;
                 for arg in assert_arguments(text) {
                     for lit in STR_LIT_RE.finditer(arg) {
-                        best = best.max(shared_head(&prefix, lit.g(1)));
+                        best = best.max(shared_head(prefix, lit.g(1)));
                     }
                 }
                 if best >= MIN_SHARED_LITERAL {
@@ -220,7 +225,7 @@ pub fn reported_witnesses(
                          report {}, below the {MIN_SHARED_LITERAL} this join requires -- a report \
                          a test cannot be shown to be reading is not a witness",
                         py::py_repr_str(accessor),
-                        py::py_repr_str(&prefix)
+                        py::py_repr_str(prefix)
                     ));
                 }
             }

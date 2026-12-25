@@ -6,20 +6,222 @@
 //! each count `held`, what holds it with how many each holds, and `repair`, what a change does in
 //! place of raising it.
 //!
+//! A count is kept by the content of what its gate reads for it ([`Gate::count_reads`]) and by the
+//! sources of this binary, so main's tip, which was a landing's tree before, is not counted again, and a
+//! landing is counted by the gates whose files it moved. The standard error names each count made anew.
+//!
 //! It judges nothing. `scripts/lib/held_counts.py` asks it of the tree a landing puts on main and of
 //! main's tip in one run, so both are counted by the rules of one build, and compares them. A tree a
 //! gate cannot count fails the run with nothing printed: a count left out would read as one that fell.
 
 use std::path::Path;
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
-use wz_corpus::Tracer;
+use wz_corpus::records::Records;
+use wz_corpus::{Corpus, ObjectId, Read, SourceFile, Tracer};
 
 use crate::change::read;
 use crate::gate::{Gate, Report};
+use crate::kept::content;
 
-/// The counts of `gates` in each tree `args` names.
-pub fn command(root: &Path, gates: &[&'static dyn Gate], args: &[String]) -> Report {
+/// The counts' own directory in the planner's store, and that of what each file gave to one.
+const NAME: &str = "gate-counts";
+const FILES: &str = "gate-count-files";
+
+/// Where the counts are kept, and the digest of the sources of this binary.
+pub struct Kept {
+    records: Records,
+    files: Records,
+    sources: String,
+}
+
+impl Kept {
+    /// The machine's, for a binary built of `sources`; a binary that does not know them keeps none.
+    pub fn of_this_machine(sources: Option<&str>) -> Option<Kept> {
+        Some(Kept {
+            records: Records::of_this_machine(NAME)?,
+            files: Records::of_this_machine(FILES)?,
+            sources: sources?.to_string(),
+        })
+    }
+
+    /// The name of everything that decides what `gate` counts in `tree`.
+    fn key(&self, gate: &dyn Gate, tree: &Corpus) -> Option<String> {
+        let content = content(tree, &gate.count_reads()?)?;
+        let said = format!(
+            "gate-counts 1\n{}\n{}\n{content}",
+            self.sources,
+            gate.name()
+        );
+        Some(ObjectId::of_blob(said.as_bytes()).to_string())
+    }
+
+    fn told(&self, key: &str) -> Option<Value> {
+        serde_json::from_str(&self.records.read(key)?).ok()
+    }
+}
+
+/// What one file gives to a count, whatever else the tree holds, as a record holds it.
+pub trait OfFile: Sized + Send {
+    fn kept(&self) -> Value;
+    /// None for a value [`OfFile::kept`] does not write.
+    fn told(kept: &Value) -> Option<Self>;
+}
+
+/// Where a gate whose count reads the whole tree keeps what each file gave it, so a landing reads the
+/// files it moved and no other. The files are dealt by their paths into [`Parts::SETS`] sets, one record
+/// each: the store keeps fewer records than a tree has files.
+pub struct Parts<'k> {
+    kept: Option<(&'k Kept, &'static str)>,
+}
+
+impl Parts<'_> {
+    const SETS: usize = 256;
+
+    /// Keeps nothing.
+    #[cfg(test)]
+    pub fn none() -> Parts<'static> {
+        Parts { kept: None }
+    }
+
+    /// What `count` makes of each file of `paths` the tree holds, by its path and its bytes alone; a
+    /// file it makes nothing of is not there. In no order a caller may read.
+    pub fn of_files<T: OfFile>(
+        &self,
+        tree: &Corpus,
+        paths: &[String],
+        count: impl Fn(&str, &[u8]) -> Option<T> + Sync,
+    ) -> Vec<(String, T)> {
+        let mut sets: Vec<Vec<&SourceFile>> = vec![Vec::new(); Self::SETS];
+        for file in paths.iter().filter_map(|path| tree.file(path)) {
+            let name = ObjectId::of_blob(file.path().as_bytes()).to_string();
+            let set = usize::from_str_radix(&name[..2], 16).expect("two hexadecimal digits");
+            sets[set].push(file);
+        }
+        let mut out = Vec::new();
+        let mut anew = Vec::new();
+        for set in sets {
+            let key = self.key(&set);
+            let told = key.as_ref().and_then(|(kept, key)| {
+                let kept: Value = serde_json::from_str(&kept.files.read(key)?).ok()?;
+                kept.as_object()?
+                    .iter()
+                    .map(|(path, value)| Some((path.clone(), T::told(value)?)))
+                    .collect::<Option<Vec<_>>>()
+            });
+            match told {
+                Some(told) => out.extend(told),
+                None => anew.push((set, key)),
+            }
+        }
+        let files: Vec<&SourceFile> = anew.iter().flat_map(|(set, _)| set).copied().collect();
+        // None for a file whose bytes could not be read, whose set is then not kept.
+        let made = tree.par_map(&files, |file| {
+            let bytes = file.bytes().ok()?;
+            Some(count(file.path(), bytes))
+        });
+        let mut made = files.iter().zip(made);
+        for (set, key) in anew {
+            let of_set: Vec<_> = made.by_ref().take(set.len()).collect();
+            if let Some((kept, key)) = key.filter(|_| of_set.iter().all(|(_, of)| of.is_some())) {
+                let held: Map<String, Value> = of_set
+                    .iter()
+                    .filter_map(|(file, of)| {
+                        Some((file.path().to_string(), of.as_ref()?.as_ref()?.kept()))
+                    })
+                    .collect();
+                kept.files.write(&key, &Value::Object(held).to_string());
+            }
+            out.extend(
+                of_set
+                    .into_iter()
+                    .filter_map(|(file, of)| Some((file.path().to_string(), of??))),
+            );
+        }
+        out
+    }
+
+    /// The name of what decides what the files of `set` give, where they are to be kept.
+    fn key(&self, set: &[&SourceFile]) -> Option<(&Kept, String)> {
+        let (kept, gate) = self.kept?;
+        let mut said = format!("{FILES} 1\n{}\n{gate}\n", kept.sources);
+        for file in set {
+            said.push_str(&format!("{} {}\n", file.blob_id().ok()?, file.path()));
+        }
+        Some((kept, ObjectId::of_blob(said.as_bytes()).to_string()))
+    }
+}
+
+/// What `gate` counts in `tree`, which the call names `id`: None for a gate that holds no count, and
+/// a failure in `report`. Kept in `kept` where the count read the tree alone.
+fn counted(
+    gate: &dyn Gate,
+    id: &str,
+    tree: &Corpus,
+    tracer: &Tracer,
+    kept: Option<&Kept>,
+    report: &mut Report,
+) -> Option<Value> {
+    let name = gate.name();
+    let key = kept.and_then(|kept| Some((kept, kept.key(gate, tree)?)));
+    if let Some(told) = key.as_ref().and_then(|(kept, key)| kept.told(key)) {
+        return Some(told);
+    }
+    let began = Instant::now();
+    tracer.begin();
+    let parts = Parts {
+        kept: kept.map(|kept| (kept, name)),
+    };
+    let counted = gate.counts(tree, &parts);
+    let reads = tracer.end();
+    let tallies = counted?;
+    let mut whole = true;
+    for read in &reads {
+        if gate
+            .count_reads()
+            .is_some_and(|declared| !declared.covers(read))
+        {
+            report.err(format!("gate {name} read {read} outside its READS"));
+            report.code = 1;
+        }
+        whole &= matches!(read, Read::Path(_) | Read::Listing(_));
+    }
+    let tallies = match tallies {
+        Ok(tallies) => tallies,
+        Err(why) => {
+            report.err(format!("counts: {name}: FAIL -- cannot count {id}: {why}"));
+            report.code = 1;
+            return None;
+        }
+    };
+    let of_gate: Map<String, Value> = tallies
+        .into_iter()
+        .map(|(count, tally)| {
+            let of = json!({"held": tally.held, "repair": tally.repair});
+            (count, of)
+        })
+        .collect();
+    let of_gate = Value::Object(of_gate);
+    if report.code == 0 {
+        report.err(format!(
+            "counts: {name}: counted {id} anew, {:.1} s",
+            began.elapsed().as_secs_f32()
+        ));
+        if let Some((kept, key)) = key.filter(|_| whole) {
+            kept.records.write(&key, &of_gate.to_string());
+        }
+    }
+    Some(of_gate)
+}
+
+/// The counts of `gates` in each tree `args` names, those of `kept` told again.
+pub fn command(
+    root: &Path,
+    gates: &[&'static dyn Gate],
+    args: &[String],
+    kept: Option<Kept>,
+) -> Report {
     let mut report = Report::default();
     if args.is_empty() {
         report.err("wz-verify counts: error: name the trees to count");
@@ -33,36 +235,13 @@ pub fn command(root: &Path, gates: &[&'static dyn Gate], args: &[String]) -> Rep
             Ok(tree) => tree,
             Err(why) => return Report::refused(format!("counts: FAIL -- {why}")),
         };
-        let mut of_tree = Map::new();
-        for gate in gates {
-            tracer.begin();
-            let counted = gate.counts(&tree);
-            let reads = tracer.end();
-            let name = gate.name();
-            for read in &reads {
-                if gate.reads().is_some_and(|declared| !declared.covers(read)) {
-                    report.err(format!("gate {name} read {read} outside its READS"));
-                    report.code = 1;
-                }
-            }
-            match counted {
-                None => {}
-                Some(Err(why)) => {
-                    report.err(format!("counts: {name}: FAIL -- cannot count {id}: {why}"));
-                    report.code = 1;
-                }
-                Some(Ok(tallies)) => {
-                    let of_gate: Map<String, Value> = tallies
-                        .into_iter()
-                        .map(|(count, tally)| {
-                            let of = json!({"held": tally.held, "repair": tally.repair});
-                            (count, of)
-                        })
-                        .collect();
-                    of_tree.insert(name.to_string(), Value::Object(of_gate));
-                }
-            }
-        }
+        let of_tree: Map<String, Value> = gates
+            .iter()
+            .filter_map(|gate| {
+                let of = counted(*gate, id, &tree, &tracer, kept.as_ref(), &mut report)?;
+                Some((gate.name().to_string(), of))
+            })
+            .collect();
         trees.insert(id.clone(), Value::Object(of_tree));
     }
     if report.code == 0 {
@@ -74,11 +253,11 @@ pub fn command(root: &Path, gates: &[&'static dyn Gate], args: &[String]) -> Rep
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::gate::{Context, Origin, Reads, Tallies, Tally};
-    use wz_corpus::scratch::Fixture;
-    use wz_corpus::Corpus;
+    use wz_corpus::scratch::{Fixture, TempDir};
 
     /// Counts the lines of the one file it reads, and a file more than it declares where that one
     /// says so.
@@ -94,7 +273,7 @@ mod tests {
                 graph: false,
                 paths: &["lines.txt"],
                 env: &[],
-                outside: &[],
+                outside: &["the clock"],
             })
         }
 
@@ -106,13 +285,16 @@ mod tests {
             Report::default()
         }
 
-        fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+        fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
             let text = match tree.text("lines.txt") {
                 Ok(Some(text)) => text,
                 _ => return Some(Err("no lines.txt".to_string())),
             };
             if text.starts_with("more") {
                 let _ = tree.text("other.txt");
+            }
+            if text.starts_with("now") {
+                tree.tracer().now();
             }
             let tally = Tally {
                 held: BTreeMap::from([("lines.txt".to_string(), text.lines().count())]),
@@ -123,8 +305,128 @@ mod tests {
     }
 
     fn counted(fx: &Fixture, trees: &[&str]) -> Report {
+        kept(fx, trees, None)
+    }
+
+    /// The same, by a binary built of the sources and with the records in the directory given.
+    fn kept(fx: &Fixture, trees: &[&str], by: Option<(&str, &Path)>) -> Report {
         let args: Vec<String> = trees.iter().map(|tree| tree.to_string()).collect();
-        command(fx.root(), &[&Lines], &args)
+        let kept = by.map(|(sources, dir)| kept_in(sources, dir));
+        command(fx.root(), &[&Lines], &args, kept)
+    }
+
+    fn kept_in(sources: &str, dir: &Path) -> Kept {
+        Kept {
+            records: Records::at(dir.join("counts")),
+            files: Records::at(dir.join("files")),
+            sources: sources.to_string(),
+        }
+    }
+
+    /// How long a file is, of one that is not empty.
+    struct Long(usize);
+
+    impl OfFile for Long {
+        fn kept(&self) -> Value {
+            json!(self.0)
+        }
+
+        fn told(kept: &Value) -> Option<Long> {
+            Some(Long(kept.as_u64()? as usize))
+        }
+    }
+
+    #[test]
+    fn what_a_file_gives_a_count_is_told_again_while_it_stands() {
+        let dir = TempDir::new("wz-counts-").unwrap();
+        let kept = kept_in("s1", &dir.path);
+        let names: Vec<String> = (0..600).map(|n| format!("d/{n}.txt")).collect();
+        let long = |moved: &[(&str, &str)], parts: &Parts| {
+            let files = names.iter().map(|name| (name.as_str(), "one"));
+            let files: BTreeMap<&str, &str> = files.chain(moved.iter().copied()).collect();
+            let tree = Corpus::in_memory(files);
+            let mut paths = names.clone();
+            paths.extend(["empty.txt", "gone.txt"].map(String::from));
+            let read = AtomicUsize::new(0);
+            let mut out = parts.of_files(&tree, &paths, |_, bytes| {
+                read.fetch_add(1, Ordering::SeqCst);
+                (!bytes.is_empty()).then_some(Long(bytes.len()))
+            });
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            let of: BTreeMap<String, usize> =
+                out.into_iter().map(|(p, long)| (p, long.0)).collect();
+            (read.into_inner(), of)
+        };
+        let parts = |gate| Parts {
+            kept: Some((&kept, gate)),
+        };
+        let empty = ("empty.txt", "");
+        let whole = long(&[empty], &Parts::none());
+        assert_eq!((whole.0, whole.1.len()), (601, 600));
+        assert_eq!(long(&[empty], &parts("g")), whole);
+        // Red when a file is read again whose set stands, or one that gave nothing is not told so.
+        assert_eq!(long(&[empty], &parts("g")), (0, whole.1.clone()));
+        // Red when a file that moved is told as it was, or it makes the whole tree be read again.
+        let (read, of) = long(&[empty, ("d/7.txt", "seven")], &parts("g"));
+        assert!(
+            (1..60).contains(&read),
+            "{read} file(s) read for one that moved"
+        );
+        assert_eq!((of["d/7.txt"], of["d/8.txt"], of.len()), (5, 3, 600));
+        // Red when one gate is told what the files gave another.
+        assert_eq!(long(&[empty], &parts("h")).0, 601);
+        let tracer = Tracer::default();
+        let records = tracer.outside("the test's own records");
+        for record in records.read_dir(dir.path.join("files")).unwrap() {
+            std::fs::write(record.unwrap().path(), "{\"d/7.txt\": \"seven\"}").unwrap();
+        }
+        // Red when a record that does not read is told as files that gave nothing.
+        assert_eq!(long(&[empty], &parts("g")), whole);
+    }
+
+    #[test]
+    fn a_count_is_told_again_while_nothing_it_reads_moves() {
+        let (fx, dir) = (Fixture::new(), TempDir::new("wz-counts-").unwrap());
+        let one = fx.commit(&[("lines.txt", Some("a\n"))], &[]);
+        let beside = fx.commit(&[("other.txt", Some("b\n"))], &[]);
+        let two = fx.commit(&[("lines.txt", Some("a\nb\n"))], &[]);
+        let anew = |trees: &[&str], sources: &str| {
+            let report = kept(&fx, trees, Some((sources, &dir.path)));
+            assert_eq!(report.code, 0, "{}", report.stderr);
+            let told: Value = serde_json::from_str(&report.stdout).expect("one JSON object");
+            let held = told[trees[0]]["lines_gate"]["lines"]["held"]["lines.txt"].as_u64();
+            (report.stderr.matches(" anew, ").count(), held)
+        };
+        // Red when a tree is counted that holds what a tree before it held, in one call or two.
+        assert_eq!(anew(&[&one, &beside], "s1"), (1, Some(1)));
+        assert_eq!(anew(&[&beside], "s1"), (0, Some(1)));
+        // Red when the file it reads, or the sources of the binary, are no part of a count's name.
+        assert_eq!(anew(&[&two], "s1"), (1, Some(2)));
+        assert_eq!(anew(&[&two], "s2"), (1, Some(2)));
+        // Red when a binary that does not know its sources keeps a count.
+        assert_eq!(
+            counted(&fx, &[&one, &one])
+                .stderr
+                .matches(" anew, ")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_count_that_read_past_the_tree_and_one_that_failed_are_made_each_time() {
+        let (fx, dir) = (Fixture::new(), TempDir::new("wz-counts-").unwrap());
+        let by = Some(("s1", dir.path.as_path()));
+        let now = fx.commit(&[("lines.txt", Some("now\n"))], &[]);
+        for _ in 0..2 {
+            // Red when a count is kept whose name does not hold all that decided it.
+            assert_eq!(kept(&fx, &[&now], by).stderr.matches(" anew, ").count(), 1);
+        }
+        let more = fx.commit(&[("lines.txt", Some("more\n"))], &[]);
+        for _ in 0..2 {
+            // Red when a read the gate does not declare is refused once and then told as a count.
+            assert_eq!(kept(&fx, &[&more], by).code, 1);
+        }
     }
 
     #[test]

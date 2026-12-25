@@ -121,16 +121,36 @@ impl DatagramSocket for Datagrams {
         Some(LostCause::OsError(BROKEN_NUMBER))
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Broken> {
         self.take(buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Broken> {
         self.take(buf)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::Socket(HANDLE))
+    }
+
+    fn lost_datagram(_: &Broken) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 
@@ -160,7 +180,11 @@ impl StreamSocket for Stream {
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, Broken> {
         if self.0.fails.get() {
             return Err(Broken);
         }

@@ -148,7 +148,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// [`DatagramSocket::try_recv`], with what the host told of the datagram's arrival. The
     /// provided form tells nothing.
     #[cfg(feature = "host-multicast")]
-    fn try_recv_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+    fn try_recv_to(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
         Ok(self
             .try_recv(buf)?
             .map(|got| Arrival::untold(got.len, got.from, got.cut)))
@@ -157,7 +157,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// [`DatagramSocket::recv_waiting`], with what the host told of the datagram's arrival. The
     /// provided form tells nothing.
     #[cfg(feature = "host-multicast")]
-    fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+    fn recv_waiting_to(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
         Ok(self
             .recv_waiting(buf)?
             .map(|got| Arrival::untold(got.len, got.from, got.cut)))
@@ -175,7 +175,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// where queued already. The provided form takes one, into the first slot.
     #[cfg(feature = "group-rx-burst")]
     fn recv_burst(
-        &self,
+        &mut self,
         buf: &mut [u8],
         width: usize,
         wait: bool,
@@ -451,7 +451,7 @@ impl MulticastSocket for PosixUdpSocket {
         feature = "group-destinations",
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
-    fn try_recv_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
+    fn try_recv_to(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
         self.receive_to(buf, false)
     }
 
@@ -460,7 +460,7 @@ impl MulticastSocket for PosixUdpSocket {
         feature = "group-destinations",
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
-    fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
+    fn recv_waiting_to(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
         self.receive_to(buf, true)
     }
 
@@ -475,7 +475,7 @@ impl MulticastSocket for PosixUdpSocket {
         any(target_os = "linux", target_os = "android")
     ))]
     fn recv_burst(
-        &self,
+        &mut self,
         buf: &mut [u8],
         width: usize,
         wait: bool,
@@ -544,7 +544,7 @@ impl crate::scouting::ReadableAmong for PosixUdpSocket {
         PosixUdpSocket::ignore_entry(entry)
     }
 
-    fn try_recv_told(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
+    fn try_recv_told(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
         MulticastSocket::try_recv_to(self, buf)
     }
 }
@@ -603,7 +603,7 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        let Some(socket) = &self.ingress else {
+        let Some(socket) = &mut self.ingress else {
             return false;
         };
         // What the sender sends comes back on the receiver while the loopback is on, and is

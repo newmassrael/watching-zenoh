@@ -1,0 +1,20 @@
+title = "a known token met with a watch's key once, and the rare paths of a declaration in frames of their own"
+design = "docs/size/steps/decl-receive.md"
+section = "12"
+status = "branch"
+branch = "drx-11-1225"
+change = "I04c253d1b54d4a20bca2808e275d6fbfd300b2df"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-10"]
+# One of several steps for a watch begun: it does not win that cell alone (note 12.1).
+# Read at 3802488be22 over main c1f7a59a090.
+# What DRX-9 made dearer in three cells is read here (note 12.2): the owed writer's sink and the settling of a told row
+# called apart, and a flag stored for each message sent. DRX-10's row says that cause was not read yet.
+measured = ["nostd=-224", "pdef=-144", "api=-80"]
+estimate = [-224, 0]
+deletes = [
+    "the look that met every known token with a watch's key before its history was walked",
+    "the plan written for an operation that tells no face anything",
+]

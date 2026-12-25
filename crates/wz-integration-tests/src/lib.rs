@@ -4891,8 +4891,8 @@ pub mod common {
         // is the very thing a leg varies between its proof and its calibration
         // twin, so a helper that refused the short one would forbid the
         // control. The relation belongs where both numbers sit together; see
-        // `UPSTREAM_DROP_FRAGMENT_BUDGET` in
-        // `tests/wz_chain_drop_zenohd_interop.rs`.
+        // `UPSTREAM_BUDGET` in
+        // `crates/wz-integration-tests/examples/record_stalled_chains.rs`.
         let stall = match &fault {
             RelayFault::StallAcceptorToDialerInsideAChain { hold } => Some(*hold),
             _ => None,
@@ -10898,6 +10898,47 @@ pub mod wire_tap {
         packets
     }
 
+    /// The second an anonymised capture starts at (`scripts/lib/capture_anonymise.py`,
+    /// `REBASE_EPOCH`).
+    const RECORDED_EPOCH: u32 = 1_767_225_600;
+
+    /// The port a recorded wire is written with for the side that dialled. The real one is
+    /// ephemeral, as is a listener's on a port the kernel chose.
+    pub const RECORDED_DIALER_PORT: u16 = 40_000;
+
+    /// The port a recorded wire is written with for the side that listened.
+    pub const RECORDED_LISTENER_PORT: u16 = 7447;
+
+    /// The capture file of a wire a recorder drove (`captures/upstream/`), one packet a
+    /// segment. The addresses are loopback's, so with the anonymiser's epoch the file is one
+    /// the anonymiser leaves as it is.
+    pub fn recorded_capture(wire: &[(Side, Vec<u8>)]) -> Vec<u8> {
+        let packets = synthesise_packets(wire, RECORDED_DIALER_PORT, RECORDED_LISTENER_PORT);
+        let rows: Vec<(u32, u32, &[u8])> = packets
+            .iter()
+            .map(|(_, at, frame)| (RECORDED_EPOCH, *at, frame.as_slice()))
+            .collect();
+        wz_capture::pcap::write(wz_capture::link::LINKTYPE_ETHERNET, &rows)
+    }
+
+    /// The wire of a file [`recorded_capture`] wrote: what each side sent, in order.
+    pub fn recorded_wire(capture: &[u8]) -> Vec<(Side, Vec<u8>)> {
+        /// Ethernet, IPv4 and TCP, each without options, as [`tcp_packet`] writes them.
+        const HEADERS: usize = 14 + 20 + 20;
+        let file = wz_capture::pcap::parse(capture).expect("the capture reads as a pcap");
+        file.packets
+            .iter()
+            .map(|packet| {
+                let side = match u16::from_be_bytes([packet.data[34], packet.data[35]]) {
+                    RECORDED_DIALER_PORT => Side::FromDialer,
+                    RECORDED_LISTENER_PORT => Side::FromListener,
+                    port => panic!("a recorded wire has two ports, and {port} is neither"),
+                };
+                (side, packet.data[HEADERS..].to_vec())
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -10911,11 +10952,9 @@ pub mod wire_tap {
         /// changed the sweep's INPUT: a flipped byte now breaks a checksum as
         /// well as a field, so a position can move from "the decoder objected"
         /// to "the capture never parsed". Nobody re-measured the split. And the
-        /// only consumer is `zenohd_wire_dissection.rs`, which asserts
-        /// `swept > 0` and `yielded_err > 0` — so a move between the other
-        /// buckets keeps every assertion green — and it is `#[ignore]`d behind
-        /// a real zenohd, so the unmeasured classification sat behind an
-        /// interop lane.
+        /// only consumer is `recorded_zenohd_sessions.rs`, which asserts
+        /// `yielded_err > 0`, so a move between the other buckets keeps every
+        /// assertion there green.
         ///
         /// This test answers both. The recording is CRAFTED rather than
         /// captured, from `wz-session-wire-fixtures`' own Init/Open bytes, so
@@ -11043,6 +11082,20 @@ pub mod wire_tap {
             direction_lost: 3,
             still_clean: 11,
         };
+
+        /// A recorded wire reads back as it was written, both sides and an empty segment
+        /// included. Turned red by a header length or a port that the writer and the reader
+        /// take differently.
+        #[test]
+        fn a_recorded_capture_reads_back_as_the_wire_it_was_written_from() {
+            let wire = vec![
+                (Side::FromDialer, b"from the dialer".to_vec()),
+                (Side::FromListener, vec![0, 0]),
+                (Side::FromListener, Vec::new()),
+                (Side::FromDialer, vec![7; 300]),
+            ];
+            assert_eq!(recorded_wire(&recorded_capture(&wire)), wire);
+        }
 
         /// R311y888 (open-debt item 363) — THE PCAP THIS MODULE SYNTHESISES IS
         /// CHECKSUM-CLEAN, in both directions.
@@ -11566,7 +11619,7 @@ pub mod ext_bodies {
 ///
 /// ## Why a second reader at all
 ///
-/// `tests/wz_chain_drop_zenohd_interop.rs` measures what a genuine `zenohd`
+/// `tests/it/files/recorded_stalled_chains.rs` reads what a genuine `zenohd`
 /// puts on the wire when it abandons a fragment chain, and its headline is that
 /// the `0x3 Drop` marker is NOT there. Asking wz's own dissector would make the
 /// census vouch for itself, so the walk here is written against upstream's
@@ -11575,15 +11628,9 @@ pub mod ext_bodies {
 ///
 /// ## Why it lives in the lib rather than beside the leg that uses it
 ///
-/// Because its control group has to RUN, and in that file it could not. Layer
-/// C0 requires `#[ignore]` of every `#[test]` in a binary-dep fixture, and
-/// Layer Z runs those with `-- --ignored`, which selects an un-ignored one
-/// never — so a control group written next to the leg would be gated out of the
-/// default lane by C0 and out of Z by the flag. That is R311y479's "a witness in
-/// no lane" class, and this module takes the same repair a prior round took for
-/// `the_stalled_message_offers_hypotheses_rather_than_a_verdict`: the assertion
-/// moved to the lib, where it needs no zenohd, no demo and no socket, and
-/// `cargo test --workspace` reaches it.
+/// Because more than one test reads a fragment's ext chain with it, one of them
+/// over the wire of a real `zenohd` that only Layer Z runs, and its control
+/// group has to run where no `zenohd` is.
 ///
 /// ## What the control group is FOR
 ///
@@ -11594,11 +11641,10 @@ pub mod ext_bodies {
 /// defect that survives every assertion the leg was filed with is a narrowed ID
 /// MASK, not a reordered chain walk. Reordering takes `first_marked` down too —
 /// upstream never writes First and Drop on one batch, so both are last on
-/// theirs — and the leg's own `first_marked >= 1` precondition reds on it. With
+/// theirs — and the leg's own count of chain starts reds on it. With
 /// `EXT_EID_MASK` narrowed to `0x7E` instead, `0x2` still matches itself while
-/// `0x3` folds onto it and can never match: both arms keep `first_marked` (1
-/// and 7), both keep `drop_marked == 0`, every pre-existing assertion passes,
-/// and only `drop_reader_alive_on` reds.
+/// `0x3` folds onto it and can never match: every count stays as it was, and
+/// only `drop_reader_alive_on` reds.
 pub mod fragment_ext {
     use super::wire_tap::Side;
 

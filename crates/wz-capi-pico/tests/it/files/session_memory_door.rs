@@ -10,7 +10,7 @@
 //! admits; a row past the last and the null arguments are refused by name. With the document door,
 //! a session opened with a document that lowers the batch size reports its link's buffers at the
 //! lowered size, and not at the build's. That the rows add up to what an open took of the host is
-//! held where the host is asked (`tests/region_pages.rs`) and by the engine's own tests.
+//! held where the host is asked (`tests/system/files/region_pages.rs`) and by the engine's own tests.
 //!
 //! The sessions are of the simulated world (`crate::world`), the dialler reaching the listener
 //! over streams of the program's transport (`crate::streams`): the report is the subject, and no

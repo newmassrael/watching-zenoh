@@ -40,6 +40,7 @@ pub(super) fn told<T>(received: &Receiver<T>) -> Vec<T> {
 
 /// A watch of the transports of `session` from now on, and what it is told: the zid of each and
 /// whether it came or went. The watch stands while the first of the two does.
+#[cfg(feature = "unstable")]
 pub(super) fn transports_told(session: &Node) -> (impl Sized, Receiver<String>) {
     let (teller, events) = channel();
     let teller = Mutex::new(teller);
@@ -81,6 +82,7 @@ fn two_sessions_see_each_other_until_one_closes() {
 /// holds both while both are turned. Turned red by a driver that leaves the keep-alives to a task the
 /// open did not start (the one turned is lost too), or by an open for a driver that starts such a task
 /// (the other is kept).
+#[cfg(feature = "unstable")]
 #[test]
 fn a_driven_session_keeps_its_lease_by_its_driver_and_one_nobody_turns_loses_it() {
     const LEASE_NS: u64 = 1_000_000_000;

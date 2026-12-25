@@ -8,6 +8,11 @@ use std::process::{Command, Stdio};
 
 use tempfile::NamedTempFile;
 use wz_codegen_build::zenohd_binary;
+#[cfg(all(unix, feature = "transport_unixsock-stream"))]
+use wz_host_test_support::dial_back::{spawn_up, UpChild};
+
+#[cfg(all(unix, feature = "transport_unixsock-stream"))]
+use crate::session::{HOUR_MS, PATIENT};
 
 /// A zenohd to start, and the file both its streams go to.
 pub(crate) struct Written(NamedTempFile);
@@ -32,8 +37,23 @@ pub(crate) fn zenohd<I: AsRef<std::ffi::OsStr>>(
     (command, Written(written))
 }
 
+/// A zenohd router that listens at `locator`, its listener open, for a test that reads nothing of
+/// what it writes. It finds no other node, and is held to the bounds of the sessions it meets.
+#[cfg(all(unix, feature = "transport_unixsock-stream"))]
+pub(crate) fn router_at(locator: &str) -> UpChild {
+    let mut args = ["-l", locator, "--no-multicast-scouting"]
+        .map(str::to_owned)
+        .to_vec();
+    for key in PATIENT {
+        args.extend(["--cfg".to_owned(), format!("{key}:{HOUR_MS}")]);
+    }
+    spawn_up("the zenohd router", &mut zenohd(args).0)
+}
+
 impl Written {
     /// All of it, once `zenohd` is over: dropped, which ends a process that still ran.
+    // Which files of this executable read it depends on the build's doors.
+    #[allow(dead_code)]
     pub(crate) fn once_over<P>(&self, zenohd: P) -> String {
         drop(zenohd);
         std::fs::read_to_string(self.0.path()).expect("what zenohd wrote is text")

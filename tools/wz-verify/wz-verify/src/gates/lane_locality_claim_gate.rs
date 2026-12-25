@@ -36,6 +36,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::Corpus;
 
+use crate::counts::Parts;
 use crate::gate::{
     prog, Context, Gate, Origin, Reads, Report, Tallies, Tally, HOSTED_WORKFLOWS, NO_BASE,
 };
@@ -286,7 +287,7 @@ impl Gate for LaneLocalityClaimGate {
         }
     }
 
-    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
         Some(
             false_claims(tree)
                 .map(|tally| Tallies::from([("false locality claims".to_string(), tally)])),
@@ -410,7 +411,7 @@ mod tests {
                 (HOSTED_WORKFLOWS[0], format!("run: x --layer {lanes}\n")),
                 (STORE, store),
             ]);
-            GATE.counts(&corpus)
+            GATE.counts(&corpus, &Parts::none())
                 .expect("the gate holds a count")
                 .map(|tallies| tallies["false locality claims"].held.clone())
         };
@@ -424,7 +425,7 @@ mod tests {
         // Red when a tree with no claim, or no workflow, is counted as one with none that is false.
         assert!(counted("C1v", "nothing").is_err());
         let none = Corpus::in_memory([("docs/a.md", "prose\n")]);
-        assert!(matches!(GATE.counts(&none), Some(Err(_))));
+        assert!(matches!(GATE.counts(&none, &Parts::none()), Some(Err(_))));
     }
 
     #[test]
