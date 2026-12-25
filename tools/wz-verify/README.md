@@ -17,7 +17,7 @@ lexer decides by definition.
 
 ```
 tools/wz-verify/
-  Cargo.toml            the workspace: wz-corpus, wz-home-path, wz-verify, wz-plan
+  Cargo.toml            the workspace: wz-corpus, wz-home-path, wz-round-prose, wz-verify, wz-plan
   wz-corpus/            the one reader of a tree and of its corpus (a library)
     tree.rs             Corpus, SourceFile: enumeration through git (a work tree or a commit),
                         lazy per-file views (text, TOML, JSON), cargo metadata once per question
@@ -29,6 +29,8 @@ tools/wz-verify/
     pytok.rs, pyparse.rs, ast.rs   a Python 3.12 parser
     yaml.rs, shell.rs   PyYAML's safe_load; the shell reader of lane_digest
     xml.rs              xml.etree.ElementTree over expat: the tree, or ParseError's text
+    text.rs             lookbehind, fnmatch and repr as the Python gates use them
+    report.rs           what a gate prints, and its exit code
     strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
     syntax.rs           items, structs, test-only spans, module declarations, by syn
     tables.rs           top-level const and static items, the strings they hold, and the names
@@ -38,13 +40,15 @@ tools/wz-verify/
     lines.rs            byte offset -> line
   wz-verify/            the gates and their command line (a binary)
     build.rs            the registry: one module per file of src/gates/, and ALL
-    gate.rs             the Gate trait, Report (with its exit code), the argparse of a standard
+    gate.rs             the Gate trait, the argparse of a standard
                         gate, Context (one corpus per process), Site
     gates/<module>.rs   the port of scripts/lib/<module>.py, one file per gate (PORTING.md)
     decl.rs             the [[limit]] rows of deploy/wz-config.toml the gate reads
-    text.rs             lookbehind, fnmatch and repr as the Python gates use them
   wz-home-path/         the rule of home_path_range_gate, and the binary the push hook runs it
                         as: no dependency, so no change of a gate builds it again
+  wz-round-prose/       what a round's prose is held to before the ledger freezes it: the rules of the
+                        three gates that read one, and the binary a landing's filing runs them as.
+                        It uses wz-corpus alone, so no change of another gate builds it again
   wz-plan/              the lane planner of RFC 0001 (its own README)
 ```
 
