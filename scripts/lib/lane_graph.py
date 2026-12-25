@@ -2067,18 +2067,19 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
 
 
 def _named_files(tree, path: str, owner: str | None, narrowed: bool, links: tuple[str, ...],
-                 without: frozenset[str] = frozenset()) -> tuple[tuple[str, str | None], ...]:
+                 without: frozenset[str] = frozenset()) -> tuple[tuple[str, str | None, bool], ...]:
     """Each place of a file (`_raw_places`) not in `without` that names something of the tree, a
     tracked path at or below it or a gitlink of `links` it is or is inside of, sorted: (the
-    place, that gitlink or None)."""
-    def make() -> tuple[tuple[str, str | None], ...]:
+    place, that gitlink or None, whether a declared run-time read alone names it)."""
+    def make() -> tuple[tuple[str, str | None, bool], ...]:
         out = []
-        for place in sorted(_raw_places(tree, path, owner, narrowed)):
+        compiled = _raw_places(tree, path, owner, narrowed, declared=False)
+        for place in sorted(compiled | _raw_places(tree, path, owner, narrowed)):
             if place in without:
                 continue
             link = next((g for g in links if place == g or place.startswith(g + "/")), None)
             if link is not None or place in tree.entries or tree.under(place):
-                out.append((place, link))
+                out.append((place, link, place not in compiled))
         return tuple(out)
 
     entry = tree.entries.get(path)
@@ -2087,7 +2088,8 @@ def _named_files(tree, path: str, owner: str | None, narrowed: bool, links: tupl
     return git_tree.kept(_NAMED, (shape(tree), links, entry.oid, path, owner, narrowed, without), make)
 
 
-def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
+def _raw_places(tree, path: str, owner: str | None, narrowed: bool, declared: bool = True) -> set[str]:
+    """The places `path` names, without the ones its declared run-time reads name where not `declared`."""
     base = posixpath.dirname(path) if owner is None else owner
     out: set[str] = set()
     if path.endswith(".rs"):
@@ -2095,7 +2097,7 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
         for s in scan.kept_strings if narrowed else scan.strings:
             _string_places(path, base, s, out)
         # A declared run-time read is written from the tree's root, not from the source.
-        for s in scan.kept_data if narrowed else scan.data:
+        for s in (scan.kept_data if narrowed else scan.data) if declared else ():
             c = _norm(s)
             if c is not None:
                 out.add(c)
@@ -2421,8 +2423,11 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
     place a Rust source's string literal or a manifest's string may name, or a module a Python
     script imports from its own directory (`_raw_places`), and what those files name in turn,
     until nothing new is named. A source `views` lists without its
-    test-only items is a dependency's, read for its kept literals and `mod`s; any other source is
-    read for every literal, as a build of its tests compiles them. This is how
+    test-only items is a dependency's, read for its kept literals and `mod`s. So is a source that
+    only a declared run-time read names, which the run reads as text or hands to a build of its
+    own, and a source that such a source or a dependency's names: whoever runs their tests builds
+    them by a call of its own. Any other source is read for every literal, as a build of its tests
+    compiles them. This is how
     `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x/", ..))`, an `include_str!` and a
     manifest's `build = ".."` reach a file no package holds. A manifest's string that names a
     package directory is an edge of the graph, not a read. A place inside a submodule is its
@@ -2436,18 +2441,23 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
     held = set(paths)
     found: set[str] = set()
     links: dict[str, str] = {}
-    followed: set[str] = set()
+    # Of `found`, the sources no build of this one compiles with their tests; each place followed,
+    # and whether so. One named both ways is followed again, its test-only items read then.
+    untested: set[str] = set()
+    followed: dict[str, bool] = {}
     queue = sorted(paths, reverse=True)
     while queue:
         path = queue.pop()
         manifest = posixpath.basename(path) == "Cargo.toml"
         if not (manifest or path.endswith((".rs", ".py"))):
             continue
-        for place, link in _named_files(tree, path, _owner(path, level), manifest or path in views, submodules,
-                                        graph_dirs if manifest else frozenset()):
-            if place in followed:
+        narrowed = path in views or path in untested
+        for place, link, at_run in _named_files(tree, path, _owner(path, level), manifest or narrowed, submodules,
+                                                graph_dirs if manifest else frozenset()):
+            apart = at_run or narrowed
+            if place in followed and (apart or not followed[place]):
                 continue
-            followed.add(place)
+            followed[place] = apart
             if link is not None:
                 links[link] = gitlinks[link]
                 continue
@@ -2457,6 +2467,11 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
                 elif named not in held:
                     held.add(named)
                     found.add(named)
+                    queue.append(named)
+                    if apart:
+                        untested.add(named)
+                elif named in untested and not apart:
+                    untested.remove(named)
                     queue.append(named)
     return found, links
 
@@ -3242,7 +3257,14 @@ def selftest() -> int:
         "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
                              'const S: &str = include_str!("../../../share/data.txt");\n'
                              'fn d(x: X) { wz_codegen_build::data("share/declared.txt"); x.data("share/method.txt"); }\n'
-                             'fn s() { wz_codegen_build::data("tool/run.py"); }\n'),
+                             'fn s() { wz_codegen_build::data("tool/run.py"); }\n'
+                             'fn t() { wz_codegen_build::data_dir("apart"); wz_codegen_build::data("both/late.rs"); }\n'),
+        "w/gen/src/z.rs": 'include!("../../../both/late.rs");\n',
+        "apart/x/src/lib.rs": ('const K: &str = include_str!("../kept.txt");\ninclude!("../../../next/n.rs");\n'
+                               '#[cfg(test)]\nmod t {\n    fn d() { data_dir("far/lib"); }\n}\n'),
+        "apart/x/kept.txt": "", "far/lib/f.txt": "", "far/next.txt": "", "far/late.txt": "",
+        "next/n.rs": '#[cfg(test)]\nconst N: &str = include_str!("../far/next.txt");\n',
+        "both/late.rs": '#[cfg(test)]\nconst L: &str = include_str!("../far/late.txt");\n',
         "tool/run.py": ("import json, one as o\nfrom two import f\nfrom . import five\n"
                         "def g():\n    import three.sub\n# import four\n"),
         "tool/one.py": "import deep\n", "tool/two.py": "", "tool/three.py": "", "tool/four.py": "",
@@ -3293,6 +3315,15 @@ def selftest() -> int:
     # Red if a dependency's test-only declaration is followed when its tests are not built.
     expect("a dependency's test-only declaration is not reached",
            "share/dep-tests/one.txt" not in files, sorted(files))
+    # Red if a source a test reads at run time, or one such a source names, is read as if its tests
+    # were built here (every test that reads a directory of crates would read what each one's tests
+    # name), or is not read at all.
+    expect("a source read at run time is followed outside its test-only items",
+           {"apart/x/src/lib.rs", "apart/x/kept.txt", "next/n.rs"} <= files
+           and not files & {"far/lib/f.txt", "far/next.txt"}, sorted(files))
+    # Red if a source the build includes, and a run-time read named before it did, keeps the narrower reading.
+    expect("a source the build compiles is read whole, whatever else reads it at run time",
+           {"both/late.rs", "far/late.txt"} <= files, sorted(files))
     # Red if a manifest's member or path dependency is read as a file the build reads: the
     # workspace manifest names every member, and none of them is in this build.
     expect("a member a manifest names is no read", not any(p.startswith("w/lone/") for p in files),

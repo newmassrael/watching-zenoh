@@ -637,7 +637,7 @@ impl LiveAdapter {
                     octets,
                 };
                 let port = slot.name.clone();
-                self.crossed(&port, Direction::FromImplementation, Some(pieces));
+                self.crossed(&port, Direction::FromImplementation, Some(pieces), None);
                 return Some((port, taken));
             }
             LinkEvent::Closed { how } => {
@@ -646,7 +646,7 @@ impl LiveAdapter {
                 if let Some(control) = &slot.control {
                     let port = control.port.clone();
                     let taken = Crossing::Value((control.link_closed)(how));
-                    self.crossed(&port, Direction::FromImplementation, None);
+                    self.crossed(&port, Direction::FromImplementation, None, None);
                     return Some((port, taken));
                 }
                 Ended::Closed(how)
@@ -661,8 +661,15 @@ impl LiveAdapter {
         None
     }
 
-    /// Record that a message crossed `port` in the reads or writes `pieces`.
-    fn crossed(&self, port: &str, direction: Direction, pieces: Option<RangeInclusive<u64>>) {
+    /// Record that a message crossed `port` in the reads or writes `pieces`, or that `unsent` kept
+    /// a send from it.
+    fn crossed(
+        &self,
+        port: &str,
+        direction: Direction,
+        pieces: Option<RangeInclusive<u64>>,
+        unsent: Option<Fault>,
+    ) {
         let octets = pieces.map(|pieces| TapSpan {
             link: port.to_string(),
             direction,
@@ -676,6 +683,7 @@ impl LiveAdapter {
                 port: port.to_string(),
                 direction,
                 octets,
+                unsent,
             });
     }
 }
@@ -685,17 +693,17 @@ impl SystemAdapter for LiveAdapter {
         if self.environment.cancel.is_cancelled() {
             return;
         }
-        let pieces = match self.carry(system_port, crossing) {
-            Ok(pieces) => pieces,
+        let (pieces, unsent) = match self.carry(system_port, crossing) {
+            Ok(pieces) => (pieces, None),
             Err(fault) => {
                 // What a cancel cut short is the cancel's, and no fault.
                 if !self.environment.cancel.is_cancelled() {
-                    self.fault(fault);
+                    self.fault(fault.clone());
                 }
-                None
+                (None, Some(fault))
             }
         };
-        self.crossed(system_port, Direction::ToImplementation, pieces);
+        self.crossed(system_port, Direction::ToImplementation, pieces, unsent);
     }
 
     fn next_input(&self) -> Option<Instant> {
@@ -1319,6 +1327,7 @@ mod tests {
             port: port.to_string(),
             direction,
             octets,
+            unsent: None,
         };
         assert_eq!(
             *adapter.crossings().lock().unwrap(),
@@ -1348,6 +1357,10 @@ mod tests {
                 port: "nowhere".to_string(),
                 direction: Direction::ToImplementation,
                 octets: None,
+                unsent: Some(Fault::Unsent {
+                    port: "nowhere".to_string(),
+                    why: Unsent::NotHeld,
+                }),
             }]
         );
     }

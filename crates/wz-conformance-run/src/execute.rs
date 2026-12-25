@@ -158,6 +158,7 @@ pub fn execute(
     log(LogRecord {
         json: &first,
         octets: None,
+        unsent: None,
     });
     let ran = match over {
         _ if cancel.is_cancelled() => Err(None),
@@ -187,10 +188,11 @@ pub fn execute(
         .unwrap_or_else(PoisonError::into_inner);
     let until = ran.seen.stopped_at();
     let configuration = &case.test_case.configuration;
-    for (json, octets) in lines(&ran.result.records, until, configuration, &crossed) {
+    for (json, octets, unsent) in lines(&ran.result.records, until, configuration, &crossed) {
         log(LogRecord {
             json: &json,
             octets,
+            unsent,
         });
     }
 

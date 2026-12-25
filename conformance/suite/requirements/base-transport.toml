@@ -605,10 +605,10 @@ sources = [
 ]
 issue = '''
 The definition gives the message and when it is sent, not the reason of a close no error causes,
-which is the pinned implementation's. The flag S differs between implementations: the pinned one
-leaves it clear and closes link by link, and zenoh-pico sets it
-(`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `return _z_unicast_send_close(ztu, reason, false);`).
-On a session of one link both end the session.
+which is the pinned implementation's. That one leaves S clear and closes link by link, which ends a
+session of one link as S set does. zenoh-pico ends the link with no Close when its user closes the
+session: nothing calls the function that would send it
+(`vendor/zenoh-pico/src/transport/transport.c` @ `z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }`).
 '''
 
 [[requirement]]
@@ -619,7 +619,7 @@ aspect = "procedure"
 binds = "sender"
 text = '''
 What a node took to send on a link before it was asked to close, and did not drop by the
-message's congestion control, it sends before its Close.
+message's congestion control, it sends before its Close, and before it ends the link.
 '''
 sources = [
     '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `p.push_transport_message(msg, Priority::Background);`',

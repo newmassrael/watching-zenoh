@@ -2061,6 +2061,7 @@
 # a build of neither `listen` nor `group` holds that one face alone.
 "wz-capi-coop:tests::congestion:::21519900" = "wz-capi-coop|hook|tests::congestion::|"
 "wz-capi-coop:tests::congestion:::21519900 listen" = ""
+"wz-capi-coop:tests::congestion:::21519900 local-subscriber" = ""
 
 # The waits of a stalled link where every face shares the session's send lock (`wz_send_lock`:
 # `listen` and `threads` without `face-send-places`), with `tx-held-wait`, which the send-lock leg
@@ -2083,6 +2084,7 @@
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 -default" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 key-matching-listener" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 local-subscriber" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 push" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 query" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 queryable" = ""

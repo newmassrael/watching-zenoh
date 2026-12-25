@@ -8196,6 +8196,10 @@ mod close_ports;
 // What a session's close tells the peer of each of its links.
 mod close_tells;
 // What a session's close writes of what its links hold, and how long it waits for their room.
+// Two sessions of one thread, each a peer of the other: what the close of the first leaves to the
+// reads of the second.
+#[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
 // The locators a listening session's ports are reached at.
