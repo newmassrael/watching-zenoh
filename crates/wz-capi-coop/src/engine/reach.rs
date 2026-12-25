@@ -26,9 +26,10 @@
 //! open at once. On the heap policy no row lies in static memory: an open takes a row of the heap
 //! when the table holds no vacant one, and the table keeps it, generation and all, for the next
 //! open, so the sessions open at once have no bound but the heap's, as zenoh-pico allocates each
-//! session it opens. On a host whose rows come from its pages (`host-pages`) the rows the table
-//! grows by are carved from the system's fresh pages, a page holding the rows of many opens, and
-//! none is a block of the allocator: a row is never given back, so one of the allocator's would be
+//! session it opens. On a host whose rows come from its pages (`host-pages`) the table's first rows
+//! ([`HOST_ROWS`]) lie in static memory, on a page the process writes anyway, and the rows the table
+//! grows by past them are carved from the system's fresh pages, a page holding the rows of many opens,
+//! and none is a block of the allocator: a row is never given back, so one of the allocator's would be
 //! held by the program once its last session closed, where zenoh-pico's program holds nothing of
 //! its heap. Where a session lays its own tables (lent from its arena at the open, or in a
 //! region the build laid out) is another axis and decides nothing here. No row is ever given back
@@ -431,10 +432,15 @@ trait RowSource {
     type Rows: Sync + 'static;
 }
 
-/// The heap policy: no row in static memory, a row of the heap for an open that finds none vacant,
-/// kept for the next open, and no bound but the heap's.
+/// The rows a heap table keeps in static memory: on a host whose rows come from its pages, those of
+/// a process of two sessions, so that no page is mapped for a row of 24 bytes; and none elsewhere,
+/// where a row in static memory is RAM a build that opens no session would hold.
+const HOST_ROWS: usize = if cfg!(feature = "host-pages") { 2 } else { 0 };
+
+/// The heap policy: a row of the heap for an open that finds none vacant past the build's first
+/// ([`HOST_ROWS`]), kept for the next open, and no bound but the heap's.
 impl RowSource for Heap {
-    type Rows = EngineRows<0, true>;
+    type Rows = EngineRows<HOST_ROWS, true>;
 }
 
 /// The fixed policy: the build's `ENGINE_ROWS` rows in static memory, the one bound of the
@@ -1093,6 +1099,31 @@ mod tests {
             1,
             "CONTROL: the count sees an allocation"
         );
+    }
+
+    /// A heap table with rows in static memory opens its first sessions in them and grows by a row
+    /// past them, and a count over them takes only the rows it lacks. The CONTROL is the third open,
+    /// which grows the table. Turned red by a table that grows while a static row is vacant, or a
+    /// count that takes a row for each session.
+    #[test]
+    fn a_heap_tables_static_rows_are_taken_before_it_grows() {
+        static TABLE: EngineRows<2, true> = EngineRows::new();
+        static HELD: EngineRows<2, true> = EngineRows::new();
+        let statics: Vec<*const ()> = TABLE.fixed.iter().map(Row::at).collect();
+        let held = engine();
+        let reaches: Vec<ReachEngine<u32>> = (0..2)
+            .map(|_| put(&TABLE, &held).expect("a static row"))
+            .collect();
+        assert!(reaches.iter().map(|reach| &reach.at.row).eq(statics.iter()));
+        assert_eq!(grown(&TABLE), 0, "no row past the static ones");
+        let third = put(&TABLE, &held).expect("a row past them");
+        assert_eq!(grown(&TABLE), 1, "CONTROL: the table grew by one");
+        for reach in reaches.iter().chain([&third]) {
+            reach.clear();
+        }
+        assert_eq!(HELD.hold_to(3), Ok(()));
+        assert_eq!(grown(&HELD), 1, "the count lacked one row");
+        assert!(HELD.let_go_of_count());
     }
 
     /// What is left of the host's pages starts as words of zero, so the image keeps no initialised
