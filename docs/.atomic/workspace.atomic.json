@@ -4883,6 +4883,28 @@
         "A change of a crate's manifest still calls the regeneration, by the lock of xtask that the locks' derive writes: 95 of the 783 first-parent commits since 2026-12-22 move one.",
         "What a derive with no round takes after this is read from the queue's phases once it has landed."
       ]
+    },
+    "Round 7513": {
+      "decision_summary": "A publisher's put goes by the publisher's gate on each link, in every door that offers the gate.\n\nA gate on each new link (link-history-gate) was read only for a put named by its publisher's write filter. The Rust publisher and zenoh-c's advanced publisher send their puts by a key of their own, so their gates were stated, accepted and never read: a link that came up later was sent live samples before it had asked for the history.\n\nNaming those puts by the filter was considered and refused. Such a put reads its key's text from the filter's row past the take, on the word that nobody retracts the filter meanwhile. In Rust a session that shares its node retracts its filters on close while another thread may be in a put, both in safe code. So the put keeps lending its key and states in its options which publisher it is made through; the take that decides the put reads that publisher's gate, and a put whose publisher is gone is sent nowhere.",
+      "changes_bullets": [
+        "PublishOptions names the publisher a put is made through, and Session::key_of reads that publisher's gate under the take that decides the put; both only under link-history-gate",
+        "the Rust publisher's put, delete and sink and zenoh-c's advanced put, delete and shared-memory put name their publisher",
+        "deploy/counts/pending/link-gate-put-1225.toml: the two records of a put grow by that one field, 543 bytes of source"
+      ],
+      "verification_bullets": [
+        "before the fix both doors' new tests failed: every put reached every link, for bytes and for a chunk of shared memory; on the fix they pass",
+        "tests by name on 078049704627: zenoh-ext 21, wz-capi-c 6, wz-capi-coop 8, wz-session-core 18, none failed",
+        "images nostd, api and pdef against main b9ade22084: +0 flash and +0 RAM each",
+        "on eb7ad4bc391d: 18 static and ported gates exit 0, the door's preflight onto main a56fa1f4c4a0 exit 0",
+        "clippy, warnings denied, exit 0: wz-session-core, wz-capi-coop (default and all features), wz-capi-port, zenoh (all features and the tokio engine with the gate), zenoh-ext, wz-capi-c with the gate",
+        "not run: Windows, whole suites, the listed wz-capi-c host form again after main's 994dd035703, which repairs the three unused test helpers it failed on"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
