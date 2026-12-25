@@ -6910,7 +6910,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             return None;
         }
-        if let Some(row) = entry.get_mut().filter(|_| keeps || owes) {
+        // Read only where it is held: a build that holds none keeps no read of it.
+        let held_on = if keeps || owes { entry.get_mut() } else { None };
+        if let Some(row) = held_on {
             if idle {
                 gone.taken = row.callback.close().map(TakenRow::of_listener);
             }
