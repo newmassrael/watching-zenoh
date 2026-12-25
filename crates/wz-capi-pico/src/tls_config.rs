@@ -359,7 +359,7 @@ impl<'a> Keys<'a> {
     fn stating(cfg: &'a crate::config::ConfigState) -> Option<&'a crate::config::ConfigState> {
         const FIRST: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
         const LAST: u8 = Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY;
-        cfg.entries.may_hold_any::<FIRST, LAST>().then_some(cfg)
+        cfg.entries.holds_any::<FIRST, LAST>().then_some(cfg)
     }
 
     /// The session's keys alone.
