@@ -383,6 +383,7 @@ from readiness import await_listed  # noqa: E402
 from kit_compare import bootstrap_ratio  # noqa: E402
 import profile_input  # noqa: E402  (the one reading of a profile: package-include's)
 import run_text  # noqa: E402  (the list a library's code is laid out by: the `run-text` commands)
+import symbol_listing  # noqa: E402  (a library's symbols by their names)
 import text_faults  # noqa: E402  (the functions a native run faulted in: --fault-trace)
 from run_text import (  # noqa: E402
     ELF_PHDR, ELF_PT_LOAD, FAULT_AROUND_BYTES, RUN_TEXT_SECTION, TEXT_TRACE_TOOL, Refused,
@@ -1231,8 +1232,7 @@ def cmd_resident_text(result: pathlib.Path, library: pathlib.Path, arm: str) -> 
         data = library.read_bytes()
         vaddr, _ = exec_segment(data)
         span = run_section(data)
-        listing = subprocess.run(["nm", "--defined-only", "-S", "-C", str(library)], capture_output=True,
-                                 text=True, check=True).stdout
+        listing = symbol_listing.defined(library, "-S")
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError, Refused) as why:
         print(f"perf-matrix: resident-text refused: {why}", file=sys.stderr, flush=True)
         return 2
@@ -6978,8 +6978,7 @@ def cmd_heap_sites(run: pathlib.Path, perf: pathlib.Path, whole: int | None = No
             continue
         if library not in symbols_of:
             try:
-                listing = subprocess.run(["nm", "--defined-only", "-S", "-C", str(library)], capture_output=True,
-                                         text=True, check=True).stdout
+                listing = symbol_listing.defined(library, "-S")
             except (OSError, subprocess.CalledProcessError) as why:
                 print(f"perf-matrix: heap-sites refused, the symbols of {library} did not read: {why}", flush=True)
                 return 2

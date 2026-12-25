@@ -269,7 +269,12 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                arm's contract, as in zenoh-pico's single-threaded build:
  *                the library keeps no thread out. In the multi-threaded arm
  *                they are safe: a put made while the drive thread steps is
- *                held and written at the next step. */
+ *                held and written at the next step.
+ * The arm's rule is of calls at once, not of whose they are: the calls may come
+ * from one thread and then from another. The making of a handle (*_new) is
+ * under it, as is the drop of the string its refusal was told in. A handle whose
+ * own clause lets several threads call it is beside the rule for the calls that
+ * clause names. */
 
 /* The session opened from config is driven as drive says. Z_OK;
  * ZEXT_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;

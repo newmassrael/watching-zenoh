@@ -4129,23 +4129,6 @@ impl Sim {
         }
     }
 
-    /// [`Self::open`] in the memory and by the plan `storage` names (`Session::open_made_in`):
-    /// the open whose reservations a test counts.
-    #[cfg(wz_on_use)]
-    pub(super) fn open_made_in<S: crate::arena::RegionSet + ?Sized>(
-        &self,
-        config: crate::tests::Stated,
-        storage: crate::arena::OpenStorage<S>,
-    ) -> EngineHold<SimEngine> {
-        self.try_open_made_in(
-            self.entropy(),
-            config,
-            wz_session_core::policy::SessionPolicy::defaults(),
-            storage,
-        )
-        .expect("the session opens")
-    }
-
     /// The open of `Session::open_made_in` on the simulated network and the simulation's
     /// clock, its config read from `source`, its entropy `entropy` and its policy `policy`, in
     /// the memory and by the plan `storage` names: its answer handed back, so a test holds an open

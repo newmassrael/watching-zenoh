@@ -3,6 +3,7 @@
 
 mod bsd_af_tcpdump_adjudicator;
 mod conformance_upper_tester_on_pico;
+mod conformance_upper_tester_on_zenoh_c;
 mod ip_protocol_opinion_split;
 mod layer3_keyexpr_canon;
 mod one_dialled_peer;
@@ -17,6 +18,7 @@ mod pico_string_array_alias_twice_and_diff;
 mod r300_outbound_keyexpr_gate;
 mod raweth_framing_pico_layout;
 mod upper_tester;
+mod upper_tester_programs;
 mod wz_fs_backend_shares_a_directory_with_upstream;
 mod wz_peer_reject_without_feature;
 mod wz_router_reject_without_feature;

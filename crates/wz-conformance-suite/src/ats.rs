@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::documents::{document, imported};
 use crate::names::{feature_name, module_parameter};
 use crate::selection::Selection;
 use crate::structure::{Configuration, Purpose, Structure};
@@ -439,65 +440,6 @@ pub fn guard_duration(text: &str) -> Option<Duration> {
     digits.parse().ok().filter(|count| *count > 0).map(unit)
 }
 
-/// The documents of one test case the suite realises that say what it needs of a test system.
-struct CaseDocuments {
-    purpose: &'static str,
-    /// The document of its test configuration.
-    configuration: &'static str,
-    /// The documents of its component types.
-    components: &'static [&'static str],
-}
-
-macro_rules! case_documents {
-    ($purpose:literal, $configuration:literal, [$($component:literal),+]) => {
-        CaseDocuments {
-            purpose: $purpose,
-            configuration: include_str!(concat!(
-                "../../../conformance/suite/ats/configurations/",
-                $configuration
-            )),
-            components: &[$(include_str!(concat!(
-                "../../../conformance/suite/ats/components/",
-                $component
-            ))),+],
-        }
-    };
-}
-
-/// The documents of every test case the suite realises.
-const CASE_DOCUMENTS: &[CaseDocuments] = &[
-    case_documents!(
-        "TP-INIT-1",
-        "tp_init_1_configuration.scxml",
-        ["tp_init_1_lt.scxml"]
-    ),
-    case_documents!(
-        "TP-INIT-2",
-        "tp_init_2_configuration.scxml",
-        ["tp_init_2_lt.scxml"]
-    ),
-    case_documents!(
-        "TP-INIT-3",
-        "tp_init_3_configuration.scxml",
-        ["tp_init_3_lt.scxml"]
-    ),
-    case_documents!(
-        "TP-OPEN-1",
-        "tp_open_1_configuration.scxml",
-        ["tp_open_1_lt.scxml"]
-    ),
-    case_documents!(
-        "TP-EXT-1",
-        "tp_ext_1_configuration.scxml",
-        ["tp_ext_1_lt.scxml"]
-    ),
-    case_documents!(
-        "TP-EXT-2",
-        "tp_ext_2_configuration.scxml",
-        ["tp_ext_2_lt.scxml"]
-    ),
-];
-
 /// The port type documents a system port of a test case may be of.
 const TMP_PORT_FILE: &str = "tmp_port.scxml";
 const WIRE_PORT_FILE: &str = "wire_port.scxml";
@@ -520,11 +462,39 @@ pub struct CaseNeeds {
 /// Refused: a purpose the suite does not realise, and a document whose system port is of no port
 /// type a test system carries.
 pub fn case_needs(id: &str) -> Result<CaseNeeds, String> {
-    let documents = CASE_DOCUMENTS
-        .iter()
-        .find(|documents| documents.purpose == id)
-        .ok_or_else(|| format!("{id}: the suite holds no test case of it"))?;
-    needs_of(documents.configuration, documents.components).map_err(|e| format!("{id}: {e}"))
+    let case = format!("ats/{}", case_path(id));
+    if document(&case).is_none() {
+        return Err(format!("{id}: the suite holds no test case of it"));
+    }
+    let [configuration] = &imports_of(&case, "test-configuration")?[..] else {
+        return Err(format!("{case}: runs in no one configuration"));
+    };
+    let components = imports_of(configuration, "test-component")?;
+    let components = components.iter().map(|path| text_of(path));
+    needs_of(
+        text_of(configuration)?,
+        &components.collect::<Result<Vec<_>, _>>()?,
+    )
+    .map_err(|e| format!("{id}: {e}"))
+}
+
+fn text_of(path: &str) -> Result<&'static str, String> {
+    document(path).ok_or_else(|| format!("{path}: is no document of the suite"))
+}
+
+/// The paths of the documents of the kind `kind` the document at `path` imports.
+fn imports_of(path: &str, kind: &str) -> Result<Vec<String>, String> {
+    let document = roxmltree::Document::parse(text_of(path)?);
+    let document = document.map_err(|e| format!("{path}: is not XML: {e}"))?;
+    let imports = document.root_element().children().filter(|node| {
+        node.has_tag_name((SCE_NAMESPACE, "import")) && node.attribute("kind") == Some(kind)
+    });
+    imports
+        .map(|import| {
+            let src = import.attribute("src").unwrap_or_default();
+            imported(path, src).ok_or_else(|| format!("{path}: imports {src:?}, outside the suite"))
+        })
+        .collect()
 }
 
 fn needs_of(configuration: &str, components: &[&str]) -> Result<CaseNeeds, String> {
@@ -945,48 +915,25 @@ guard = "60s"
         }
     }
 
-    /// The needs are read from the documents the cases name, and from every one of them.
     #[test]
     fn the_needs_of_every_realised_case_are_read_from_its_documents() {
         let (_, structure) = committed();
         let ats = AtsFile::committed().unwrap();
-        let realised = executions(&structure, &ats).unwrap();
-        let mut held: Vec<&str> = CASE_DOCUMENTS.iter().map(|d| d.purpose).collect();
-        let mut ids: Vec<&str> = realised.iter().map(|e| e.purpose.id.as_str()).collect();
-        held.sort_unstable();
-        ids.sort_unstable();
-        assert_eq!(held, ids);
-        for documents in CASE_DOCUMENTS {
-            let name = case_name(documents.purpose);
-            let dir = wz_codegen_build::data_dir("conformance/suite/ats");
-            let read = |path: String| std::fs::read_to_string(dir.join(path)).unwrap();
-            let case = read(case_path(documents.purpose));
+        for execution in executions(&structure, &ats).unwrap() {
+            let id = &execution.purpose.id;
+            let needs = case_needs(id).unwrap();
             assert!(
-                case.contains(&format!("../configurations/{name}_configuration.scxml")),
-                "{name}"
+                needs.upper_tester.is_some() && !needs.links.is_empty(),
+                "{id}"
             );
+            let name = case_name(id);
             assert_eq!(
-                documents.configuration,
-                read(format!("configurations/{name}_configuration.scxml"))
+                imports_of(&format!("ats/cases/{name}.scxml"), "test-configuration").unwrap(),
+                [format!("ats/configurations/{name}_configuration.scxml")]
             );
-            let imported = documents
-                .configuration
-                .matches(r#"import kind="test-component""#)
-                .count();
-            assert_eq!(documents.components.len(), imported, "{name}");
-            for component in documents.components {
-                let at = component
-                    .find(r#"sce:kind="test-component" name=""#)
-                    .unwrap();
-                let named = component[at..].split('"').nth(3).unwrap();
-                assert!(
-                    documents
-                        .configuration
-                        .contains(&format!("../components/{named}.scxml")),
-                    "{name}: {named}"
-                );
-            }
         }
+        let refused = imports_of("ats/cases/none.scxml", "test-component").unwrap_err();
+        assert!(refused.contains("is no document"), "{refused}");
     }
 
     #[test]
@@ -1014,7 +961,7 @@ guard = "60s"
 
     #[test]
     fn a_system_port_no_test_system_carries_is_refused() {
-        let configuration = CASE_DOCUMENTS[0].configuration;
+        let configuration = text_of("ats/configurations/tp_init_1_configuration.scxml").unwrap();
         let other = edit(
             configuration,
             "../ports/wire_port.scxml",
