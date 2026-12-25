@@ -426,6 +426,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/arena_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_supply.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/closure_drops.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/close_beside.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_tells.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_drain.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_ports.rs` | excluded: test | Test-only file by its name. |
@@ -1134,6 +1135,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/quic_link/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/raweth_group.rs` | S5 | |
 | `crates/wz-runtime-coop/src/read_right.rs` | S5 | |
+| `crates/wz-runtime-coop/src/reading_out.rs` | S5 | |
 | `crates/wz-runtime-coop/src/reassembly_rx.rs` | S5 | |
 | `crates/wz-runtime-coop/src/runtime_impl.rs` | S5 | |
 | `crates/wz-runtime-coop/src/serial_link.rs` | S5 | |

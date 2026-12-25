@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+In a program of one thread, a session that closes while another session of the program is open no longer waits for its peers' ends: its links stay until each peer ended, read by the other sessions' reads, and the last session to close waits for all that stand. The wait for a peer's end is kept as it was, since a connection let go of with input unread is reset and takes from the peer what it had not read.
+'''
+changes = '''
+- wz-runtime-coop: reading_out keeps the closed sessions whose links' peers are still read, each in the row it holds since its open, so a close takes no memory
+- wz-own, wz-runtime-coop: a value may stand past its last holder once its children retired (RetiresFirst::stands_on), and is ended once by the turn that ends its last link
+- wz-capi-coop: a close beside an open session of the same thread waits for none; each read of another session gives those that stand a turn, and no callback of another session runs inside a close
+- wz-capi-coop: an open refused for memory waits for the closed sessions that hold theirs, then asks once more
+- wz-capi-pico: a session in memory the program provides, or in a region its config names, gives it back as its drop ends, as zext/memory.h states
+- wz-integration-tests: the system test pico_close_beside_an_open_session closes one of two sessions while its peer holds the link
+- builds with threads, and builds that do not listen, compile none of it
+'''
+verification = '''
+- wz-capi-coop in a one-thread form: 50 tests named close passed, five of them new (close_beside); with the change turned off four of the five failed, the close waiting 10,000 times for its peer, and the fifth, a session alone, passed in both
+- wz-runtime-coop: 3 tests of reading_out and 19 of kept passed; wz-capi-pico in one-thread forms: 5 of memory_provider, 4 of session_region, 1 of session_memory_beside_a_session passed
+- system tests against the libraries: pico_close_beside_an_open_session and pico_close_unread_twice_and_diff, 2 passed
+- clippy: 4 forms of the 19 the change selects, no warning; the other 15 were not run
+- 14 static gates exit 0; fact_owner_gate, facade_forward_gate, prose_feature_gate and deterministic_test_layer_gate exit 0; the preflight of the tip exits 0
+- flash and RAM of nostd, pdef and api against the merge base: +0; ship +0 on the change before its list moved crates; no image measured here is a one-thread build that listens, so its bytes are not measured
+- not run: the interpreter's lane, Windows, and a program of two sessions each other's peers on a host's sockets
+'''
+carry = '''
+- the drop of a session in memory the program provides still waits for its peers, up to ten seconds, where another session of the thread is the peer; the change after this one
+- a closed session's sockets stay while the program neither steps nor closes its other session
+- the reproduction close-one-thread.c was not run on the fixed library
+'''
