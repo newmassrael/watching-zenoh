@@ -976,6 +976,16 @@ pub trait LinkWaits: Send + Sync {
         0
     }
 
+    /// Whether the calling thread is inside a call this stack makes into the program, whose caller
+    /// holds what that call is made under: the session's lock, a face's place, the link's own
+    /// transmit half. A stack that cannot tell the thread of such a call answers `false`; with
+    /// `alone`, a build whose sessions one thread runs, the call is that thread's. The provided form
+    /// calls no program.
+    fn calls_program_here(&self, alone: bool) -> bool {
+        let _ = alone;
+        false
+    }
+
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
     /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
     /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that
