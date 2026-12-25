@@ -1429,6 +1429,19 @@ threads for a put and a deletion in turn; one of one encoding, 26 over what the 
 plain ones, 39 more with threads. A record that turns the kept Push is compared twice and copied into its room, which a
 stretch of one gets nothing back for.
 
+**S2, nothing of a body is kept** (`rxs-S2`), not measured yet:
+
+| part | what it is |
+|---|---|
+| what is compared at the start of a stretch | the front alone, once. The header and the encoding S1 kept behind it, and `RepeatedPush::turned_by` that wrote them anew, are gone |
+| the first record of a stretch | its body is read whole where it lies (`RepeatedPush::first`) |
+| each one behind it | compared with the front, the header and the encoding of the record before, in the frame itself; where they differ, the front is compared alone and the body read (`FrameRepeat::next`) |
+| an encoding | an id of one byte or two and a schema's length of one are read with no cursor, and any other by the codec's reader (`read_encoding`), as one is now read at each stretch |
+| what a link holds | less by the kept encoding's id and place |
+
+So a stretch of one pays one compare whatever its body says. Asking first whether a second record follows would add its own
+cost to each of them.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through

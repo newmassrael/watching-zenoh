@@ -1,0 +1,14 @@
+title = "nothing of a body is kept of a Push, and each stretch reads its first body where it lies"
+design = "docs/size/steps/rx-session.md"
+section = "2.23"
+status = "branch"
+branch = "ml-rx-source-front-1225"
+change = "I4f772557d6cdde36440b837a93d04f83863c7ce8"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "multi-listen-1224"
+# Pays what rxs-S1 owes on one receive and on sixteen plain ones. Finished with threads when one of an encoding of
+# eight in turn is at 3,796 or under, one of a put and a deletion in turn at 3,449, one of one encoding at 3,558 and
+# sixteen plain ones at 6,838, and with the batches rxs-S1 won no higher than it left them. Not measured yet.
+deletes = ["RepeatedPush::turned_by and the header and the encoding kept behind the front", "the first copy of a body's header and encoding into a kept Push's room"]
+after = ["rxs-S1"]
