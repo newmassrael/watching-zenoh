@@ -10918,6 +10918,64 @@
       "carry_forward_bullets": [
         "which test failed in Layer C0wv at the commit that was asked is not known from its last line; the next red of that leg names it"
       ]
+    },
+    "Round 7794": {
+      "decision_summary": "What a liveliness token's state costs to ask again is one comparison. The answer that was read is kept in the token's own row, with the told set and the count of the session's links it was read at, and it is given again only while both are what they were. Nothing that moves either writes the kept answer, so a link that comes or goes walks no token. It lies in the room a row keeps for a callback, which a token has none of, so no row is wider. A build whose told set is more than one word, one without link sets and one of 32-bit pointers keep nothing and read as before. On a library of one thread the read takes the session's lock in line.",
+      "changes_bullets": [
+        "StandsNote and StandsAs keep a token's told slots in its row, keyed by its told set and the links' generation",
+        "Listener::token hands the note out, and a token's row is made by Listener::new_token in every form",
+        "a debug build compares each kept answer with a new read and stops where they differ",
+        "the phase of a token's state is chosen of two values, with no arithmetic",
+        "two legs run the declaration pace and face table tests under ten faces, the build that keeps the answer",
+        "deleted: none; the walk stays as the one read behind the kept answer",
+        "the TKS-2 row of the size register and section 3 of its design document"
+      ],
+      "verification_bullets": [
+        "on the tip: wz-capi-coop declaration pace tests under ten faces 4 passed; clippy exit 0 on wz-capi-coop with every feature and wz-capi-pico with switch-doors,token-state",
+        "before the last merge with main: wz-capi-coop token tests under ten faces 20 passed and face table tests 8 passed; wz-session-core token and link tests 3 passed; wz-capi-pico token state 3 passed on many threads and 2 on one",
+        "before the last merge: clippy exit 0 on wz-capi-coop by default, wz-session-core with link-sets,entity-link-rules and the wz-capi-pico library with no operating system",
+        "before three merges with main: wz-capi-coop token tests on one thread under ten faces 20 passed",
+        "land_preflight --tip: exit 0",
+        "the instructions of a read and the sizes of the images are not measured on this change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a token's state read over twenty link orders on both forms, against the 183 it is compared with",
+        "the four images against main, whose size is asked of this change after it is handed over",
+        "step 4 of ODT: the door's four layers as one body, with the facts of a key read once"
+      ]
+    },
+    "Round 7795": {
+      "decision_summary": "A reply is handed from the record its read made, and a reply and a query each stand under a frame of their own: 992 bytes under a reply's callback in place of 1,600 in the api image. A library that lends alone builds no second read of a reply.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/reply/in_place.rs: a reply says whether it was read whole, and its record is completed where it lies",
+        "crates/wz-session-core/src/driver_loop.rs: a left record is handed as a Request or as an answer, and one with no owned projection keeps no view",
+        "crates/wz-session-core/src/network_message.rs: a body's parts are written into a place its caller lends",
+        "crates/wz-capi-coop/src/engine/direct.rs: the hand of a left record chooses, and each kind has a body of its own",
+        "crates/wz-capi-coop/src/engine/replies.rs: a reply's record is completed in place and not copied",
+        "docs/size/steps/session2-stack.md: sections 9.16 and 9.17"
+      ],
+      "verification_bullets": [
+        "the tip is f1819ba6b45 over 00b358ab6ac, its code at 64d5e35267d",
+        "images over 00b358ab6ac: nostd +16, pdef -636, api -604, static RAM 0",
+        "frames of the api image: hand_asked 672 to 8, a Request's hand 656, an answer's 192, hand_reply 928 to 800",
+        "wz-capi-coop tests:: at 64d5e35267d: 1,759 passed with its default features and the full set of mine, 740 without its default features",
+        "wz-session-core at be82442c128, the same core source as the tip: 487 passed with all features, 563 with an owned projection beside the lent form",
+        "the lines the new tests hold were changed and seen red: ReplyAsk::lent's read-whole check, AskPlace::leave's view, and of S2Q-18a the place let go of, the drop's let go and the walk's stop",
+        "wz-session-core checked for i686 with and without rx-lent-only, rc 0",
+        "clippy rc 0: wz-session-core default, all and no default features; wz-capi-coop with all features at the tip's code, default and no default features at be82442c128",
+        "the static gates 0; land_preflight rc 0",
+        "merged with main 1d3a38a7835, the narrow form of wz-capi-coop: 743 passed, 2 failed, and both fail on that main alone",
+        "not run: instructions, lines and the stack of the cells; the full form of wz-capi-coop on the merged content"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "stream-reply-error with one thread and the lines of two cells still lose; section 9.17 states step S2Q-19, which is also to pay the nostd's 16 and 48 bytes."
+      ]
     }
   },
   "inventory_entries": {
