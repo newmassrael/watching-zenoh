@@ -5515,7 +5515,7 @@ mod lent_frame_refusal {
                 });
                 let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
                 let put = HeadPut::of(kept, value);
-                let whole = put.saying(body);
+                let whole = put.saying(body.map(crate::publish_options::KeptBody::Said));
                 let put = KeptPut::of(kept_key, &put, &whole, send, ());
                 let got = one_frame(&|actions| {
                     actions

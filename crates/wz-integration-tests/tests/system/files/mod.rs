@@ -16,6 +16,7 @@ mod pico_query_target_twice_and_diff;
 mod pico_string_array_alias_twice_and_diff;
 mod r300_outbound_keyexpr_gate;
 mod raweth_framing_pico_layout;
+mod upper_tester;
 mod wz_fs_backend_shares_a_directory_with_upstream;
 mod wz_peer_reject_without_feature;
 mod wz_router_reject_without_feature;
