@@ -38,6 +38,7 @@ mod hand_in_beside_a_step;
 mod history_queryables_door;
 mod instance_key_doors;
 mod key_ids;
+mod last_commit_beside_a_call;
 mod lease_door;
 mod link_facts_doors;
 mod link_settings;

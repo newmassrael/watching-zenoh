@@ -175,7 +175,8 @@ since none of them can be built on a path where nothing was taken (3.2).
 ### 3.1 Where it lies
 
 A crate of its own, `crates/wz-own`, layer `sys` (rank 0 of `docs/design/crate-layers-and-hooks.md`),
-`no_std`, no allocator, no feature, no dependency but `portable-atomic` where the target has no native
+`no_std`, no allocator, one feature (`one-thread`: a library whose calls come from one thread at a time
+reads and writes a count apart), no dependency but `portable-atomic` where the target has no native
 atomics and, for its own tests under `cfg(loom)`, loom (a dev-dependency, so no other workspace's
 lock file carries it). Every atomic of the kernel goes through one module, `sync`, which is
 `core`'s (or the polyfill's) in every build and loom's in a test build with `--cfg loom`: the

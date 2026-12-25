@@ -74,6 +74,21 @@ mod group_peers;
 #[path = "../support/program_world.rs"]
 mod world;
 
+// A program whose transport carries nothing, for the file that reads what a session leaves with it.
+#[cfg(all(
+    feature = "link-tcp",
+    feature = "peer",
+    feature = "app-transport-lend",
+    feature = "memory-provider",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "single-thread",
+    feature = "model"
+))]
+#[path = "../support/still_program.rs"]
+mod still_program;
+
 // The streams of that world, over the program's transport.
 #[cfg(all(
     feature = "app-transport",
