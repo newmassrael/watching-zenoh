@@ -78,6 +78,10 @@ from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree, git, repo_e
 from land_preflight import Queued  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+#: What the selftest reads of the tree (changed_gate_selftests.py): the toolchain of the compiler it starts. Declared so
+#: that a landing which changes a module this one imports runs it first. One gave `land_preflight._touched` another
+#: argument and changed nothing here, and what judges a form that broke ended in a TypeError on main.
+ARM_READS = {"--selftest": ("rust-toolchain.toml",)}
 EXIT_OK, EXIT_USAGE, EXIT_RED = 0, 2, 5
 #: The directory of the verdicts in the clone's common git directory, and its files.
 HOME = "wz-queue-forms"
