@@ -11,7 +11,9 @@
 
 use crate::query_mode::{ConsolidationMode, QueryTarget};
 use crate::reply_stage::EncodingParts;
-use crate::sample::{QosLevel, SourceInfo, SourceRef};
+#[cfg(feature = "alloc")]
+use crate::sample::SourceInfo;
+use crate::sample::{QosLevel, SourceRef};
 use crate::wire_key::WireKey;
 use sce_forge_runtime::codec::CodecError;
 
