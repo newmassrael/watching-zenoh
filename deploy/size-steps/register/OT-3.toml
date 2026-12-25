@@ -10,8 +10,8 @@ owner = "one-drive-1220"
 # The verdict's images do not move: nostd names its arm, and api and pdef are of the threaded one.
 # The package's single-threaded libraries, which no image of the verdict is, lose the host's locks but
 # those of the handles several threads may call, 2 locked instructions a call of one, and the one two
-# segment senders' splits join their pieces under. A put whose bytes the library copies keeps the 1
-# of its block's count (files::locked_instructions). nostd has no such handle.
+# segment senders' splits join their pieces under. A put runs none, its bytes copied by the library
+# or not (files::locked_instructions). nostd has no such handle.
 estimate = [0, 0]
 deletes = ["the host's locks of a library whose configuration leaves multi-thread out"]
 adds = []

@@ -10,8 +10,8 @@
 //!
 //! The puts are made in an open batch window, so what is counted is what every message pays: the
 //! write of a batch, which reaches the program's transport and its lock, is outside them. A put of
-//! bytes the library copies pays for their block too, and a call of a handle several threads may
-//! share for the handle's lock: both are counted beside them.
+//! bytes the library copies takes a block for them too, and a call of a handle several threads may
+//! share pays for the handle's lock: both are counted beside them.
 //!
 //! A library of one thread is entered by one thread at a time, so one test of this file enters it.
 
@@ -54,10 +54,10 @@ const MOST_IN_A_BATCH: usize = 0;
 /// takes and two let-goes), its links' wakes (two) and its time base (two).
 const MOST_SENT_ALONE: usize = 8 * PUTS;
 
-/// The most `PUTS` puts of one open window may run whose bytes the library copies: the end of the one
-/// count of the block the copy lies in. The pools the block comes from are the library's calls'
-/// alone, whatever handle several threads may call the library has.
-const MOST_COPIED: usize = PUTS;
+/// The most `PUTS` puts of one open window may run whose bytes the library copies: none. The block
+/// the copy lies in, its count and the pools it comes from are the library's calls' alone, whatever
+/// handle several threads may call the library has.
+const MOST_COPIED: usize = 0;
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;

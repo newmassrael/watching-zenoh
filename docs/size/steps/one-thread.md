@@ -54,7 +54,7 @@ one thread over the program's transport, on x86-64. Zenoh-pico's are 0.
 | locked instructions a put | OT-1 | OT-2 | OT-3 |
 |---|---:|---:|---:|
 | in an open batch | 4, each a count | 0 | 0 |
-| in an open batch, its bytes copied by the library | not read | not read | 1: the block's count |
+| in an open batch, its bytes copied by the library | not read | not read | 0 |
 | sent alone, with the pass that follows it | 16: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | 8 | 8 |
 
 The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it. A
