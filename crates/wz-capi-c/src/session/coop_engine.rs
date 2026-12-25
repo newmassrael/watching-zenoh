@@ -557,7 +557,7 @@ impl SessionHandle {
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration.
     #[cfg(any(
-        all(test, feature = "peer"),
+        all(test, feature = "peer", feature = "listen-in-background"),
         all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
