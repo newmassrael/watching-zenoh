@@ -5,7 +5,7 @@
 -->
 <!--
   The Declare of send_undeclare_subscriber with the wire expression extension of `key`, written
-  whole, whose body is `octets` octets: its flags, its scope and the text of `key` (B-DECL-5).
+  whole (B-DECL-5).
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -16,7 +16,6 @@
     <data id="sn" sce:type="uint64" sce:direction="in"/>
     <data id="entity" sce:type="uint32" sce:direction="in"/>
     <data id="key" sce:type="string[256]" sce:direction="in"/>
-    <data id="octets" sce:type="uint32" sce:direction="in"/>
   </datamodel>
   <sce:record-match>
     <sce:record-match field="batch">
@@ -45,7 +44,6 @@
                               <sce:record-match>
                                 <sce:union-match field="arm" variant="ext_wire_expr">
                                   <sce:record-match>
-                                    <sce:specific field="length" param="octets"/>
                                     <sce:record-match field="wire_expr">
                                       <sce:specific field="flags_m" value="false"/>
                                       <sce:specific field="flags_reserved" value="0"/>

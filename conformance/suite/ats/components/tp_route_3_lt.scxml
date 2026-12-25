@@ -61,7 +61,6 @@
     <data id="all_b" sce:type="string[256]" expr="'b/*'"/>
     <data id="all_c" sce:type="string[256]" expr="'c/*'"/>
     <data id="all_d" sce:type="string[256]" expr="'d/*'"/>
-    <data id="octets_c" sce:type="uint32" expr="5"/>
     <data id="key_b" sce:type="string[256]" expr="'b/x'"/>
     <data id="key_c" sce:type="string[256]" expr="'c/x'"/>
     <data id="key_d" sce:type="string[256]" expr="'d/x'"/>
@@ -207,7 +206,7 @@
             sce:template-args="sn_2 id_b"/>
       <assign location="sn_2" expr="sn_2 + 1"/>
       <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendUndeclareSubscriberKeyed"
-            sce:template-args="sn_2 id_c all_c octets_c"/>
+            sce:template-args="sn_2 id_c all_c"/>
       <assign location="sn_2" expr="sn_2 + 1"/>
       <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendInterestSubscribers"
             sce:template-args="sn_2 interest_id all_d"/>
