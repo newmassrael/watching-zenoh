@@ -5,25 +5,21 @@
 //! real `libzenohpico.so`.
 //!
 //! One program opens a session of the mode it is given to a peer and counts what
-//! `z_info_routers_zid` and `z_info_peers_zid` hand of it. The peer is this test: it holds the
-//! listener the program dials and answers the handshake, so the link is up when the open returns.
-//! What the test waits for is the program's: its dial and its end. A peer's two lists are held equal
-//! on both libraries. A client's are the cell `z_info_routers_zid 0 scene-client-of-a-peer` and the
+//! `z_info_routers_zid` and `z_info_peers_zid` hand of it. The peer is this test, which answers
+//! the handshake, so the link is up when the open returns. A peer's two lists are held equal on both
+//! libraries. A client's are the cell `z_info_routers_zid 0 scene-client-of-a-peer` and the
 //! cell `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
 
-use std::io::Read;
-use std::net::TcpListener;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use wz_integration_tests::common::{compile_pico_source, zenoh_pico_include_dirs};
 
-use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
-use wz_session_wire_fixtures::craft_openack_wire;
 
-use super::pico_scripted_peer::{compiled, session_of};
+use super::one_dialled_peer::run_dialling;
 
 /// A session of the mode and to the endpoint the command line gives.
 const PROBE: &str = r#"#include <stdio.h>
@@ -61,52 +57,38 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// What the ended `program` printed.
-fn printed(program: &mut Child) -> String {
-    let mut stdout = String::new();
-    program
-        .stdout
-        .take()
-        .expect("its output is piped")
-        .read_to_string(&mut stdout)
-        .expect("its output is text");
-    stdout
-}
-
-/// What the program of the library in `libdir` lists of a session of `mode`, run to its end with
-/// this test as the peer it dials. A program that ends without dialling fails here with what it said.
-fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
-    let address = listener.local_addr().expect("the port the kernel chose");
-    let mut program = Command::new(probe)
-        .args([mode, &format!("tcp/{address}")])
-        .env("LD_LIBRARY_PATH", libdir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|why| panic!("{} did not run: {why}", probe.display()));
-    let opened = session_of(&mut program, &listener, &craft_openack_wire(0));
-    let link = opened.unwrap_or_else(|status| {
-        panic!(
-            "{} ended ({status}) as a {mode} and never dialled, and said:\n{}",
-            probe.display(),
-            printed(&mut program)
-        )
+/// The program `probe` of the library in `libdir`, run to its end with `argument` and the address of
+/// this test as the peer it dials: what it prints, and what its session said to the peer once open.
+pub(super) fn run(probe: &Path, libdir: &Path, argument: &str) -> (String, Vec<u8>) {
+    let (status, stdout, said) = run_dialling(|address| {
+        let mut command = Command::new(probe);
+        command
+            .args([argument, &format!("tcp/{address}")])
+            .env("LD_LIBRARY_PATH", libdir);
+        command
     });
-    // The link is held to the program's end: one that closed first would leave the session no node.
-    let status = until("the program's end", || {
-        program
-            .try_wait()
-            .expect("the program is this test's child")
-    });
-    drop(link);
-    let stdout = printed(&mut program);
     assert!(
         status.success(),
-        "{} failed as a {mode}, and said:\n{stdout}",
+        "{} failed for {argument}, and said:\n{stdout}",
         probe.display()
     );
-    stdout
+    (stdout, said)
+}
+
+/// What the program of the library in `libdir` lists of a session of `mode`.
+fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
+    run(probe, libdir, mode).0
+}
+
+/// The C program `source` compiled against the library `name` of `libdir`, in a directory of its own
+/// in `dir`.
+pub(super) fn compiled(dir: &Path, libdir: &Path, name: &str, source: &str) -> PathBuf {
+    let dir = dir.join(name);
+    std::fs::create_dir_all(&dir).expect("the build directory of one library");
+    let src = dir.join("probe.c");
+    std::fs::write(&src, source).expect("write the probe source");
+    compile_pico_source(&src, &dir, &zenoh_pico_include_dirs(), libdir, name)
+        .unwrap_or_else(|diag| panic!("the probe does not link against {name}\n{diag}"))
 }
 
 /// A client linked to a peer lists it under the peers on wz, as zenoh-pico's header promises, and
@@ -128,9 +110,8 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
     let cdylib = wz_capi_pico_cdylib();
     let wz_libdir = cdylib.parent().expect("cdylib has a parent");
     let pico_libdir = zenoh_pico_library_dir();
-    let probe = "wz_pico_node_lists";
-    let on_wz = compiled(dir.path(), probe, PROBE, wz_libdir, "wz_capi_pico");
-    let on_pico = compiled(dir.path(), probe, PROBE, &pico_libdir, "zenohpico");
+    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico", PROBE);
+    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROBE);
 
     let answers = |routers: u8, peers: u8| format!("routers={routers}\npeers={peers}\n");
     each_its_own(
@@ -149,12 +130,4 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
     );
     assert_eq!(lists(&on_pico, &pico_libdir, "peer"), answers(0, 1));
     assert_eq!(lists(&on_wz, wz_libdir, "peer"), answers(0, 1));
-}
-
-/// A program that ends before it dials ends the wait for its dial and fails the run by name. Turned
-/// red, as a run that says it waits and never ends, by a wait for the dial alone.
-#[test]
-#[should_panic(expected = "never dialled")]
-fn a_program_that_ends_before_it_dials_fails_the_run() {
-    lists(Path::new("false"), Path::new("."), "client");
 }

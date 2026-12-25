@@ -576,15 +576,13 @@ pub fn write_unixpipe_path_with_config<W: TextOut + ?Sized>(
 
 /// zenoh-pico's key of its `tcp/`, `udp/` and `ws/` links' config, the wake period of a blocking
 /// receive (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @
-/// `#define TCP_CONFIG_TOUT_STR "tout"`), which a runtime that never blocks to receive has nothing
-/// to carry out for (`endpoint::Scheme::pico_config_keys` says why no peer observes it). zenoh's
-/// links read no such key and pass it over, as every key they do not read
+/// `#define TCP_CONFIG_TOUT_STR "tout"`), which no peer observes
+/// (`endpoint::Scheme::pico_config_keys` says why) and a program that reads its session itself
+/// waits by. zenoh's links read no such key and pass it over, as every key they do not read
 /// (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @
 /// `pub(crate) async fn new(config: &'a Config<'a>) -> ZResult<Self> {`), so both presets open an
-/// endpoint that states it, and an engine takes it whatever its value: pico reads one with
-/// `strtoul`, which takes any text (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
-/// `tout = (uint32_t)strtoul(tout_as_str, NULL, 10);`), and zenoh reads none, so no preset refuses
-/// a value.
+/// endpoint that states it, and an engine takes it whatever its value: the zenoh-pico library
+/// judges the value and hands the engine the wait.
 pub const TOUT_KEY: &str = "tout";
 
 /// zenoh's two buffer keys of a stream socket, which its tcp and tls links read from an endpoint's
@@ -778,7 +776,7 @@ pub const WRITE_FILTER_SCOPE: WordKey = WordKey {
 /// the one reader of a link's span ([`read_link_config`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKey {
-    /// [`TOUT_KEY`], taken whatever its value, which no engine here reads.
+    /// [`TOUT_KEY`], taken whatever its value, which the zenoh-pico library reads and no engine.
     Tout,
     /// `iface` (`crate::group_locator::IFACE_KEY`): the interface a `udp/` dial's socket is
     /// placed on, whose value that dial reads where it places the socket.
@@ -1697,6 +1695,19 @@ pub fn config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
         .map(|(_, value)| value)
 }
 
+/// The last value a `key=value;...` span gives `key`, as zenoh-pico's reading keeps it
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `_z_str_intmap_insert(strint, key, p_value);`);
+/// `None` when no pair names it.
+pub fn last_config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
+    let mut last = config_value(config, key)?;
+    while let Some(later) = span_in(config, last)
+        .and_then(|(_, end)| config_value(config.get(usize::from(end)..)?, key))
+    {
+        last = later;
+    }
+    Some(last)
+}
+
 /// Every key a `key=value;...` span names, in the order written: a pair with no `=` names none.
 /// The one reader of a span's keys, for a reader that checks them against a set with a heap or
 /// without one (an engine's endpoint metadata).
@@ -1900,6 +1911,27 @@ mod tests {
         assert_eq!(value("udp/224.0.0.224:7447#ttl=iface=lo"), None);
         assert_eq!(value("udp/224.0.0.224:7447#ttl#iface=lo"), None);
         assert_eq!(value("udp/224.0.0.224:7447?iface=lo"), None);
+    }
+
+    /// The last value of a key is the one a span ends on, whatever stands between two of them, an
+    /// empty value among them. Turned red by the first value answered, or by a walk that stops at
+    /// an empty one.
+    #[test]
+    fn the_last_value_of_a_key_is_the_one_written_last() {
+        use super::last_config_value;
+        for (config, last) in [
+            ("", None),
+            ("iface=lo", None),
+            ("tout", None),
+            ("tout=5", Some("5")),
+            ("tout=5;tout=6", Some("6")),
+            ("tout=5;iface=lo;tout=6;join=x", Some("6")),
+            ("tout=;tout=6", Some("6")),
+            ("tout=5;tout=", Some("")),
+            ("tout=5;xtout=6", Some("5")),
+        ] {
+            assert_eq!(last_config_value(config, "tout"), last, "{config:?}");
+        }
     }
 
     /// A span's two buffers are read as `u32`s, each the first one written, and a span that states

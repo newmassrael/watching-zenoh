@@ -2403,35 +2403,36 @@ impl Default for UnwritableReply {
 }
 
 /// `request-target`: Whether the Request of a get carries the target its asker states.
-/// `carry` is zenoh's: the target extension rides in every Request whose target is not the
-/// default. `omit`, as zenoh-pico does, keeps the target with the asker and writes no
-/// target into any Request, so a peer answers every query at its default target. A build
-/// without the zenoh-session-rules capability has only omit.
+/// Under `carry` the target extension rides in every Request whose target is not the
+/// default, so the peers and the router it goes to answer at that target. `omit` keeps the
+/// target with the asker and writes none into any Request: a peer then answers a query of
+/// the complete queryables from an incomplete one too. A build without the
+/// zenoh-session-rules capability has only carry.
 /// Upstream: Writes the target the asker of a get states into its Request
 /// (`zenoh/src/api/session.rs` @ `ext_target: target,`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestTarget {
-    /// `omit`.
-    Omit,
     /// `carry`.
     Carry,
+    /// `omit`.
+    Omit,
 }
 
 impl RequestTarget {
     /// The value as the declaration, the Kconfig and the environment spell it.
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Omit => "omit",
             Self::Carry => "carry",
+            Self::Omit => "omit",
         }
     }
 
-    const CHOICES: [&str; 2] = ["omit", "carry"];
-    const ALL: [Self; 2] = [Self::Omit, Self::Carry];
+    const CHOICES: [&str; 2] = ["carry", "omit"];
+    const ALL: [Self; 2] = [Self::Carry, Self::Omit];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_REQUEST_TARGET");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Omit)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Carry)
     }
 }
 
@@ -3499,8 +3500,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("reply-err-qos", Original::Zenoh, "query"),
     ("unwritable-reply", Original::ZenohC, "answer-err"),
     ("unwritable-reply", Original::Zenoh, "answer-err"),
-    ("request-target", Original::ZenohC, "carry"),
-    ("request-target", Original::Zenoh, "carry"),
     ("consolidation-numbering", Original::ZenohC, "auto-at-zero"),
     ("consolidation-numbering", Original::Zenoh, "auto-at-zero"),
     ("liveliness-interest-qos", Original::ZenohC, "carry"),
@@ -4377,7 +4376,6 @@ impl SessionPolicy {
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
             unwritable_reply: Bound::inside(UnwritableReply::of_original(original)),
-            request_target: Bound::inside(RequestTarget::of_original(original)),
             consolidation_numbering: Bound::inside(ConsolidationNumbering::of_original(original)),
             liveliness_interest_qos: Bound::inside(LivelinessInterestQos::of_original(original)),
             closed_entity_key: Bound::inside(ClosedEntityKey::of_original(original)),
@@ -4540,7 +4538,6 @@ impl SessionPolicy {
         pick.select(self, Self::select_reply_err_key, ReplyErrKey::STATED)?;
         pick.select(self, Self::select_reply_err_qos, ReplyErrQos::STATED)?;
         pick.select(self, Self::select_unwritable_reply, UnwritableReply::STATED)?;
-        pick.select(self, Self::select_request_target, RequestTarget::STATED)?;
         pick.select(
             self,
             Self::select_consolidation_numbering,
@@ -17288,35 +17285,21 @@ type RequestTargetBound = Bound<RequestTarget, { RequestTarget::HELD }>;
 
 impl PolicyValue for RequestTarget {
     const POLICY: &'static str = "request-target";
-    const ALL: &'static [Self] = &[Self::Omit, Self::Carry];
-    const IDS: &'static [&'static str] = &["omit", "carry"];
-    const NAMES: &'static str = "request-target\0omit\0carry";
+    const ALL: &'static [Self] = &[Self::Carry, Self::Omit];
+    const IDS: &'static [&'static str] = &["carry", "omit"];
+    const NAMES: &'static str = "request-target\0carry\0omit";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
-            option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_OMIT"),
             option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY"),
+            option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_OMIT"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY"),
-        Self::Carry as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY"),
-        Self::Carry as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Omit,
+        None => Self::Carry,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -17335,45 +17318,12 @@ impl RequestTarget {
     /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
-            option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_OMIT"),
             option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY"),
+            option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_OMIT"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
-}
-
-impl RequestTarget {
-    /// Whether the build's environment states `request-target` (`WZ_POLICY_REQUEST_TARGET`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_REQUEST_TARGET").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::Carry,
-            Original::Zenoh => Self::Carry,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY"),
-            Original::Zenoh => option_env!("WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -20680,7 +20630,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("unwritable-reply", "refuse"),
         #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("request-target", "omit"),
+        Statement::new("request-target", "carry"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("consolidation-numbering", "none-at-zero"),
         #[cfg(feature = "carries-zenoh-session-rules")]
@@ -20863,7 +20813,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("unwritable-reply", "refuse"),
         #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("request-target", "omit"),
+        Statement::new("request-target", "carry"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("consolidation-numbering", "none-at-zero"),
         #[cfg(feature = "carries-zenoh-session-rules")]
@@ -21395,7 +21345,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "request-target",
-        "omit",
+        "carry",
         <RequestTarget as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21611,7 +21561,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("reply-err-key", "empty"),
         Statement::new("reply-err-qos", "data-block"),
         Statement::new("unwritable-reply", "refuse"),
-        Statement::new("request-target", "omit"),
+        Statement::new("request-target", "carry"),
         Statement::new("consolidation-numbering", "none-at-zero"),
         Statement::new("liveliness-interest-qos", "omit"),
         Statement::new("closed-entity-key", "take"),

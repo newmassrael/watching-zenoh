@@ -1077,13 +1077,23 @@ fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<Session
 
 /// How long a read that would sleep looks for input awake first, for the sessions of the process:
 /// the microseconds the variable's text `text` states, zero for a read that sleeps at once, or
-/// [`READ_SPIN_US`] where it states none.
+/// [`READ_SPIN_US`] where it is unset or states no count, which the log names: no call of the
+/// program's hands it, so none can refuse it.
 #[cfg(feature = "concurrent-reads")]
 fn read_spin(text: Option<&[u8]>) -> core::time::Duration {
-    let stated = text
-        .and_then(|text| core::str::from_utf8(text).ok())
-        .and_then(|text| text.trim().parse().ok());
-    core::time::Duration::from_micros(stated.unwrap_or(READ_SPIN_US))
+    let us = text.map_or(READ_SPIN_US, |text| {
+        let stated = core::str::from_utf8(text).ok();
+        stated
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or_else(|| {
+                let shown = text.escape_ascii();
+                wz_session_core::diag_warn!(
+                    "WZ_CAPI_RX_BUSY_POLL_US states no number, {READ_SPIN_US} is kept: {shown}"
+                );
+                READ_SPIN_US
+            })
+    });
+    core::time::Duration::from_micros(us)
 }
 
 /// The budget of [`read_spin`] where the process states none. On a pinned loopback round trip of
