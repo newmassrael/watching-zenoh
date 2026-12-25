@@ -1,0 +1,15 @@
+title = "what the faces were told of a row lies in the row's slot"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.16"
+status = "branch"
+branch = "ao-told-1225"
+change = "I8aa1689a79b2eeec45ed27233a36478cc9bd1ffd"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place: six columns of the tables' state, some 29 KB at the library's bounds, lay
+# between its heads and the engine's fields. A slot keeps its row's told set past the row, so the state
+# ends where its heads do. The four images tell their one face as they declare and keep no such set.
+estimate = [0, 0]
+deletes = ["the three columns of told sets of ToldRows", "the three columns of what the retractions owed say", "the drop of the unwritten debts of an entities' column", "the two ways a told column was chosen by its table"]
+after = ["AO-late-marks"]

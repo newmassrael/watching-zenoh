@@ -1155,7 +1155,7 @@ that stay. Nothing is built, and what aligning a head takes is not counted.
 | the key space's state | 48 | 48 | |
 | the handles of the application's other tables | 232 | 232 | |
 | the head and the tail of the entities' tables | 328 | 328 | |
-| what the faces were told (`ToldRows`) | 29,944 | 40 | six columns, 29,696, and the two sets of places, 208, which the first declaration writes |
+| what the faces were told (`ToldRows`) | 29,944 | 40 | six columns, 29,696, gone to the rows' slots (`AO-told-tail`), and the two sets of places, 208, which the first declaration writes |
 | all | 36,792 | 1,264 | |
 
 The listeners' 656 B are not a printed size: they are what the library's places are longer by than
@@ -1170,8 +1170,17 @@ page of its own. The first rows of its three columns belong with the first rows 
 the page the first declaration writes whatever it declares. That page has room: its lane reads about
 3,500 B of it free, where three more columns of 16 B widen the tables' step from 496 to 544 B. What
 it costs, as that lane estimates: 4,800 B more reserved and never written, for a page less held by a
-session with a subscriber. The told rows are an array of the state now, and are to be lent as the
-tables' columns are; which lane does it is not settled.
+session with a subscriber.
+
+Built, `AO-told-tail`, and not as columns of their own: a slot of a table has a part past its row
+(`RowCell`), and a row's told set and what its retraction says lie there. A column beside the tables'
+would have kept a second way to a row's place, a handle and three spans among the state's heads, and
+the slots made of it to count. In the slot the set is found by the row's place, is made with the slot,
+and lies on the lines the declaration writes its row in. The six columns, their two ways to be read and
+the unwritten debts' unsafe reads are deleted, and the state keeps the sets of the rows told and gone
+alone. A view of a table does not name the part: a lent slot's place is told by its metadata, and a
+table that keeps its rows itself hands its view the bytes of a cell. A build that tells its one face as
+it declares has no part, and its images do not move for it.
 
 **The engine does not fit, by about 140 B.**
 
@@ -1434,7 +1443,7 @@ A page is a line below, with the bytes in it that are not zero as the sessions s
 | place, and who writes it first | dialler, several / one | listener, several / one | goes by |
 |---|---:|---:|---|
 | the state's heads (`take_block`) | 88 / 88 | 86 / 86 | packed |
-| the faces told of the first subscriber (`ToldRows::tell`, by `get_legs::set_bit`) | 2 / 2 | | its column beside the state's words |
+| the faces told of the first subscriber (`ToldRows::tell`, by `get_legs::set_bit`) | 2 / 2 | | the row's slot (`AO-told-tail`) |
 | the engine's fields, first page (`write_laid_out`) | 85 / 101 | 157 / 95 | packed |
 | the engine's fields, second page (its lock, its state) | 50 / 138 | 40 / 124 | packed |
 | the engine's fields, third page (`place_in`) | 980 / 847 | 979 / 849 | packed |
@@ -1476,7 +1485,7 @@ stops it is not bytes, which come to under 7,000 for the two sessions, but two t
 
 | part | what changes | what it frees |
 |---|---|---|
-| the first face's row lies in the run, apart from the rows past it | `BlockRows` holds where row 0 lies and where row 1 does; a read of a row, which compares its number already, compares it with 0. No step of link cells and row together, as only the first row was to share the run | the run's second end |
+| the first face's row ends the run at its lower end | the faces' rows lie down from the run, before the count: a row is reached by its number and a step below zero, as it is by one above, so no read of a row asks whether it is the first. No step of link cells and row together, as only the first row was to share the run | the run's second end |
 | the first link's bytes are read where the queue holds them | the receive buffer is written only where a frame wraps round the queue's end | 2,064 B of the run, and a copy of each batch |
 | the pools' first slot ends where the run starts, and the queue starts where the run ends | the run's two ends each take a table | a page a session |
 | the application's rows end where the keys start | as now | |
@@ -1522,6 +1531,7 @@ of three stays the step after it. The fields to go for it are named one by one b
 | the owners' marks past the first eight and the rooms of faces no link took, written by no open (built, `AO-late-marks`) | this lane | the packing |
 | the first queue in the block (`ALLOC-link-rows`) | the open's lane | 2 / 2 |
 | the engine's and the state's tables past their heads, and the limits' copies out | this lane | the packing |
-| row 0 of the faces apart from row 1 | the open's lane | the packing |
+| the told sets of a table's rows in the rows' slots (built, `AO-told-tail`) | this lane | the packing |
+| the faces' rows down from the run's lower end | the open's lane | the packing |
 | the first link read from its queue | this lane | with the run's third page |
 | the test of section 8.17, by place | whoever lands last | 0 |
