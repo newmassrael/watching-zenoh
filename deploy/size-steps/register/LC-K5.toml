@@ -13,5 +13,5 @@ owner = "rx-session-1223"
 # this step, 6 a put. Not measured yet.
 # Images of 450dcbcadcd over main c1f7a59a090, every step of the branch under it: nostd +2,244, pdef +4,192, api
 # +4,144, ship +4,588, RAM 0.
-deletes = ["the comparisons of a sent put's answer with each link failure in SendWait::answer", "a kept put's key named, its text and its declaration judged again, in a build whose links read no key of it"]
+deletes = ["the comparisons of a sent put's answer with each link failure in SendWait::answer", "a kept put's key named, its text and its declaration judged again, in a build whose links read no key of it", "the fate of a sent leg read again from its answer in send_kept_on and in the take's send_as"]
 after = ["LC-K4"]

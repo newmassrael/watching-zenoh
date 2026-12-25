@@ -591,7 +591,8 @@ fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink, B>(
     debug_assert!(sent.is_some(), "a link hands back a head it kept");
     let (failed, fate) = match sent {
         Some(Ok(Probed::NoRoom)) => (None, LegFate::NoRoom),
-        Some(sent) => leg_sent(actions, sent.map(|_| ())),
+        Some(Ok(_)) => (None, LegFate::Took),
+        Some(Err(error)) => leg_sent(actions, Err(error)),
         None => (None, LegFate::TookNothing),
     };
     LegSent {
@@ -1284,7 +1285,8 @@ impl LinkLeg<'_> {
         let (key, parts) = self.push_on(actions);
         let (failed, fate) = match actions.send_put(key, parts, send, push_ask(how)) {
             Some(Ok(Probed::NoRoom)) => (None, LegFate::NoRoom),
-            Some(sent) => leg_sent(actions, sent.map(|_| ())),
+            Some(Ok(_)) => (None, LegFate::Took),
+            Some(Err(error)) => leg_sent(actions, Err(error)),
             None => {
                 let wz_session_core::session_actions::SendAs {
                     reliable,
