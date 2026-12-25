@@ -87,7 +87,9 @@ fn a_session_called_inside_its_own_transports_send_waits_for_nothing() {
 #[test]
 fn a_session_let_go_of_inside_its_own_transports_send_closes_after_it() {
     let world = World::new();
-    let [_listener, dialler] = world.two_peers(["", ""]);
+    let [listener, dialler] = world.two_peers(["", ""]);
+    // A put no peer subscribes to is not sent.
+    let _heard = listener.declare_subscriber(KEY).wait().expect("declares");
     let publisher = dialler.declare_publisher(KEY).wait().expect("declares");
     world.turns_to_rest();
 
