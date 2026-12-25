@@ -1333,8 +1333,8 @@ pub enum SessionPhase {
     /// Made and its declarations held by its tables, its links held back until the program
     /// starts it ([`Session::hold_links_to_start`]): nothing dialled, bound or joined.
     Prepared,
-    /// Started, its links not opened yet: a start under way, or an opening its steps make, from
-    /// the open that returned before them until the first of its links is up.
+    /// Started, its links not opened yet: a start under way, or an opening its steps make, until
+    /// a link is up.
     Starting,
     /// Open: its links are opened, or were with the open.
     Open,

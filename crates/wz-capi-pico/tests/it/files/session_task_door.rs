@@ -44,6 +44,8 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 use wz_host_test_support::free_port;
+#[cfg(feature = "config-policy")]
+use wz_host_test_support::stall::until;
 
 /// What the subscriber's callback saw: how many samples, and the thread of the last.
 struct Seen {
@@ -364,20 +366,13 @@ mod link_activation {
 
     /// Wait until `session` holds a link to one node.
     unsafe fn await_a_peer(session: *const z_loaned_session_t, what: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while peers_of(session) == 0 {
-            assert!(Instant::now() < deadline, "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until(what, || peers_of(session) != 0);
     }
 
     /// Wait until `session` is closed.
+    #[cfg(feature = "unstable-api")]
     unsafe fn await_closed(session: *const z_loaned_session_t, what: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !wz_capi_pico::z_session_is_closed(session) {
-            assert!(Instant::now() < deadline, "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until(what, || wz_capi_pico::z_session_is_closed(session));
     }
 
     /// Where `session` is in its life, and why its opening failed (`zext_session_get_state`).
@@ -578,10 +573,7 @@ mod link_activation {
                         Z_OK
                     );
                 }
-                await_a_peer(
-                    z_session_loan(&dialer),
-                    "the library's task brought up no link",
-                );
+                await_a_peer(z_session_loan(&dialer), "a link of the library's task");
                 assert_eq!(
                     zp_start_read_task(z_session_loan_mut(&mut dialer), std::ptr::null()),
                     Z_OK,
@@ -619,19 +611,15 @@ mod link_activation {
                 );
                 let (rc, mut driven) = open_activated(cfg, activation, false);
                 assert_eq!(rc, Z_OK, "{activation:?}");
-                std::thread::sleep(Duration::from_millis(100));
-                assert_eq!(
-                    port.accept().is_ok(),
-                    begun,
-                    "{activation:?}: what the open dialled"
-                );
-                if !begun {
+                if begun {
+                    until("the open's dial", || port.accept().ok());
+                } else {
+                    assert!(port.accept().is_err(), "the open dialled");
                     assert_eq!(
                         zext_session_step(z_session_loan(&driven), 0, std::ptr::null_mut()),
                         Z_OK
                     );
-                    std::thread::sleep(Duration::from_millis(100));
-                    assert!(port.accept().is_ok(), "the first step dialled nothing");
+                    until("the first step's dial", || port.accept().ok());
                 }
                 close_and_drop(&mut driven);
             }
@@ -700,7 +688,7 @@ mod link_activation {
                 }
                 await_closed(
                     z_session_loan(&started),
-                    "links that did not come up left the session open",
+                    "the close of a session whose links did not come up",
                 );
                 #[cfg(feature = "session-state")]
                 assert_eq!(state_of(z_session_loan(&started)).1, refused);
