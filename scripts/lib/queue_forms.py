@@ -243,6 +243,8 @@ def at_tree(form: leg_forms.Form, tree: GitTree) -> leg_forms.Form | None:
             has = set(model.features) | {d.name for d in model.deps if d.optional}
             if any("/" not in f and f not in has for f in form.features):
                 return None
+        if form.run and form.run not in {f.run for f in leg_forms.shipped_forms(tree, form.root, space)}:
+            return None
         return dataclasses.replace(form, key=key)
     return None
 
