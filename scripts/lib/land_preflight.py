@@ -1650,6 +1650,20 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Red when a submission says nothing of main's forms, or starts none.
         expect("land.sh: a submission says what is known of main's forms and starts their compile",
                (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
+        # Red when what is known is asked of the folder, which a session may be moving, where the tier has its own copy.
+        for judge in ("postsubmit_forms", "queue_forms"):
+            copied = root.joinpath(".claude", "worktrees", judge.replace("_", "-"), "scripts", "lib", f"{judge}.py")
+            copied.parent.mkdir(parents=True)
+            copied.write_text(f"import sys\nprint('{judge} was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
+                              encoding="utf-8")
+        rc, said, _, _ = land(own, "--status")
+        expect("land.sh: what is known of main's forms and of the queue's is asked of the judges' own copies",
+               rc == 0 and "postsubmit_forms was asked --show" in said and "queue_forms was asked --show" in said, (rc, said))
+        (tools / "red").touch()
+        rc, said, _, _ = land(own, "--wait", "id9")
+        (tools / "red").unlink()
+        expect("land.sh: and a wait is told by that copy", rc == 5 and "queue_forms was asked --watch id9" in said, (rc, said))
+        shutil.rmtree(root / ".claude")
         # The preflight asked is main's. Red when the folder's own answers, or stands in for one main's tip
         # does not hold or cannot run.
         git(root, "reset", "-q", "--hard", own)

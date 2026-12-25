@@ -3715,7 +3715,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     let laid = plan.rows().count();
     // The room beside the links' buffers is a session's of one face, which these are not.
     let of_one_face = usize::from(crate::arena::ROWS_BESIDE && plan.peers().tables > 1);
-    assert_eq!(laid + of_one_face, crate::arena::ARENA_ROWS);
+    assert_eq!(
+        laid + of_one_face,
+        crate::arena::ARENA_ROWS,
+        "the rows laid out: {:?}",
+        plan.rows().map(|row| row.part()).collect::<Vec<_>>()
+    );
     // The ABI's tables are named by what counts them, which its rows may share.
     let own =
         |row: &crate::arena::ArenaRow| !matches!(row.name, crate::arena::ArenaPart::AbiPlaces(_));

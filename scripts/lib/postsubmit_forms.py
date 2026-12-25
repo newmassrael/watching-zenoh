@@ -5,6 +5,7 @@
 
     postsubmit_forms.py --start          take a turn apart from the caller, and end
     postsubmit_forms.py --ask            take a turn now, in this process
+    postsubmit_forms.py --judge <commit> the turn's judging, asked of that commit's own copy by --ask
     postsubmit_forms.py --show           what the tier knows, a hole or a red in it said as red
     postsubmit_forms.py --rows <file>    write the red forms as rows of that copy of deploy/red-lanes.json
     postsubmit_forms.py --plan           print the units a turn of bx's after-landing set judges
@@ -31,14 +32,23 @@ main's newest tip:
 2. The red forms, every owed one, and those of the package one of whose forms has gone longest without an answer,
    which no landing may ever ask for, are compiled as one set.
 3. A form that compiled over the same command and the same inputs (`leg_forms.read_key`, the derivation its bx unit
-   is given) is answered by that verdict and compiled no more. One whose run read past those inputs answers no
-   other tree (`leg_forms.judged_key`). The verdicts are this tier's receipts, beside its
+   is given) is answered by that verdict and compiled no more. One whose run read past those inputs answers its own
+   tree and no other (`leg_forms.judged_key`). The verdicts are this tier's receipts, beside its
    others in the clone's store; bx's own cache is not asked and not changed.
 
 A turn has no count and no clock. How many units run at once is what bx finds free, and it holds no landing back: its
 units ask for the fleet's lowest band (`queue_forms.BAND`), of which bx starts none that would delay a waiting run of a
 higher one, and it takes the place back between two units when such a run waits (bx RFC 0114, 4.2; 0090, 4.6). Main
 moves faster than its forms compile, so what is said of a tip is how old the oldest answer is and how many forms have none.
+
+## Whose code judges a tip
+
+The tip's own. A turn may wait an hour behind another in a worktree whose session or landing moves it to another
+commit meanwhile, and a tree older than main refuses main's lanes (on 2026-12-25 two turns judged none of `LANES`: the
+planner that ran named a lane the tip did not have) or loses a module it was to import. So the process that waits
+holds all it needs (`queue_forms.started`), and when its turn comes it moves the tier's own worktree of the clone
+to main's tip (`queue_forms.own_copy`, `COPY`, locked so that no sweep takes it) and has that copy's `--judge` do
+the rest. bx is asked from it too.
 
 ## The lanes of a turn
 
@@ -79,10 +89,12 @@ fails and says both numbers, and the next derivation under it has one that passe
 
 ## A red form
 
-It is charged to the landing it starts failing at: the landings between the last commit it compiled at, or the
-last tip read before main asked for it, and the tip are halved (`queue_forms.starts_failing`). One that fails at the first
-of them already is older than what the tier knows, and is said to be. A failure in which the compiler named no
-error is the machine's and is no verdict. It stays red until it compiles, or no leg names it.
+It is charged by git alone: of the landings after the last commit it compiled at, those that changed a file it reads. One
+is the landing it starts failing at; of several each is said, the newest `SUSPECTS_NAMED`. No commit between is compiled:
+the turn that halved them held the next landing's forms back for over an hour, a set of one form at a time (2026-12-25).
+One the tier never saw compile is charged to nobody, and the landings since main asked for it are said. A failure in
+which the compiler named no error is the machine's and is no verdict. It stays red until it compiles, or no leg names
+it; once main has changed a file it reads, `--show` says it is to be asked again (`to_ask_again`), as no red.
 
 ## A hole is red
 
@@ -105,6 +117,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -159,6 +172,10 @@ MEMORY_UNIT, MEMORY_TOOL = "postsubmit-forms:memory", "nondefault_legs.py"
 GRACE_SECS = 3600
 #: How many tips' results are kept, and how far back on main's first parents they are looked for.
 TIPS_KEPT = 200
+#: The tier's own worktree (`queue_forms.COPIES`). scripts/land.sh asks its `--show`, which no session moves.
+COPY = "postsubmit-forms"
+#: How many of the landings that may have broken a form are said, the newest.
+SUSPECTS_NAMED = 5
 #: What separates a row's command from the compiler's error in its note.
 NOTE = " -- does not compile on main: "
 
@@ -218,16 +235,18 @@ def wanted(doc: dict, every: dict[str, leg_forms.Form]) -> list[str]:
 
 
 def choose(doc: dict, every: dict[str, leg_forms.Form], tip: str, now: float,
-           key_of: Callable[[leg_forms.Form], str]) -> Chosen:
-    """The `wanted` forms to compile; one a kept verdict of its key answers is answered by it."""
+           key_of: Callable[[leg_forms.Form], str], whole_of: Callable[[leg_forms.Form], str]) -> Chosen:
+    """The `wanted` forms to compile; one a kept verdict of its key answers is answered by it, and so is one a verdict
+    of this very tree does (`leg_forms.tree_key`): what its run read past its inputs is the same here."""
     run: list[tuple[leg_forms.Form, str]] = []
     kept = 0
     for unit in wanted(doc, every):
         key = key_of(every[unit])
+        answered = {key, whole_of(every[unit])}
         passed = doc["passed"].get(unit)
-        if doc["red"].get(unit, {}).get("key") == key:
+        if doc["red"].get(unit, {}).get("key") in answered:
             kept += 1
-        elif unit not in doc["red"] and passed is not None and passed["key"] == key:
+        elif unit not in doc["red"] and passed is not None and passed["key"] in answered:
             passed.update(commit=tip, at=now)
             kept += 1
         else:
@@ -513,29 +532,67 @@ def landed_item(root: Path, landing: str) -> tuple[str, str]:
     return change, f"the item {item[:12]} ({subject})" + (f", branch {', '.join(branches)}" if branches else "")
 
 
-def blame(root: Path, doc: dict, tip: str, broke: list[tuple[leg_forms.Form, str, str]], run) -> None:
-    """Write each form that broke at the tip as red, with the landing it starts failing at (the module's words)."""
-    known: dict[str, list[leg_forms.Form]] = {}
-    for form, _, _ in broke:
-        unit = form.unit_id()
-        low = doc["passed"].get(unit, {}).get("commit", "") or doc["owed"].get(unit, {}).get("after", "")
-        if low and low != tip and ledger.is_ancestor(root, low, tip):
-            known.setdefault(low, []).append(form)
-    where: dict[str, tuple[str, str]] = {}
-    for low, forms in known.items():
-        tips = [low, *_first_parents(root, low, tip)]
-        for unit, (good, bad) in queue_forms.starts_failing(root, tips, forms, run).items():
-            where[unit] = (tips[good] if good >= 0 else "", tips[bad])
+def _changed(root: Path, before: str, after: str) -> list[str]:
+    return [p for p in git(root, "diff", "--name-only", "--no-renames", "-z", before, after).decode().split("\0") if p]
+
+
+def reads_any(patterns: list[str], paths: Iterable[str]) -> bool:
+    """Whether a form of those bx input patterns (`leg_forms.patterns`; none where they could not be said, which is
+    every file) reads what one of the files `paths` holds. A directory whose names alone it takes is none of them."""
+    held = {p for p in patterns if not p.startswith(leg_forms.LOOK)}
+    return any(not held or path in held or any(f"{path[:i]}/**" in held for i, c in enumerate(path) if c == "/")
+               for path in paths)
+
+
+def reads_of(form: leg_forms.Form | None, tree: GitTree) -> list[str]:
+    try:
+        return leg_forms.inputs(form, tree) if form is not None else []
+    except leg_forms.Unread:
+        return []
+
+
+def blame(root: Path, doc: dict, tip: str, broke: list[tuple[leg_forms.Form, str, str]]) -> None:
+    """Write each form that broke at the tip as red, with the landings that may have broken it (the module's words).
+    Nothing is compiled for it."""
+    tree = GitTree(root, tip)
+    # Of each commit a form last had an answer at, or was asked for after: its tree, and what each landing since changed.
+    since: dict[str, tuple[GitTree, dict[str, list[str]]]] = {}
     for form, key, error in broke:
         unit = form.unit_id()
-        good, bad = where.get(unit, ("", tip))
-        # Only two neighbours name a landing: with a tip between them that was not measured it is one of several.
-        named = bool(good) and git(root, "rev-parse", f"{bad}^1").decode().strip() == good
-        change, owner = landed_item(root, bad) if named else ("", "")
-        doc["red"][unit] = {"command": form.command(), "error": error, "key": key, "tip": bad, "good": good,
-                            "named": named, "change": change, "owner": owner}
+        good = doc["passed"].get(unit, {}).get("commit", "")
+        low = good or doc["owed"].get(unit, {}).get("after", "")
+        reads = reads_of(form, tree)
+        found: list[str] = []
+        if low and low != tip and ledger.is_ancestor(root, low, tip):
+            if low not in since:
+                since[low] = GitTree(root, low), {x: _changed(root, f"{x}^1", x) for x in _first_parents(root, low, tip)}
+            before, landings = since[low]
+            # A file taken away since is read where it stood: the tip's reads do not name it.
+            both = [*reads, *reads_of(queue_forms.at_tree(form, before), before)] if reads else []
+            found = [x for x, paths in landings.items() if reads_any(both, paths)]
+        named = bool(good) and len(found) == 1
+        change, owner = landed_item(root, found[0]) if named else ("", "")
+        doc["red"][unit] = {"command": form.command(), "error": error, "key": key, "tip": found[0] if named else tip,
+                            "good": good, "named": named, "change": change, "owner": owner, "judged": tip, "reads": reads,
+                            "among": len(found),
+                            "suspects": [] if named else [f"{x[:12]}, {landed_item(root, x)[1]}" for x in found[-SUSPECTS_NAMED:]]}
         doc["passed"].pop(unit, None)
         doc["owed"].pop(unit, None)
+
+
+def to_ask_again(root: Path, doc: dict, main: str) -> set[str]:
+    """The red forms of which `main` changed a file they read since they failed: what they give now nobody knows."""
+    out: set[str] = set()
+    since: dict[str, list[str]] = {}
+    for unit, row in doc["red"].items():
+        judged = row.get("judged", "")
+        if not judged or not ledger.is_ancestor(root, judged, main):
+            continue
+        if judged not in since:
+            since[judged] = _changed(root, judged, main)
+        if reads_any(row["reads"], since[judged]):
+            out.add(unit)
+    return out
 
 
 def judge(root: Path, tip: str, doc: dict, now: float, run=leg_forms.bx_run,
@@ -552,7 +609,8 @@ def judge(root: Path, tip: str, doc: dict, now: float, run=leg_forms.bx_run,
     doc["forms"] = sorted(every)
     for part in ("passed", "owed", "red"):
         doc[part] = {unit: row for unit, row in doc[part].items() if unit in every}
-    chosen = choose(doc, every, tip, now, lambda form: leg_forms.read_key(form, tree))
+    chosen = choose(doc, every, tip, now, lambda form: leg_forms.read_key(form, tree),
+                    lambda form: leg_forms.tree_key(form, tree))
     save(doc)
     got = {"at": int(now), "kept": chosen.kept, "passed": 0, "failed": 0, "unmeasured": 0, "why": ""}
     if chosen.run:
@@ -571,12 +629,12 @@ def judge(root: Path, tip: str, doc: dict, now: float, run=leg_forms.bx_run,
                 got["failed"] += 1
                 # One red already keeps the landing it was charged to.
                 if unit in doc["red"]:
-                    doc["red"][unit].update(key=key, error=errors[unit])
+                    doc["red"][unit].update(key=key, error=errors[unit], judged=tip, reads=reads_of(form, tree))
                 else:
                     broke.append((form, key, errors[unit]))
             else:
                 got["unmeasured"] += 1
-        blame(root, doc, tip, broke, run)
+        blame(root, doc, tip, broke)
         if got["unmeasured"]:
             got["why"] = f"{got['unmeasured']} of {len(chosen.run)} form(s) were not measured, and the set ended {ran.status}"
     elif not chosen.kept:
@@ -598,8 +656,8 @@ def ended(doc: dict, tip: str, got: dict) -> None:
     doc["tips"] = {t: doc["tips"][t] for t in newest}
 
 
-def lanes_argv(outcomes: Path) -> list[str]:
-    return ["bash", "scripts/postsubmit.sh", "--only", ",".join(LANES), "--outcomes", str(outcomes)]
+def lanes_argv(tip: str, outcomes: Path) -> list[str]:
+    return ["bash", "scripts/postsubmit.sh", "--only", ",".join(LANES), "--tip", tip, "--outcomes", str(outcomes)]
 
 
 def lanes_said(root: Path, code: int, outcomes: Path, now: float) -> dict[str, dict]:
@@ -625,7 +683,18 @@ def lanes_said(root: Path, code: int, outcomes: Path, now: float) -> dict[str, d
     return out
 
 
-def ask(root: Path) -> int:
+def hole(at: Path, tip: str, now: float, why: str) -> int:
+    """A turn that ended with nothing is kept as one: it is what `--show` says."""
+    doc = read(at)
+    ended(doc, tip, {"at": int(now), "kept": 0, "passed": 0, "failed": 0, "unmeasured": 0, "why": why})
+    keep(at, doc)
+    print(f"postsubmit-forms: no form was answered at {tip[:12]}: {why}", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def ask(root: Path, submodules: Callable[[Path], None] = queue_forms.submodules_of,
+        clock: Callable[[], float] = time.time) -> int:
+    """Wait for the turn, and have main's newest tip judged by its own copy ("Whose code judges a tip")."""
     at = home(root)
     at.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("BX_PRIORITY", queue_forms.BAND)
@@ -633,46 +702,53 @@ def ask(root: Path) -> int:
         if not mine:
             print("postsubmit-forms: one turn runs and one waits for it, which reads main then")
             return EXIT_OK
-        with tempfile.TemporaryDirectory(prefix="wz-postsubmit-lanes-") as work:
-            outcomes = Path(work) / "outcomes.json"
-            lanes = subprocess.Popen(lanes_argv(outcomes), cwd=root, stdin=subprocess.DEVNULL)
-            try:
-                return ask_forms(root, at)
-            finally:
-                code = lanes.wait()
-                doc = read(at)
-                doc["lanes"] = lanes_said(root, code, outcomes, time.time())
-                keep(at, doc)
+        try:
+            tip = queue_forms.fetched_main(root, MAIN_REF)
+        except GitError as err:
+            print(f"postsubmit-forms: main could not be fetched: {err}", file=sys.stderr)
+            return EXIT_USAGE
+        try:
+            copy = queue_forms.own_copy(root, COPY, tip, submodules)
+        except (GitError, OSError) as err:
+            return hole(at, tip, clock(), f"its own copy could not be laid out: {err}")
+        before = read(at)["tips"].get(tip)
+        code = subprocess.run([sys.executable, "-I", "-B", str(copy / "scripts/lib/postsubmit_forms.py"), "--judge", tip],
+                              cwd=copy, stdin=subprocess.DEVNULL, check=False).returncode
+        if code != EXIT_OK and read(at)["tips"].get(tip) == before:
+            return hole(at, tip, clock(), f"the judging of its own copy ended {code}")
+        return code
 
 
-def ask_forms(root: Path, at: Path) -> int:
-    doc = read(at)
+def judge_tip(root: Path, tip: str) -> int:
+    """The lanes and the forms of `tip`, whose copy `root` is."""
+    at = home(root)
+    with tempfile.TemporaryDirectory(prefix="wz-postsubmit-lanes-") as work:
+        outcomes = Path(work) / "outcomes.json"
+        lanes = subprocess.Popen(lanes_argv(tip, outcomes), cwd=root, stdin=subprocess.DEVNULL)
+        try:
+            return judge_forms(root, at, tip)
+        finally:
+            code = lanes.wait()
+            doc = read(at)
+            doc["lanes"] = lanes_said(root, code, outcomes, time.time())
+            keep(at, doc)
+
+
+def judge_forms(root: Path, at: Path, tip: str) -> int:
     try:
-        git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
-            f"+refs/heads/{preflight.TARGET}:{MAIN_REF}")
-        tip = git(root, "rev-parse", MAIN_REF).decode().strip()
-    except GitError as err:
-        print(f"postsubmit-forms: main could not be fetched: {err}", file=sys.stderr)
-        return EXIT_USAGE
-    try:
-        keep(at, judge(root, tip, doc, time.time(), save=lambda d: keep(at, d)))
+        keep(at, judge(root, tip, read(at), time.time(), save=lambda d: keep(at, d)))
         return EXIT_OK
     except (GitError, leg_forms.Unread, ValueError) as err:
-        why = f"the forms could not be read or judged: {err}"
-        doc = read(at)
-    # A turn that ended with nothing is kept as one: the hole is what `--show` says.
-    ended(doc, tip, {"at": int(time.time()), "kept": 0, "passed": 0, "failed": 0, "unmeasured": 0, "why": why})
-    keep(at, doc)
-    print(f"postsubmit-forms: no form was answered at {tip[:12]}: {why}", file=sys.stderr)
-    return EXIT_USAGE
+        return hole(at, tip, time.time(), f"the forms could not be read or judged: {err}")
 
 
 def start(root: Path) -> int:
     at = home(root)
     at.mkdir(parents=True, exist_ok=True)
-    with open(at / LOG, "a", encoding="utf-8") as said:
-        subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--ask"], cwd=root,
-                         stdin=subprocess.DEVNULL, stdout=said, stderr=said, start_new_session=True)
+    why = queue_forms.started([str(Path(__file__).resolve()), "--ask"], root, at / LOG)
+    if why:
+        print(f"postsubmit-forms: the compile of main's forms was started and {why}; the log is {at / LOG}", file=sys.stderr)
+        return EXIT_USAGE
     print(f"postsubmit-forms: main's forms are compiled apart from this call; the log is {at / LOG}")
     return EXIT_OK
 
@@ -723,7 +799,9 @@ def lane_lines(doc: dict, now: float) -> list[str]:
     return out
 
 
-def show(doc: dict, chain: list[tuple[str, int]], now: float) -> list[str]:
+def show(doc: dict, chain: list[tuple[str, int]], now: float, moved: set[str] = frozenset()) -> list[str]:
+    """The tier's words. A form of `moved` (`to_ask_again`) failed at a commit main has gone on from: it is said to
+    be asked again, and as no red."""
     out = [f"RED: {line}" for line in holes(doc, chain, now)]
     if doc["last"]:
         # A red form was answered; what neither passed nor failed has none.
@@ -731,14 +809,19 @@ def show(doc: dict, chain: list[tuple[str, int]], now: float) -> list[str]:
         oldest = min((row["at"] for row in doc["passed"].values()), default=now)
         got = doc["tips"][doc["last"]]
         out.append(f"{len(doc['forms'])} form(s): {len(doc['passed'])} compiled, the oldest answer {_span(now - oldest)} old, "
-                   f"{len(doc['red'])} red, {none} never answered; {len(doc['owed'])} asked for by a landing and waiting; "
+                   f"{len(set(doc['red']) - moved)} red, {len(moved)} failed and to be asked again, {none} never answered; {len(doc['owed'])} asked for by a landing and waiting; "
                    f"at {doc['last'][:12]} {got['passed'] + got['failed']} compiled, {got['kept']} kept"
                    + (f"; {got['why']}" if got["why"] else ""))
     for unit, row in sorted(doc["red"].items()):
+        if unit in moved:
+            out.append(f"to be asked again: {unit} failed at {row['judged'][:12]}, and main changed what it reads since")
+            continue
         since = f"since {row['tip'][:12]}, {row['owner']}" if row["named"] else \
             f"since a landing after {row['good'][:12]}, up to {row['tip'][:12]}" if row["good"] else \
             f"already at {row['tip'][:12]}, the first commit it was compiled at"
-        out += [f"red {unit} {since}", f"    command: {row['command']}", f"    first error: {row['error']}"]
+        among, suspects = row.get("among", 0), row.get("suspects", [])
+        out += [f"red {unit} {since}", *([f"    {among} landing(s) changed what it reads, the newest:"] if suspects else []),
+                *(f"      {x}" for x in reversed(suspects)), f"    command: {row['command']}", f"    first error: {row['error']}"]
     return out
 
 
@@ -858,9 +941,14 @@ def selftest() -> int:
         expect("a landing no form reads moves no form, and the tip is answered",
                asked == [] and answers(doc["tips"][note]) == 2 and doc["passed"][plain]["commit"] == note, (asked, doc))
         noted.add(extra)
-        wide = turn_at(note, turn_at(note, {**fresh(), "passed": {app: {**doc["passed"][app], "at": 1e9}}}))
+        wide = turn_at(note, {**fresh(), "passed": {app: {**doc["passed"][app], "at": 1e9}}})
+        same = turn_at(note, wide)
+        # Red if a run that read past its inputs is asked again of the very tree it answered.
+        expect("a form whose run read past its inputs is answered at that commit", asked == [] and extra in same["passed"],
+               (asked, same))
+        turn_at(fx.commit({"docs/x.md": "others\n"}), same)
         # Red if a verdict taken over the whole tree answers for the files the form was declared to read.
-        expect("a form whose run read past its inputs is compiled again", asked == [(note, [extra])], (asked, wide))
+        expect("and is compiled again at another", [names for _, names in asked] == [[extra]], asked)
         noted.clear()
         old = {**doc, "passed": {**doc["passed"], extra: {**doc["passed"][extra], "at": 1}}}
         turn_at(fx.commit({"w/engine/src/lib.rs": "//! one\n" + lib}), old, asks={})
@@ -873,10 +961,23 @@ def selftest() -> int:
         git(root, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--amend", "-m",
             f"fix: Take the table\n\nChange-Id: I{'c' * 40}", env=FIXTURE_COMMIT_ENV)
         breaks = git(root, "rev-parse", "HEAD").decode().strip()
-        later = fx.commit({"w/engine/README.md": "words\n"})
-        red = turn_at(later, doc)
+        later = fx.commit({"docs/y.md": "words\n"})
+
+        def compiled_at(tip: str) -> dict:
+            return {**doc, "passed": {**doc["passed"], app: {**doc["passed"][app], "commit": tip}}}
+
+        several = turn_at(later, compiled_at(git(root, "rev-parse", f"{quiet}^1").decode().strip()))["red"][app]
+        # Red if a commit between is compiled, which holds the next landing's forms back, or if one of two is blamed.
+        expect("a red form two landings may have broken is charged to neither, and both are said",
+               [tip for tip, _ in asked] == [later] and not several["named"] and several["owner"] == ""
+               and several["tip"] == later and several["among"] == 2 and several["suspects"][1].startswith(breaks[:12])
+               and "fix: Take the table" in several["suspects"][1] and quiet[:12] in several["suspects"][0], (asked, several))
+        expect("and what is shown names both, the newest first",
+               [i for i, x in enumerate(show({**fresh(), "red": {app: several}}, [], 1.0)) if quiet[:12] in x or breaks[:12] in x]
+               == [3, 4], show({**fresh(), "red": {app: several}}, [], 1.0))
+        red = turn_at(later, compiled_at(quiet))
         got = red["red"].get(app, {})
-        expect("a red form is charged to the landing it starts failing at, with its item",
+        expect("a red form one landing may have broken is charged to it, with its item",
                set(red["red"]) == {app} and got["named"] and got["tip"] == breaks and got["good"] == quiet
                and got["change"] == "I" + "c" * 40 and "fix: Take the table" in got["owner"] and "table" in got["error"],
                (red["red"], asked))
@@ -890,9 +991,16 @@ def selftest() -> int:
                asked == [] and still["red"] == red["red"] and still["tips"][later]["kept"] > red["tips"][later]["kept"],
                (asked, still))
         # Another file of its inputs moves and it still fails: it keeps the landing it was charged to.
-        moved = turn_at(fx.commit({"w/app/src/lib.rs": "//! more\n" + use}), red)
+        words = fx.commit({"docs/x.md": "more\n"})
+        more = fx.commit({"w/app/src/lib.rs": "//! more\n" + use})
+        # Red if the answer of a commit main has gone on from is said to be main's, or if one no file of its is.
+        expect("a red whose files main changed since is to be asked again, and one no landing touched is red",
+               to_ask_again(root, red, words) == set() and to_ask_again(root, red, more) == {app}
+               and any(x.startswith(f"to be asked again: {app}") for x in show(red, [(more, 0)], 1.0, {app}))
+               and not any(x.startswith("red ") for x in show(red, [(more, 0)], 1.0, {app})), red["red"])
+        moved = turn_at(more, red)
         expect("a red that fails again keeps its landing", len(asked) == 1 and moved["red"][app]["tip"] == breaks
-               and moved["red"][app]["key"] != got["key"], (asked, moved["red"]))
+               and moved["red"][app]["key"] != got["key"] and to_ask_again(root, moved, more) == set(), (asked, moved["red"]))
         back = turn_at(fx.commit({"w/engine/src/lib.rs": lib}), moved)
         expect("a red form that compiles is red no more", back["red"] == {} and app in back["passed"], back)
 
@@ -901,12 +1009,13 @@ def selftest() -> int:
         unknown = turn_at(broken, fresh())["red"][app]
         expect("a form red where it is first compiled is charged to nobody", not unknown["named"] and unknown["owner"] == ""
                and unknown["tip"] == broken, unknown)
-        # The same with a landing that asked for it: it is compiled at that landing's parent.
+        # The same with a landing that asked for it: whether it compiled before that landing nobody knows.
         parent = git(root, "rev-parse", f"{broken}^1").decode().strip()
         owed = turn_at(broken, {**fresh(), "read": parent, "passed": {plain: {"at": 1, "key": "", "commit": ""}}},
                        asks={f"{parent}..{broken}": [app]})
-        expect("a form main asked for is compiled beside the longest unanswered, and at the last tip read when it fails",
-               owed["red"][app]["named"] and owed["red"][app]["tip"] == broken and asked[0] == (broken, sorted([app, plain, extra]))
+        expect("a form main asked for is compiled beside the longest unanswered, and its landing is said and not charged",
+               not owed["red"][app]["named"] and owed["red"][app]["among"] == 1 and broken[:12] in owed["red"][app]["suspects"][0]
+               and asked == [(broken, sorted([app, plain, extra]))]
                and owed["owed"] == {} and owed["read"] == broken, (owed, asked))
         every = {u: leg_forms.Form("w", "", package, ()) for u, package in
                  (("r", "p"), ("o", "q"), ("b1", "b"), ("b2", "b"), ("c1", "c"), ("c2", "c"))}
@@ -981,8 +1090,8 @@ def selftest() -> int:
 
         # The lanes. Red if the turn hands the script a word it refuses: no lane is then judged.
         script = (Path(__file__).resolve().parents[1] / "postsubmit.sh").read_text(encoding="utf-8")
-        flags = [word for word in lanes_argv(Path("o")) if word.startswith("--")]
-        expect("the script that judges the lanes reads every flag it is given", len(flags) == 2
+        flags = [word for word in lanes_argv(later, Path("o")) if word.startswith("--")]
+        expect("the script that judges the lanes reads every flag it is given", len(flags) == 3
                and all(re.search(rf"^\s*(?:\S+\|)?{flag}\)", script, re.M) for flag in flags), flags)
         out = at / "outcomes.json"
         lane = LANES[0]
@@ -1024,6 +1133,54 @@ def selftest() -> int:
                    len(lines) == len(LANES) and all(x.startswith("RED") and "and said nothing of it" in x for x in lines), lines)
         expect("a lane no turn judged is red", lane_lines(fresh(), 1.0)
                == [f"RED: no turn has judged the lane {x} in this clone" for x in LANES])
+
+        # Whose code judges. A tip whose own program says what it was asked, asked from a tree that has another.
+        says = ("import pathlib, sys\nat = pathlib.Path.cwd()\n"
+                "print(*sys.argv[1:], pathlib.Path(__file__).resolve() == at / 'scripts/lib/postsubmit_forms.py',\n"
+                "      (at / 'sub').read_text(), file=open(at.parents[2] / '.git/said', 'a'))\nsys.exit(STATUS)\n")
+        git(root, "remote", "add", preflight.REMOTE, str(root))
+        git(root, "config", "commit.gpgsign", "false")
+        moved_with: list[Path] = []
+
+        def laid(copy: Path) -> None:
+            moved_with.append(copy)
+            (copy / "sub").write_text("laid", encoding="utf-8")
+
+        def asked_at(status: int) -> tuple[str, int, dict, list[str]]:
+            """A turn at a main whose program ends `status`, while the caller's tree stands elsewhere."""
+            tip = fx.commit({"scripts/lib/postsubmit_forms.py": says.replace("STATUS", str(status))})
+            git(root, "branch", "-f", preflight.TARGET, tip)
+            git(root, "checkout", "-q", "--detach", later)
+            (root / ".git" / "said").unlink(missing_ok=True)
+            code = ask(root, laid, lambda: 5000.0)
+            return tip, code, read(home(root)), (root / ".git" / "said").read_text(encoding="utf-8").splitlines()
+
+        tip, code, doc, words_said = asked_at(0)
+        copy = root.joinpath(*queue_forms.COPIES, COPY)
+        expect("a tip is judged by its own program, in the tier's copy of it, with its submodules",
+               (code, words_said) == (EXIT_OK, [f"--judge {tip} True laid"]) and moved_with == [copy]
+               and git(copy, "rev-parse", "HEAD").decode().strip() == tip and doc["tips"] == {}, (code, words_said, doc))
+        expect("and the caller's tree is not moved", git(root, "rev-parse", "HEAD").decode().strip() == later
+               and "locked" in git(root, "worktree", "list", "--porcelain").decode())
+        # Red if a copy left with a file changed, or by a move that was ended, is judged by or ends every turn after it.
+        (copy / "scripts/lib/postsubmit_forms.py").write_text("raise SystemExit(7)\n", encoding="utf-8")
+        tip, code, doc, words_said = asked_at(3)
+        expect("a copy moves to the next tip whatever it was left with", words_said == [f"--judge {tip} True laid"], words_said)
+        expect("a judging that ended with nothing kept is a hole", code == EXIT_USAGE and doc["last"] == tip
+               and "its own copy ended 3" in doc["tips"][tip]["why"], (code, doc))
+        (Path(git(copy, "rev-parse", "--absolute-git-dir").decode().strip()) / "index.lock").write_text("", encoding="utf-8")
+        tip, code, _, words_said = asked_at(0)
+        expect("one git cannot move is made again", (code, words_said) == (EXIT_OK, [f"--judge {tip} True laid"]), (code, words_said))
+        shutil.rmtree(copy)
+        tip, code, _, words_said = asked_at(0)
+        expect("and so is one that is gone", (code, words_said) == (EXIT_OK, [f"--judge {tip} True laid"]), (code, words_said))
+
+        def no_submodule(_copy: Path) -> None:
+            raise GitError("no bx-wt")
+
+        code, doc = ask(root, no_submodule, lambda: 5000.0), read(home(root))
+        expect("a copy that could not be laid out is a hole", code == EXIT_USAGE and "no bx-wt" in doc["tips"][tip]["why"], doc)
+        git(root, "checkout", "-q", "-B", "master", later)
 
         # The plan of a turn bx takes. Three packages wait: `b` longest, one of its units never answered.
         def line(unit: str, **more: object) -> str:
@@ -1265,6 +1422,7 @@ def main(argv: list[str]) -> int:
     for flag in ("--start", "--ask", "--show", "--plan", "--selftest"):
         what.add_argument(flag, action="store_true")
     what.add_argument("--rows", metavar="FILE", type=Path)
+    what.add_argument("--judge", metavar="COMMIT")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -1274,6 +1432,8 @@ def main(argv: list[str]) -> int:
         return start(ROOT)
     if args.ask:
         return ask(ROOT)
+    if args.judge:
+        return judge_tip(ROOT, args.judge)
     if args.rows:
         return rows(ROOT, args.rows)
     try:
@@ -1282,11 +1442,17 @@ def main(argv: list[str]) -> int:
         print(f"postsubmit-forms: main could not be read: {err}", file=sys.stderr)
         return EXIT_USAGE
     known = read(home(ROOT))
-    for line in show(known, chain, time.time()) + lane_lines(known, time.time()):
+    try:
+        moved = to_ask_again(ROOT, known, chain[0][0]) if chain else set()
+    except (GitError, ledger.LedgerError) as err:
+        print(f"postsubmit-forms: what main changed since the red forms failed could not be read: {err}", file=sys.stderr)
+        moved = set()
+    for line in show(known, chain, time.time(), moved) + lane_lines(known, time.time()):
         print(f"postsubmit-forms: {line}")
     return EXIT_OK
 
 
 if __name__ == "__main__":
     tool_memory.hold(__file__)
+    queue_forms.loaded()
     sys.exit(main(sys.argv[1:]))
