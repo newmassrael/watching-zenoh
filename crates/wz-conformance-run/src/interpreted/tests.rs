@@ -1569,10 +1569,13 @@ impl SystemAdapter for Implementation {
     }
 }
 
-/// The answers of a pico-family build, but for the role of a router, which a made one takes too.
+/// The answers of a pico-family build, but for what a made one does too: it takes the role of a
+/// router, and answers the Interests it receives.
 fn answers() -> Pics {
     let mut answers = pics("pico");
-    answers.insert("T-ROLE-ROUTER".to_string(), PicsAnswer::Support(true));
+    for item in ["T-ROLE-ROUTER", "N-INTEREST"] {
+        answers.insert(item.to_string(), PicsAnswer::Support(true));
+    }
     answers
 }
 
