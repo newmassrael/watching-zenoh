@@ -10,7 +10,7 @@
 
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::threads::open_alone;
 use super::{get, key, payload, Seen};
@@ -34,6 +34,7 @@ use wz_capi_pico::{
     z_view_keyexpr_loan, Z_OK,
 };
 use wz_host_sync::model::{self, Scope, ScopedThread};
+use wz_host_sync::Mutex;
 
 /// No code answered yet: none a door answers.
 const UNASKED: i8 = 1;
@@ -76,7 +77,7 @@ impl Call {
 
     /// Let go of the query the call kept.
     unsafe fn release(&self) {
-        let kept = self.query.lock().unwrap().take().expect("a query is kept");
+        let kept = self.query.lock().take().expect("a query is kept");
         let mut kept = Box::from_raw(kept as *mut z_owned_query_t);
         z_query_drop(z_query_move(&mut *kept));
     }
@@ -99,7 +100,7 @@ unsafe extern "C" fn answer(query: *const z_loaned_query_t, ctx: *mut c_void) {
         let code = z_query_clone(&mut *kept, query);
         call.kept.store(code, Ordering::SeqCst);
         if code == Z_OK {
-            *call.query.lock().unwrap() = Some(Box::into_raw(kept) as usize);
+            *call.query.lock() = Some(Box::into_raw(kept) as usize);
         }
     }
 }

@@ -25,7 +25,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::{
@@ -38,7 +38,7 @@ use wz_capi_pico::{
     Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
-use wz_host_sync::model;
+use wz_host_sync::{model, Mutex};
 
 use crate::model_runs::SEARCH;
 use crate::streams::Streams;
@@ -118,14 +118,12 @@ unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_vo
         let beside = threads.spawn(move || step(session, BESIDE_BOUND_MS));
         beside.join()
     });
-    if let Ok(mut answers) = probe.answers.lock() {
-        *answers = Some(Answers {
-            unreported,
-            inside,
-            beside,
-            waited_ns: model::now_ns() - from_ns,
-        });
-    }
+    *probe.answers.lock() = Some(Answers {
+        unreported,
+        inside,
+        beside,
+        waited_ns: model::now_ns() - from_ns,
+    });
 }
 
 unsafe extern "C" fn on_drop(ctx: *mut c_void) {
@@ -252,10 +250,9 @@ fn steps_beside_a_read() {
         put_once(&listener);
         put_once(&listener);
         steps_until(loaned, "both samples and the answers beside them", || {
-            probe.on_stepper.load(Ordering::SeqCst) >= before + 2
-                && probe.answers.lock().unwrap().is_some()
+            probe.on_stepper.load(Ordering::SeqCst) >= before + 2 && probe.answers.lock().is_some()
         });
-        let answers = probe.answers.lock().unwrap().take().unwrap();
+        let answers = probe.answers.lock().take().unwrap();
         let at_once = Answers {
             unreported: Z_OK,
             inside: (Z_OK, UP),
