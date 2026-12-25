@@ -15514,6 +15514,100 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7472": {
+      "decision_summary": "In a build of one thread two segment senders' splits are the one pair of calls that may reach the process's pools at once: each handle's clause exempts the calls of that handle alone, and names a call of a session's functions meanwhile, another sender's put among them, a second call at once. So the splits take one lock of threads of their own for the join of a piece and for its give-back, not held while the callback runs, and the pools' lock is the build's flag in every library of one thread. The count of a payload's block is read and written apart there, as the counts of a session's memory are, but in a build whose program lets go of counts beside the library's calls (app-transport-lend).",
+      "changes_bullets": [
+        "wz-capi-pico segment_sender: beside_other_splits, a lock the splits alone take, in a build of one thread",
+        "wz-capi-pico process_pool: one lock type, no feature picks it",
+        "wz-capi-pico bytes: a block's share and drop a load and a store where wz_own::ONE_THREAD_LETS_GO",
+        "files::segment_senders_across_threads: a callback that splits on another sender; files::locked_instructions holds a copied put to 0"
+      ],
+      "verification_bullets": [
+        "on b5746242eed01274b9bea8d21b030413d8045c15 land_preflight.py --tip rc 0; 14 static gates and 4 wz-verify gates rc 0, each by its exit code",
+        "size nostd, api and pdef 0 bytes of flash and RAM; ship was not measured",
+        "locked instructions of a put whose bytes the library copies, one thread, with the segment sender: 5 before, 0; a put in an open batch 0 and one sent alone 8, as before",
+        "tests: one thread 118 unit, 3 of the count, 9 of the segment sender under the model checker, 1 of the last commit beside a call; threaded 191 unit",
+        "control: the splits' lock left out aborts the two senders' test; held while the callback runs it fails the callback's test",
+        "clippy rc 0, all targets, in five forms of wz-capi-pico"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A put sent alone keeps eight locked instructions, on the words the program's own threads reach: its transport's table, its links' wakes and its time base."
+      ]
+    },
+    "Round 7473": {
+      "decision_summary": "Three places read a bound of the build where the storage has it or a type names it: the whole key a retraction may name is bound by the buffer it is composed in, the list of published rows names its bound in its type alone, and the parting of a session's page of rows and keys is declared as room the build lays out. The block an open takes before it reads its config had two unsafe places no test of their own modules read, under a name the interpreter's table of units did not know, so each has a test now and the name is in the table. The step that deleted the on-use form states the bytes it was read at, and what it kept has a step of its own that says who deletes it and on whose answer.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_actions.rs and bounded.rs: a whole key is bound by KeyexprBuf::CAPACITY",
+        "crates/wz-capi-coop/src/engine/push/published.rs and tools/wz-verify limit_read_gate.rs: the list's bound is read in its type, and FIRST_KEY of the registry's page is an allowed site with its reason",
+        "crates/wz-capi-coop/src/open_ahead.rs and engine/open/ahead.rs: a test each of the places a config is read to",
+        "scripts/lib/miri_inventory.py: wz_open_ahead is read as the feature host-pages",
+        "deploy/size-steps/register/ALLOC-2.toml and ALLOC-grown-chains.toml, docs/size/steps/tables-at-open.md section 4"
+      ],
+      "verification_bullets": [
+        "The preflight of 7ab2fbf7b06 onto main 45bacab8d9b exits 0",
+        "Named tests, 0 failed: wz-capi-coop with host-pages, ahead, 8, of which 2 are new; wz-verify limit_read 17",
+        "clippy with all targets, exit 0, before main was merged: wz-capi-coop default, with host-pages, with every feature, and two forms nondefault_legs.py lists; wz-session-core default",
+        "prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate and fact_owner_gate exit 0; miri_inventory --selftest and --check exit 0",
+        "Sizes against main d7609b62e75, the on-use step in it: nostd 0, pdef +64, api +16, ship +80, RAM 0, the same as that step alone",
+        "Not run: limit_read_gate itself, the two new tests under the interpreter, a whole test suite, and wz-session-core with every feature"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ALLOC-grown-chains waits on the owner's answer whether a bundle that states no limit of size may take memory after its open."
+      ]
+    },
+    "Round 7474": {
+      "decision_summary": "A failed upstream run names each sample a session heard twice, with the time and road of each hearing",
+      "changes_bullets": [
+        "scripts/lib/z8_upstream_suite.py: heard_twice reads the engine's routing trace of a failed test; show_failure prints what it finds",
+        "a sample a router brings to the node that stamped it, or to a peer of its region, counts as a second hearing"
+      ],
+      "verification_bullets": [
+        "z8_upstream_suite.py --selftest: OK, with an echo, a same-region copy, two routers, a client region and a router mesh",
+        "over the kept run log of the last red nightly it names one sample, the only one, and its road",
+        "eighteen static gates and land_preflight --tip exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no row is owed: the assertion itself is upstream's source and stays as it is"
+      ]
+    },
+    "Round 7475": {
+      "decision_summary": "A push's deadline is made where it first waits, and its write is compiled into its sender. It is the first tip of LC-9's step on the dispatch. A send made its message's deadline, with the lease of the link, before it knew whether there was anything to wait for, and handed it with the push's facts from one body to another in records. What first waits makes it now: a frame that opens, something kept in front, or a wait behind a holder. A message that joins the frame its lane holds open makes none. The source of the push stays one body; it moves into the dispatch once the tokio group no longer calls it.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/tx_deadline.rs: SenderDeadline, a deadline made or still to make, and LateDeadline, which makes it once at the first ask",
+        "crates/wz-session-core/src/send_place.rs: push_within asks for the deadline only past the join, and a batch that leaves asks whether it may wait as it leaves",
+        "crates/wz-session-core/src/transport_tx.rs: TxRoute::push takes either deadline and is compiled into its sender",
+        "crates/wz-session-core/src/session_actions.rs: the dispatch hands the push how its deadline is made, and answers a pushed message ahead of the other outcomes",
+        "deploy/size-steps/register/LC-9P2a.toml: the step, its counts and its images; LC-9P1g.toml says what that step moved"
+      ],
+      "verification_bullets": [
+        "On 8da4c0b93c6, named tests, all passed: wz-session-core 236 and, without the statistics, 190 of its send place, deadlines, transmit state and sessions; wz-capi-coop 79 of its congestion, expiry and pool tests",
+        "A deadline made ahead of the join turns only_a_message_that_opens_a_frame_makes_its_deadline red, and no other test of the send place",
+        "Clippy of wz-session-core with the statistics and of wz-capi-coop, all targets, warnings denied, exit 0 on 8da4c0b93c6",
+        "Instructions of one droppable message, read off the code of pico-default and not run: one that joins an open frame 191 to 140, one that opens a frame 226 to 191; frames 144 and 336 bytes to one of 400",
+        "Size of 8da4c0b93c6 against main 0db17f6ad93, flash: +48, +192, +192, and the DLL +180; RAM +0 in each",
+        "The door's own judgement of the tip (land_preflight.py --tip) and the static gates exit 0",
+        "Clippy of the router's form of wz-session-core does not compile its tests on main either: a_put_on_a_session_that_holds_its_sends_finds_no_room calls session_expiring where fragmentation is off",
+        "Not run: the whole suites, the cells"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The step's 180 bytes in the DLL are to be paid back when LC-9 is complete",
+        "TxRoute::push moves into the dispatch once GroupTx::send_within has no caller, after T7",
+        "Express in a batch is still over the reference by one thread's instructions",
+        "send_kept_on and send_kept go next, then the doors into put_prepared"
+      ]
     }
   },
   "inventory_entries": {

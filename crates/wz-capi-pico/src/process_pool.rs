@@ -99,10 +99,7 @@ use wz_capi_coop::arena::ArenaMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
-#[cfg(not(feature = "segment-sender"))]
-use wz_platform::sync::Lock as PoolsLock;
-#[cfg(feature = "segment-sender")]
-use wz_platform::sync::ThreadsLock as PoolsLock;
+use wz_platform::sync::Lock;
 use wz_session_core::caps;
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
@@ -1909,10 +1906,9 @@ unsafe impl Send for Reserved {}
 /// so of two threads that make the first object at once one lays it and the other finds it laid. In
 /// a build of one thread it is that build's own and keeps none out: a handle several threads may
 /// call takes nothing from here, its refusals told by sentences of the image
-/// (`crate::refusal_slot::tell_refusal`). The segment sender alone does, whose split joins each
-/// piece in a block of here under its own lock, not another sender's: a library with it keeps
-/// threads out in every build.
-static RESERVED: PoolsLock<Reserved> = PoolsLock::new(Reserved::NONE);
+/// (`crate::refusal_slot::tell_refusal`), but a segment sender's split, which joins each piece in a
+/// block of here: the splits keep one another out themselves (`crate::segment_sender`).
+static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
 
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
 /// first object reserves the region when none is ([`Reserved::region`]); when it cannot be
@@ -1935,7 +1931,7 @@ trait Holder {
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R;
 }
 
-impl Holder for PoolsLock<Reserved> {
+impl Holder for Lock<Reserved> {
     #[inline(always)]
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R {
         self.with(f)
