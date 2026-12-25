@@ -3145,7 +3145,7 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_
         own_queryables: false,
     };
     verdicts.publish(tables.kept_write_filter_rows(), |row, _| {
-        tables.judge_filter(row, judging, &NoPeers)
+        tables.judge_filter(row, judging, None, &NoPeers)
     });
     for (filter, plain) in [(every, PutWay::NotPlain), (one, PutWay::Goes)] {
         assert_eq!(
