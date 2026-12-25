@@ -5315,13 +5315,13 @@ mod node_autoconnect {
     #[cfg(feature = "listen-in-background")]
     #[test]
     fn a_peer_dials_the_node_at_a_port_bound_after_its_open() {
-        use wz_runtime_coop::stream_link::StreamDial;
+        use wz_runtime_coop::stream_link::{StreamDial, StreamListen};
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let at = SocketAddr::new(host(3), 7447);
             let holder = super::super::sim::SimTcpDial::on(host(3))
-                .listen(at)
-                .unwrap_or_else(|_| panic!("the port is free"));
+                .listen(SocketAddr::new(host(3), 0))
+                .unwrap_or_else(|_| panic!("the host has a port free"));
+            let at = holder.local();
             let config = client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,

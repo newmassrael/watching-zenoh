@@ -1122,6 +1122,7 @@
 # Where the session's ports are reached, read off the host (`host-locators`).
 "wz-capi-coop:advertised:::7142bed0" = "wz-capi-coop|hook|advertised::|"
 "wz-capi-coop:advertised:::7142bed0 host-locators" = ""
+"wz-capi-coop:advertised:::7142bed0 router" = ""
 
 # A session's declaration aggregation in a node's build (`router`): the aggregation's tests
 # with what a routing node's router hosts of an aggregate and hands the subscribers on it.
