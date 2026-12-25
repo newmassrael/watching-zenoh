@@ -1789,8 +1789,8 @@ when = ["deploy/opcount-ratchet/pending/*.json"]
 cache = true
 
 # THE COUNTS A LANDING MAY RAISE (scripts/lib/held_counts.py): what the tree owes is counted by its gates
-# and a landing that raises a count of main's is refused. An item that must raise one carries a row that
-# says how many more and why, and the filing writes deploy/counts/raised.toml whole with the rows of the
+# and a landing that owes what main does not is refused. An item that must raise one carries a row that
+# says how many main does not have and why, and the filing writes deploy/counts/raised.toml whole with the rows of the
 # candidate, so the table holds one landing's and a row main holds is spent. Run only where a candidate
 # carries a row; the last three inputs are its reader of this file and the memory it is held to.
 [actions.counts-file]
