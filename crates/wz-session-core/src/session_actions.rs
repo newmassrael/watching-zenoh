@@ -3774,6 +3774,9 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
 #[cfg(feature = "codec-close")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClosedBy {
+    /// The peer, whose own Close this one answers (`SessionLinkActions::answer_peer_close`).
+    #[cfg(feature = "codec-frame")]
+    Answer,
     /// The session machine, on entering Closing.
     Machine,
     /// The session's own ask ([`SessionLinkActions::send_close_with_reason`]).
@@ -3783,9 +3786,6 @@ enum ClosedBy {
     /// The node, of a session it does not hold (`SessionLinkActions::close_and_take_down`).
     #[cfg(feature = "transport-keepalive")]
     TakeDown,
-    /// The peer, whose own Close this one answers (`SessionLinkActions::answer_peer_close`).
-    #[cfg(feature = "codec-frame")]
-    Answer,
 }
 
 #[cfg(feature = "codec-close")]
@@ -3816,7 +3816,12 @@ impl ClosedBy {
     /// the link: not on a step of the session's machine, which reads the link.
     #[cfg(feature = "transport-batching")]
     fn waits(self) -> bool {
-        self.first() && self != Self::Machine
+        match self {
+            #[cfg(feature = "codec-frame")]
+            Self::Answer => false,
+            Self::Machine => false,
+            _ => true,
+        }
     }
 
     /// As what the Close leaves: a link taken down at once has it overtake what the link holds.
