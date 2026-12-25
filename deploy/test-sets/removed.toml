@@ -475,6 +475,7 @@
 "C1cq :: wz-capi-c|tests/it/main.rs|files::transport_events_roundtrip::a_peer_arriving_reaches_the_c_link_listener_with_a_real_locator" = "held in the simulated world by session::coop_engine::tests::connectivity, in Layer C1bnl"
 "C1cq :: wz-capi-c|tests/it/main.rs|files::transport_events_roundtrip::history_replays_the_transports_already_established" = "held in the simulated world by session::coop_engine::tests::connectivity, in Layer C1bnl"
 "C1cq :: wz-capi-c|tests/it/main.rs|files::transport_events_roundtrip::info_transports_enumerates_the_established_peer" = "held in the simulated world by session::coop_engine::tests::connectivity, in Layer C1bnl"
+"C1cq :: wz-capi-c|tests/peer_open_resident.rs|print_what_a_listening_and_a_dialling_peer_make_resident" = "a measurement, now of tests/system/peer_open_resident.rs"
 "C1d :: wz-session-core|src/lib.rs|declare::remote::tests::a_keys_own_declaration_moves_no_row_of_any_table" = "a peer's key record ends at its alias, before any table is asked"
 "C1d :: wz-session-core|src/lib.rs|declare::remote::tests::a_record_moves_what_is_watched_where_its_plane_met_it_or_took_it_as_no_declaration" = "the answer it read went; wz-capi-coop's tests::let_go::a_peers_token_marks_nothing_written_and_judges_no_filter_again holds what a record moves"
 "C1d :: wz-session-core|src/lib.rs|face_read::tests::a_sorts_tell_is_apart_from_the_send_tell_and_the_rows_marks" = "the tells left the row's marks: wz-capi-coop's atomic::tests::word_left_twice_is_taken_once"
