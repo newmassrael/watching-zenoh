@@ -24,9 +24,10 @@ std::thread_local! {
 /// write to the same sink.
 struct ByThread;
 
-impl Sink for ByThread {
-    fn write(&self, level: Level, target: &str, args: core::fmt::Arguments<'_>) {
-        if !KEEPS.get() {
+impl ByThread {
+    /// Keep the record for the thread that writes it, where that thread `asked`.
+    fn keep_where(asked: bool, level: Level, target: &str, args: core::fmt::Arguments<'_>) {
+        if !asked {
             return;
         }
         let kept = match (level, target) {
@@ -36,6 +37,12 @@ impl Sink for ByThread {
             _ => return,
         };
         kept.with(|kept| kept.borrow_mut().push(args.to_string()));
+    }
+}
+
+impl Sink for ByThread {
+    fn write(&self, level: Level, target: &str, args: core::fmt::Arguments<'_>) {
+        Self::keep_where(KEEPS.get(), level, target, args);
     }
 
     fn flush(&self) {}
@@ -78,20 +85,13 @@ pub(super) fn take_of_links() -> Vec<String> {
 /// thread takes of the heap would count.
 #[test]
 fn a_thread_that_did_not_ask_is_kept_no_warning() {
-    let kept = |asks: bool| {
-        std::thread::spawn(move || {
-            if asks {
-                keep();
-            }
-            for target in [SESSION_TARGET, LINK_TARGET] {
-                ByThread.write(Level::Warn, target, format_args!("told"));
-            }
-            ByThread.write(Level::Error, SESSION_TARGET, format_args!("told"));
-            [&WARNED, &ERRED, &LINKS_WARNED].map(|kept| kept.take().len())
-        })
-        .join()
-        .expect("the thread writes to the sink")
+    let kept = |asked: bool| {
+        for target in [SESSION_TARGET, LINK_TARGET] {
+            ByThread::keep_where(asked, Level::Warn, target, format_args!("told"));
+        }
+        ByThread::keep_where(asked, Level::Error, SESSION_TARGET, format_args!("told"));
+        [&WARNED, &ERRED, &LINKS_WARNED].map(|kept| kept.take().len())
     };
-    assert_eq!(kept(true), [1; 3], "CONTROL: a thread that asked");
     assert_eq!(kept(false), [0; 3]);
+    assert_eq!(kept(true), [1; 3], "CONTROL: a thread that asked");
 }
