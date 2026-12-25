@@ -220,13 +220,15 @@ pub unsafe extern "C" fn z_info_peers_zid(
     enumerate_peers(zs, callback, Listed::Peers)
 }
 
-/// Which of the session's two lists of the nodes it is connected to a call asks for.
+/// Which of the session's two lists of the nodes it is connected to a call asks for, numbered by
+/// the role the list names, as the wire carries it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 enum Listed {
     /// `z_info_routers_zid`.
-    Routers,
+    Routers = wz_session_core::WhatAmI::Router.to_wire(),
     /// `z_info_peers_zid`.
-    Peers,
+    Peers = wz_session_core::WhatAmI::Peer.to_wire(),
 }
 
 /// The zid `node` is named under in `list`, or `None` when that list does not name it: the role
@@ -236,14 +238,11 @@ fn named_zid(
     node: wz_capi_port::KnownNode,
 ) -> Option<wz_session_core::session_zid::SessionZid> {
     use wz_capi_port::KnownNode;
-    const ROUTER: u8 = wz_session_core::WhatAmI::Router.to_wire();
-    const PEER: u8 = wz_session_core::WhatAmI::Peer.to_wire();
-    match (list, node) {
-        (Listed::Routers, KnownNode::Peer(peer)) if peer.whatami == ROUTER => Some(peer.zid),
-        (Listed::Peers, KnownNode::Peer(peer)) if peer.whatami == PEER => Some(peer.zid),
-        (Listed::Peers, KnownNode::GroupMember(zid)) => Some(zid),
-        _ => None,
-    }
+    let (role, zid) = match node {
+        KnownNode::Peer(peer) => (peer.whatami, peer.zid),
+        KnownNode::GroupMember(zid) => (Listed::Peers as u8, zid),
+    };
+    (role == list as u8).then_some(zid)
 }
 
 /// The shared body of the two enumerations, so the closure-consumption contract
