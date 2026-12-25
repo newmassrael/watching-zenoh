@@ -546,8 +546,9 @@ pub struct LiveDissection {
     session_memory: wz_capture::session_table_json::SessionTableMemory,
     /// The rows [`Self::transfers_since`] has written.
     transfers_memory: wz_capture::transfers_json::TransfersMemory,
-    /// The payloads [`Self::field_values_since`] holds for the selector it was
-    /// last asked under, past the cursor it was last asked at.
+    /// The payloads [`Self::field_values_since`] holds for each asker of it, past
+    /// the cursor that one last asked at (one asker unless
+    /// [`Self::set_selector_memories`] says more).
     values_memory: wz_capture::field_values::ValuesMemory,
     /// The one judge of the end-to-end frames this handle keeps, for the
     /// declaration text it was last asked under: the field documents' blocks
@@ -1953,9 +1954,10 @@ impl LiveDissection {
     ///
     /// The rows are numbered as every document of this handle numbers them, so
     /// the `seq` a record carries is the row's in the field document. The walk
-    /// is kept between calls for the selector (`selector` is its text), so a
-    /// caller that asks again from the `through_seq` it was given pays for what
-    /// arrived since.
+    /// is kept between calls for the declarations, the selector (`selector` is its
+    /// text) and the paths, so a caller that asks again from the `through_seq` it
+    /// was given pays for what arrived since. Callers that ask in turn each need a
+    /// walk of their own: [`Self::set_selector_memories`].
     ///
     /// `&mut`, for [`Self::fields_where`]'s reason: the ids are settled first by
     /// the reconciliation a drain performs, handing out no record.
@@ -2246,7 +2248,8 @@ impl LiveDissection {
     }
 
     /// KEEP THE MEMORIES OF UP TO `n` SELECTORS AT ONCE, for the census and for
-    /// [`Self::selection_since`], and return the number in effect: `n` held to
+    /// [`Self::selection_since`], and of `n` askers of
+    /// [`Self::field_values_since`], and return the number in effect: `n` held to
     /// `1..=`[`wz_capture::MAX_SELECTOR_MEMORIES`].
     ///
     /// # Why
@@ -2278,7 +2281,11 @@ impl LiveDissection {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_selector_memories(n);
         let selection = self.selection_said.set_capacity(n);
-        debug_assert_eq!(census, selection, "both memories hold to the same bounds");
+        let values = self.values_memory.set_capacity(n);
+        debug_assert!(
+            census == selection && census == values,
+            "every memory holds to the same bounds"
+        );
         census
     }
 

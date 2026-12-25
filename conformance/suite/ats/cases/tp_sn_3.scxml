@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-SN-3 (purposes/transport.toml): the implementation numbers what it sends on a channel from its
+  initial sequence number on, one by one, and from 0 after the largest.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_sn_3"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_sn_3_configuration.scxml"
+              as="Configuration"/>
+</scxml>

@@ -1747,7 +1747,7 @@
 
 # A listener whose links are the program's and tell what they hold, with no QUIC: the one form in
 # which a step answers at its door and turns the rows a mark names (`Session::stands_quiet`,
-# `Session::turn_marked`). The leg of the thread that steps a session alone turns QUIC on, whose
+# `Session::pump`). The leg of the thread that steps a session alone turns QUIC on, whose
 # stack marks nothing, and the one-lock leg withholds the value locks. Scope `lane`: its tests ran
 # 69 s on a 32-core host (2026-12-24).
 "wz-capi-coop:tests:::3190dcc0" = "wz-capi-coop|lane|tests::|"
@@ -3855,6 +3855,15 @@
 "wz-capi-coop:tests::router_role::spans:::2e70d597" = "wz-capi-coop|hook|tests::router_role::spans::|"
 "wz-capi-coop:tests::router_role::spans:::2e70d597 queryable" = ""
 "wz-capi-coop:tests::router_role::spans:::2e70d597 tracing-spans" = ""
+
+# A peer linked to two gateways of its region (`gossip`), a session and a node (`router`), whose
+# older gateway reads late of the newer: each put is heard once, and the peer's declarations wait
+# for the older one's answer (`tests::router_role::two_gateways::`).
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf" = "wz-capi-coop|hook|tests::router_role::two_gateways::|"
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf gossip" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf query" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf queryable" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf router" = ""
 
 # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
 "wz-capi-coop:tests::rsa_identity:::adb02dca" = "wz-capi-coop|hook|tests::rsa_identity::|"

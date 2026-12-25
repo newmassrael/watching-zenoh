@@ -5,12 +5,20 @@
 # purposes/transport.toml holds here too.
 
 format = "wz-conformance-purposes"
-format_version = 1
+format_version = 2
 part = "network"
 
 [[purpose]]
 id = "TP-PUSH-1"
-requirements = ["B-PUSH-1", "B-NET-2", "B-KE-2", "B-NET-1", "B-ENC-3", "B-BODY-1", "B-PUT-1"]
+asks = [
+    { of = "B-PUSH-1", words = ["Push: header flags N (bit 5)", "Then the wire expression (B-NET-2)", "and the body."] },
+    { of = "B-NET-2", words = ["A wire expression ... <u8;z16>", "A scope of 0 ... is the key expression."] },
+    { of = "B-KE-2", words = ["A key expression on the wire is in canon form"] },
+    { of = "B-NET-1", words = ["The network message ids are", "Push 0x1d", "A network message starts ... its low five bits the id"] },
+    { of = "B-ENC-3", words = ["A byte sequence ... fits in N bits."] },
+    { of = "B-BODY-1", words = ["The body of a Push is one Put (id 0x01)", "A body starts ... its low five bits the id"] },
+    { of = "B-PUT-1", words = ["Put: header flags", "and the payload as <u8;z32>."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
@@ -19,7 +27,13 @@ then = "The LT reads a Push whose wire expression stands for a/b, in canon form,
 
 [[purpose]]
 id = "TP-PUSH-2"
-requirements = ["B-NET-4", "B-PUSH-1"]
+asks = [
+    { of = "B-NET-4", words = ["The QoS extension of a network message ... the congestion control block", "bit 4 (E) is express", "the other bits are reserved. ... not this. A sender writes it"] },
+    { of = "B-PUSH-1", words = ["and Z.", "the extensions when Z is set (QoS 0x1"] },
+    { of = "B-NET-1", words = ["and bit 7 the flag Z (an extension chain follows the fixed fields)."] },
+    { of = "B-EXT-1", words = ["0b01 64-bit integer"] },
+    { of = "B-EXT-2", words = ["A 64-bit integer extension's body ... variable-length integer."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "PUBLISHER-PUT"]
 with = "A session is established, the UT has declared a publisher on a/b with priority 2, block and express, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
@@ -28,7 +42,11 @@ then = "The Push the LT reads carries its own network QoS extension (id 0x1) who
 
 [[purpose]]
 id = "TP-DECL-1"
-requirements = ["B-DECL-1", "B-DECL-2", "B-DECL-4"]
+asks = [
+    { of = "B-DECL-1", words = ["Declare: header flags", "and one declaration."] },
+    { of = "B-DECL-2", words = ["A declaration starts ... its low five bits its id", "subscriber 0x02"] },
+    { of = "B-DECL-4", words = ["A subscriber", "declaration: flags N ... the wire expression"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
 with = "A session is established."
@@ -37,7 +55,13 @@ then = "The LT reads a Declare holding one subscriber declaration whose wire exp
 
 [[purpose]]
 id = "TP-DECL-2"
-requirements = ["B-DECL-3", "B-NET-3"]
+asks = [
+    { of = "B-DECL-3", words = ["A key expression declaration: ... a key suffix"] },
+    { of = "B-NET-3", words = ["A wire expression ... its suffix."] },
+    { of = "B-NET-2", words = ["The flag M says ... set, the sender's;"] },
+    { of = "B-DECL-2", words = ["key expression 0x00"] },
+    { of = "B-PUSH-1", words = ["M (bit 6)"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
@@ -46,7 +70,10 @@ then = "The UT indicates one sample on a/b."
 
 [[purpose]]
 id = "TP-DECL-3"
-requirements = ["B-DECL-5", "B-DECL-2"]
+asks = [
+    { of = "B-DECL-5", words = ["A subscriber", "undeclaration carries ... the entity id does."] },
+    { of = "B-DECL-2", words = ["and 0x03"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
 with = "A session is established, the UT has declared a subscriber on a/b and one on c/d, and the LT has read both declarations."
@@ -55,7 +82,9 @@ then = "The LT reads a Declare holding one subscriber undeclaration whose id is 
 
 [[purpose]]
 id = "TP-DECL-4"
-requirements = ["B-DECL-7"]
+asks = [
+    { of = "B-DECL-7", words = ["The node that undeclared ... it reads afterwards"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b and one on c/d, and undeclared the one on a/b."
@@ -64,7 +93,11 @@ then = "The UT indicates the sample on c/d, and none on a/b."
 
 [[purpose]]
 id = "TP-DECL-5"
-requirements = ["B-DECL-5", "B-DECL-2", "B-DECL-4"]
+asks = [
+    { of = "B-DECL-5", words = ["queryable or", "undeclaration carries ... the entity id does."] },
+    { of = "B-DECL-2", words = ["queryable 0x04 and 0x05"] },
+    { of = "B-DECL-4", words = ["queryable or", "declaration: flags N ... the wire expression"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERYABLE"
 primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERYABLE-UNDECLARE"]
@@ -74,7 +107,11 @@ then = "The LT reads a Declare holding one queryable undeclaration whose id is t
 
 [[purpose]]
 id = "TP-DECL-6"
-requirements = ["B-DECL-5", "B-DECL-2", "B-DECL-4"]
+asks = [
+    { of = "B-DECL-5", words = ["token undeclaration carries ... the entity id does."] },
+    { of = "B-DECL-2", words = ["token 0x06 and 0x07"] },
+    { of = "B-DECL-4", words = ["token declaration: ... the wire expression"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-TOKEN"
 primitives = ["SESSION-OPEN", "TOKEN-DECLARE", "TOKEN-UNDECLARE"]
@@ -83,8 +120,29 @@ when = "The UT undeclares the token on a/b."
 then = "The LT reads a Declare holding one token undeclaration whose id is that of the declaration on a/b; when it carries the wire expression extension (id 0x0f) with a key, the key stands for a/b."
 
 [[purpose]]
+id = "TP-DECL-7"
+asks = [
+    { of = "B-DECL-8", words = ["A node undeclares ... undeclared since."] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE", "QUERYABLE-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a subscriber on a/b and a queryable on c/d, and the LT has established a session with it and asked nothing."
+when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 5."
+then = "Each subscriber or queryable undeclaration the LT reads before the ResponseFinal of request id 5 is of an id that a declaration of the same kind on the link gave before it and that no undeclaration has ended since."
+
+[[purpose]]
 id = "TP-REQ-1"
-requirements = ["B-RESP-3", "B-RESP-1", "B-RESP-2", "B-REQ-1", "B-NET-1", "B-QUERY-1", "B-REPLY-1"]
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-RESP-1", words = ["Response: header flags ... the wire expression", "and the body."] },
+    { of = "B-RESP-2", words = ["ResponseFinal: header flag Z", "Then the request id it ends"] },
+    { of = "B-REQ-1", words = ["Request: header flags N (bit 5)", "Then the request id ... the wire expression", "and the body."] },
+    { of = "B-NET-1", words = ["ResponseFinal 0x1a, Response 0x1b, Request 0x1c"] },
+    { of = "B-QUERY-1", words = ["Query: header flags"] },
+    { of = "B-REPLY-1", words = ["Reply: header flags", "and one Put"] },
+    { of = "B-BODY-1", words = ["and so is the body of a Reply. ... one Reply (id 0x04)"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERYABLE"
 primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
@@ -94,7 +152,11 @@ then = "The LT reads one Response of request id 5, then one ResponseFinal of req
 
 [[purpose]]
 id = "TP-REQ-2"
-requirements = ["B-REQ-1", "B-REQ-3", "B-REPLY-1"]
+asks = [
+    { of = "B-REQ-1", words = ["Request: header flags ... the wire expression", "and the body."] },
+    { of = "B-REQ-3", words = ["A request id fits ... 32 bits."] },
+    { of = "B-REPLY-1", words = ["Reply: header flags", "and one Put"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERY"
 primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
@@ -104,7 +166,10 @@ then = "The Request's id fits the agreed request id resolution; the UT indicates
 
 [[purpose]]
 id = "TP-REQ-3"
-requirements = ["B-RESP-3", "B-RESP-2"]
+asks = [
+    { of = "B-RESP-3", words = ["and the answering side ends ... at once."] },
+    { of = "B-RESP-2", words = ["ResponseFinal", "Then the request id it ends"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERYABLE"
 primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-END"]
@@ -114,7 +179,9 @@ then = "The UT indicates the query on a/b alone; the LT reads one ResponseFinal 
 
 [[purpose]]
 id = "TP-REQ-4"
-requirements = ["B-RESP-4", "B-REQ-3"]
+asks = [
+    { of = "B-RESP-4", words = ["A Response ... the session goes on."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERY"
 primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
@@ -124,7 +191,10 @@ then = "The two Requests have different ids; the UT indicates the reply and the 
 
 [[purpose]]
 id = "TP-REQ-5"
-requirements = ["B-ERR-1", "B-BODY-1"]
+asks = [
+    { of = "B-ERR-1", words = ["Err: header flags", "and the payload as <u8;z32>."] },
+    { of = "B-BODY-1", words = ["or one Err (id 0x05)."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERY"
 primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
@@ -133,8 +203,41 @@ when = "The UT gets a/b; the LT answers the Request it reads with one Response w
 then = "The UT indicates one reply, an error with the bytes of the Err, then the end of the query."
 
 [[purpose]]
+id = "TP-REQ-6"
+asks = [
+    { of = "B-NET-3", words = ["A wire expression ... its suffix."] },
+    { of = "B-NET-2", words = ["The flag M says ... is read in", "clear, the receiver's."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, the UT has declared the key expression a/b and a queryable on it, and the LT has read the id the implementation declared a/b, or a, under."
+when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
+then = "The UT indicates one query on a/b."
+
+[[purpose]]
+id = "TP-REQ-7"
+asks = [
+    { of = "B-NET-3", words = ["A wire expression ... its suffix."] },
+    { of = "B-NET-2", words = ["The flag M says ... is read in", "clear, the receiver's."] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "QUERY"]
+with = "The UT has opened a peer session that listens, declared the key expression a/b and a queryable on it, and the LT has established a session with it, sent an Interest in the key expressions and the queryables on a/**, and read the id the implementation declared a/b, or a, under."
+when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
+then = "The UT indicates one query on a/b."
+
+[[purpose]]
 id = "TP-INT-1"
-requirements = ["B-INT-2", "B-INT-1", "B-DECL-6", "B-NET-1"]
+asks = [
+    { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, ... the same id."] },
+    { of = "B-INT-1", words = ["Interest: header bits 6 and 5 the mode", "0b11 current and future) ... one byte of options", "bit 1 S (subscribers)", "bit 4 R ... bit 5 N", "and when R is set, the wire expression."] },
+    { of = "B-DECL-1", words = ["I (bit 5, an interest id follows) and Z", "Then the interest id ... when I is set"] },
+    { of = "B-DECL-2", words = ["final 0x1a."] },
+    { of = "B-DECL-6", words = ["The final declaration ... flag Z"] },
+    { of = "B-NET-1", words = ["Interest 0x19", "Declare 0x1e"] },
+]
 configuration = "CF-UC-LT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
 with = "The UT has opened a peer session that listens, declared subscribers on a/b and c/d, and the LT has established a session with it."
@@ -143,7 +246,9 @@ then = "Of the Declares carrying interest id 9 the LT reads one of the subscribe
 
 [[purpose]]
 id = "TP-KE-1"
-requirements = ["B-KE-3"]
+asks = [
+    { of = "B-KE-3", words = ["A key expression ... it matches", 'a chunk "**" ... none included', "Two key expressions intersect when one key is in both sets"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/**/c."
@@ -152,7 +257,10 @@ then = "The UT indicates the samples on a/c, a/b/c and a/b/b/c, and none on a/b/
 
 [[purpose]]
 id = "TP-ROUTE-1"
-requirements = ["B-ROUTE-1", "B-KE-3"]
+asks = [
+    { of = "B-ROUTE-1", words = ["A router ... it came from."] },
+    { of = "B-KE-3", words = ['a chunk "*" matches any one chunk'] },
+]
 configuration = "CF-ROUTER-TWO"
 primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt1 has declared a subscriber on a/*, and lt2 one on b/*."
@@ -161,7 +269,13 @@ then = "lt2 reads the Push on b/x and not the one on a/x; lt1 reads the one on a
 
 [[purpose]]
 id = "TP-ROUTE-2"
-requirements = ["B-ROUTE-2", "B-RESP-3", "B-REQ-2"]
+asks = [
+    { of = "B-ROUTE-2", words = ["A router sends ... all of them (all)", "It answers the requester ... has ended it."] },
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-REQ-1", words = ["the extensions when Z is set", "The extensions", "target id 0x4 a 64-bit integer with M = 1"] },
+    { of = "B-REQ-2", words = ["The target of a Request is", "1 all"] },
+    { of = "B-DECL-4", words = ["then the extensions."] },
+]
 configuration = "CF-ROUTER-TWO"
 primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt2 has declared a queryable on q/*, complete."
@@ -170,7 +284,12 @@ then = "lt1 reads one Response carrying its own request id, then one ResponseFin
 
 [[purpose]]
 id = "TP-ROUTE-3"
-requirements = ["B-DECL-7", "B-DECL-5", "B-ROUTE-1"]
+asks = [
+    { of = "B-DECL-7", words = ["An undeclaration ends ... the wire expression.", "and a router ... matched."] },
+    { of = "B-DECL-5", words = ["A subscriber", "undeclaration carries ... a key suffix."] },
+    { of = "B-DECL-2", words = ["Bit 7 is Z."] },
+    { of = "B-ROUTE-1", words = ["A router that receives ... intersects the Push's"] },
+]
 configuration = "CF-ROUTER-TWO"
 primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt2 has declared subscribers on b/*, c/* and d/*, has undeclared the one on b/* by its id alone, and the one on c/* by its id with the wire expression extension of c/*."
