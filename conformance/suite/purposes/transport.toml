@@ -184,7 +184,9 @@ then = "The UT indicates the sample: the implementation read both KeepAlives, an
 
 [[purpose]]
 id = "TP-KA-4"
-requirements = ["B-KA-3"]
+asks = [
+    { of = "B-KA-3", words = ["A node that has more than one link ... on another."] },
+]
 configuration = "CF-UC-FOUR-DIAL"
 primitives = ["SESSION-OPEN"]
 with = "The UT has opened a peer session that listens, and lt1 has established a session with it, in which it stated a lease longer than the test case."
