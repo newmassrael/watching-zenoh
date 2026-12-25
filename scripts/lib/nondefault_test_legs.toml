@@ -11835,19 +11835,6 @@
 "zenoh:from_outside:::298af32d test-support" = ""
 "zenoh:from_outside:::298af32d transport_tcp" = ""
 
-# The cooperative engine's tls/ and quic/ links made of the document's certificate material
-# (`files::secure_links`): two sessions meet over each, and material that cannot make a channel
-# refuses the open; with them the words of a PEM error and the place each link's sockets have
-# (`coop_engine::links`). Its own leg, so the module's wide legs do not build rustls and quinn.
-"zenoh:links:::1b663ecf" = "zenoh|hook|links::|"
-"zenoh:links:::1b663ecf -default" = ""
-"zenoh:links:::1b663ecf engine-coop" = ""
-"zenoh:links:::1b663ecf transport_quic" = ""
-"zenoh:links:::1b663ecf transport_tcp" = ""
-"zenoh:links:::1b663ecf transport_tls" = ""
-"zenoh:links:::1b663ecf transport_udp" = ""
-"zenoh:links:::1b663ecf unstable" = ""
-
 # The cooperative engine's ws/, serial/, unixpipe/ and unixsock-stream/ links beside the host's IP
 # sockets (`files::links`): a put crosses each both ways, and a unixpipe listener's FIFO is made
 # with the document's mode. The legs without them run the refusals of their endpoints instead. The
@@ -11864,3 +11851,18 @@
 "zenoh:links:::2043d774 transport_vsock" = ""
 "zenoh:links:::2043d774 transport_ws" = ""
 "zenoh:links:::2043d774 unstable" = ""
+
+# The cooperative engine's tls/ and quic/ links made of the document's certificate material
+# (`files::secure_links`): two sessions meet over each, and over `quic/` on datagrams
+# (`transport_quic_datagram`), and material that cannot make a channel
+# refuses the open; with them the words of a PEM error and the place each link's sockets have
+# (`coop_engine::links`). Its own leg, so the module's wide legs do not build rustls and quinn.
+"zenoh:links:::cb9002a0" = "zenoh|hook|links::|"
+"zenoh:links:::cb9002a0 -default" = ""
+"zenoh:links:::cb9002a0 engine-coop" = ""
+"zenoh:links:::cb9002a0 transport_quic" = ""
+"zenoh:links:::cb9002a0 transport_quic_datagram" = ""
+"zenoh:links:::cb9002a0 transport_tcp" = ""
+"zenoh:links:::cb9002a0 transport_tls" = ""
+"zenoh:links:::cb9002a0 transport_udp" = ""
+"zenoh:links:::cb9002a0 unstable" = ""
