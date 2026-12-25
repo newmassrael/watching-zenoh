@@ -1,6 +1,6 @@
 # A session becomes a node at its first client
 
-Status: steps 1 to 3, 4a and the first part of 4b of section 10 are built. Replacement `node-on-first-client`.
+Status: steps 1 to 3, 4a and the first two parts of 4b of section 10 are built. Replacement `node-on-first-client`.
 Figures marked "in a face" and "in a
 declaration" were not read apart: section 3 gives the whole they are part of. Figures marked
 "target" are of rows not written yet.
@@ -536,18 +536,21 @@ is built: between the two a session takes heap at its first client, less of it b
      |---|---:|---:|---:|---:|
      | 1. the router made at the open: blocks | 19 | 85 | 137 | 590 |
      | bytes held | 3,828 | 4,568 | 4,672 | 15,972 |
-     | 2. its first faces' places made with it: blocks | 0 | 56 | 99 | 493 |
-     | bytes held | 0 | 640 | 680 | 12,060 |
+     | 2. its first faces' places made with it: blocks | 0 | 57 | 100 | 495 |
+     | bytes held | 0 | 640 | 680 | 12,764 |
 
      Before part 1 the router's own came on top: 124 blocks and 12,988 bytes, which are taken at the
      open now. Part 2 makes the first run of seats, the first rows of the faces and their chains and
      each region's place with the router, and keeps them after the last face; reads a peer's zid and
      names a face in a log with no heap; keeps the sessions to shed only for a capacity control that
-     asks for them; and lists the faces taken over in the frame up to eight. What is left is the peer
+     asks for them; and lists the faces taken over in the frame up to eight. With `gossip` part 1 took
+     4 blocks more, held for no longer than the call: the lists were numbered again with the number
+     they had, which moved the routes' version and had their memos made again. A number a list holds
+     already is not written, and the readings with `gossip` are the same. What is left is the peer
      mesh's: its lists, built and copied for each face, and the route memos a write of the tables
      makes again.
 
      **Finished** is the heap test of section 7 at 0 for each count of peers, and the rows on the
      reservation: a peer no client comes to holds their addresses and touches none of their pages,
      asserted by the resident-page test of section 6. Until then such a peer holds the router of its
-     open on the heap, 131 blocks and 17,340 bytes in that build.
+     open on the heap, 131 blocks and 17,724 bytes in that build.
