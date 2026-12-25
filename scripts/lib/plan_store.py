@@ -79,7 +79,9 @@ TAG_TEXT = ("Signature: 8a477f597d28d172789f06886806bc55\n"
 
 #: The bytes a store may hold, by store; a store not named here holds `DEFAULT_LIMIT`. The
 #: analyses are the large records (a reader's change starts a new set of them), so they hold most.
-LIMITS = {"lane-digest/analyses": 2 << 30}
+#: The receipts of scripts/size-verdict.sh, a directory of their own (`bounded`), grew by up to
+#: 1.4 GB a day in December 2026: their limit holds the last two days.
+LIMITS = {"lane-digest/analyses": 2 << 30, "size-receipts": 2 << 30}
 DEFAULT_LIMIT = 512 << 20
 #: `<LIMIT_ENV><NAME>` moves the limit of one store: NAME is the store's name upper-cased with
 #: every other character `_` (`lane-digest/analyses` is `LANE_DIGEST_ANALYSES`), the value a
@@ -189,6 +191,15 @@ def store(rel: str, env: dict[str, str] | None = None, checkout: pathlib.Path = 
     _INDEX[root] = index_root
     _BOOKS[root] = (records / BOOKS / rel, own / BOOKS / rel)
     _BOOKS[index_root] = (own / BOOKS / INDEX / rel,) * 2
+    return root
+
+
+def bounded(root: pathlib.Path, name: str, env: dict[str, str] | None = None) -> pathlib.Path:
+    """The directory `root`, which is no store of the plan's, bounded as the store `name` is
+    (`LIMITS`, `LIMIT_ENV`): what `write_text` and `read_text` do under it, they do as in a store.
+    Its books are beside it (`books`)."""
+    root = pathlib.Path(os.path.abspath(root))
+    _LIMITS[root] = limit_of(name, env)
     return root
 
 
@@ -491,6 +502,31 @@ print(bad)
 """
 
 
+def _elsewhere_selftest(base: pathlib.Path, expect) -> None:
+    """A directory of another's is bounded by the same body."""
+    root = base / "elsewhere" / "kept"
+    expect(bounded(root, "size-receipts", {LIMIT_ENV + "SIZE_RECEIPTS": "100K"}) == root
+           and bounded(pathlib.Path(os.path.relpath(root)), "size-receipts", {LIMIT_ENV + "SIZE_RECEIPTS": "100K"}) == root,
+           "a directory given relative to the working one is not the one it names")
+    old = time.time() - 3600
+    for i in range(3):
+        path = root / f"t{i}" / "r"
+        path.parent.mkdir(parents=True)
+        path.write_text("x" * 40000, encoding="utf-8")
+        os.utime(path, (old + i, old + i))
+    read_text(root / "t0" / "r")
+    used = _USED.copy()
+    _USED.clear()
+    try:
+        write_text(root / "t3" / "r", "y" * 40000)
+    finally:
+        _USED.clear()
+        _USED.update(used)
+    # Red if the directory is not bounded, if a read does not mark what it read, or if the books are in it.
+    expect(sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == ["t0", "t0/r", "t3", "t3/r"],
+           "another's directory keeps more than its limit, or not what was used last")
+
+
 def _concurrent_selftest(base: pathlib.Path, expect) -> None:
     """Writers and trims of three processes at once over one store."""
     import json as _json
@@ -627,6 +663,7 @@ def selftest() -> int:
         except ValueError:
             pass
         _bounded_selftest(base, expect)
+        _elsewhere_selftest(base, expect)
         _race_selftest(base, expect)
         _concurrent_selftest(base, expect)
     for what in failures:
