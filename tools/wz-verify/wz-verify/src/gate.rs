@@ -216,7 +216,7 @@ pub trait Gate: Sync {
         None
     }
 
-    /// What the gate holds to no more than main holds: each count of `tree` by its name, by the one
+    /// What the gate holds to what main holds: each count of `tree` by its name, by the one
     /// rule the gate counts by. `wz-verify counts` asks it of the tree a landing puts on main and of
     /// main's tip, and `scripts/lib/held_counts.py` compares the two, so no source states a number
     /// that two landings meet in. None for a gate that holds none. One that reads the whole tree asks
@@ -290,6 +290,10 @@ pub struct Tally {
     pub held: BTreeMap<String, usize>,
     /// What a change does in place of raising it.
     pub repair: String,
+    /// What holds it is where what is owed lies, or its size, and the sum alone is held to main's:
+    /// text that moves takes it from one holder to another. Otherwise each holder is what is owed,
+    /// and one main does not have is refused though another went.
+    pub summed: bool,
 }
 
 /// The counts of a gate by their names.

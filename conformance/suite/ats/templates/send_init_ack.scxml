@@ -21,7 +21,7 @@
     <sce:record-match field="batch">
       <sce:list-match field="messages">
         <sce:record-match>
-          <sce:union-match field="arm" variant="init">
+          <sce:union-match field="arm" variant="transport_init">
             <sce:record-match>
               <sce:specific field="version" value="9"/>
               <sce:record-match field="identity">

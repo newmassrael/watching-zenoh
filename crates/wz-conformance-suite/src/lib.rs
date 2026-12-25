@@ -31,6 +31,12 @@
 //! item; an item the implementation reads from its configuration is answered from the PIXIT
 //! ([`resolve()`]).
 //!
+//! wz's crate of zenoh's Rust API states its build by the features it is built with
+//! ([`Statement::of_rust_build`]), and is answered by rows of the same file.
+//!
+//! What each upper tester answers to each request is `upper-testers.toml`, and [`upper`] counts
+//! from it which test case can run above which library.
+//!
 //! An implementation that carries no statement, upstream zenoh and zenoh-pico among them, answers
 //! the PICS in a [`CitedAnswers`] file instead: each answer cites, by anchor, the upstream source
 //! that shows it, and [`check_cited_answers()`] holds the file to the proforma.
@@ -43,13 +49,14 @@ pub mod names;
 mod selection;
 pub mod structure;
 pub mod tmp_codec;
+pub mod upper;
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
 pub use answer::{
-    answer, check_facts_pin, facts_canonical, facts_digest, resolve, Catalogue,
+    answer, answer_cited, check_facts_pin, facts_canonical, facts_digest, resolve, Catalogue,
     CatalogueCapability, CatalogueFact, CataloguePolicy, PicsAnswer, Statement, FACTS_PIN,
 };
 pub use check::{check, check_answers, check_cited_answers};
@@ -95,6 +102,13 @@ pub const CITED_ANSWER_FILES: &[(&str, &str)] = &[
 
 /// The build declaration the answers are read against, `deploy/wz-config.toml`.
 pub const WZ_CONFIG: &str = include_str!("../../../deploy/wz-config.toml");
+
+/// The manifest of wz's crate of zenoh's Rust API, whose features its answers are read from.
+pub const WZ_RUST_MANIFEST: &str = include_str!("../../wz-zenoh/Cargo.toml");
+
+/// The manifest of the suite's upper tester above that crate, which names the build it links.
+pub const WZ_RUST_UPPER_TESTER_MANIFEST: &str =
+    include_str!("../../../conformance/ut-zenoh-wz/Cargo.toml");
 
 /// The format names and the one version of each this crate reads.
 pub const REQUIREMENTS_FORMAT: &str = "wz-conformance-requirements";
@@ -349,8 +363,10 @@ pub struct AnswerFile {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerRow {
+    /// `pico` or `c`, or `rust` for zenoh's Rust API.
     pub abi: String,
     pub item: String,
+    /// A capability of the declaration; for the Rust API, a feature of its crate.
     pub capability: Option<String>,
     pub limit: Option<String>,
     pub policy: Option<String>,

@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# How a wz build answers the PICS proforma (conformance/suite/pics.toml), read from the build's
+# How a wz build answers the PICS proforma (conformance/suite/pics.toml), for each of the two C
+# ABIs and for wz's crate of zenoh's Rust API. A C ABI's answers are read from the build's
 # conformance statement (what the build states it is, derived from the configuration it was
-# built with), for each of the two C ABIs whose libraries carry the statement's digest.
-# crates/wz-conformance-suite defines every field and holds every row to the proforma and to the
-# declaration (deploy/wz-config.toml).
+# built with), whose digest its library carries. The Rust API's (`abi = "rust"`) are read from the
+# features its crate is built with, on the cooperative engine.
+# crates/wz-conformance-suite defines every field and holds every row to the proforma, to the
+# declaration (deploy/wz-config.toml) and, a Rust row's capability, to the features of
+# crates/wz-zenoh/Cargo.toml.
 #
 # A row answers one item for one ABI in exactly one way:
-#   capability = "<id>"  the item is supported when the statement says the capability is;
+#   capability = "<id>"  the item is supported when the statement says the capability is, or, for
+#                        the Rust API, when the crate is built with the feature of that name;
 #   limit = "<id>"       the item's value is the limit's value in the statement;
 #   policy = "<id>"      the item's value is `map[<the policy's value>]`, and `map` names every
 #                        value the policy can take;
@@ -259,5 +263,133 @@ pixit = "X-IUT-KA-PER-LEASE"
 
 [[answer]]
 abi = "c"
+item = "T-FRAG-MAX"
+pixit = "X-IUT-FRAG-MAX"
+
+# ---------------------------------------------------------------------------------------------
+# zenoh's Rust API
+
+[[answer]]
+abi = "rust"
+item = "T-UNICAST"
+fixed = "yes"
+why = "A session opens a unicast session on each link it dials or accepts; no feature turns it off."
+
+[[answer]]
+abi = "rust"
+item = "T-MCAST"
+capability = "transport_udp"
+
+[[answer]]
+abi = "rust"
+item = "T-INITIATOR"
+fixed = "yes"
+why = "A session dials the locators its configuration connects to, whatever its mode."
+
+[[answer]]
+abi = "rust"
+item = "T-ACCEPTOR"
+fixed = "yes"
+why = "The cooperative engine's feature brings the listener with it."
+
+[[answer]]
+abi = "rust"
+item = "T-ROLE-CLIENT"
+fixed = "yes"
+why = "A session takes the client role when its configured mode is client."
+
+[[answer]]
+abi = "rust"
+item = "T-ROLE-PEER"
+fixed = "yes"
+why = "A session takes the peer role when its configured mode is peer."
+
+[[answer]]
+abi = "rust"
+item = "T-ROLE-ROUTER"
+fixed = "yes"
+why = "The cooperative engine's feature brings the router with it."
+
+[[answer]]
+abi = "rust"
+item = "T-STREAM-LINK"
+fixed = "yes"
+why = "The host links of the cooperative engine dial and accept tcp in every build."
+
+[[answer]]
+abi = "rust"
+item = "T-DGRAM-LINK"
+capability = "transport_udp"
+
+[[answer]]
+abi = "rust"
+item = "T-COMPRESSION"
+fixed = "yes"
+why = "The cooperative engine's feature brings the compression of batches with it."
+
+[[answer]]
+abi = "rust"
+item = "T-PATCH"
+fixed = "yes"
+why = "Every wz session states the one patch level of its session core, 1."
+
+[[answer]]
+abi = "rust"
+item = "N-QUERY"
+fixed = "yes"
+why = "The cooperative engine's feature brings the queries with it."
+
+[[answer]]
+abi = "rust"
+item = "N-QUERYABLE"
+fixed = "yes"
+why = "The cooperative engine's feature brings the queryables with it."
+
+[[answer]]
+abi = "rust"
+item = "N-TOKEN"
+fixed = "yes"
+why = "The cooperative engine's feature brings the liveliness tokens with it."
+
+[[answer]]
+abi = "rust"
+item = "T-VERSION"
+fixed = "9"
+why = "Every wz session speaks the one protocol version of the pinned upstream."
+
+[[answer]]
+abi = "rust"
+item = "T-FSN-RES"
+policy = "sn-resolution"
+map = { "bits-8" = "8", "bits-16" = "16", "bits-32" = "32", "bits-64" = "64" }
+
+[[answer]]
+abi = "rust"
+item = "T-RID-RES"
+fixed = "32"
+why = "The cooperative engine gives every session the one resolution of request ids, 32 bits."
+
+[[answer]]
+abi = "rust"
+item = "T-BATCH-UNICAST"
+pixit = "X-IUT-BATCH-UNICAST"
+
+[[answer]]
+abi = "rust"
+item = "T-BATCH-MCAST"
+pixit = "X-IUT-BATCH-MCAST"
+
+[[answer]]
+abi = "rust"
+item = "T-LEASE"
+pixit = "X-IUT-LEASE"
+
+[[answer]]
+abi = "rust"
+item = "T-KA-PER-LEASE"
+pixit = "X-IUT-KA-PER-LEASE"
+
+[[answer]]
+abi = "rust"
 item = "T-FRAG-MAX"
 pixit = "X-IUT-FRAG-MAX"
