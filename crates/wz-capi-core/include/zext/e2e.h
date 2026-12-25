@@ -156,10 +156,11 @@ typedef uint8_t zext_e2e_has_t;
  * single-threaded program and a program that steps its sessions drive it; a
  * build with tasks can have the library poll on a task of its own.
  *
- * THREADS. In the multi-threaded arm one supervisor may be called from several
- * threads, each function under its lock; the single-threaded arm takes one
- * call at a time. The time base and the closure run inside that lock on the
- * thread that polls, so neither may call a function of its own supervisor. */
+ * THREADS. One supervisor may be called from several threads, each function
+ * under its lock. The time base and the closure run inside that lock on the
+ * thread that polls, so neither may call a function of its own supervisor. In
+ * the single-threaded arm a call of a session's functions on another thread
+ * meanwhile is a second call at once (session.h). */
 
 /* One row of the program's table, owned by the supervisor while it lives. Its
  * size is fixed with this header, as an array of rows the program allocates
@@ -352,8 +353,8 @@ ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
  * OWNERSHIP AND THREADS. As for the segment sender: owned from *_new until
  * *_drop, which leaves the null state; the functions take the loan; a refusal
  * string is the program's to drop. One handle may be called from several
- * threads in the multi-threaded arm; the single-threaded arm takes one call at
- * a time. */
+ * threads. In the single-threaded arm a call of a session's functions on
+ * another thread meanwhile is a second call at once (session.h). */
 
 typedef struct zext_owned_e2e_sender_t {
   void *_handle;

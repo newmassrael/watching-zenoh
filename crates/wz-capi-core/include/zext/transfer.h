@@ -147,10 +147,11 @@ typedef uint8_t zext_transfer_rollover_t;
  * receiver and the closure on every path. A refusal string is the program's
  * to drop.
  *
- * THREADS. In the multi-threaded arm one receiver may be called from several
- * threads, each function under its lock; the single-threaded arm takes one
- * call at a time. The time base and the closure run inside that lock, on the
- * calling thread, so neither may call a function of its own receiver. */
+ * THREADS. One receiver may be called from several threads, each function
+ * under its lock. The time base and the closure run inside that lock, on the
+ * calling thread, so neither may call a function of its own receiver. In the
+ * single-threaded arm a call of a session's functions on another thread
+ * meanwhile is a second call at once (session.h). */
 
 typedef struct zext_owned_transfer_receiver_t {
   void *_handle;
@@ -355,10 +356,11 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_receiver_check(
  * the null state; it takes the e2e sender on every path. A refusal string is
  * the program's to drop.
  *
- * THREADS. In the multi-threaded arm one sender may be called from several
- * threads, each function under its lock, so the frames of two messages never
- * interleave; the single-threaded arm takes one call at a time. A visitor runs
- * inside that lock and must not call its own sender. */
+ * THREADS. One sender may be called from several threads, each function under
+ * its lock, so the frames of two messages never interleave; a visitor runs
+ * inside that lock and must not call its own sender. In the single-threaded
+ * arm a call of a session's functions on another thread meanwhile, another
+ * sender's put among them, is a second call at once (session.h). */
 
 typedef struct zext_owned_transfer_sender_t {
   void *_handle;
