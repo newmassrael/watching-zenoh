@@ -183,6 +183,10 @@ pub(super) fn publish_options<'a>(
     if publication.atomic {
         options = options.with_atomic_tx();
     }
+    #[cfg(feature = "link-history-gate")]
+    if let Some(publisher) = publication.publisher {
+        options = options.with_publisher(publisher);
+    }
     #[cfg(feature = "unstable")]
     {
         options = options.with_reliability(match publication.reliability {

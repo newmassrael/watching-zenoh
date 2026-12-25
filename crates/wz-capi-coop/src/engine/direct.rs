@@ -11319,7 +11319,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads"
     ))]
     pub(crate) fn wake_owned_links_readers(&self) -> usize {
-        (0..crate::arena::MAX_FACE_SETS)
+        self.owners
+            .given_rows()
             .filter(|&at| self.owners.owner_of(at).is_some())
             .filter_map(|at| self.link_reader(at))
             // Each woken through a clone, the reader made dropped first: a send's waker is a clone.
@@ -11615,7 +11616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owners)]
     pub(super) fn back_unowned(&self, run: usize) {
         let mut back = LentSet::new();
-        for at in 0..crate::arena::MAX_FACE_SETS {
+        for at in self.owners.given_rows() {
             if self.owners.release_run(at, run) {
                 back.lend(at);
             }
@@ -20658,12 +20659,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Run `held` while this thread holds the send place of the first group's row, as a send to the
-    /// group holds it: what a test of a reply a group's read makes while another holder has the
-    /// place runs beside one. `None`, with `held` not run, while the session joined no group or
-    /// the row's place holds no group's send part yet. `held` runs with no bar on a wait for a
-    /// face's place, unlike `Self::holding_the_send_place_of`'s: it may ask another engine,
-    /// whose places this thread then takes as any caller's does. Not in the one-lock form, whose
-    /// places are flags only the session's lock keeps.
+    /// group holds it, after the session's send lock where the faces share it: what a test of a
+    /// reply a group's read makes while another holder has the place runs beside one. `None`, with
+    /// `held` not run, while the session joined no group or the row's place holds no group's send
+    /// part yet. `held` runs with no bar on a wait for a face's place, unlike
+    /// `Self::holding_the_send_place_of`'s: it may ask another engine, whose places are then taken
+    /// as any caller's are, from a thread of its own where the faces share a send lock, which no
+    /// thread waits for under a place. Not in the one-lock form, whose places are flags only the
+    /// session's lock keeps.
     #[cfg(all(
         test,
         feature = "std",
@@ -20674,6 +20677,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
+        #[cfg(wz_send_lock)]
+        let _lock = self.send_held();
         let send = row.site.hold_send()?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&row.words.put_holds);

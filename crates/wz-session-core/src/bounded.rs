@@ -468,6 +468,9 @@ unsafe impl ZeroEmpty for core::sync::atomic::AtomicBool {}
 // tells the model's run alone.
 #[cfg(all(feature = "model", any(unix, windows)))]
 unsafe impl ZeroEmpty for wz_host_sync::atomic::AtomicBool {}
+// SAFETY: as the flag's: the core's word in a wrapper of its layout, whose zero is valid.
+#[cfg(all(feature = "model", any(unix, windows)))]
+unsafe impl ZeroEmpty for wz_host_sync::atomic::AtomicU32 {}
 
 macro_rules! zero_empty_atomics {
     ($($width:literal $ty:ident),* $(,)?) => {

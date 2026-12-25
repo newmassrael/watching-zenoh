@@ -200,8 +200,8 @@ impl SpinGate {
     }
 }
 
-/// The owner a row has where no thread owns it.
-const NOBODY: u32 = u32::MAX;
+/// The mark of a row no thread owns: zero, so a table of marks nobody wrote names no owner.
+const NOBODY: u32 = 0;
 
 /// The bits of a session's record that note the calls its seat left owed (`Owners::owe`): a lost
 /// link's tokens to retract, the gets that ended, the matching verdicts, the periodic jobs due.
@@ -211,7 +211,8 @@ const OWED_GETS: u8 = 2;
 const OWED_MATCHING: u8 = 4;
 const OWED_JOBS: u8 = 8;
 
-/// The bits of a row's owner that name the owner's place; the run it was given in is above them.
+/// The bits of a row's mark that name its owner, one past the owner's place; the run it was given in
+/// is above them.
 const PLACE_BITS: u32 = 8;
 
 /// How many runs a row's mark tells apart (`mark`): a run this many after another is marked as
@@ -230,29 +231,147 @@ const MARKED: usize = MOST_OWNERS + super::path_tasks::MOST_PATH_TASKS;
 #[cfg(not(feature = "link-tasks"))]
 const MARKED: usize = MOST_OWNERS;
 
-// An owner's place is written in the low byte, so no owner is the mark of none.
-const _: () = assert!(MARKED < (1 << PLACE_BITS) - 1);
+// One past an owner's place is written in the low byte, so no owner's mark is the one of none.
+const _: () = assert!(MARKED < 1 << PLACE_BITS);
 
-/// The owner `member` of the run `run` as a row writes it: the run's low bits above the place,
-/// as many as tell a run from the ones beside it.
+/// The owner `member` of the run `run` as a row writes it: the run's low bits above one past the
+/// place, as many as tell a run from the ones beside it.
 fn mark(member: usize, run: usize) -> Option<u32> {
     let place = u32::try_from(member).ok().filter(|_| member < MARKED)?;
     // Only the run's low bits: the runs a row's owner is read across are next to each other.
     let run = u32::try_from(run % RUN_MARKS).ok()?;
-    Some((run << PLACE_BITS) | place)
+    Some((run << PLACE_BITS) | place.saturating_add(1))
 }
 
-/// The place of the owner a row's mark names.
-fn place(mark: u32) -> usize {
+/// The place of the owner a row's mark names, `None` for [`NOBODY`]'s.
+fn place(mark: u32) -> Option<usize> {
     let [low, ..] = mark.to_le_bytes();
-    usize::from(low)
+    usize::from(low).checked_sub(1)
+}
+
+/// How many rows' marks lie in the record itself: the first faces', which is every face of a
+/// session that dials, so its owner's mark is written where the open wrote already.
+const FIRST_MARKS: usize = if MAX_FACE_SETS < 8 { MAX_FACE_SETS } else { 8 };
+
+/// How many rows' marks lie past the record ([`LaterMarks`]).
+const LATER_MARKS: usize = MAX_FACE_SETS - FIRST_MARKS;
+
+/// The marks of the rows past the first ([`FIRST_MARKS`]), each [`NOBODY`]'s until an owner is given
+/// its row. Where the session's block is the system's pages (`wz_rows_apart`) they lie among the
+/// engine's late rows, which no open writes (`table_rows`); elsewhere the record holds them.
+pub(super) struct LaterMarks {
+    #[cfg(wz_rows_apart)]
+    of_row: NonNull<[AtomicU32; LATER_MARKS]>,
+    #[cfg(not(wz_rows_apart))]
+    of_row: [AtomicU32; LATER_MARKS],
+}
+
+/// What a record's later marks are made of: the marks themselves, where the open's plan laid them out.
+#[cfg(wz_rows_apart)]
+pub(super) type MarkRows = LaterMarks;
+/// What a record's later marks are made of: nothing, where the record holds them, so no frame of the
+/// open carries them.
+#[cfg(not(wz_rows_apart))]
+pub(super) struct MarkRows;
+
+// SAFETY: the marks are the record's own, as an array's are: nothing else reaches them.
+#[cfg(wz_rows_apart)]
+unsafe impl Send for LaterMarks {}
+// SAFETY: as `Send`: each mark is an atomic word.
+#[cfg(wz_rows_apart)]
+unsafe impl Sync for LaterMarks {}
+
+#[cfg(wz_rows_apart)]
+impl LaterMarks {
+    /// The bytes the marks take in the arena, a constant of the build.
+    pub(super) const SPAN: usize = {
+        const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
+        empty_at_zero::<AtomicU32>();
+        assert!(NOBODY == 0, "zeroed memory names no owner");
+        match wz_session_core::bounded::Arena::table_bytes::<AtomicU32>(LATER_MARKS) {
+            Some(bytes) => bytes,
+            None => panic!("the owners' marks pass the address space"),
+        }
+    };
+
+    /// The marks at `next` of `laid`, which is moved past them.
+    pub(super) fn laid(
+        laid: &wz_session_core::bounded::Laid,
+        next: &mut wz_session_core::bounded::At,
+    ) -> Self {
+        let at = *next;
+        *next = at.past(Self::SPAN);
+        Self {
+            of_row: laid.zeroed_span(at, Self::SPAN).cast(),
+        }
+    }
+
+    /// The marks, in the order of their rows.
+    pub(super) fn rows(&self) -> &[AtomicU32; LATER_MARKS] {
+        // SAFETY: the span was laid out for these marks alone, on an arena's alignment and zero,
+        // each a mark of nobody's; its memory is the session's block, which outlives the engine.
+        unsafe { self.of_row.as_ref() }
+    }
+
+    /// The marks a record keeps of the rows lent it.
+    const fn of(rows: MarkRows) -> Self {
+        rows
+    }
+
+    /// Marks a test makes one record over, which stand for the rest of the test's process.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn for_a_test() -> Self {
+        let words = Box::leak(std::vec![0_u128; Self::SPAN / 16].into_boxed_slice());
+        Self {
+            of_row: NonNull::from(words).cast(),
+        }
+    }
+}
+
+#[cfg(wz_rows_apart)]
+impl Drop for LaterMarks {
+    fn drop(&mut self) {
+        // The model checker's words alone have a drop, which ends them in its run.
+        if core::mem::needs_drop::<AtomicU32>() {
+            // SAFETY: the record owns its marks, each a value from the open on, and their memory
+            // stands until the engine that holds the record has gone.
+            unsafe { self.of_row.drop_in_place() };
+        }
+    }
+}
+
+#[cfg(not(wz_rows_apart))]
+impl LaterMarks {
+    /// The marks, held by the record.
+    const fn of(MarkRows: MarkRows) -> Self {
+        Self {
+            of_row: [const { AtomicU32::new(NOBODY) }; LATER_MARKS],
+        }
+    }
+
+    /// The marks, in the order of their rows.
+    pub(super) const fn rows(&self) -> &[AtomicU32; LATER_MARKS] {
+        &self.of_row
+    }
+
+    /// What a test makes a record over.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) const fn for_a_test() -> MarkRows {
+        MarkRows
+    }
 }
 
 /// Who owns each face of one session (`owners`): the owner of each row of the face table and the
 /// run of read tasks it was given in.
 pub(crate) struct Owners {
-    /// The owner of each row and the run it was given in (`mark`), [`NOBODY`] for none.
-    of_row: [AtomicU32; MAX_FACE_SETS],
+    /// The owner of each of the first rows and the run it was given in (`mark`), [`NOBODY`] for
+    /// none.
+    first: [AtomicU32; FIRST_MARKS],
+    /// The same of the rows past them.
+    later: LaterMarks,
+    /// One past the last row an owner was ever given: no row from it on has a mark, so a walk of
+    /// the marks ends there (`Self::given_rows`).
+    reached: AtomicUsize,
     /// The calls the session's seat left for an owner to make (`Self::owe`), as `OWED_*` bits.
     owed: AtomicU8,
     /// The reading, in milliseconds, the periodic jobs among them are due by.
@@ -267,10 +386,13 @@ pub(crate) struct Owners {
 }
 
 impl Owners {
-    /// No face owned, of a session the calling thread opens.
-    pub(crate) fn new() -> Self {
+    /// No face owned, of a session the calling thread opens, the marks past the first rows'
+    /// `later`.
+    pub(super) fn new(later: MarkRows) -> Self {
         Self {
-            of_row: core::array::from_fn(|_| AtomicU32::new(NOBODY)),
+            first: [const { AtomicU32::new(NOBODY) }; FIRST_MARKS],
+            later: LaterMarks::of(later),
+            reached: AtomicUsize::new(0),
             owed: AtomicU8::new(0),
             jobs_due_ms: AtomicU64::new(0),
             seat: UnsafeCell::new(PoolSeat::new()),
@@ -336,37 +458,52 @@ impl Owners {
         }
     }
 
+    /// The mark of row `at`, `None` past the session's rows.
+    fn mark_of(&self, at: usize) -> Option<&AtomicU32> {
+        match at.checked_sub(FIRST_MARKS) {
+            None => self.first.get(at),
+            Some(later) => self.later.rows().get(later),
+        }
+    }
+
+    /// The rows that may have a mark: each an owner was ever given lies among them. A caller that
+    /// was told of a give (`OwnerPool::tell`), or holds the lock it was made under, finds its row.
+    pub(crate) fn given_rows(&self) -> core::ops::Range<usize> {
+        0..self.reached.load(Ordering::Acquire)
+    }
+
     /// Row `at` is `member`'s of the run `run` from here on. Released before the owner is told
     /// (`OwnerPool::tell`), whose share it reads with `Acquire` before the marks, so an owner that
-    /// finds its share moved finds the row marked its own.
+    /// finds its share moved finds the row marked its own, and among the rows it walks.
     pub(crate) fn give(&self, at: usize, member: usize, run: usize) {
-        if let (Some(row), Some(mark)) = (self.of_row.get(at), mark(member, run)) {
+        if let (Some(row), Some(mark)) = (self.mark_of(at), mark(member, run)) {
+            self.reached
+                .fetch_max(at.saturating_add(1), Ordering::AcqRel);
             row.store(mark, Ordering::Release);
         }
     }
 
     /// The place of the owner of row `at`, of whichever run, where a thread owns it.
     pub(crate) fn owner_of(&self, at: usize) -> Option<usize> {
-        let mark = self.of_row.get(at)?.load(Ordering::Acquire);
-        (mark != NOBODY).then(|| place(mark))
+        place(self.mark_of(at)?.load(Ordering::Acquire))
     }
 
     /// The place of the owner of row `at` of the run `run`, where a thread owns it in that run.
     fn marked_by(&self, at: usize, run: usize) -> Option<usize> {
-        let mark = self.of_row.get(at)?.load(Ordering::Acquire);
-        (mark != NOBODY && Some(mark) == self::mark(place(mark), run)).then(|| place(mark))
+        let mark = self.mark_of(at)?.load(Ordering::Acquire);
+        place(mark).filter(|&member| Some(mark) == self::mark(member, run))
     }
 
     /// Whether row `at` is `member`'s of the run `run`.
     pub(crate) fn owns(&self, at: usize, member: usize, run: usize) -> bool {
-        let row = self.of_row.get(at).map(|row| row.load(Ordering::Acquire));
+        let row = self.mark_of(at).map(|row| row.load(Ordering::Acquire));
         row.is_some() && row == mark(member, run)
     }
 
     /// Row `at`, `member`'s of the run `run`, is no longer owned. Whether it was `member`'s so;
     /// a row of another owner, or of another run, is left to it.
     pub(crate) fn release(&self, at: usize, member: usize, run: usize) -> bool {
-        let (Some(row), Some(mine)) = (self.of_row.get(at), mark(member, run)) else {
+        let (Some(row), Some(mine)) = (self.mark_of(at), mark(member, run)) else {
             return false;
         };
         row.compare_exchange(mine, NOBODY, Ordering::AcqRel, Ordering::Acquire)
@@ -377,19 +514,20 @@ impl Owners {
     /// and every owner has let go of what it took, so the row was given to none that took it.
     /// Whether it was so; a later run's row stays its own.
     pub(crate) fn release_run(&self, at: usize, run: usize) -> bool {
-        let Some(row) = self.of_row.get(at) else {
+        let Some(row) = self.mark_of(at) else {
             return false;
         };
         row.try_update(Ordering::AcqRel, Ordering::Acquire, |mark| {
-            (mark != NOBODY && Some(mark) == self::mark(place(mark), run)).then_some(NOBODY)
+            place(mark)
+                .filter(|&member| Some(mark) == self::mark(member, run))
+                .map(|_| NOBODY)
         })
         .is_ok()
     }
 
     /// Row `at`, `from`'s of the run `run`, is `to`'s from here on. Whether it was `from`'s.
     pub(crate) fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
-        let (Some(row), Some(was), Some(now)) =
-            (self.of_row.get(at), mark(from, run), mark(to, run))
+        let (Some(row), Some(was), Some(now)) = (self.mark_of(at), mark(from, run), mark(to, run))
         else {
             return false;
         };
@@ -1850,7 +1988,10 @@ impl OwnerPool {
         }
         for (reach, seat, place, held) in placed(&state) {
             let owners = reach.owners();
-            for at in (0..MAX_FACE_SETS).filter(|&at| owners.owns(at, me, held.run)) {
+            for at in owners
+                .given_rows()
+                .filter(|&at| owners.owns(at, me, held.run))
+            {
                 let index = match entries.iter().position(|entry| {
                     entry.place == place && entry.session == seat.session && entry.run == held.run
                 }) {
@@ -1986,7 +2127,7 @@ impl OwnerPool {
         };
         for (reach, seat, place, held) in placed(&state) {
             let owners = reach.owners();
-            for at in 0..MAX_FACE_SETS {
+            for at in owners.given_rows() {
                 let Some(from) = owners.marked_by(at, held.run) else {
                     continue;
                 };
@@ -2120,7 +2261,7 @@ impl OwnerPool {
                 .flatten()
                 .filter(|held| of(session, held.run))
             {
-                for at in 0..MAX_FACE_SETS {
+                for at in owners.given_rows() {
                     if owners.release(at, me, held.run) {
                         back.lend(at);
                     }
@@ -2340,7 +2481,7 @@ fn held_counts(state: &State) -> [usize; MOST_OWNERS] {
     let mut held = [0usize; MOST_OWNERS];
     for (reach, _, _, run) in placed(state) {
         let owners = reach.owners();
-        for at in 0..MAX_FACE_SETS {
+        for at in owners.given_rows() {
             if let Some(faces) = owners
                 .marked_by(at, run.run)
                 .and_then(|member| held.get_mut(member))
@@ -2358,7 +2499,7 @@ fn holders(state: &State, of: impl Fn(usize, usize) -> bool) -> [bool; MOST_OWNE
     let mut holders = [false; MOST_OWNERS];
     for (reach, _, _, run) in placed(state).filter(|(_, seat, _, run)| of(seat.session, run.run)) {
         let owners = reach.owners();
-        for at in 0..MAX_FACE_SETS {
+        for at in owners.given_rows() {
             if let Some(holds) = owners
                 .marked_by(at, run.run)
                 .and_then(|member| holders.get_mut(member))
@@ -2373,7 +2514,7 @@ fn holders(state: &State, of: impl Fn(usize, usize) -> bool) -> [bool; MOST_OWNE
 /// Whether a row of the run `run` of the session whose record is `owners` is marked an owner of
 /// the pool's.
 fn marked(owners: &Owners, run: usize) -> bool {
-    (0..MAX_FACE_SETS).any(|at| {
+    owners.given_rows().any(|at| {
         owners
             .marked_by(at, run)
             .is_some_and(|member| member < MOST_OWNERS)
@@ -2431,9 +2572,9 @@ mod tests {
     #[cfg(feature = "driven-reader")]
     use super::CallerSpan;
     use super::{
-        Entry, HoldSession, LentSet, MakeSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place,
-        PooledSession, Reach, RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS,
-        STUCK_US,
+        Entry, HoldSession, LaterMarks, LentSet, MakeSet, OwnedRun, OwnerLoop, OwnerPool, Owners,
+        Pass, Place, PooledSession, Reach, RuntimeVariableRefused, Seen, SessionReach, SpinGate,
+        MOST_OWNERS, STUCK_US,
     };
     use crate::arena::MAX_FACE_SETS;
 
@@ -2692,7 +2833,7 @@ mod tests {
 
         fn new() -> Shared<Self> {
             let fake = Self {
-                owners: Owners::new(),
+                owners: Owners::new(LaterMarks::for_a_test()),
                 stopped: AtomicUsize::new(0),
                 block_at: AtomicUsize::new(NONE),
                 block: AtomicBool::new(false),
@@ -3938,13 +4079,40 @@ mod tests {
         assert_eq!(pool.width(), 2, "no count was named");
     }
 
+    /// A record nobody wrote a mark in names no owner of any row, the first owner's mark of the
+    /// first run names it, and a walk of the marks reaches every row given, in the record and past
+    /// it, and none past the last. Turned red by a mark of an owner that is zero bytes, or by a
+    /// give that leaves its row out of the walk.
+    #[test]
+    fn a_walk_of_the_marks_ends_past_the_last_row_given() {
+        let owners = Owners::new(LaterMarks::for_a_test());
+        assert!((0..MAX_FACE_SETS).all(|at| owners.owner_of(at).is_none()));
+        assert_eq!(owners.given_rows(), 0..0, "no row was given");
+        owners.give(0, 0, 0);
+        assert_eq!(owners.owner_of(0), Some(0), "the first owner of run 0");
+        assert_eq!(owners.given_rows(), 0..1);
+        let last = MAX_FACE_SETS - 1;
+        owners.give(last, 1, RUN);
+        assert_eq!(owners.owner_of(last), Some(1));
+        assert_eq!(owners.given_rows(), 0..MAX_FACE_SETS);
+        assert!(owners.release(last, 1, RUN));
+        assert_eq!(owners.owner_of(last), None);
+        assert!(owners.owns(0, 0, 0), "CONTROL: the other row is its own");
+        owners.give(MAX_FACE_SETS, 0, RUN);
+        assert_eq!(
+            owners.given_rows(),
+            0..MAX_FACE_SETS,
+            "a row past the table"
+        );
+    }
+
     /// A row is its owner's of the run it was given in alone: released and moved only by that
     /// owner's mark, so a run that is over is told from a later one, and a row moved to another
     /// owner is not released by the first. CONTROL: a row given is its owner's. Turned red by a
     /// mark that names the place alone, or a release that reads no owner.
     #[test]
     fn a_row_is_its_owners_of_its_run_alone() {
-        let owners = Owners::new();
+        let owners = Owners::new(LaterMarks::for_a_test());
         assert_eq!(owners.owner_of(2), None);
         owners.give(2, 0, RUN);
         assert!(owners.owns(2, 0, RUN), "CONTROL: the owner's row");
@@ -4189,7 +4357,9 @@ mod tests {
         use wz_runtime_coop::kept::Shared;
         use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
 
-        use super::super::{LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession};
+        use super::super::{
+            LaterMarks, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession,
+        };
         use super::{reclaim_whole, RUN};
         use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4388,7 +4558,7 @@ mod tests {
                     .store(member < running, Ordering::Release);
             }
             let session = Shared::try_boxed(Searched {
-                owners: Owners::new(),
+                owners: Owners::new(LaterMarks::for_a_test()),
                 pool,
                 sets,
                 slots: [const { AtomicBool::new(false) }; ROWS],
