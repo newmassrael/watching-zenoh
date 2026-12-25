@@ -55,6 +55,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::ffi::{c_char, c_int, c_void};
 
 // The gate's rule is the SCE `algorithm` document `sources/algorithms/volume_abi_verdict.scxml`,

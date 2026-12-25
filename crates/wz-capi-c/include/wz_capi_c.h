@@ -1551,9 +1551,11 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * owned fields of the options are consumed on a refusal as on a
  * success, which is what the z_* twins do on every path.
  *
- * A session opened as a router (the `router-node` role) routes
- * between its own faces and carries these statements as any session
- * does.
+ * A session opened as a router (the `router-node` role) sends by its
+ * router's tables on every link they name. It carries a target node as
+ * any session does and refuses the other statements with
+ * Z_EUNAVAILABLE, whatever the policies: a set of links, a retry and
+ * the all-or-none form. Nothing is sent or declared.
  * ------------------------------------------------------------------ */
 
 /* A call stated something this build's policy does not allow. Nothing

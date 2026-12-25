@@ -14,6 +14,8 @@
 //! tests here hold [`ALONE`] for the same reason.
 #![cfg(all(feature = "os-host", feature = "peer"))]
 
+use wz_test_panics as _;
+
 use std::ffi::{c_void, CStr, CString};
 use std::io::Write as _;
 use std::ptr::{null, null_mut};

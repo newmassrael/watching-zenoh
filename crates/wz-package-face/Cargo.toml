@@ -23,5 +23,8 @@ publish = false
 name = "wz_package_face"
 path = "src/lib.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

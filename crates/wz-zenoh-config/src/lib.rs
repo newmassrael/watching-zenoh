@@ -30,6 +30,9 @@
 // (`max_links`); the documentation is kept as it is.
 #![allow(rustdoc::bare_urls)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod defaults;
 pub mod gateway;
 mod include;
@@ -1914,14 +1917,12 @@ impl validated_struct::ValidatedMap for PluginsConfig {
     {
         let (plugin, key) = validated_struct::split_once(key, '/');
         let new_value: Value = serde::Deserialize::deserialize(deserializer)?;
-        let value = self
-            .values
-            .as_object_mut()
-            .unwrap()
-            .entry(plugin)
-            .or_insert(Value::Null);
+        // Upstream enters the plugin before the merge and the check, and a refused write of a plugin
+        // the section lacked leaves it there as `null`, which no plugin's document may be
+        // (`commons/zenoh-config/src/lib.rs` @ `.expect("Plugin configurations must be objects")`).
+        let value = self.values.get(plugin).cloned().unwrap_or(Value::Null);
         let new_value = value.clone().merge(key, new_value)?;
-        *value = if let Some(validator) = self.validator.upgrade() {
+        let new_value = if let Some(validator) = self.validator.upgrade() {
             // New plugin configuration for compare with original configuration.
             // Return error if it's not an object.
             // Note: it's ok if original "new_value" is not an object: this can be some subkey of the plugin configuration. But the result of the merge should be an object.
@@ -1948,6 +1949,10 @@ impl validated_struct::ValidatedMap for PluginsConfig {
         } else {
             new_value
         };
+        self.values
+            .as_object_mut()
+            .unwrap()
+            .insert(plugin.to_owned(), new_value);
         Ok(())
     }
     fn get<'a>(&'a self, mut key: &str) -> Result<&'a dyn Any, GetError> {
@@ -2130,6 +2135,89 @@ mod tests {
         config.remove("plugins/p/a").unwrap();
         assert_eq!(*paths.0.lock().unwrap(), ["a", "a/b", "a"]);
         assert_eq!(config.get_json("plugins/p").unwrap(), "{}");
+    }
+
+    /// A configuration whose `plugins` section is `section`.
+    fn with_plugins(section: &str) -> Config {
+        let mut config = Config::default();
+        config.insert_json5("plugins", section).unwrap();
+        config
+    }
+
+    /// The `plugins` section of `config`.
+    fn plugins_of(config: &Config) -> serde_json::Value {
+        serde_json::from_str(&config.get_json("plugins").unwrap()).unwrap()
+    }
+
+    /// A write the validator refuses, or whose plugin's document would be no object, leaves the
+    /// section as it was, a plugin it lacked still absent; a plugin removed whole is asked of
+    /// nobody, and one that is absent is no error. Turned red by a write that enters the plugin
+    /// before it is accepted, whose document stays `null`.
+    #[test]
+    fn a_refused_write_leaves_the_plugins_as_they_were() {
+        type Document = serde_json::Map<String, serde_json::Value>;
+        struct Refusing;
+        impl crate::ConfigValidator for Refusing {
+            fn check_config(
+                &self,
+                _plugin: &str,
+                _path: &str,
+                _current: &Document,
+                _new: &Document,
+            ) -> zenoh_result::ZResult<Option<Document>> {
+                zenoh_result::bail!("not this one")
+            }
+        }
+
+        let refusing = std::sync::Arc::new(Refusing);
+        let mut config = with_plugins("{ held: { a: 1 } }");
+        config.set_plugin_validator(std::sync::Arc::downgrade(&refusing));
+        let before = plugins_of(&config);
+        for (key, value) in [
+            ("plugins/held/a", "2"),
+            ("plugins/lacked/a", "2"),
+            ("plugins/lacked", "5"),
+        ] {
+            assert!(config.insert_json5(key, value).is_err(), "{key}");
+            assert_eq!(plugins_of(&config), before, "{key}");
+        }
+        assert!(config.remove("plugins/held/a").is_err());
+        assert_eq!(plugins_of(&config), before);
+
+        config.remove("plugins/lacked").unwrap();
+        config.remove("plugins/held").unwrap();
+        assert_eq!(plugins_of(&config), serde_json::json!({}));
+    }
+
+    /// A write goes into a plugin's document through its arrays, `+` putting an item after the
+    /// last and the index of an item replacing it, and a removal takes an item out of one; a path
+    /// through a scalar, past an array's end or to a member that is not there is refused and
+    /// changes nothing. Turned red by a write that makes a scalar an object, or a removal that
+    /// leaves the item it was asked for.
+    #[test]
+    fn a_plugins_document_is_written_and_cut_through_its_arrays() {
+        let mut config = with_plugins(r#"{ x: { list: [1, 2], s: "text" } }"#);
+        for (key, value) in [
+            ("plugins/x/list/+", "3"),
+            ("plugins/x/list/0", "9"),
+            ("plugins/x/fresh/0", "7"),
+            ("plugins/x/nested/deep", "true"),
+        ] {
+            config.insert_json5(key, value).unwrap();
+        }
+        config.remove("plugins/x/list/1").unwrap();
+        let written = serde_json::json!({
+            "x": { "list": [9, 3], "s": "text", "fresh": [7], "nested": { "deep": true } }
+        });
+        assert_eq!(plugins_of(&config), written);
+
+        for refused in ["plugins/x/list/5", "plugins/x/list/k", "plugins/x/s/inner"] {
+            assert!(config.insert_json5(refused, "0").is_err(), "{refused}");
+            assert!(config.remove(refused).is_err(), "{refused}");
+        }
+        assert!(config.remove("plugins/x/absent").is_err());
+        assert!(config.remove("plugins/absent/x").is_err());
+        assert_eq!(plugins_of(&config), written);
     }
 
     // The TOML reader is `unstable` (`Config::from_file` refuses a `.toml` without it, as

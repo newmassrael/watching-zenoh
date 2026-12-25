@@ -23,6 +23,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::reply_sink::ReplyKind;
+use wz_session_core::session_settings::{LIMITS_LENT, POLICY_LENT};
 #[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
@@ -47,6 +48,45 @@ fn on_two_faces(sim: &Sim) -> EngineHold<IpEngine> {
         .expect("the second stand-in is dialled");
     sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
     engine
+}
+
+/// The session has one place of the policies and the limits it runs under, those its open was
+/// handed: its engine reads them there, and so does the link of each of its faces, the one dialled
+/// after the open too. Turned red by a link that keeps a copy, or by an open that keeps the
+/// build's values.
+#[test]
+fn every_link_reads_the_sessions_one_place_of_its_settings() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::Held);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::Held);
+        let mut config = sim.config();
+        let policy = super::delivering_locally(&config);
+        let limits = super::entity_tables::lowered(|limits| {
+            limits.select_max_pending_finals(Quota::at_most(2))
+        });
+        config.limits = limits;
+        let engine = sim.open_ip_under(config, policy);
+        engine
+            .attach_face(&format!("udp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+
+        let (own, of_links) = engine.settings_read();
+        // SAFETY: the session is open, and what it reads its settings by lives as long.
+        let (own_policy, own_limits) = unsafe { (&*own.0, &*own.1) };
+        assert_eq!(*own_policy, policy, "seed {seed:#x}");
+        assert_eq!(*own_limits, limits, "seed {seed:#x}");
+        assert_eq!(of_links.len(), 2, "seed {seed:#x}");
+        for link in of_links {
+            // SAFETY: as above; both faces are up.
+            assert_eq!(unsafe { &*link.0 }, own_policy, "seed {seed:#x}");
+            // SAFETY: as above.
+            assert_eq!(unsafe { &*link.1 }, own_limits, "seed {seed:#x}");
+            assert_eq!(link.0 == own.0, POLICY_LENT, "seed {seed:#x}");
+            assert_eq!(link.1 == own.1, LIMITS_LENT, "seed {seed:#x}");
+        }
+    });
 }
 
 /// A subscriber declared before the second face came up is told to its router by the replay; one

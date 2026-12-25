@@ -109,6 +109,21 @@ fn a_second_link_joins_the_face_where_both_ends_hold_more_links() {
 /// second endpoint (no joined link) or brings its link up as a face of its own (two faces).
 #[test]
 fn a_peer_that_dials_two_ports_of_one_listener_at_its_open_joins_the_second_link() {
+    a_second_dial_joins_the_first(|ports| ports);
+}
+
+/// An endpoint a peer's config lists twice is dialled twice, as zenoh starts a connector for each
+/// listing (`zenoh/src/net/runtime/orchestrator.rs` @ `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`), and the
+/// second link joins the face of the first. Turned red by an open that dials an address once however
+/// often its config lists it.
+#[test]
+fn an_endpoint_a_peer_lists_twice_is_dialled_twice() {
+    a_second_dial_joins_the_first(|ports| vec![ports[0].clone(); 2]);
+}
+
+/// A peer opens dialling the two endpoints `listed` makes of a listener's two ports, both ends
+/// holding more than one link: each end holds one face, which the second link joined.
+fn a_second_dial_joins_the_first(listed: impl Fn(Vec<String>) -> Vec<String>) {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let engine = sim.open_ip_on(
@@ -135,7 +150,7 @@ fn a_peer_that_dials_two_ports_of_one_listener_at_its_open_joins_the_second_link
                         max_faces: 1,
                         ..config
                     })
-                    .dial(ports),
+                    .dial(listed(ports)),
             ),
         );
         sim.turns_until("the second link to join at both ends", || {

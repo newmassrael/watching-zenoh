@@ -25,6 +25,8 @@
 //! `host_multicast_fixed_e2e`, which draws neither socket nor runtime from the heap.
 #![cfg(not(feature = "fixed-memory"))]
 
+use wz_test_panics as _;
+
 use wz_mcu_multicast_e2e::{
     run_multicast_e2e_with_progress, ClockSource, MulticastOutcome, MulticastStage,
 };

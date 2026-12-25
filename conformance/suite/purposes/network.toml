@@ -14,7 +14,7 @@ requirements = ["B-PUSH-1", "B-NET-2", "B-KE-2"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
-when = 'The UT puts the payload "put" on a/b.'
+when = 'The UT puts the payload "put" on a/b with congestion control block.'
 then = "The LT reads a Push whose wire expression stands for a/b, in canon form, carrying the payload."
 
 [[purpose]]

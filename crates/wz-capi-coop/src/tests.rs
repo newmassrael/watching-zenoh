@@ -2296,6 +2296,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 use wz_session_core::sample::{EncodingRef, SourceInfo, TimestampHint};
                 let _ = self.actions.batch_start();
                 for said in each {
+                    let source = said.source.map(|(zid, sn)| SourceInfo::new(zid, 7, sn));
                     let stamp = said
                         .time
                         .map(|time| TimestampHint::new(time, &[self.zid; 4]).unwrap());
@@ -2304,7 +2305,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         encoding: said
                             .encoding
                             .map(|(packed_id, schema)| EncodingRef { packed_id, schema }),
-                        source_info: said.source.map(|(zid, sn)| SourceInfo::new(zid, 7, sn)),
+                        source_info: source.as_ref(),
                         attachment: said.attachment,
                         ..Default::default()
                     };
@@ -2700,12 +2701,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 feature = "liveliness"
             ))]
             Command::PushSequenced(key, value, sn) => {
+                let source = wz_session_core::sample::SourceInfo::new(
+                    &ADVANCED_PUBLISHER_ZID,
+                    ADVANCED_PUBLISHER_EID,
+                    sn,
+                );
                 let meta = wz_session_core::metadata::PushMetadata {
-                    source_info: Some(wz_session_core::sample::SourceInfo::new(
-                        &ADVANCED_PUBLISHER_ZID,
-                        ADVANCED_PUBLISHER_EID,
-                        sn,
-                    )),
+                    source_info: Some(&source),
                     ..Default::default()
                 };
                 let _ = self

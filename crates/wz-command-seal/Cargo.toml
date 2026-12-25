@@ -43,6 +43,7 @@ ring = { version = "0.17", optional = true }
 # The PEM of the pinned test key, read as `scripts/lib/wz_node.py` reads one; the example reads
 # a signing key's PEM with it too.
 base64 = "0.22"
+wz-test-panics = { path = "../wz-test-panics" }
 
 [[example]]
 name = "seal_command"

@@ -84,6 +84,9 @@
 //   consumes it directly; see that module's doc for the full
 //   read/write-split rationale.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::env;
 use std::process::ExitCode;
 

@@ -29,6 +29,9 @@
 //! `no_std` + `alloc`, with no third-party dependencies. Every format read
 //! here is a fixed-layout header out of a byte slice.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 // R311y612 — the measurement tests PRINT their corpora's accept rates, so the

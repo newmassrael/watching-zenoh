@@ -2180,6 +2180,69 @@ fn a_chain_table_steps_down_among_other_tables_slots() {
     assert!(between, "the other tables' slots are theirs");
 }
 
+/// The run a chain's owner notes at a row it holds is that row's alone and goes with it: the slot
+/// is taken again with none, and its link and the rows beside it are as they were. Turned red by a
+/// release that leaves the run in the free slot.
+#[test]
+fn a_run_noted_at_a_chains_row_goes_with_the_row() {
+    const ROW: usize = 8;
+    let mut memory = std::vec![0_u128; (CHAIN_HEAD_BYTES + 2 * slot_stride(ROW)) / 16];
+    let head = NonNull::from(&mut *memory).cast::<u8>();
+    // SAFETY: the head and the two slots lie one after another in the memory, aligned, which this
+    // table alone reaches.
+    let chain = unsafe {
+        let first = head.add(CHAIN_HEAD_BYTES);
+        ChainSlots::over(head, first, slot_stride(ROW) as i32, 2)
+    };
+    let (first, second) = (chain.take(ROW).unwrap(), chain.take(ROW).unwrap());
+    chain.set_next(first, Some(second));
+    chain.rerun(first, |run| run + 7);
+    assert_eq!((chain.run(first), chain.run(second)), (7, 0));
+    assert_eq!(
+        (chain.next(first), chain.next(second)),
+        (Some(second), None)
+    );
+    // SAFETY: the row is held, holds no item, and no chain links to it.
+    unsafe { chain.release(first) };
+    assert_eq!(chain.take(ROW), Some(first), "the one free slot");
+    assert_eq!((chain.run(first), chain.next(first)), (0, None));
+}
+
+/// A chain table that holds no row hands its slots out from the first again, in order, whatever
+/// order they were let go of in, and counts the slots it touched once: while it holds one, a slot is
+/// taken again after every other free one. Turned red by a table emptied that keeps its free list,
+/// or one that forgets the slots it touched.
+#[test]
+fn an_emptied_chain_table_hands_its_slots_out_from_the_first() {
+    const ROW: usize = 8;
+    let mut memory = std::vec![0_u128; (CHAIN_HEAD_BYTES + 6 * slot_stride(ROW)) / 16];
+    let head = NonNull::from(&mut *memory).cast::<u8>();
+    // SAFETY: as above, of six slots.
+    let chain = unsafe {
+        let first = head.add(CHAIN_HEAD_BYTES);
+        ChainSlots::over(head, first, slot_stride(ROW) as i32, 6)
+    };
+    let take = |rows: u16| {
+        (0..rows)
+            .map(|_| chain.take(ROW).expect("a slot"))
+            .collect::<std::vec::Vec<_>>()
+    };
+    let release = |at: u16| {
+        // SAFETY: the row is held, holds no item, and no chain links to it.
+        unsafe { chain.release(at) }
+    };
+    assert_eq!(take(4), [0, 1, 2, 3]);
+    [3, 0, 1].into_iter().for_each(release);
+    assert_eq!(take(2), [3, 0], "2 is held: the slot let go of longest ago");
+    [2, 3, 0].into_iter().for_each(release);
+    let counts = chain.counts();
+    assert_eq!((counts.used, counts.peak, counts.untouched), (0, 4, 2));
+    assert_eq!(take(3), [0, 1, 2], "emptied: from the first");
+    assert_eq!(chain.counts().untouched, 2, "touched before");
+    assert_eq!(take(3), [3, 4, 5]);
+    assert_eq!((chain.take(ROW), chain.counts().untouched), (None, 0));
+}
+
 /// A table's one-call read (`SlotMap::get_in`) finds what a read through its lend finds, on every
 /// policy: a live row of a narrow and of a wide type where it lies, and nothing for a stale handle,
 /// for a retired row a pin still holds, or in a table lent no rows. Turned red by
