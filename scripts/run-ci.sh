@@ -10228,6 +10228,11 @@ layer_c1ay_cargo_test_router_hat() {
     wz_test_args wz-ap-demo peer_gateway_south_binary
     _runci_leg peer-gateway-south-binary -- _runci_guarded_test "C1AY peer_gateway_south_binary" \
         cargo test -p wz-ap-demo --features routing-peer,zenoh-config "${WZ_TEST_ARGS[@]}" --quiet
+    # The flag on a one-shot client, on each engine of the build: the node it dials is told where
+    # the client's rules put it.
+    wz_test_args wz-ap-demo client_partition_binary
+    _runci_leg client-partition-binary -- _runci_guarded_test "C1AY client_partition_binary" \
+        cargo test -p wz-ap-demo --features engine-coop,zenoh-config "${WZ_TEST_ARGS[@]}" --quiet
     # `--client-node`, the client that listens and dials (upstream's `start_client` binds its
     # listen endpoints before it connects): refused without a router to dial and beside `--peer`,
     # and bound when it has one.
@@ -10305,9 +10310,10 @@ layer_c1ay_cargo_test_router_hat() {
     # over a link in memory, the cooperative one's (`engine-coop`) in a simulated world under each
     # seed of the run. With them the roles behind a build feature, the survey the `scout` role asks
     # (`scouting-active`), and the `--coop-engine` single run's own meetings (`coop_demo`), whose
-    # late subscriber is given the cached history (`advanced`).
+    # late subscriber is given the cached history (`advanced`) and whose client keeps its south
+    # apart as `--gateway-south` says (`zenoh-config`, the reader of the flag).
     _runci_leg sessions-driver-roles -- _runci_guarded_test "C1AY sessions_driver roles" \
-        cargo test -p wz-ap-demo --features engine-coop,advanced,group,scouting-active \
+        cargo test -p wz-ap-demo --features engine-coop,advanced,group,scouting-active,zenoh-config \
         --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --no-fail-fast --quiet -- sessions_driver coop_demo::
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made

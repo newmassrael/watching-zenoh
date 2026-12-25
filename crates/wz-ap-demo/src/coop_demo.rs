@@ -22,6 +22,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz::ext::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatch};
+use wz::runtime_tokio::declaration_aggregation::DeclarationAggregation;
+#[cfg(feature = "zenoh-config")]
+use wz::runtime_tokio::region_partition::SouthPartition;
 use wz::zenoh_family::zenoh;
 use zenoh::internal::runtime::ZRuntime;
 use zenoh::session::ZenohId;
@@ -110,21 +113,17 @@ impl CoopRun {
     /// either a door of the tokio session the zenoh API has no counterpart of, or one the
     /// cooperative engine does not run yet.
     pub(crate) fn refused(&self) -> Vec<&'static str> {
-        let mut refused = role_refused(&self.role);
-        if let Some(publisher) = &self.publisher {
-            refused.extend(publisher_refused(publisher));
-        }
+        let mut refused = self
+            .publisher
+            .as_ref()
+            .map(publisher_refused)
+            .unwrap_or_default();
         let mut refuse = |asked: bool, flag: &'static str| {
             if asked {
                 refused.push(flag);
             }
         };
-        let declare = &self.declare;
-        refuse(
-            !declare.aggregation.is_empty(),
-            "--aggregation-subscribers/--aggregation-publishers",
-        );
-        refuse(declare.group_join.is_some(), "--group-join");
+        refuse(self.declare.group_join.is_some(), "--group-join");
         refuse(!tuning_is_carried(&self.tuning), TUNING_NOT_CARRIED);
         refused
     }
@@ -139,27 +138,6 @@ fn publisher_refused(publisher: &PublisherSpec) -> Vec<&'static str> {
     }
     if publisher.batch {
         refused.push("--batch");
-    }
-    refused
-}
-
-/// The flags of `role` the run does not carry, in the order the run reads them: the region
-/// partition of the tokio run.
-fn role_refused(role: &Role) -> Vec<&'static str> {
-    let mut refused = Vec::new();
-    let mut refuse = |asked: bool, flag: &'static str| {
-        if asked {
-            refused.push(flag);
-        }
-    };
-    if let Role::Initiator {
-        south_partition, ..
-    } = role
-    {
-        refuse(
-            *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
-            "--gateway-south",
-        );
     }
     refused
 }
@@ -541,8 +519,9 @@ pub(crate) fn json_list(texts: &[&str]) -> String {
 }
 
 /// What a run's role asks of its session beside its endpoints: what a dialler asks of its
-/// transport, the certificate material named, whether the session offers shared memory, and the
-/// socket it answers Scouts on and the node it looks up.
+/// transport, the certificate material named, whether the session offers shared memory, the
+/// socket it answers Scouts on and the node it looks up, how a dialler keeps its south apart, and
+/// the aggregates its entities are declared under.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct RoleAsks<'a> {
     dial: Option<DialTransport<'a>>,
@@ -550,6 +529,11 @@ struct RoleAsks<'a> {
     shared_memory: bool,
     answers: Option<&'a ScoutSocketArgs>,
     lookup: Option<&'a Lookup>,
+    /// The partition `--gateway-south` stated. A build without `zenoh-config` has no reader of
+    /// it and refuses the flag.
+    #[cfg(feature = "zenoh-config")]
+    south: Option<&'a SouthPartition>,
+    aggregation: Option<&'a DeclarationAggregation>,
 }
 
 impl<'a> RoleAsks<'a> {
@@ -567,6 +551,9 @@ impl<'a> RoleAsks<'a> {
             shared_memory: *shm,
             answers,
             lookup,
+            #[cfg(feature = "zenoh-config")]
+            south: south_of(role),
+            aggregation: None,
         })
     }
 
@@ -581,8 +568,46 @@ impl<'a> RoleAsks<'a> {
             self.shared_memory.to_string(),
         ));
         members.extend(scouting_members(self.answers, self.lookup));
+        #[cfg(feature = "zenoh-config")]
+        if let Some(south) = self.south {
+            members.push((
+                "gateway/south",
+                wz::runtime_tokio::zenoh_config::gateway_south_json(south),
+            ));
+        }
+        if let Some(aggregation) = self.aggregation {
+            members.extend(aggregation_members(aggregation));
+        }
         members
     }
+}
+
+/// The partition of a dialler that states one; the preset `auto`, the key's default, is stated by
+/// nobody.
+#[cfg(feature = "zenoh-config")]
+fn south_of(role: &Role) -> Option<&SouthPartition> {
+    match role {
+        Role::Initiator {
+            south_partition, ..
+        } if *south_partition != SouthPartition::Auto => Some(south_partition),
+        _ => None,
+    }
+}
+
+/// The members of the configuration that state `aggregation`: the list of each side that names a
+/// key.
+fn aggregation_members(aggregation: &DeclarationAggregation) -> Vec<(&'static str, String)> {
+    [
+        ("aggregation/subscribers", aggregation.subscribers()),
+        ("aggregation/publishers", aggregation.publishers()),
+    ]
+    .into_iter()
+    .filter(|(_, keys)| !keys.is_empty())
+    .map(|(member, keys)| {
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        (member, json_list(&keys))
+    })
+    .collect()
 }
 
 /// The scouting a session of the run states. It looks for nobody but where `lookup` says, being
@@ -772,7 +797,10 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     };
     let config = config_of(
         endpoints,
-        RoleAsks::of(&role, scout_listen.as_ref(), lookup.as_ref())?,
+        RoleAsks {
+            aggregation: Some(&declare.aggregation),
+            ..RoleAsks::of(&role, scout_listen.as_ref(), lookup.as_ref())?
+        },
         admin.as_ref(),
         connect,
         &zid,
@@ -2031,13 +2059,78 @@ mod tests {
         }
     }
 
-    /// A dialler's namespace, compression and transport modes are carried, not refused. Turned
-    /// red by a refusal of `--namespace`, `--qos`, `--lowlatency` or `--compression` left in
-    /// `role_refused`.
+    /// The partition a dialler states reaches `gateway/south` as the reader of the key reads it
+    /// back, and one that states none keeps upstream's preset. Turned red by the flag not read
+    /// into `RoleAsks`, or written under another key.
+    #[cfg(feature = "zenoh-config")]
     #[test]
-    fn a_diallers_namespace_modes_and_compression_are_carried() {
-        assert!(role_refused(&dialler(Some("ns"), true, false, true)).is_empty());
-        assert!(role_refused(&dialler(None, false, true, false)).is_empty());
+    fn a_diallers_partition_reaches_the_configuration() {
+        let partition = |text: &str| {
+            let value = wz::runtime_tokio::json5::parse(text).expect("a JSON value");
+            wz::runtime_tokio::zenoh_config::gateway_south_of(&value).expect("a partition")
+        };
+        let connect = ["tcp/127.0.0.1:7447".to_owned()];
+        let south = |role: &Role| {
+            let config = config_of(
+                Endpoints::Connect(&connect),
+                RoleAsks::of(role, None, None).expect("asks"),
+                None,
+                ConnectPhase::default(),
+                &[0x12],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures");
+            read(&config, "gateway/south")
+        };
+        let auto = dialler(None, false, false, false);
+        assert_eq!(
+            south(&auto),
+            Config::default().get_json("gateway/south").expect("a key")
+        );
+
+        let kept = partition(r#"[{ filters: [{ region_names: ["cell"] }] }]"#);
+        let mut parted = dialler(None, false, false, false);
+        if let Role::Initiator {
+            south_partition, ..
+        } = &mut parted
+        {
+            south_partition.clone_from(&kept);
+        }
+        assert_eq!(partition(&south(&parted)), kept);
+    }
+
+    /// The aggregates of each side reach the list of that side, and a side that names none keeps
+    /// upstream's. Turned red by a side dropped, or written under the other's key.
+    #[test]
+    fn the_aggregates_of_each_side_reach_its_own_list() {
+        let lists = |subscribers: &[&str], publishers: &[&str]| {
+            let texts = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect();
+            let aggregation = DeclarationAggregation::new(texts(subscribers), texts(publishers))
+                .expect("key expressions");
+            let config = config_of(
+                Endpoints::Listen("tcp/127.0.0.1:7447"),
+                RoleAsks {
+                    aggregation: Some(&aggregation),
+                    ..RoleAsks::default()
+                },
+                None,
+                ConnectPhase::default(),
+                &[0x13],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures");
+            [
+                read(&config, "aggregation/subscribers"),
+                read(&config, "aggregation/publishers"),
+            ]
+        };
+        assert_eq!(lists(&["demo/a/**"], &[]), [r#"["demo/a/**"]"#, "[]"]);
+        assert_eq!(
+            lists(&[], &["demo/b/**", "demo/c"]),
+            ["[]", r#"["demo/b/**","demo/c"]"#]
+        );
     }
 
     /// A listener that answers what its dialler offers, `shm` its `--shm`.
@@ -2052,11 +2145,11 @@ mod tests {
         }
     }
 
-    /// `--shm` is carried on either role, not refused, and states
+    /// `--shm` is carried on either role and states
     /// `transport/shared_memory/enabled`; without it the key is stated off, as the tokio run
     /// neither offers nor answers shared memory then, where upstream's default would. Turned red
-    /// by `--shm` left in `role_refused`, by the flag not read into `RoleAsks`, or by the key
-    /// left to upstream's default when the flag is not given.
+    /// by the flag not read into `RoleAsks`, or by the key left to upstream's default when the
+    /// flag is not given.
     #[test]
     fn shared_memory_is_carried_on_either_role_and_stated_either_way() {
         let mut dialling = dialler(None, false, false, false);
@@ -2068,7 +2161,6 @@ mod tests {
             (listener_with(true), Endpoints::Listen("tcp/127.0.0.1:7447")),
             (dialling, Endpoints::Connect(&connect)),
         ] {
-            assert!(role_refused(&role).is_empty());
             let asks = RoleAsks::of(&role, None, None).expect("asks");
             assert!(asks.shared_memory);
             let config = config_of(
@@ -2392,13 +2484,11 @@ mod tests {
     }
 
     /// A listener's certificate and key, named by its TLS flags or by its QUIC ones, are the
-    /// block's listener half, and no flag of the material is refused any more. Turned red by a
-    /// QUIC flag dropped, by a key written as the certificate, or by a material flag left in
-    /// `role_refused`.
+    /// block's listener half. Turned red by a QUIC flag dropped, or by a key written as the
+    /// certificate.
     #[test]
     fn a_listeners_material_is_the_blocks_listener_half() {
         let tls = listener((Some("c.pem"), Some("k.pem")), (None, None));
-        assert!(role_refused(&tls).is_empty());
         let material = LinkMaterial::of(&tls).expect("one of each");
         assert_eq!(material.listen_certificate, Some("c.pem"));
         assert_eq!(material.listen_private_key, Some("k.pem"));
@@ -2466,7 +2556,6 @@ mod tests {
                 tls_connect.key = Some("me.key".to_owned());
             }
         }
-        assert!(role_refused(&dial).is_empty());
         let material = LinkMaterial::of(&dial).expect("one of each");
         assert_eq!(material.root_ca_certificate, Some("root.pem"));
         assert_eq!(material.connect_certificate, Some("me.pem"));
