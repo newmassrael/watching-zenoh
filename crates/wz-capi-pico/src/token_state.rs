@@ -306,7 +306,7 @@ mod tests {
         /// token is active on its connect row's slot; and once the
         /// listener's session is closed its token reads closed. Turned red by a link counted that
         /// the token's set does not admit, a token read active before its link's replay reached it
-        /// (`Replay::has_told`), or a closed session read as a refusal.
+        /// (`StandingToken::told`), or a closed session read as a refusal.
         #[test]
         fn a_token_is_pending_until_a_link_it_may_use_tells_its_peer() {
             let world = World::new();
