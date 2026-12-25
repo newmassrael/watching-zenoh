@@ -13,11 +13,14 @@
 //! Each reading is held to the document of one that begins again, and its work
 //! to the same number of messages behind a short capture and a long one.
 
+use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::datagram_tests::{frame_carrying, push, sender_space};
 use crate::e2e_selector_tests::declarations as e2e_rules;
 use crate::exchange::tests::{declare_kexpr, receiver_space};
+use crate::fields_revised_tests::{array_of, without_revised};
 use crate::list_moves_tests::{Capture, Readings, SESSION};
 use crate::payload::formats::FormatMap;
 use crate::segment_row_tests::{declarations as segment_rules, piece as segment};
@@ -65,6 +68,30 @@ fn work(readings: &Readings) -> Vec<(&'static str, u64)> {
         .collect()
 }
 
+/// The rows of the array `rows` holds, brackets included, by their number.
+fn rows_of(rows: &str) -> impl Iterator<Item = (u64, String)> + '_ {
+    let (mut depth, mut from) = (0usize, 0usize);
+    rows.char_indices().filter_map(move |(at, c)| {
+        match c {
+            '{' if depth == 0 => {
+                (depth, from) = (1, at);
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let row = &rows[from..=at];
+                    let number = row.split("\"seq\":").nth(1).expect("a numbered row");
+                    let digits = number.split(',').next().expect("a number");
+                    return Some((digits.parse().expect("a number"), row.into()));
+                }
+            }
+            _ => {}
+        }
+        None
+    })
+}
+
 /// A capture with a connection on it, and the two readings of it: one that is
 /// kept and one that begins again at each step.
 struct Asked<'t> {
@@ -74,6 +101,9 @@ struct Asked<'t> {
     ours: Readings,
     again: Readings,
     cursor: u64,
+    /// The rows a reader of the kept field document holds: each as it was last
+    /// written.
+    held: BTreeMap<u64, String>,
 }
 
 impl<'t> Asked<'t> {
@@ -89,6 +119,7 @@ impl<'t> Asked<'t> {
             ours: Readings::new(),
             again: Readings::new(),
             cursor: 0,
+            held: BTreeMap::new(),
         };
         for n in 0..before {
             asked.c.put(SESSION, "demo/temp", &[n as u8; 4]);
@@ -119,13 +150,36 @@ impl<'t> Asked<'t> {
         let mine = self.ours.documents(&self.c, declared, self.cursor);
         let theirs = self.again.documents(&self.c, declared, self.cursor);
         for ((name, mine), (_, theirs)) in mine.iter().zip(&theirs) {
-            assert_eq!(mine, theirs, "{what}: {name}");
+            if *name == "fields" {
+                // A reading that begins again has written no row before.
+                assert!(without_revised(mine) == *theirs, "{what}: {name}");
+                for (at, _) in mine.match_indices("\"messages\":[") {
+                    self.held.extend(rows_of(array_of(&mine[at..], "messages")));
+                }
+                self.held.extend(rows_of(array_of(mine, "revised")));
+            } else {
+                assert!(mine == theirs, "{what}: {name}");
+            }
         }
         self.cursor = self.c.numbering.issued;
         let now = work(&self.ours).into_iter();
         now.zip(was)
             .map(|((name, now), (_, was))| (name, now - was))
             .collect()
+    }
+
+    /// Every row the reader holds reads as a reading of the whole capture writes
+    /// it now.
+    fn holds_what_is_written_now(mut self, what: &str) {
+        let held = core::mem::take(&mut self.held);
+        self.cursor = 0;
+        self.ours = Readings::new();
+        let _ = self.step(what);
+        assert!(!held.is_empty(), "{what}");
+        for (number, row) in &self.held {
+            assert_eq!(held.get(number), Some(row), "{what}: row {number}");
+        }
+        assert_eq!(held.len(), self.held.len(), "{what}");
     }
 }
 
@@ -180,6 +234,7 @@ fn most_in_a_step(before: usize, kept: Kept, text: &str) -> Vec<(&'static str, u
             asked.connect(1);
         }
     }
+    asked.holds_what_is_written_now(&alloc::format!("{kept:?}"));
     most
 }
 
