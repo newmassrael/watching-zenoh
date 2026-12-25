@@ -2878,15 +2878,15 @@ mod told_tests {
         }
     }
 
-    /// A group member's link starts at the text pico writes of the endpoint its row counts, the one
-    /// its group was joined by, and goes to the member's address; a unicast link starts at its own
-    /// end.
+    /// A group member's link starts at the endpoint its row counts, the one its group was joined by,
+    /// written so that it reads back as that endpoint, and goes to the member's address; a unicast
+    /// link starts at its own end.
     ///
     /// # Control
     ///
-    /// A door that writes a member's `src` as the row writes it (the group's locator) reds the
-    /// member's assertion; one that writes a group's text for a row of no group reds the unicast
-    /// link's.
+    /// A door that writes a member's `src` as the row writes it (the group's locator), or its config
+    /// behind no `#`, reds the member's assertion; one that writes a group's text for a row of no
+    /// group reds the unicast link's.
     #[test]
     fn a_members_link_starts_at_its_groups_text() {
         let joined = "udp/224.0.0.224:7447#iface=lo";
@@ -2894,10 +2894,7 @@ mod told_tests {
         let held = HeldLink(link_of_row(&member, &texts).expect("the test's heap"));
         assert_eq!(
             (held.0.src.as_bytes(), held.0.dst.as_bytes()),
-            (
-                &b"udp/224.0.0.224:7447iface=lo"[..],
-                &b"udp/192.0.2.9:7447"[..]
-            )
+            (joined.as_bytes(), &b"udp/192.0.2.9:7447"[..])
         );
         let (unicast, texts) = row(3, "tcp/127.0.0.1:7447");
         let held = HeldLink(link_of_row(&unicast, &texts).expect("the test's heap"));
@@ -2915,10 +2912,7 @@ mod told_tests {
         let joined = format!("{keys}{iface}");
         let (member, texts) = member_of(&joined);
         let held = HeldLink(link_of_row(&member, &texts).expect("the test's heap"));
-        assert_eq!(
-            held.0.src.as_bytes(),
-            format!("udp/224.0.0.224:7447iface={iface}").as_bytes()
-        );
+        assert_eq!(held.0.src.as_bytes(), joined.as_bytes());
         assert_eq!(held.0.dst.as_bytes(), b"udp/192.0.2.9:7447");
     }
 
@@ -3126,9 +3120,34 @@ mod told_tests {
         strings
     }
 
-    /// In the pico preset the five accessors zenoh-pico leaves as stubs answer as its stubs do, for
-    /// a unicast link and a member's alike: the null string, the null array and `false`, nothing
-    /// written. Turned red by an accessor that answers a fact without `link-accessors`.
+    /// A member's link names its group by the endpoint the group was joined by, in every build, and
+    /// so does a clone of it; a unicast link is of no group. Turned red by a group answered under
+    /// `link-accessors` alone, or by a clone that loses the member's mark.
+    #[test]
+    fn a_members_link_names_its_group_in_every_build() {
+        let (member, texts) = member_of("udp/224.0.0.224:7447#iface=lo");
+        let held = HeldLink(link_of_row(&member, &texts).expect("the test's heap"));
+        let (unicast, texts) = row(3, "tcp/127.0.0.1:7447");
+        let alone = HeldLink(link_of_row(&unicast, &texts).expect("the test's heap"));
+        // SAFETY: the links are the test's, and every out a local.
+        unsafe {
+            let mut copy: z_owned_link_t = core::mem::zeroed();
+            assert_eq!(z_link_clone(&mut copy, &held.0), Z_OK);
+            let copy = HeldLink(copy._val);
+            for link in [&held.0, &copy.0] {
+                assert_eq!(
+                    string_out(|out| z_link_group(link, out)).as_deref(),
+                    Some(&b"udp/224.0.0.224:7447#iface=lo"[..])
+                );
+            }
+            assert_eq!(string_out(|out| z_link_group(&alone.0, out)), None);
+        }
+    }
+
+    /// In the pico preset the four accessors zenoh-pico leaves as stubs and wz answers under
+    /// `link-accessors` answer as its stubs do, for a unicast link and a member's alike: the null
+    /// string, the null array and `false`, nothing written. Turned red by one that answers a fact
+    /// without `link-accessors`.
     #[cfg(not(feature = "link-accessors"))]
     #[test]
     fn the_preset_answers_the_link_accessors_as_picos_stubs() {
@@ -3139,7 +3158,6 @@ mod told_tests {
             let held = HeldLink(link_of_row(&told, &texts).expect("the test's heap"));
             // SAFETY: the link is the test's, and every out a local.
             unsafe {
-                assert_eq!(string_out(|out| z_link_group(&held.0, out)), None);
                 assert_eq!(string_out(|out| z_link_auth_identifier(&held.0, out)), None);
                 assert_eq!(array_out(|out| z_link_interfaces(&held.0, out)), None);
                 let (mut min, mut max) = (7, 7);
@@ -3159,7 +3177,7 @@ mod told_tests {
         HeldLink(LinkReach::of_row(&crate::session::EngineHandle::vacant(), row).kept_in(link))
     }
 
-    /// A member's link names its group as pico writes the endpoint it was joined by, and states
+    /// A member's link names its group by the endpoint it was joined by, and states
     /// neither NICs nor a reliability of its own. Turned red by a member read as a unicast link
     /// (its group the null string, a reliability written), or by a group read from another text.
     #[cfg(feature = "link-accessors")]
@@ -3171,7 +3189,7 @@ mod told_tests {
         unsafe {
             assert_eq!(
                 string_out(|out| z_link_group(&held.0, out)).as_deref(),
-                Some(&b"udp/224.0.0.224:7447iface=lo"[..])
+                Some(&b"udp/224.0.0.224:7447#iface=lo"[..])
             );
             assert_eq!(array_out(|out| z_link_interfaces(&held.0, out)), None);
             let mut reliability: c_int = 7;
