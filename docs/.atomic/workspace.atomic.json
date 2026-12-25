@@ -9561,6 +9561,147 @@
         "the writing of the verdicts, 70 to 80 instructions with these steps where main's own change of it reads 55: read the merged tip, and above 65 the two changes overlap",
         "the L1 of undecl/key s2 and decl/tok s1 in the default build slipped a verdict each, not attributed"
       ]
+    },
+    "Round 7730": {
+      "decision_summary": "A link joins another row's face with the send places of both rows held, and every writer of a link takes the two through one door.\n\nA join swaps the kernel the joining row's actions hold for the face's. It was made under the session's lock and the row's read slot, while a writer takes the row's send place and not the session's lock: one that held that place from before the join went on through a kernel the join let go of. A test holds the place on another thread before the look that joins, and showed the join going on beside it.\n\nThe look now reads, under the session's lock, which face the link will join, and holds that face's place and then the row's own before it joins, as it already took a face's place before a joined link leaves it. A writer reads the join again once it holds the row's place, since a link may have joined while it waited, and takes both places again where one did.\n\nThe order of the two places was written in three bodies. It is written in one, after_face, which the views' writes, the close, a plan's leg, the step of the batch window and the program's hold of every link go through. That hold keeps no place of a joined row: every writer of such a link takes the face's place first, and the hold keeps that one.\n\nA build whose links join no face asks for none: a constant of the row says so, and its images did not move.",
+      "changes_bullets": [
+        "wz-runtime-coop: hold_written and lend_written take the place of the face a link joined and then the row's own, through after_face alone, and read the join again under the row's place; SiteRow::JOINS and PeerSite::JOINS say whether a build joins links at all; the private hold_face is gone",
+        "wz-capi-coop: Session::lock_parting holds both places for the look that joins a link (hold_joining), which join_held_face asserts in a debug build; face_to_join finds the face for both; DirectRowOwn::hold_face is gone",
+        "wz-capi-coop: TransmitKept::try_keep takes the row and keeps no place of a joined one",
+        "tests: a_link_joins_a_face_only_with_both_rows_places_free, red before; a_hold_of_every_link_keeps_a_face_of_two_by_the_faces_place; a_link_that_joins_as_its_place_is_taken_is_held_with_its_faces in wz-runtime-coop",
+        "the multilink leg e962b14e runs with transmit-hold"
+      ],
+      "verification_bullets": [
+        "red before the fix, with face-send-places and threads: the link joined beside a hold of its row's own place, seed 0x5eed0001, 1 failed; the test stops there, so the half that holds the face's place was not seen red by itself",
+        "on 3dba6a0d9b0, tests::multilink_join::: 34 passed in the form of the leg e962b14e, 21 passed in the send-lock form 490f18f0",
+        "on c75fccb13b2, the same commit before one unused name went: wz-runtime-coop faces::tests::a_ 85 passed, wz-capi-coop tests::transmit_hold:: 4 passed",
+        "on 3dba6a0d9b0, clippy with all targets: wz-capi-coop with every feature, wz-runtime-coop with alloc, connectivity and session-unicast, and the two forms the change's list prints as 5 (e962b14e) and 6 (490f18f0), exit 0 each",
+        "sizes against 0f496031e1: nostd, api and pdef +0 flash and +0 RAM",
+        "18 static and ported gates: exit 0; the door's preflight onto main f913658f9bc7: exit 0",
+        "not run: whole suites; anything on Windows; the size of the shipped library; the new test of the transmit hold against the code before it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a look that joins a link waits for the places, as a look that loses a joined one does: while the program keeps its hold of every link's transmit (Session::keep_transmit), a read that joins a link waits until it lets go, and a thread that keeps the hold and steps the session itself would wait on itself; found by reading, not shown by a test"
+      ]
+    },
+    "Round 7731": {
+      "decision_summary": "The walk that commits the registry rows of an open starts where the reserve before them ended. It is given the first byte after the arena and finds the place of the rows itself, so the bytes left empty before the rows for their alignment are counted and a caller cannot name a wrong start.",
+      "changes_bullets": [
+        "RegistryRegion::commit_rows takes the first byte after the arena in place of the address of the rows, and works out the address of the rows itself.",
+        "The test the_walk_counts_the_bytes_left_before_the_rows moves the layout through each place of a page by the alignment step and asserts that the most displaced layout was reached."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop with all features, the tests named the_walk_counts, late_rows and registry::placed: 14 passed, 1 ignored. The late_rows test that failed on main is among them.",
+        "The form without host-pages and with commit-rows: 6 passed.",
+        "Clippy of wz-capi-coop with all features, by default and in the arena form: exit 0. Static gates and the preflight of the tip: exit 0.",
+        "Not run: the shipped forms and the rest of the eighteen forms of the crate. Sizes were not measured, and the new test was not run against the old start."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None from this repair."
+      ]
+    },
+    "Round 7732": {
+      "decision_summary": "An open of a peer that tries an endpoint once ends with its connect phase. The start window reads connect/timeout_ms: past it, with such a try still under way, the open fails as zenoh's does whatever connect/exit_on_failure says, where it waited the open timeout of each try and opened. A list whose endpoints are all tried once under a bound is held by the window as well, since the engine's own open went on without them once the time was over.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/start_window.rs: the bound of the phase, and the refusal a hold returns.",
+        "crates/wz-capi-coop/src/open_plan.rs: a bounded list tried once is dialled behind the engine's open.",
+        "crates/wz-capi-coop/src/scout/scouted.rs: the start names why it failed, the thread or the phase.",
+        "crates/wz-zenoh/src/api/session/coop_engine.rs: the open's error in upstream's words.",
+        "crates/wz-capi-c/src/session/coop_engine.rs: the open answers Z_ENETWORK."
+      ],
+      "verification_bullets": [
+        "tests::dial_set::an_open_whose_connect_phase_is_out_of_time_with_a_try_under_way_fails on the simulated world: a mixed list and a list tried once, each with the try silent, refused in time, reached in time, and a phase longer than the try; the mixed list also under no bound. Red on two mutants, a hold that reads no bound and a bounded list left to the engine's open (which also turns open_plan::tests::a_peers_open_tries_once_first_and_connects_the_others_behind_it red). dial_set::an_open: 4 passed; dial_set, scouting_clock, open_plan::tests and start_conditions beside it: 78 passed. Clippy of wz-capi-coop, wz-capi-c, zenoh and two reached forms: exit 0. The size verdict of nostd, api and pdef: +0 flash and RAM. The door's --tip: rc 0. No test reads the text of the Rust API's error or the C ABI's code."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "An open the program turns itself (a program's driver, app-driven steps) holds no window, so no bound ends it. A client's timed-out open is worded without upstream's \"Timeout!\"."
+      ]
+    },
+    "Round 7733": {
+      "decision_summary": "A document handed to a pico config is judged as it is read, and a profile when the build is compiled. The doors of both composed every policy and every limit of the config to learn whether anything was refused. Each policy and each limit is selected by its own row alone, so the reader now asks that row before it holds the statement; whether the build has what a profile states is a constant of the profile; and the key ids a document states are counted against the one limit they need. The first document a config is handed is read in place, with nothing set aside, and a refusal empties it.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/policy_document.rs: PolicySet::admit_once and LimitSet::admit judge a statement before they hold it; Profile::composes is decided by the build; PlacedLayers::max_shared_key_ids answers one limit; PolicySet::state_once is gone and LimitSet::state is a test's alone",
+        "crates/wz-session-core/src/profile_table.rs: the comparison of two texts in a constant is read by the policy document too",
+        "crates/wz-capi-pico/src/config_policy.rs: no door composes the layers; a second document is set aside in a frame of its own",
+        "crates/wz-capi-pico/src/session.rs: resolve_snapshots is the scout's and the tests'",
+        "crates/wz-capi-pico/src/key_ids.rs: a test of a dictionary counted against the limit its own document states",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the step OD-3, and OE-M recorded at +0 in four images"
+      ],
+      "verification_bullets": [
+        "wz-session-core with every feature, the policy document, profile and limit tests: 190 passed",
+        "wz-capi-pico in a form that carries the document door and every member it reads, the config, key id, scout, gossip and group tests: 165 passed",
+        "with the refusal no longer emptying the rows and the key ids counted against the build's limit, five of those tests fail; with a bound of 0 admitted, the limit set's test fails",
+        "clippy of wz-session-core, default and with every feature, and of wz-capi-pico, default and in that form, all targets, warnings denied: passes",
+        "the static gates and the landing preflight: pass",
+        "the size of the four judged images follows, and the instructions of the open are not measured yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the open still composes the layers once; the config is to hold the composed policy"
+      ]
+    },
+    "Round 7734": {
+      "decision_summary": "The router tests' scripted clock is in every form of the crate since the gateway tests read it with no feature named, so the atomic it is made of is imported in every form too.",
+      "changes_bullets": [
+        "The import of AtomicU64 and Ordering in the router core's test engine loses the condition on access-downsampling and routing-interest-pending-gc."
+      ],
+      "verification_bullets": [
+        "Clippy of wz-router-core with the feature router and all targets, the form that did not compile: exit 0.",
+        "No other form was run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None from this repair."
+      ]
+    },
+    "Round 7735": {
+      "decision_summary": "A unit that left its set stayed in the account of what a turn after a landing answered: its red is kept until the unit is asked again, and a leg moved to another set never is. The plan of a turn now says, beside its units, which of the units it was told of the set has no more, to a queue that says it reads that line. A unit that is merely not asked for is not named, and a plan that could not read the whole of its set fails instead of saying less.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: a turn's plan of each set prints one line more, the units gone from the set, where the environment names the field; a plan that would ask for one of them is refused; a question of one unit prints none",
+        "scripts/lib/perf_landings.py: the counts' plan states every unit of its set"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest: 245 cases, exit 0; perf_landings.py --selftest: 155 arms, exit 0",
+        "the static gates and the four gates of tools/wz-verify a lane runs: exit 0",
+        "the preflight of the tip onto main: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no queue has read the line yet: until it names the field in BX_PLAN_FIELDS the plans are as before"
+      ]
+    },
+    "Round 7736": {
+      "decision_summary": "Two tools of the landing were red on main.\n\nscripts/size-verdict.sh asks each image of a projection of the commit it measures. The selftest of size_verdict.py runs the script over a repository of its own, which held the tools the script runs and not the one that projects, so every verdict of the fixture ended before it asked anything. The door did not say so: the selftest declared nothing it reads, and only a change of the module itself chose it. The fixture has a projection of its own now, and each case holds that the images are asked of it and not of the commit. The selftest declares the script and the tools the script runs.\n\nround_fed_gate_reach asks each module of scripts/lib that a round feeds to run in a lane or to have a row that says why not. leg_words.py came to import a module so fed, and it is a library: it has no block that runs it, so no lane can. A row for each such library would be the same sentence again. A module with no __main__ block is no member now. It carries what feeds it to what imports it, as before, and a module that does not parse stays a member. The one row that said so of a library is gone.",
+      "changes_bullets": [
+        "The selftest of size_verdict.py gives its fixture a projection and holds that the images are asked of it",
+        "size_verdict.py declares what its selftest reads, so a landing that changes the script or a tool of it runs it first",
+        "round_fed_gate_reach counts no module without a __main__ block, and the row for lock_resolve.py is gone"
+      ],
+      "verification_bullets": [
+        "size_verdict.py --selftest exits 0 and is asked at the door of a change of scripts/size-verdict.sh",
+        "cargo test -p wz-verify round_fed_gate_reach: 13 passed",
+        "A reading of the rule over main named leg_words.py from the landing in which it came to import first_error.py"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "round_fed_gate_reach was not run over the whole tree from this branch; the lane runs it"
+      ]
     }
   },
   "inventory_entries": {
