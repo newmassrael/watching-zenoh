@@ -71,8 +71,6 @@ impl Written {
             },
             count: self.count,
             told: false,
-            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-            pair: false,
             body: crate::tx_buf::WireWriter::new(&body),
         })
     }

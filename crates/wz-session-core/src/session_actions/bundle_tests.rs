@@ -14431,8 +14431,7 @@ mod group_tx_tests {
         conduit: Conduit {
             priority: Priority::DEFAULT,
             reliable: true,
-            #[cfg(feature = "transport-batching")]
-            held: false,
+            rides: crate::send_place::Rides::Alone,
         },
         qos: crate::sample::QosLevel::from_parts(
             Priority::DEFAULT,
@@ -15280,7 +15279,7 @@ mod group_tx_tests {
                 PushOn {
                     priority: Priority::DEFAULT,
                     class: crate::transport_tx::FrameClass::Reliable,
-                    held: false,
+                    rides: crate::send_place::Rides::Alone,
                     reserved: false,
                     #[cfg(not(feature = "transport-qos"))]
                     express: false,
@@ -15534,7 +15533,7 @@ mod conduit_sender_mark {
             PushOn {
                 priority: Priority::DEFAULT,
                 class: FrameClass::Reliable,
-                held: false,
+                rides: crate::send_place::Rides::Alone,
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
@@ -15970,8 +15969,7 @@ mod room_ask {
             conduit: Conduit {
                 priority: Priority::DEFAULT,
                 reliable: true,
-                #[cfg(feature = "transport-batching")]
-                held: false,
+                rides: crate::send_place::Rides::Alone,
             },
             qos: crate::sample::QosLevel::from_parts(
                 Priority::DEFAULT,
@@ -20059,14 +20057,12 @@ mod ring_lend {
                 class: crate::transport_tx::FrameClass::of(
                     crate::reliability::Reliability::from_reliable_bool(reliable),
                 ),
-                held: false,
+                rides: crate::send_place::Rides::Alone,
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
                 control: false,
-                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-                pair: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
