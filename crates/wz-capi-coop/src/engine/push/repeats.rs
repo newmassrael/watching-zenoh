@@ -530,6 +530,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(())
     }
 
+    /// A let-go owed by another thread's delivery until what this hands back is dropped.
+    #[cfg(all(test, feature = "threads", wz_owed_let_go))]
+    pub(crate) fn owe_let_go(&self) -> impl Sized + '_ {
+        self.deliveries.owe()
+    }
+
     /// Count one Push handed as a repeat.
     #[cfg(test)]
     fn count_repeat(&self) {

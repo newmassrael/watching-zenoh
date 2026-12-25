@@ -36,9 +36,9 @@ const OTHER_AT: std::net::SocketAddr = std::net::SocketAddr::new(
 
 /// A machine that hands on the payload of each sample of its own row it is walked with, in order,
 /// and records what its side rows were walked with.
-struct Machine {
+pub(super) struct Machine {
     /// What it handed the program, in order.
-    handed: Mutex<Vec<String>>,
+    pub(super) handed: Mutex<Vec<String>>,
     /// What its side rows were walked with, as each came.
     sides: Mutex<Vec<String>>,
     /// How many walks were made.
@@ -92,7 +92,7 @@ pub(super) fn leaked_column() -> Column {
 }
 
 /// As [`leaked_column`], with the machine to read.
-fn leaked_machine() -> (&'static Machine, Column) {
+pub(super) fn leaked_machine() -> (&'static Machine, Column) {
     let machine: &'static Machine = Box::leak(Box::new(Machine {
         handed: Mutex::default(),
         sides: Mutex::default(),
