@@ -1464,23 +1464,17 @@ pub unsafe extern "C" fn z_declare_background_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *const z_queryable_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &BACKGROUND_QUERYABLE,
-        QUERYABLE_MOVES,
-        zs,
-        core::ptr::null_mut(),
-        keyexpr,
-        callback.cast(),
-        options.cast(),
-    )
+    z_declare_queryable(zs, core::ptr::null_mut(), keyexpr, callback, options)
 }
 
-/// The queryable door's row.
+/// The queryable door's row. A null block asks for the background form, as zenoh-pico reads it
+/// (`vendor/zenoh-pico/src/api/api.c` @ `if (queryable != NULL) {`): no handle undeclares it, and
+/// the row keeps the closure until the session's close lets it go.
 pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(QUERYABLE_FACTS),
-    handle: crate::door::Handle::OwnedOrBackground,
+    needs_block: false,
 };
 
 /// A history cache's queryable declared through the queryable door (a replay publisher's): the
@@ -1522,7 +1516,7 @@ pub(crate) static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::Decl
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(HISTORY_QUERYABLE_FACTS),
-    handle: crate::door::Handle::Owned,
+    needs_block: true,
 };
 
 /// Declare a history cache's queryable (a replay publisher's) as `z_declare_queryable` declares
@@ -1551,15 +1545,6 @@ pub(crate) unsafe fn declare_history_queryable(
         options.cast(),
     )
 }
-
-/// The background queryable door's row.
-pub(crate) static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
-    takes_closure: true,
-    out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
-    // No handle will undeclare it: the row keeps the closure until the session's close lets it go.
-    declare: crate::door::Declare::Entity(QUERYABLE_FACTS),
-    handle: crate::door::Handle::Background,
-};
 
 crate::abi::retire_doors! {
     /// Undeclare a queryable (pico `z_undeclare_queryable`): its drop, which retracts it (undeclared

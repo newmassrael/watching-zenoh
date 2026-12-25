@@ -1436,7 +1436,7 @@ unsafe fn taken_token(at: MovedAt) -> Option<TokenRef> {
 ///
 /// # Safety
 /// `parameters` must be null or readable for `len` bytes, for as long as the slice is used.
-pub(crate) unsafe fn parameters_in<'a>(
+unsafe fn parameters_in<'a>(
     parameters: *const core::ffi::c_char,
     len: usize,
 ) -> Result<&'a [u8], ZResult> {
@@ -1609,14 +1609,15 @@ fn door_refused(ext: crate::get_end::GetExt) -> Result<(), ZResult> {
 ///
 /// # Safety
 /// The session and the key `on` names are null or live loans; `options` is null or a live
-/// struct whose moved fields are null or moved values this crate produced; `parameters` is the
-/// caller's; `callback` is null or a valid moved reply closure; the door's half of a told get,
+/// struct whose moved fields are null or moved values this crate produced; `parameters` is null or
+/// readable for `parameters_len` bytes; `callback` is null or a valid moved reply closure; the door's half of a told get,
 /// when `ext` names one, stands for the call.
 #[inline(never)]
 pub(crate) unsafe fn get_on_session(
     on: OnSession,
     options: *mut z_get_options_t,
-    parameters: Result<&[u8], ZResult>,
+    parameters: *const core::ffi::c_char,
+    parameters_len: usize,
     callback: *mut z_moved_closure_reply_t,
     ext: crate::get_end::GetExt,
 ) -> ZResult {
@@ -1646,7 +1647,8 @@ pub(crate) unsafe fn get_on_session(
     or_answer!(door_refused(ext));
     // SAFETY: the caller's.
     let asked = or_answer!(unsafe { on.asked() });
-    let parameters = or_answer!(parameters);
+    // SAFETY: the caller's.
+    let parameters = or_answer!(unsafe { parameters_in(parameters, parameters_len) });
     // SAFETY: the caller's: a live loan.
     let wire = unsafe { wire_key_of(&*on.keyexpr, EngineHold::as_ref(asked.engine)) };
     write_query(query, parameters);
@@ -1697,13 +1699,14 @@ pub(crate) unsafe fn get_on_session(
 ///
 /// # Safety
 /// `querier` is null or a live loaned querier; `options` is null or a live struct whose moved
-/// fields are null or moved values this crate produced; `parameters` is the caller's;
-/// `callback` is null or a valid moved reply closure.
+/// fields are null or moved values this crate produced; `parameters` is null or readable for
+/// `parameters_len` bytes; `callback` is null or a valid moved reply closure.
 #[inline(never)]
 pub(crate) unsafe fn get_on_querier(
     querier: *const crate::querier::z_loaned_querier_t,
     options: *mut crate::querier::z_querier_get_options_t,
-    parameters: Result<&[u8], ZResult>,
+    parameters: *const core::ffi::c_char,
+    parameters_len: usize,
     callback: *mut z_moved_closure_reply_t,
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
@@ -1716,7 +1719,8 @@ pub(crate) unsafe fn get_on_querier(
     // SAFETY: the caller's: a live loaned querier or null.
     let handle = or_answer!(unsafe { crate::querier::querier_of(querier) });
     let engine = or_answer!(handle.asked());
-    let parameters = or_answer!(parameters);
+    // SAFETY: the caller's.
+    let parameters = or_answer!(unsafe { parameters_in(parameters, parameters_len) });
     let querier = handle.entity();
     // SAFETY: the querier stands for the call, on the session `engine` holds.
     let wire = unsafe { querier.wire(&engine) };
@@ -1858,7 +1862,8 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
         get_on_session(
             OnSession::of(zs, keyexpr),
             options,
-            parameters_in(parameters, parameters_len),
+            parameters,
+            parameters_len,
             callback,
             crate::get_end::GetExt::NONE,
         )

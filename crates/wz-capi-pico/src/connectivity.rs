@@ -2410,9 +2410,8 @@ listener_family! {
 /// Declare a transport listener (pico `z_declare_transport_events_listener`): a row of the one
 /// declaration body (`crate::door::declare`).
 ///
-/// A null or closed session refuses with `_Z_ERR_SESSION_CLOSED`. As pico does,
-/// a NULL session is refused BEFORE the closure is taken, so the caller still
-/// owns it; a session that is closed is refused after. A session that holds as
+/// A null or closed session refuses with `_Z_ERR_SESSION_CLOSED`, the closure
+/// taken and released as on every refusal. A session that holds as
 /// many listeners as its `MAX_TRANSPORT_EVENTS_LISTENERS` admits refuses with
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the closure released.
 #[no_mangle]
@@ -2504,7 +2503,7 @@ static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    handle: crate::door::Handle::Owned,
+    needs_block: true,
 };
 
 /// The background transport listener door's row.
@@ -2512,7 +2511,7 @@ static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::Dec
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    handle: crate::door::Handle::Background,
+    needs_block: false,
 };
 
 /// wz's link listener door's row: pico's, its closure wz's closure of wz's link event.
@@ -2521,7 +2520,7 @@ static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    handle: crate::door::Handle::Owned,
+    needs_block: true,
 };
 
 /// Declare a link listener that is lent wz's link event (`zext_loaned_link_event_with_cause_t`):
@@ -2563,7 +2562,7 @@ static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    handle: crate::door::Handle::Owned,
+    needs_block: true,
 };
 
 /// The background link listener door's row.
@@ -2571,7 +2570,7 @@ static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareR
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    handle: crate::door::Handle::Background,
+    needs_block: false,
 };
 
 /// Write the handle of listener `id` on the face plane of `engine` into the owned block at `out`;

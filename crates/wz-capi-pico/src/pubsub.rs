@@ -5911,7 +5911,7 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
     declare: crate::door::Declare::Entity(PUBLISHER_FACTS),
-    handle: crate::door::Handle::Owned,
+    needs_block: true,
 };
 
 /// A publisher's facts: pico declares its whole key, then takes its id and makes its write filter
@@ -6019,7 +6019,6 @@ pub(crate) unsafe fn declare_publisher_part(
             options.cast(),
             encoding.map(OwnedEncoding::view),
             block.as_mut_ptr().cast(),
-            false,
             #[cfg(feature = "publisher-metadata")]
             crate::door::Stated::NONE,
         )?;
@@ -6173,31 +6172,16 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *const crate::session::z_subscriber_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &BACKGROUND_SUBSCRIBER,
-        SUBSCRIBER_MOVES,
-        zs,
-        core::ptr::null_mut(),
-        keyexpr,
-        callback.cast(),
-        options.cast(),
-    )
+    z_declare_subscriber(zs, core::ptr::null_mut(), keyexpr, callback, options)
 }
 
-/// The subscriber door's row.
+/// The subscriber door's row. A null block asks for the background form, as zenoh-pico reads it
+/// (`vendor/zenoh-pico/src/api/api.c` @ `if (sub != NULL) {`).
 pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
-    handle: crate::door::Handle::OwnedOrBackground,
-};
-
-/// The background subscriber door's row.
-pub(crate) static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
-    takes_closure: true,
-    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
-    handle: crate::door::Handle::Background,
+    needs_block: false,
 };
 
 /// Adopt a moved sample closure and null its block, as pico does (`_z_closure_sample_t closure =
