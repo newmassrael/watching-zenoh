@@ -3786,13 +3786,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
 
     #[cfg(all(feature = "transport-batching", wz_data_send))]
     fn end_burst(&self, opened: bool) {
-        if opened {
-            self.tx
-                .conduits
-                .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
-                    let _ = self.flush_open_batch();
-                });
-        }
+        let _ = self.close_burst(opened);
     }
 }
 
@@ -12659,6 +12653,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(wz_data_send))]
         let _ = lost;
         Ok(())
+    }
+
+    /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
+    /// gathered: what a message of it is answered whose frame the link failed
+    /// ([`Self::answer_loss`]), which the send that joined it could not answer yet.
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    pub fn close_burst(&self, opened: bool) -> Result<(), SendWireError> {
+        let mut lost = false;
+        if opened {
+            self.tx
+                .conduits
+                .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
+                    lost = self.flush_open_batch();
+                });
+        }
+        self.answer_loss(lost)
     }
 
     /// Whether a frame the link lost was one its stream took nothing of for the whole wait
