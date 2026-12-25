@@ -6975,7 +6975,7 @@ fn unnamed(why: Unnamed) -> Declined {
 /// A refusal of a declaration made through the port's forms that declare no key
 /// ([`SessionApi::declare_entity_on_wire`], [`SessionApi::declare_write_filter`]): every refusal
 /// is the entity's there.
-fn declined(why: DeclareRefusal) -> Declined {
+pub(crate) fn declined(why: DeclareRefusal) -> Declined {
     match why {
         DeclareRefusal::Key(why) | DeclareRefusal::Entity(why) => why,
         DeclareRefusal::Id => Declined::NoEntityId,
