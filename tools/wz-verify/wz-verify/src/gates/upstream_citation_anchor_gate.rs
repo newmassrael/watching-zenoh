@@ -7,12 +7,13 @@
 //! The gate three callers run, as `scripts/wz-verify.sh upstream_citation_anchor_gate`: the C0
 //! form leg and the Layer Z resolution leg of `scripts/run-ci.sh`, and the prose check of
 //! `scripts/append-round.sh`. Those legs judge a landing after it is on main (the deferred row of
-//! `hook_default_region_gate`). What a commit or an item does to the ratchets of the form arm is
-//! asked before that, by `wz-verify change` (`Gate::change`); whether a path and a needle still
-//! exist upstream is Layer Z's alone. It is the port of the script of the same
+//! `hook_default_region_gate`). That a commit or an item leaves an arm no subject is
+//! asked before that, by `wz-verify change` (`Gate::change`), and that it raises a count of the form
+//! arm by the landing (`Gate::counts`); whether a path and a needle still exist upstream is Layer Z's
+//! alone. It is the port of the script of the same
 //! name, whose output it gave byte for byte on a tree where the two readers agreed.
 //! That script now keeps only the resolver of the pinned checkout and the citation forms its
-//! importers use; the rule, the ratchets and every budget are this file's. The functions other gates
+//! importers use; the rule and what is counted are this file's. The functions other gates
 //! imported from the script are `pub` here under the same names, so their ports call
 //! `crate::gates::upstream_citation_anchor_gate::scan` and the rest the way the Python did.
 //!
@@ -30,22 +31,22 @@
 //! without its root under a declared first segment. `@ REMOVED` after a path declares it gone
 //! upstream and is red when the path exists; `@ ABSENT` before a needle declares the needle gone
 //! from a surviving file and is red when it comes back. The line-form, bare and root-less buckets
-//! are each held by a two-way ratchet: above its budget the commit added one (fix the citation,
-//! never the budget), below it the commit removed one (lower the budget in the same commit).
+//! are counted, and a landing that raises main's count of one is refused; one tree alone says its
+//! counts and holds them to nothing. A root-less line past the end of its file is red.
 //!
 //! The root-less population is derived, not listed. Every directory component of a path the tree
 //! already cites with its root is a candidate first segment, less this tree's own directory names,
-//! and the candidates not declared are a residue held per segment by a ratchet of its own, so the
-//! declared segments cannot quietly be the whole answer. A root-less citation resolves when exactly
+//! and the candidates not declared are a residue with a count per segment, so the declared segments
+//! cannot quietly be the whole answer. A root-less citation resolves when exactly
 //! one of the pin's directories for its segment holds the file; two is refused with "write it with
 //! its root", none is a gone path.
 //!
 //! A gate that cannot measure must not report green: no checkout declaring the pinned version, a
 //! population of zero citations and an empty anchored bucket each fail, none is a skip. zenoh-pico,
-//! cited by its submodule path, has the same forms and ratchets on an axis of its own, resolved
+//! cited by its submodule path, has the same forms and counts on an axis of its own, resolved
 //! against the submodule at the commit the tree records. A file name with a line number and no
 //! directory that names no file this checkout tracks can only be a claim about another tree, and
-//! those are held by the basename ratchet.
+//! those are a count of their own.
 //!
 //! zenoh-c is cited by its repository's name: an anchor whose path starts `zenoh-c/` claims the
 //! file of that path in zenoh-c's checkout at the version `scripts/zenoh-c-oracle.pin` states,
@@ -122,7 +123,9 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::{Outside, LOCATION};
 use wz_corpus::{py, Corpus, SourceFile, Tracer};
 
-use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
+use crate::gate::{
+    prog, Context, Found, Gate, Moved, Origin, Reads, Report, Tallies, Tally, NO_BASE,
+};
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::jobs::par_map;
 
@@ -169,7 +172,7 @@ pub const SKIP_PREFIXES: [&str; 8] = [
     "out/",
     "docs/.atomic/",
     // A round not filed yet: the filing asks its citations by `--prose`, moves the text into the
-    // ledger above and deletes the file, so no budget of the tree ever holds it.
+    // ledger above and deletes the file, so no count of the tree ever holds it.
     "docs/rounds/pending/",
     // The registers of the C ABI revisions are frozen rows a landing files; the pending record a
     // row is filed from, `docs/abi/pending/`, is prose of the tree and is read.
@@ -1764,14 +1767,11 @@ pub fn scan_basenames(files: &[Cited], names: &HashSet<String>) -> usize {
     .sum()
 }
 
-/// `pico_verdict`: the exit code and the refusals of the pico and basename axes, read against
-/// `budgets`.
+/// `pico_verdict`: the exit code and the refusals of the pico axis.
 pub fn pico_verdict(
     counts: &PicoCounts,
     findings: &[Finding],
-    basenames: usize,
     recorded: bool,
-    budgets: &Budgets,
 ) -> (u8, Vec<String>) {
     let mut refusals = Vec::new();
     if recorded && counts.total() == 0 {
@@ -1789,28 +1789,6 @@ pub fn pico_verdict(
     }
     for f in findings {
         refusals.push(format!("{}: {}", f.where_, f.detail));
-    }
-    for (name, got, budget) in [
-        ("pico line-form", counts.line, budgets.pico_line),
-        ("pico bare", counts.bare, budgets.pico_bare),
-        (
-            "foreign basename line-form",
-            basenames,
-            budgets.basename_line,
-        ),
-    ] {
-        if got > budget {
-            refusals.push(format!(
-                "{got} {name} citation(s), budget {budget}. This commit ADDED one. Write it as \
-                 `<rooted path>` @ `<needle>`; never raise the budget."
-            ));
-        } else if got < budget {
-            refusals.push(format!(
-                "{got} {name} citation(s), budget {budget}. This commit REMOVED one (or, for a \
-                 basename, tracked a file of that name): lower the budget to {got} in this same \
-                 commit so the ratchet holds."
-            ));
-        }
     }
     (u8::from(!refusals.is_empty()), refusals)
 }
@@ -1895,123 +1873,51 @@ pub fn segment_occurrences_by_file(files: &[Cited]) -> ByFile {
     by_seg
 }
 
-/// `first_segment_occurrences`.
-pub fn first_segment_occurrences(files: &[Cited]) -> BTreeMap<String, usize> {
-    segment_occurrences_by_file(files)
-        .into_iter()
-        .map(|(seg, per)| (seg, per.values().sum()))
-        .collect()
-}
+/// What a change does in place of writing a citation that has no anchor.
+const REWRITE: &str = "write the citation as `path` @ `needle`, the path with its root";
 
-/// `rootless_residue_by_segment`: every undeclared candidate with a root-less token under it.
-pub fn rootless_residue_by_segment(
-    files: &[Cited],
-    own_dirs: &HashSet<String>,
-) -> BTreeMap<String, usize> {
-    let candidates = rootless_candidates(files, own_dirs);
-    let tally = first_segment_occurrences(files);
-    candidates
-        .into_iter()
-        .filter(|seg| !ROOTLESS_SEGMENTS.contains(&seg.as_str()))
-        .filter_map(|seg| {
-            let n = tally.get(&seg).copied().unwrap_or(0);
-            (n > 0).then_some((seg, n))
-        })
-        .collect()
-}
-
-/// `rootless_undeclared`.
-pub fn rootless_undeclared(files: &[Cited], own_dirs: &HashSet<String>) -> usize {
-    rootless_residue_by_segment(files, own_dirs).values().sum()
-}
-
-/// `residue_ratchet_report`: one refusal paragraph per segment whose residue differs from its
-/// row.
-pub fn residue_ratchet_report(
-    budget: &BTreeMap<String, usize>,
-    measured: &BTreeMap<String, usize>,
-    teachers: &BTreeMap<String, Vec<String>>,
-    by_file: &ByFile,
-    declared: &[&str],
-    budget_name: &str,
-) -> Vec<String> {
-    let where_ = |seg: &str| -> String {
-        let Some(per) = by_file.get(seg).filter(|per| !per.is_empty()) else {
-            return "(no file holds one any more)".to_string();
-        };
-        let mut top: Vec<(&String, &usize)> = per.iter().collect();
-        top.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-        let shown: Vec<String> = top
+/// The counts of the zenoh-Rust forms over `files` that a landing does not raise, each file under
+/// its name: the citations with no anchor by their form, and for each candidate segment no
+/// declaration covers the root-less tokens under it. `own_dirs` is [`own_directory_names`] of the
+/// tracked files.
+pub fn tallies(files: &[Cited], own_dirs: &HashSet<String>) -> Tallies {
+    let scanned = par_map(files, |file| {
+        scan_file(&file.rel, &file.text, None, None).counts
+    });
+    let held = |of: fn(&Counts) -> usize| Tally {
+        held: files
             .iter()
-            .take(4)
-            .map(|(f, n)| format!("{f} x{n}"))
-            .collect();
-        let mut out = shown.join(", ");
-        if top.len() > 4 {
-            out.push_str(&format!(" and {} more file(s)", top.len() - 4));
-        }
-        out
+            .zip(&scanned)
+            .filter(|(_, counts)| of(counts) > 0)
+            .map(|(file, counts)| (file.rel.clone(), of(counts)))
+            .collect(),
+        repair: REWRITE.to_string(),
     };
-    let taught_by = |seg: &str| -> String {
-        let files = teachers.get(seg).map_or(&[][..], Vec::as_slice);
-        if files.is_empty() {
-            return "no rooted citation".to_string();
-        }
-        let mut out = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-        if files.len() > 3 {
-            out.push_str(&format!(" and {} more", files.len() - 3));
-        }
-        out
-    };
-    let segs: BTreeSet<&String> = budget.keys().chain(measured.keys()).collect();
-    let mut out = Vec::new();
-    for seg in segs {
-        let want = budget.get(seg).copied().unwrap_or(0);
-        let got = measured.get(seg).copied().unwrap_or(0);
-        if want == got {
+    let mut out = Tallies::from([
+        ("line-form".to_string(), held(|c| c.line)),
+        ("bare".to_string(), held(|c| c.bare)),
+        ("root-less line-form".to_string(), held(|c| c.rootless_line)),
+        ("root-less bare".to_string(), held(|c| c.rootless_bare)),
+    ]);
+    let mut by_file = segment_occurrences_by_file(files);
+    for (seg, taught_by) in rootless_candidate_teachers(files, own_dirs) {
+        if ROOTLESS_SEGMENTS.contains(&seg.as_str()) {
             continue;
         }
-        if declared.contains(&seg.as_str()) {
-            out.push(format!(
-                "segment `{seg}` is DECLARED in ROOTLESS_SEGMENTS, so its occurrences are graded \
-                 by the line and bare budgets and have no residue row: delete its row from \
-                 {budget_name}."
-            ));
-        } else if !budget.contains_key(seg) {
-            out.push(format!(
-                "NEW candidate segment `{seg}`: {got} root-less occurrence(s) now count and the \
-                 budget has no row for it. A segment becomes a candidate when a ROOTED citation \
-                 names a directory of that name -- here {} -- so these tokens may have been in \
-                 the tree all along and merely become VISIBLE; they sit in {}. The exposing \
-                 citation and the tokens are usually in different files, so the commit's own \
-                 text is not the place to look. Give each token its root in the `path` @ \
-                 `needle` form, and repeat until no new segment appears (rooting them can \
-                 expose the next segment -- the repair is a fixed point). Adding the row is not \
-                 the repair.",
-                taught_by(seg),
-                where_(seg)
-            ));
-        } else if got == 0 && !measured.contains_key(seg) {
-            out.push(format!(
-                "segment `{seg}` has a budget of {want} but no root-less occurrence under it \
-                 counts any more -- it is no longer a candidate (the last rooted citation that \
-                 taught it is gone) or every token was given its root: delete its row from \
-                 {budget_name}."
-            ));
-        } else if got > want {
-            out.push(format!(
-                "segment `{seg}` grew from {want} to {got} root-less occurrence(s): one was \
-                 written under a segment this axis already knows. They sit in {}. Give the new \
-                 one its root, in the `path` @ `needle` form; never raise the row.",
-                where_(seg)
-            ));
-        } else {
-            out.push(format!(
-                "segment `{seg}` fell from {want} to {got} root-less occurrence(s), which is the \
-                 direction we want: set its row in {budget_name} to {got} in this same commit so \
-                 the ratchet holds."
-            ));
+        let Some(held) = by_file.remove(&seg) else {
+            continue;
+        };
+        let mut taught = taught_by[..taught_by.len().min(3)].join(", ");
+        if taught_by.len() > 3 {
+            taught.push_str(&format!(" and {} more", taught_by.len() - 3));
         }
+        let repair = format!(
+            "give each token its root, in the `path` @ `needle` form. A root-less path counts here \
+             once a citation with its root names a directory called {seg} ({taught}), so the \
+             citation that exposes a token and the token are usually in different files; rooting \
+             them can expose the next segment, so repeat until no new one appears"
+        );
+        out.insert(format!("root-less `{seg}`"), Tally { held, repair });
     }
     out
 }
@@ -2067,115 +1973,6 @@ pub fn rootless_locations(pin: &Pin) -> RootlessLoc {
     out
 }
 
-/// The budgets the ratchets hold the tree to.
-#[derive(Clone, Debug)]
-pub struct Budgets {
-    pub line: usize,
-    pub bare: usize,
-    pub rootless_line: usize,
-    pub rootless_bare: usize,
-    pub rootless_stale_line: usize,
-    /// `ROOTLESS_RESIDUE_BY_SEGMENT`: one row per undeclared candidate segment.
-    pub residue: BTreeMap<String, usize>,
-    pub rootless_total: usize,
-    pub pico_line: usize,
-    pub pico_bare: usize,
-    pub basename_line: usize,
-}
-
-/// `ROOTLESS_RESIDUE_BY_SEGMENT`: the undeclared root-less occurrences each candidate segment may
-/// hold.
-const RESIDUE_ROWS: [(&str, usize); 27] = [
-    ("auth", 4),
-    ("codec", 3),
-    ("dispatcher", 44),
-    ("establishment", 31),
-    ("ext", 13),
-    ("lowlatency", 2),
-    ("memory_backend", 11),
-    ("protocol", 7),
-    ("routing", 1),
-    ("runtime", 1),
-    ("storages_mgt", 23),
-    ("unicast", 67),
-    ("universal", 5),
-    ("zenoh-backend-traits", 8),
-    ("zenoh-codec", 40),
-    ("zenoh-config", 12),
-    ("zenoh-link", 1),
-    ("zenoh-link-commons", 4),
-    ("zenoh-link-tcp", 2),
-    ("zenoh-link-tls", 5),
-    ("zenoh-link-udp", 5),
-    ("zenoh-link-ws", 2),
-    ("zenoh-plugin-rest", 2),
-    ("zenoh-plugin-storage-manager", 4),
-    ("zenoh-protocol", 36),
-    ("zenoh-runtime", 2),
-    ("zenoh-util", 3),
-];
-
-impl Budgets {
-    /// The tree's budgets (`LINE_BUDGET` and the rest), measured, and held nowhere else: a count
-    /// that moves is a commit that moves its budget here.
-    pub fn tree() -> Budgets {
-        Budgets {
-            line: 245,
-            bare: 43,
-            rootless_line: 74,
-            rootless_bare: 17,
-            rootless_stale_line: 0,
-            residue: RESIDUE_ROWS
-                .iter()
-                .map(|(seg, n)| (seg.to_string(), *n))
-                .collect(),
-            rootless_total: 429,
-            pico_line: 271,
-            pico_bare: 114,
-            basename_line: 955,
-        }
-    }
-
-    /// `rootless_undeclared_budget`: the residue budget as one figure.
-    pub fn undeclared(&self) -> usize {
-        self.residue.values().sum()
-    }
-}
-
-/// The budgets `text`, this file as some tree has it, states: what [`Budgets::tree`] is in a build
-/// of it. None where it states none in this form.
-fn stated(text: &str) -> Option<Budgets> {
-    let part = |from: &str, to: &str| Some(text.split_once(from)?.1.split_once(to)?.0);
-    let figures = part("pub fn tree() -> Budgets {\n", "\n    }\n")?;
-    let figure = |name: &str| {
-        figures.lines().find_map(|line| {
-            let rest = line.trim().strip_prefix(name)?.strip_prefix(": ")?;
-            rest.strip_suffix(',')?.parse().ok()
-        })
-    };
-    let row = |line: &str| {
-        let row = line.trim().strip_prefix("(\"")?.strip_suffix("),")?;
-        let (seg, n) = row.split_once("\", ")?;
-        Some((seg.to_string(), n.parse().ok()?))
-    };
-    Some(Budgets {
-        line: figure("line")?,
-        bare: figure("bare")?,
-        rootless_line: figure("rootless_line")?,
-        rootless_bare: figure("rootless_bare")?,
-        rootless_stale_line: figure("rootless_stale_line")?,
-        residue: part("const RESIDUE_ROWS: ", "\n];\n")?
-            .lines()
-            .skip(1)
-            .map(row)
-            .collect::<Option<_>>()?,
-        rootless_total: figure("rootless_total")?,
-        pico_line: figure("pico_line")?,
-        pico_bare: figure("pico_bare")?,
-        basename_line: figure("basename_line")?,
-    })
-}
-
 /// The tree a run reads: the tracked files, their cited texts and what else `run` asks of it.
 pub struct Tree {
     /// `tracked_files`: `git ls-files` split on whitespace, the skipped subtrees left out.
@@ -2213,8 +2010,12 @@ fn unskipped(listed: Vec<String>) -> Vec<String> {
 
 /// `tracked_files`: the tracked paths of the tree at `cx`, the skipped subtrees left out.
 pub fn tracked_files(cx: &Context) -> Result<Vec<String>, String> {
-    let corpus = cx.corpus().map_err(|e| e.to_string())?;
-    Ok(unskipped(listing(corpus)))
+    Ok(prose_files(cx.corpus().map_err(|e| e.to_string())?))
+}
+
+/// The paths `corpus` holds outside the skipped subtrees.
+pub fn prose_files(corpus: &Corpus) -> Vec<String> {
+    unskipped(listing(corpus))
 }
 
 impl Tree {
@@ -2226,6 +2027,15 @@ impl Tree {
             pico_checkout(cx)?,
             zenoh_c_checkout(cx)?,
         ))
+    }
+
+    /// The tree `corpus` holds, for the form arm alone: no axis has a checkout.
+    fn form_of(corpus: &Corpus) -> Tree {
+        Tree::of_corpus(
+            corpus,
+            PicoCheckout::unrecorded(),
+            ZenohCCheckout::unpinned(),
+        )
     }
 
     /// The tree `corpus` holds, its pico axis resolved against `pico` and its zenoh-c axis
@@ -2260,6 +2070,40 @@ impl Tree {
             zenoh_c,
             runci,
         }
+    }
+
+    /// Every count of the tree a landing does not raise: [`tallies`], and those of the pico and
+    /// basename axes. By the rules of this build, resolved against nothing: a root-less line past the
+    /// end of its file is refused where the pin is read.
+    fn tallies(&self) -> Tallies {
+        let of = |count: &(dyn Fn(&[Cited]) -> usize + Sync)| Tally {
+            held: self
+                .cited
+                .iter()
+                .zip(par_map(&self.cited, |file| {
+                    count(std::slice::from_ref(file))
+                }))
+                .filter(|(_, n)| *n > 0)
+                .map(|(file, n)| (file.rel.clone(), n))
+                .collect(),
+            repair: REWRITE.to_string(),
+        };
+        let mut out = tallies(&self.cited, &own_directory_names(&self.files));
+        out.extend([
+            (
+                "pico line-form".to_string(),
+                of(&|file| scan_pico(file, None).0.line),
+            ),
+            (
+                "pico bare".to_string(),
+                of(&|file| scan_pico(file, None).0.bare),
+            ),
+            (
+                "foreign basename line-form".to_string(),
+                of(&|file| scan_basenames(file, &self.names)),
+            ),
+        ]);
+        out
     }
 
     /// A tree of the files handed in, tracked in path order, with `runci` beside them untracked,
@@ -2540,7 +2384,7 @@ pub fn resolve_mode(
 }
 
 /// `run`: the form arm, and with `resolve` the resolution arm against `pin`.
-pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> Report {
+pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool) -> Report {
     let mut report = Report::default();
     if resolve && pin.is_none() {
         report.err(NO_CHECKOUT);
@@ -2558,64 +2402,31 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
         + counts.gone
         + counts.absent;
     let teachers = rootless_candidate_teachers(&tree.cited, &own_directory_names(&tree.files));
-    let undeclared_candidates: Vec<&String> = teachers
-        .keys()
-        .filter(|seg| !ROOTLESS_SEGMENTS.contains(&seg.as_str()))
-        .collect();
-    let by_file = segment_occurrences_by_file(&tree.cited);
-    let residue: BTreeMap<String, usize> = undeclared_candidates
-        .iter()
-        .filter_map(|seg| {
-            by_file
-                .get(*seg)
-                .map(|per| ((*seg).clone(), per.values().sum()))
-        })
-        .collect();
-    let undeclared: usize = residue.values().sum();
-    let undeclared_budget = budgets.undeclared();
-
     let where_ = match pin {
         Some(pin) => format!("pin at {}", pin.shown()),
         None => "FORM arm only".to_string(),
     };
     report.out(format!(
         "  upstream-citation-anchor: {total} upstream citation(s) across {} tracked file(s) -- \
-         {} anchored, {} line-form (budget {}), {} bare (budget {}), {}/{} root-less line/bare \
-         (budgets {}/{}) over {} declared segment(s), {} marked @ REMOVED, {} marked @ ABSENT; \
+         {} anchored, {} marked @ REMOVED, {} marked @ ABSENT, {} root-less segment(s) declared; \
          {where_}",
         tree.files.len(),
         counts.anchored,
-        counts.line,
-        budgets.line,
-        counts.bare,
-        budgets.bare,
-        counts.rootless_line,
-        counts.rootless_bare,
-        budgets.rootless_line,
-        budgets.rootless_bare,
-        ROOTLESS_SEGMENTS.len(),
         counts.gone,
         counts.absent,
+        ROOTLESS_SEGMENTS.len(),
     ));
+    let counted: Vec<String> = tree
+        .tallies()
+        .iter()
+        .map(|(name, tally)| format!("{} {name}", tally.total()))
+        .collect();
     report.out(format!(
-        "  upstream-citation-anchor: root-less residue -- {undeclared} occurrence(s) under {} \
-         derived candidate segment(s) this axis does not yet grade (budget {undeclared_budget} \
-         over {} per-segment row(s)); open debt 647. {} root-less occurrence(s) in all (budget \
-         {}) -- declaring a segment moves an occurrence between these, it never changes the \
-         total",
-        undeclared_candidates.len(),
-        budgets.residue.len(),
-        counts.rootless_line + counts.rootless_bare + undeclared,
-        budgets.rootless_total,
+        "  upstream-citation-anchor: citations with no anchor -- {}. A root-less segment's is \
+         counted once a rooted citation names it and is graded by no pin (open debt 647). {NO_BASE}.",
+        counted.join(", ")
     ));
-    if resolve {
-        report.out(format!(
-            "  upstream-citation-anchor: root-less stale lines -- {} citation(s) name a line past \
-             the end of a file that still exists (budget {}). The PATH of every root-less \
-             citation resolved; these line NUMBERS did not.",
-            counts.rootless_stale_line, budgets.rootless_stale_line
-        ));
-    } else {
+    if !resolve {
         report.out(
             "  upstream-citation-anchor: the RESOLUTION arm (does each path and needle still \
              exist upstream?) is DEFERRED to Layer Z, which has a pinned source tree. This run \
@@ -2665,7 +2476,7 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
                  root-anchored and yet lands in no bucket at all -- not anchored, not line, not \
                  bare, and not a root-less candidate either, since the candidate rule derives \
                  from paths this pattern already matches. Add the root, and move its citations to \
-                 the `path` @ `needle` form in the same commit so the LINE and BARE ratchets do \
+                 the `path` @ `needle` form in the same commit so the LINE and BARE counts do \
                  not have to move (open debt 653).",
                 crate::text::py_str_list(&names),
                 if missing.len() == 1 { "is" } else { "are" }
@@ -2691,85 +2502,11 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
         );
         failed = true;
     }
-    for (name, got, budget) in [
-        ("line", counts.line, budgets.line),
-        ("bare", counts.bare, budgets.bare),
-        ("rootless_line", counts.rootless_line, budgets.rootless_line),
-        ("rootless_bare", counts.rootless_bare, budgets.rootless_bare),
-    ] {
-        if got > budget {
-            report.err(format!(
-                "  upstream-citation-anchor: FAIL -- {got} {name}-form citation(s), budget \
-                 {budget}. This commit ADDED one. Write it as `path` @ `needle` instead; never \
-                 raise the budget."
-            ));
-            failed = true;
-        } else if got < budget {
-            report.err(format!(
-                "  upstream-citation-anchor: FAIL -- {got} {name}-form citation(s), budget \
-                 {budget}. This commit REMOVED one, which is the direction we want: lower {}_BUDGET \
-                 to {got} in this same commit so the ratchet holds.",
-                name.to_uppercase()
-            ));
-            failed = true;
-        }
-    }
-    if resolve && counts.rootless_stale_line != budgets.rootless_stale_line {
-        let got = counts.rootless_stale_line;
-        let moved = if got > budgets.rootless_stale_line {
-            "ADDED"
-        } else {
-            "REMOVED"
-        };
+    if counts.rootless_stale_line > 0 {
         report.err(format!(
-            "  upstream-citation-anchor: FAIL -- {got} root-less line-form citation(s) name a line \
-             past the end of a file that DOES exist at the pin, budget {}. This commit {moved} \
-             one. Up means a new stale line was written: cite it as `path` @ `needle` with its \
-             root instead. Down means one was repaired: lower ROOTLESS_STALE_LINE_BUDGET to {got} \
-             in this same commit so the ratchet holds.",
-            budgets.rootless_stale_line
-        ));
-        failed = true;
-    }
-    let rows = residue_ratchet_report(
-        &budgets.residue,
-        &residue,
-        &teachers,
-        &by_file,
-        &ROOTLESS_SEGMENTS,
-        "ROOTLESS_RESIDUE_BY_SEGMENT",
-    );
-    if !rows.is_empty() {
-        report.err(format!(
-            "  upstream-citation-anchor: FAIL -- the root-less residue is {undeclared} against a \
-             budget of {undeclared_budget}, and {} segment(s) moved:",
-            rows.len()
-        ));
-        for row in &rows {
-            report.err(format!("      - {row}"));
-        }
-        failed = true;
-    }
-    let rootless_total = counts.rootless_line + counts.rootless_bare + undeclared;
-    if rootless_total > budgets.rootless_total {
-        report.err(format!(
-            "  upstream-citation-anchor: FAIL -- {rootless_total} root-less occurrence(s) in all, \
-             budget {}. Declaring a segment CANNOT move this number -- an occurrence only leaves \
-             the residue for a bucket -- so a rise is a root-less token that was either WRITTEN \
-             or EXPOSED: a rooted citation of a directory nothing had cited with its root makes \
-             that directory a candidate and brings every token already under it into the count, \
-             in files this commit may never have touched. The per-segment lines above say which. \
-             Give each token its root, in the `path` @ `needle` form; never raise this budget.",
-            budgets.rootless_total
-        ));
-        failed = true;
-    } else if rootless_total < budgets.rootless_total {
-        report.err(format!(
-            "  upstream-citation-anchor: FAIL -- {rootless_total} root-less occurrence(s) in all, \
-             budget {}. This commit REMOVED one, which is the direction we want: a citation was \
-             given its root or marked @ REMOVED. Lower ROOTLESS_TOTAL_BUDGET to {rootless_total} \
-             in this same commit so the ratchet holds.",
-            budgets.rootless_total
+            "  upstream-citation-anchor: FAIL -- {} root-less line-form citation(s) name a line \
+             past the end of a file that DOES exist at the pin: {REWRITE}.",
+            counts.rootless_stale_line
         ));
         failed = true;
     }
@@ -2779,30 +2516,19 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
         reader: tree.pico.tracer.outside(PICO_CHECKOUT),
     });
     let (pico_counts, pico_findings) = scan_pico(&tree.cited, pico_dir);
-    let basenames = scan_basenames(&tree.cited, &tree.names);
     let resolved = match &tree.pico.dir {
         Some(_) => "resolved against the submodule at its recorded commit".to_string(),
         None => format!("FORM only: {}", tree.pico.why),
     };
     report.out(format!(
         "  upstream-citation-anchor: pico axis -- {} citation(s) of {PICO_ROOT}: {} anchored, {} \
-         line-form (budget {}), {} bare (budget {}); {resolved}. Basename axis -- {basenames} line \
-         citation(s) of a file name this checkout does not track (budget {}).",
+         line-form, {} bare; {resolved}.",
         pico_counts.total(),
         pico_counts.anchored,
         pico_counts.line,
-        budgets.pico_line,
         pico_counts.bare,
-        budgets.pico_bare,
-        budgets.basename_line,
     ));
-    let (pico_rc, refusals) = pico_verdict(
-        &pico_counts,
-        &pico_findings,
-        basenames,
-        tree.pico.recorded,
-        budgets,
-    );
+    let (pico_rc, refusals) = pico_verdict(&pico_counts, &pico_findings, tree.pico.recorded);
     for line in &refusals {
         report.err(format!("  upstream-citation-anchor: FAIL -- {line}"));
     }
@@ -2840,17 +2566,14 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
         report.out(
             "  upstream-citation-anchor: OK -- every anchored citation resolves against the pinned \
              checkout, every root-less path resolves under EXACTLY ONE of the directories the pin \
-             gives its segment, every path marked @ REMOVED is still ABSENT there, and all four \
-             legacy forms plus the three root-less ratchets sit exactly on their budget; the pico \
-             and basename ratchets too, and every zenoh-c anchor resolves against its pinned \
-             checkout.",
+             gives its segment, every path marked @ REMOVED is still ABSENT there, and every pico \
+             citation and zenoh-c anchor resolves against its pinned checkout.",
         );
     } else {
         report.out(
             "  upstream-citation-anchor: OK (FORM) -- every zenoh-Rust occurrence and every rooted \
-             pico occurrence is classified, and all four legacy forms and the pico and basename \
-             ratchets sit exactly on their budget. Nothing here was resolved against the zenoh \
-             pin, so neither the root-less paths nor the stale-line ratchet was graded. A pico \
+             pico occurrence is classified. Nothing here was resolved against the zenoh pin, so \
+             neither the root-less paths nor their line numbers were graded. A pico \
              path written without its in-tree root, and a basename this checkout also tracks, \
              are in no bucket.",
         );
@@ -2858,89 +2581,41 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
     report
 }
 
-/// This file, which holds the budgets.
-const SOURCE: &str = "tools/wz-verify/wz-verify/src/gates/upstream_citation_anchor_gate.rs";
-
 /// What holds the form arm's deferral to a lane ([`resolution_arm_is_wired`]).
 const RUNCI: &str = "scripts/run-ci.sh";
 
-/// The directory names of `path`.
-fn directories(path: &str) -> Vec<&str> {
-    let mut comps = parts(path);
-    comps.pop();
-    comps
+/// Each arm that grades a form of citation, and whether `files` hold one for it to grade.
+fn subjects(files: &[Cited], own_dirs: &HashSet<String>) -> [(&'static str, bool); 4] {
+    let (counts, _) = scan(files, None, None);
+    let taught = !rootless_candidate_teachers(files, own_dirs).is_empty();
+    [
+        ("no citation uses the anchored form", counts.anchored > 0),
+        (
+            "no citation uses the `path` @ REMOVED form",
+            counts.gone > 0,
+        ),
+        ("no rooted citation teaches a root-less segment", taught),
+        (NO_PICO_ANCHOR, scan_pico(files, None).0.anchored > 0),
+    ]
 }
 
-/// Whether a basename citation can name the file at `path`.
-fn nameable(path: &str) -> bool {
-    [".rs", ".c", ".h"].contains(&suffix(path))
-}
+/// The arm of [`subjects`] a tree without the submodule has no use for.
+const NO_PICO_ANCHOR: &str = "no pico citation uses the anchored form";
 
-/// Every occurrence of every form in `text`, in its order.
-fn occurrences(text: &str) -> String {
-    let mut hits: Vec<Hit> = resolved_forms()
-        .into_iter()
-        .chain([
-            &*ANY_TOKEN,
-            &*PICO_ANCHOR_CITE,
-            &*PICO_LINE_CITE,
-            &*PICO_BARE_CITE,
-            &*ZENOH_C_ANCHOR_CITE,
-            &*BASENAME_LINE_CITE,
-        ])
-        .flat_map(|form| form.finditer(text))
-        .collect();
-    hits.sort_by_key(|hit| (hit.start, hit.end));
-    hits.iter()
-        .map(|hit| hit.g(0))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// The budgets of the tree `corpus` holds, which a parent of a change has of its own; `built`, those
-/// of this build, where it states none.
-fn budgets_of(corpus: &Corpus, built: &Budgets) -> Result<Budgets, String> {
-    let text = corpus.text(SOURCE).map_err(|e| e.to_string())?;
-    Ok(text.and_then(stated).unwrap_or_else(|| built.clone()))
-}
-
-/// What of the paths `moved` the form arm's counts depend on, as `corpus` has it: the same here and
-/// in a parent, the counts did not move. Nothing but the moved files is read.
-fn screen(
-    corpus: &Corpus,
-    moved: &BTreeSet<String>,
-    built: &Budgets,
-) -> Result<Vec<Found>, String> {
-    let listed = listing(corpus);
-    let names: HashSet<String> = listed
-        .iter()
-        .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
-        .collect();
-    let dirs = own_directory_names(&unskipped(listed));
+/// Each of the paths `moved` that gives an arm no subject, as `corpus` has it: a change that takes the
+/// last one from the tree takes one from a file it moves. Nothing but the moved files is read.
+fn screen(corpus: &Corpus, moved: &BTreeSet<String>) -> Result<Vec<Found>, String> {
     let mut said = BTreeSet::new();
-    for path in moved {
-        if nameable(path) {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            said.insert(format!("{name} is tracked: {}", names.contains(name)));
-        }
-        if skipped(path) {
-            continue;
-        }
-        for dir in directories(path) {
-            said.insert(format!("{dir}/ is tracked: {}", dirs.contains(dir)));
-        }
+    for path in moved.iter().filter(|path| !skipped(path)) {
         let cited = match corpus.read(path).map_err(|e| e.to_string())? {
             Some(bytes) => Cited::of_bytes(path, bytes),
             None => None,
         };
-        let cites = cited
-            .map(|file| occurrences(&file.text))
-            .unwrap_or_default();
-        said.insert(format!("{path} cites:\n{cites}"));
-    }
-    if moved.contains(SOURCE) {
-        let budgets = budgeted(&budgets_of(corpus, built)?);
-        said.insert(format!("the budgets are {budgets:?}"));
+        for (none, held) in subjects(cited.as_slice(), &HashSet::new()) {
+            if !held {
+                said.insert(format!("{path}: {none}"));
+            }
+        }
     }
     if moved.contains(RUNCI) {
         let text = corpus.text(RUNCI).map_err(|e| e.to_string())?;
@@ -2956,178 +2631,32 @@ fn screen(
         .collect())
 }
 
-/// The ratchets of the form arm, each with its count over `files`.
-fn tallies(
-    files: &[Cited],
-    names: &HashSet<String>,
-    candidates: &BTreeSet<String>,
-) -> BTreeMap<String, usize> {
-    let (counts, _) = scan(files, None, None);
-    let (pico, _) = scan_pico(files, None);
-    let residue: BTreeMap<String, usize> = first_segment_occurrences(files)
-        .into_iter()
-        .filter(|(seg, _)| candidates.contains(seg))
-        .collect();
-    ratchets(
-        [
-            counts.line,
-            counts.bare,
-            counts.rootless_line,
-            counts.rootless_bare,
-        ],
-        [pico.line, pico.bare, scan_basenames(files, names)],
-        &residue,
-        counts.rootless_line + counts.rootless_bare + residue.values().sum::<usize>(),
-    )
-}
-
-/// The budget of each ratchet [`tallies`] counts.
-fn budgeted(budgets: &Budgets) -> BTreeMap<String, usize> {
-    ratchets(
-        [
-            budgets.line,
-            budgets.bare,
-            budgets.rootless_line,
-            budgets.rootless_bare,
-        ],
-        [budgets.pico_line, budgets.pico_bare, budgets.basename_line],
-        &budgets.residue,
-        budgets.rootless_total,
-    )
-}
-
-/// The figures of the form arm's ratchets under their names.
-fn ratchets(
-    [line, bare, rootless_line, rootless_bare]: [usize; 4],
-    [pico_line, pico_bare, basename]: [usize; 3],
-    residue: &BTreeMap<String, usize>,
-    rootless_total: usize,
-) -> BTreeMap<String, usize> {
-    [
-        ("line-form", line),
-        ("bare", bare),
-        ("root-less line-form", rootless_line),
-        ("root-less bare", rootless_bare),
-        ("root-less, of every segment,", rootless_total),
-        ("pico line-form", pico_line),
-        ("pico bare", pico_bare),
-        ("foreign basename line-form", basename),
-    ]
-    .into_iter()
-    .map(|(name, n)| (name.to_string(), n))
-    .chain(
-        residue
-            .iter()
-            .map(|(seg, n)| (format!("root-less `{seg}`"), *n)),
-    )
-    .collect()
-}
-
-/// The verdict of the form arm over `corpus`, as findings a parent's can be taken off of: one for
-/// each citation a ratchet is off the budget of its own tree by, so a tree that stands no farther
-/// from its budget than its parent did has no finding of its own, and a budget set off the count has.
-/// Both trees are counted by the rules of this build: what a change of those rules does to the counts
-/// is Layer Z's to say.
-fn off_budget(
-    corpus: &Corpus,
-    moved: &BTreeSet<String>,
-    built: &Budgets,
-) -> Result<Vec<Found>, String> {
-    let tree = Tree::of_corpus(
-        corpus,
-        PicoCheckout::unrecorded(),
-        ZenohCCheckout::unpinned(),
-    );
-    let taught = rootless_candidates(&tree.cited, &own_directory_names(&tree.files));
-    let candidates: BTreeSet<String> = taught
-        .iter()
-        .filter(|seg| !ROOTLESS_SEGMENTS.contains(&seg.as_str()))
-        .cloned()
-        .collect();
+/// Each arm the whole tree `corpus` holds leaves with no subject.
+fn unsubjected(corpus: &Corpus) -> Vec<Found> {
+    let tree = Tree::form_of(corpus);
     let mut found = Vec::new();
-    let mut say = |key: String, text: String| found.push(Found { key, text });
-
-    let (counts, _) = scan(&tree.cited, None, None);
-    let pico_anchored = scan_pico(&tree.cited, None).0.anchored;
-    for (empty, what) in [
-        (counts.anchored == 0, "no citation uses the anchored form"),
-        (
-            counts.gone == 0,
-            "no citation uses the `path` @ REMOVED form",
-        ),
-        (
-            taught.is_empty(),
-            "no rooted citation teaches a root-less segment",
-        ),
-        (
-            corpus.gitlinks().contains_key(PICO_ROOT) && pico_anchored == 0,
-            "no pico citation uses the anchored form",
-        ),
-    ] {
-        if empty {
-            let text = format!("{what}, so the arm that grades it could never fail");
-            say(what.to_string(), text);
-        }
-    }
-    if !resolution_arm_is_wired(tree.runci.as_deref()) {
-        let text = format!("no live line of {RUNCI} runs this gate with `--check --resolve`");
-        say("unwired".to_string(), text);
-    }
-
-    let got = tallies(&tree.cited, &tree.names, &candidates);
-    let budget = budgeted(&budgets_of(corpus, built)?);
-    let of_file: Vec<(&str, BTreeMap<String, usize>)> = tree
-        .cited
-        .iter()
-        .filter(|file| moved.contains(&file.rel))
-        .map(|file| {
-            let one = tallies(std::slice::from_ref(file), &tree.names, &candidates);
-            (file.rel.as_str(), one)
+    let mut say = |key: &str, text: String| {
+        found.push(Found {
+            key: key.to_string(),
+            text,
         })
-        .collect();
-    for name in got.keys().chain(budget.keys()).collect::<BTreeSet<_>>() {
-        let (got, budget) = (
-            got.get(name).copied().unwrap_or(0),
-            budget.get(name).copied().unwrap_or(0),
-        );
-        if got > budget {
-            let holders: Vec<String> = of_file
-                .iter()
-                .filter_map(|(rel, n)| {
-                    n.get(name)
-                        .filter(|n| **n > 0)
-                        .map(|n| format!("{rel} x{n}"))
-                })
-                .collect();
-            let where_ = if holders.is_empty() {
-                "none of the files it moves holds one, so a rooted citation, a tracked name or a \
-                 budget it moves did"
-                    .to_string()
-            } else {
-                format!("the files it moves hold {}", holders.join(", "))
-            };
-            for k in 1..=got - budget {
-                say(
-                    format!("{name} over by {k}"),
-                    format!(
-                        "{got} {name} citation(s), budget {budget}: this change added one; {where_}. \
-                         Write it as `path` @ `needle`, the path with its root; never raise the \
-                         budget."
-                    ),
-                );
-            }
-        }
-        for k in 1..=budget.saturating_sub(got) {
+    };
+    let recorded = corpus.gitlinks().contains_key(PICO_ROOT);
+    for (none, held) in subjects(&tree.cited, &own_directory_names(&tree.files)) {
+        if !held && (recorded || none != NO_PICO_ANCHOR) {
             say(
-                format!("{name} under by {k}"),
-                format!(
-                    "{got} {name} citation(s), budget {budget}: this change removed one. Lower the \
-                     budget to {got} in {SOURCE} in the same commit."
-                ),
+                none,
+                format!("{none}, so the arm that grades it could never fail"),
             );
         }
     }
-    Ok(found)
+    if !resolution_arm_is_wired(tree.runci.as_deref()) {
+        say(
+            "unwired",
+            format!("no live line of {RUNCI} runs this gate with `--check --resolve`"),
+        );
+    }
+    found
 }
 
 /// `check_prose`: a round's own prose, graded before it is appended to the ledger.
@@ -3267,10 +2796,10 @@ fn main_report(cx: &Context, argv: &[String]) -> Report {
         report.err(notice);
     }
     let body = if resolve && pin.is_none() {
-        run(&Tree::in_memory(&[], None), None, true, &Budgets::tree())
+        run(&Tree::in_memory(&[], None), None, true)
     } else {
         match Tree::of_work_tree(cx) {
-            Ok(tree) => run(&tree, pin.as_ref(), resolve, &Budgets::tree()),
+            Ok(tree) => run(&tree, pin.as_ref(), resolve),
             Err(message) => Report::refused(message),
         }
     };
@@ -3421,13 +2950,17 @@ impl Gate for UpstreamCitationAnchor {
     }
 
     fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
-        let asked = moved.paths.iter().any(|p| !skipped(p) || nameable(p));
-        asked.then(|| screen(tree, &moved.paths, &Budgets::tree()))
+        let asked = moved.paths.iter().any(|p| !skipped(p));
+        asked.then(|| screen(tree, &moved.paths))
     }
 
-    /// Every file of the tree is read: a count is the tree's, whichever files moved it.
-    fn change_whole(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
-        Some(off_budget(tree, &moved.paths, &Budgets::tree()))
+    /// Every file of the tree is read: a subject left in another keeps the arm.
+    fn change_whole(&self, tree: &Corpus, _moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        Some(Ok(unsubjected(tree)))
+    }
+
+    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+        Some(Ok(Tree::form_of(tree).tallies()))
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -3499,7 +3032,7 @@ const PASSED: &str =
     path literal of its own), NINE on the root-less axis (a root-anchored LINE, BARE and \
     ANCHORED citation each NOT double-counted on it; a root-less line and a root-less bare \
     filed there and nowhere else; a gone root-less path as a finding; a stale root-less line \
-    as a RATCHET and not a finding; the form arm counting without resolving; and a declared \
+    counted and not a finding; the form arm counting without resolving; and a declared \
     segment the pin cannot uniquely place reding per occurrence), FIVE on the candidate \
     derivation (it proposes a segment a rooted citation names, excludes a directory of the \
     scanned tree, invents nothing from no citation, sizes the residue over UNDECLARED \
@@ -3507,18 +3040,15 @@ const PASSED: &str =
     absence marker (counted and not double-counted; the ROOTED form masked out of BARE, \
     which the live population cannot exercise; a marker on a path the pin STILL HAS reding, \
     which is the arm's other direction; the root-less form; and the form arm counting \
-    without resolving), plus 22 run() verdicts -- zero population, no anchored citation, a \
-    budget exceeded, a budget undershot, a mixed tree otherwise clean, a dead needle with \
+    without resolving), plus 15 run() verdicts -- zero population, no anchored citation, a \
+    citation with no anchor counted and not refused, a dead needle with \
     findings as the only live guard, no checkout while resolving, a clean tree returning 0, \
-    EIGHT on the root-less budgets (all four on budget, the line budget exceeded and \
-    undershot, the stale-line ratchet off by one, the residue ratchet on and off budget, and \
-    the R2322 conservation total off in each direction while all four of the others sit \
-    exactly on their number), the form arm passing with no checkout, and FOUR on the \
+    a root-less line counted, one past the end of its file refused, a residue token counted, \
+    a tree with no absence marker, a marked path left out of the residue, and FOUR on the \
     deferral itself: the other arm wired (0), named only in a run-ci comment (1), no \
     run-ci.sh at all (1), and the resolution arm unaffected by any of it (0). \
-    MUTATION-CHECKED, each guard against the rows that exist for it: disabling the budget \
-    guard reds the budget row, disabling the findings guard reds the dead-needle row, and \
-    making `resolution_arm_is_wired` always answer True reds the comment-only and absent \
+    MUTATION-CHECKED, each guard against the rows that exist for it: disabling the \
+    findings guard reds the dead-needle row, and making `resolution_arm_is_wired` always answer True reds the comment-only and absent \
     rows and nothing else. R2317 ran the same control over its six new guards and one came \
     back GREEN -- the lookbehind row, whose fixture used the ANCHORED form, which `scan` \
     masks before the root-less passes; re-cast on the LINE and BARE forms it reds. The other \
@@ -3527,19 +3057,16 @@ const PASSED: &str =
     the candidate derivation. R2318 ran it again over the absence marker's five guards and \
     TWO came back green: nothing asserted that an UNMARKED tree reds, and every marked \
     fixture used a ROOTED path the residue never counted, so un-masking it changed nothing. \
-    Both have rows now, and all five red. Item 897 added FIVE rows on the shape that reached \
-    hosted C0 through a push the hook did not grade: README prose naming two root-less \
-    source lines, one with a line RANGE, read by the form arm and by the resolution arm \
-    (both red), the same text with the budgets on its count (green, so the red rows fail on \
-    the budgets and on nothing else), and the paragraph repaired to the anchored form in \
-    both arms (green). Mutation-checked: skipping markdown in the residue tally reds three \
-    of them, and disabling the residue and conservation ratchets reds both red rows; and \
+    Both have rows now, and all five red. Item 897 added the shape that reached hosted C0 through a \
+    push the hook did not grade: README prose naming two root-less source lines, one with a \
+    line RANGE, is counted, and the paragraph repaired to the anchored form is not and \
+    passes both arms. Mutation-checked: skipping markdown in the residue tally reds it; and \
     `resolved_spans` grades an anchored and a declared root-less path and neither a residue \
     token nor a wz path. The pico and basename axes (items 697, 708, 724): a wrapped pico \
     anchor, a line and a template path counted once each; a DEAD needle and a line past the \
     end turning the verdict to 1 (the control); no checkout counting the same and resolving \
-    nothing; a recorded submodule with no citation refused; the basename ratchet both ways; \
-    and run() refusing a pico line over budget and passing it on budget. The zenoh-c axis: a \
+    nothing; a recorded submodule with no citation refused; a file name counted until the \
+    tree tracks it; and run() counting a pico line and refusing none. The zenoh-c axis: a \
     wrapped anchor and one in a TOML string counted once and resolved, a line and a bare path \
     in no bucket of either axis, a DEAD needle and a missing file each a finding, no checkout \
     counting the same and resolving nothing, the pinned version and the manifest's read, and \
@@ -3695,33 +3222,6 @@ struct Sel<'a> {
     report: Report,
 }
 
-/// Budgets of zero, with the two legacy budgets given (`verdict`'s defaults).
-fn zero(line: usize, bare: usize) -> Budgets {
-    Budgets {
-        line,
-        bare,
-        rootless_line: 0,
-        rootless_bare: 0,
-        rootless_stale_line: 0,
-        residue: BTreeMap::new(),
-        rootless_total: 0,
-        pico_line: 0,
-        pico_bare: 0,
-        basename_line: 0,
-    }
-}
-
-/// `budgets` with `change` made.
-fn with(mut budgets: Budgets, change: impl FnOnce(&mut Budgets)) -> Budgets {
-    change(&mut budgets);
-    budgets
-}
-
-/// A residue table of one row.
-fn row(seg: &str, n: usize) -> BTreeMap<String, usize> {
-    BTreeMap::from([(seg.to_string(), n)])
-}
-
 impl<'a> Sel<'a> {
     fn new(fx: &'a Fx, own_candidates: &'a BTreeSet<String>) -> Sel<'a> {
         Sel {
@@ -3756,15 +3256,10 @@ impl<'a> Sel<'a> {
     }
 
     /// `verdict`: `run`'s exit code, its output kept as the script's selftest prints it.
-    fn verdict(&mut self, tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: Budgets) -> u8 {
-        let report = run(tree, pin, resolve, &budgets);
+    fn verdict(&mut self, tree: &Tree, pin: Option<&Pin>, resolve: bool) -> u8 {
+        let report = run(tree, pin, resolve);
         append(&mut self.report, &report);
         report.code
-    }
-
-    /// `refusal`: what such a run prints on stderr, not kept.
-    fn refusal(&self, tree: &Tree, budgets: Budgets) -> String {
-        run(tree, Some(&self.fx.pin), true, &budgets).stderr
     }
 
     /// The rows of one table: `(label, got, want)`.
@@ -4144,6 +3639,15 @@ fn cand(body: &str) -> (Vec<Cited>, HashSet<String>) {
     )
 }
 
+/// The tokens [`tallies`] counts under segments no declaration covers.
+fn residue(files: &[Cited], own_dirs: &HashSet<String>) -> usize {
+    tallies(files, own_dirs)
+        .iter()
+        .filter(|(name, _)| name.starts_with("root-less `"))
+        .map(|(_, tally)| tally.total())
+        .sum()
+}
+
 fn case_candidates(s: &mut Sel) {
     let fx = s.fx;
     let n = &fx.n;
@@ -4171,7 +3675,7 @@ fn case_candidates(s: &mut Sel) {
         "// `{}` @ `fn hat_keeper()`\n// `{}` @ `fn other_keeper()`\n// {}:1\n// {}:1\n",
         n.rooted_rl, n.rooted_other, n.rl, n.rl_other
     ));
-    let got = rootless_undeclared(&files, &own);
+    let got = residue(&files, &own);
     if got != 1 {
         s.fail(format!(
             "the residue must count the UNDECLARED segment only (1 here: the `{OTHER}` token, \
@@ -4183,7 +3687,7 @@ fn case_candidates(s: &mut Sel) {
         n.rooted_rl,
         p(&["sce-build", "src", "generator.rs"])
     ));
-    if rootless_undeclared(&files, &own) != 0 {
+    if residue(&files, &own) != 0 {
         s.fail(
             "the residue counted a token whose segment no root-anchored citation proposes -- \
              that is how a non-upstream path gets in",
@@ -4385,141 +3889,51 @@ fn case_run_verdicts(s: &mut Sel) {
         &[],
     );
     let pin = Some(&fx.pin);
+    let stale = repo(
+        &format!(
+            "// `{}` @ `fn hat_keeper()`\n// {}:9999\n{}",
+            n.rooted_rl, n.rl, n.mark
+        ),
+        &[],
+    );
     let rows = vec![
+        ("a population of zero", s.verdict(&empty, pin, true), 1),
+        ("no anchored citation", s.verdict(&line, pin, true), 1),
         (
-            "a population of zero",
-            s.verdict(&empty, pin, true, Budgets::tree()),
-            1,
-        ),
-        (
-            "no anchored citation",
-            s.verdict(&line, pin, true, zero(1, 0)),
-            1,
-        ),
-        (
-            "a budget exceeded",
-            s.verdict(&mixed, pin, true, zero(0, 0)),
-            1,
-        ),
-        (
-            "a budget undershot",
-            s.verdict(&mixed, pin, true, zero(9, 0)),
-            1,
-        ),
-        (
-            "the mixed fixture otherwise clean",
-            s.verdict(&mixed, pin, true, zero(1, 0)),
+            "a line-form citation beside an anchor",
+            s.verdict(&mixed, pin, true),
             0,
         ),
         (
             "a dead needle, findings the only guard",
-            s.verdict(&dead, pin, true, zero(0, 0)),
+            s.verdict(&dead, pin, true),
             1,
         ),
         (
             "no checkout, resolving",
-            s.verdict(&anchored, None, true, zero(0, 0)),
+            s.verdict(&anchored, None, true),
+            1,
+        ),
+        ("a clean tree", s.verdict(&anchored, pin, true), 0),
+        ("a root-less line", s.verdict(&rootless, pin, true), 0),
+        (
+            "a root-less line past the end of its file",
+            s.verdict(&stale, pin, true),
             1,
         ),
         (
-            "a clean tree",
-            s.verdict(&anchored, pin, true, zero(0, 0)),
+            "a token of a segment no declaration covers",
+            s.verdict(&residue, pin, true),
             0,
-        ),
-        (
-            "a root-less tree on all four budgets",
-            s.verdict(
-                &rootless,
-                pin,
-                true,
-                with(zero(0, 0), |b| {
-                    b.rootless_line = 1;
-                    b.rootless_total = 1;
-                }),
-            ),
-            0,
-        ),
-        (
-            "the root-less line budget exceeded",
-            s.verdict(&rootless, pin, true, zero(0, 0)),
-            1,
-        ),
-        (
-            "the root-less line budget undershot",
-            s.verdict(
-                &rootless,
-                pin,
-                true,
-                with(zero(0, 0), |b| b.rootless_line = 9),
-            ),
-            1,
-        ),
-        (
-            "the root-less stale-line ratchet, off by one",
-            s.verdict(
-                &rootless,
-                pin,
-                true,
-                with(zero(0, 0), |b| {
-                    b.rootless_line = 1;
-                    b.rootless_stale_line = 1;
-                    b.rootless_total = 1;
-                }),
-            ),
-            1,
-        ),
-        (
-            "the residue ratchet on budget",
-            s.verdict(
-                &residue,
-                pin,
-                true,
-                with(zero(0, 0), |b| {
-                    b.residue = row(OTHER, 1);
-                    b.rootless_total = 1;
-                }),
-            ),
-            0,
-        ),
-        (
-            "the residue ratchet off budget",
-            s.verdict(&residue, pin, true, zero(0, 0)),
-            1,
-        ),
-        (
-            "the conservation ratchet, total too low",
-            s.verdict(
-                &rootless,
-                pin,
-                true,
-                with(zero(0, 0), |b| {
-                    b.rootless_line = 1;
-                    b.rootless_total = 0;
-                }),
-            ),
-            1,
-        ),
-        (
-            "the conservation ratchet, total too high",
-            s.verdict(
-                &residue,
-                pin,
-                true,
-                with(zero(0, 0), |b| {
-                    b.residue = row(OTHER, 1);
-                    b.rootless_total = 2;
-                }),
-            ),
-            1,
         ),
         (
             "an UNMARKED tree reds on the gone==0 guard alone",
-            s.verdict(&unmarked, pin, true, zero(0, 0)),
+            s.verdict(&unmarked, pin, true),
             1,
         ),
         (
-            "a MARKED residue-candidate path leaves the residue",
-            s.verdict(&marked_residue, pin, true, zero(0, 0)),
+            "a MARKED residue-candidate path",
+            s.verdict(&marked_residue, pin, true),
             0,
         ),
     ];
@@ -4545,22 +3959,22 @@ fn case_run_wiring(s: &mut Sel) {
     let rows = vec![
         (
             "the form arm, other arm wired, no checkout",
-            s.verdict(&wired, None, false, zero(0, 0)),
+            s.verdict(&wired, None, false),
             0,
         ),
         (
             "the form arm when run-ci.sh only MENTIONS --resolve in a comment",
-            s.verdict(&commented, None, false, zero(0, 0)),
+            s.verdict(&commented, None, false),
             1,
         ),
         (
             "the form arm when there is no run-ci.sh at all",
-            s.verdict(&bare, None, false, zero(0, 0)),
+            s.verdict(&bare, None, false),
             1,
         ),
         (
             "the RESOLUTION arm, unaffected by the wiring check",
-            s.verdict(&bare, Some(&fx.pin), true, zero(0, 0)),
+            s.verdict(&bare, Some(&fx.pin), true),
             0,
         ),
     ];
@@ -4595,46 +4009,30 @@ fn case_run_readme(s: &mut Sel) {
     let pin4 = Some(&fx.pin4);
     let rows = vec![
         (
-            "README prose with two root-less lines, form arm (the hook's)",
-            s.verdict(&bad, None, false, zero(0, 0)),
-            1,
-        ),
-        (
-            "README prose with two root-less lines, resolution arm (hosted's)",
-            s.verdict(&bad, pin4, true, zero(0, 0)),
-            1,
-        ),
-        (
-            "the same two lines once the budgets sit on their count",
-            s.verdict(
-                &bad,
-                pin4,
-                true,
-                with(zero(0, 0), |b| {
-                    b.residue = BTreeMap::from([("net".to_string(), 1), ("src".to_string(), 1)]);
-                    b.rootless_total = 2;
-                }),
-            ),
-            0,
-        ),
-        (
             "the repaired paragraph, form arm",
-            s.verdict(&fixed, None, false, zero(0, 0)),
+            s.verdict(&fixed, None, false),
             0,
         ),
         (
             "the repaired paragraph, resolution arm",
-            s.verdict(&fixed, pin4, true, zero(0, 0)),
+            s.verdict(&fixed, pin4, true),
             0,
         ),
     ];
+    let own = HashSet::new();
+    let (counted, repaired) = (residue(&bad.cited, &own), residue(&fixed.cited, &own));
+    if (counted, repaired) != (2, 0) {
+        s.fail(format!(
+            "README prose with two root-less lines must count two and the repaired paragraph none, \
+             got {counted} and {repaired}"
+        ));
+    }
     s.rows(rows);
 }
 
 fn case_residue_exposure(s: &mut Sel) {
     let fx = s.fx;
     let n = &fx.n;
-    let seg = ROOTLESS_SEGMENTS[0];
     let tokens = format!("// {}:1\n// {}:2\n", n.rl_other, n.rl_other);
     let teacher = format!("// `{}` @ `fn other_keeper()`\n", n.rooted_other);
     let anchor_only = format!("// `{}` @ `fn keeper()`\n{}", n.unicast, n.mark);
@@ -4647,138 +4045,45 @@ fn case_residue_exposure(s: &mut Sel) {
         ],
     );
     let teacher_only = repo(&anchor_only, &[("teacher.rs", teacher.as_str())]);
-    let exposed = s.refusal(&after, zero(0, 0));
-    let pin = Some(&fx.pin);
-    let rows = vec![
-        (
-            "before the teaching citation: tokens alone are not a candidate",
-            s.verdict(&before, pin, true, zero(0, 0)),
-            0,
-        ),
-        (
-            "a teaching citation that exposes no token costs nothing",
-            s.verdict(&teacher_only, pin, true, zero(0, 0)),
-            0,
-        ),
-        (
-            "after it, with no row: refused",
-            s.verdict(&after, pin, true, zero(0, 0)),
-            1,
-        ),
-        (
-            "after it, once the row exists",
-            s.verdict(
-                &after,
-                pin,
-                true,
-                with(zero(0, 0), |b| {
-                    b.residue = row(OTHER, 2);
-                    b.rootless_total = 2;
-                }),
-            ),
-            0,
-        ),
-    ];
-    s.rows(rows);
+    let name = format!("root-less `{OTHER}`");
+    for (what, tree) in [
+        ("tokens with no teaching citation", &before),
+        ("a teaching citation that exposes no token", &teacher_only),
+    ] {
+        if tree.tallies().contains_key(&name) {
+            s.fail(format!("{what} must be under no count of `{OTHER}`"));
+        }
+    }
+    let Some(exposed) = after.tallies().remove(&name) else {
+        s.fail("a teaching citation must bring the tokens under its segment into a count");
+        return;
+    };
+    if exposed.held != BTreeMap::from([("tokens.rs".to_string(), 2)]) {
+        s.fail(format!(
+            "the exposed tokens are the two of tokens.rs, got {:?}",
+            exposed.held
+        ));
+    }
     for (what, needle) in [
         (
-            "names the exposed segment",
-            format!("NEW candidate segment `{OTHER}`"),
-        ),
-        (
             "names the file holding the rooted citation that taught it",
-            "teacher.rs".to_string(),
-        ),
-        (
-            "names the file holding the exposed tokens, with the count",
-            "tokens.rs x2".to_string(),
+            "teacher.rs",
         ),
         (
             "says the repair is a fixed point",
-            "fixed point".to_string(),
+            "repeat until no new one",
         ),
         (
             "does not blame the commit's own text",
-            "usually in different files".to_string(),
+            "usually in different files",
         ),
     ] {
-        if !exposed.contains(&needle) {
+        if !exposed.repair.contains(needle) {
             s.fail(format!(
-                "the exposure refusal never {what} ({})",
-                py::py_repr_str(&needle)
+                "the repair of an exposed segment never {what} ({})",
+                py::py_repr_str(needle)
             ));
         }
-    }
-    if exposed.contains("This commit ADDED one") {
-        s.fail(
-            "the exposure refusal still says `This commit ADDED one`, the sentence R2755 proved \
-             can be false of both commit and text",
-        );
-    }
-    let on = |seg: &str, n: usize, total: usize| {
-        with(zero(0, 0), |b| {
-            b.residue = row(seg, n);
-            b.rootless_total = total;
-        })
-    };
-    let grown = s.refusal(&after, on(OTHER, 1, 1));
-    let fell = s.refusal(&after, on(OTHER, 3, 3));
-    let gone_seg = s.refusal(&before, on(OTHER, 2, 2));
-    let declared = s.refusal(&before, on(seg, 1, 1));
-    for (what, text, needle) in [
-        (
-            "a rising row says it grew",
-            &grown,
-            format!("segment `{OTHER}` grew from 1 to 2"),
-        ),
-        (
-            "a falling row says to lower it",
-            &fell,
-            format!("segment `{OTHER}` fell from 3 to 2"),
-        ),
-        (
-            "a row with no candidate behind it says to delete it",
-            &gone_seg,
-            "no longer a candidate".to_string(),
-        ),
-        (
-            "a row for a DECLARED segment says to delete it",
-            &declared,
-            "is DECLARED in ROOTLESS_SEGMENTS".to_string(),
-        ),
-    ] {
-        if !text.contains(&needle) {
-            s.fail(format!(
-                "{what}: refusal lacks {}",
-                py::py_repr_str(&needle)
-            ));
-        }
-    }
-    let total = s.refusal(&after, with(zero(0, 0), |b| b.residue = row(OTHER, 2)));
-    if !total.contains("EXPOSED") {
-        s.fail(
-            "the conservation refusal does not mention exposure, so a commit that only taught a \
-             segment is told it wrote a token",
-        );
-    }
-    let tree = Budgets::tree();
-    let dead: Vec<&String> = tree
-        .residue
-        .iter()
-        .filter(|(_, n)| **n == 0)
-        .map(|(s, _)| s)
-        .collect();
-    let double: Vec<&String> = tree
-        .residue
-        .keys()
-        .filter(|s| ROOTLESS_SEGMENTS.contains(&s.as_str()))
-        .collect();
-    if !dead.is_empty() || !double.is_empty() {
-        s.fail(format!(
-            "ROOTLESS_RESIDUE_BY_SEGMENT carries dead rows: zero {}, declared {}",
-            crate::text::py_str_list(&dead),
-            crate::text::py_str_list(&double)
-        ));
     }
 }
 
@@ -4855,31 +4160,30 @@ fn case_pico_axis(s: &mut Sel) {
             ));
         }
     }
-    let at = |line: usize, bare: usize, basename: usize| {
-        with(Budgets::tree(), |b| {
-            b.pico_line = line;
-            b.pico_bare = bare;
-            b.basename_line = basename;
-        })
-    };
-    if pico_verdict(&c, &f, 0, true, &at(0, 0, 0)).0 != 1 {
-        s.fail("pico axis: budgets of 0 must refuse one line and one bare");
+    let counted =
+        |files: &[(&str, &str)], name: &str| Tree::in_memory(files, None).tallies()[name].total();
+    for name in ["pico line-form", "pico bare"] {
+        let got = counted(&[("f.rs", &good)], name);
+        if got != 1 {
+            s.fail(format!(
+                "pico axis: one {name} citation expected, got {got}"
+            ));
+        }
     }
-    let on = at(1, 1, 0);
-    let (rc, refusals) = pico_verdict(&c, &f, 0, true, &on);
+    let (rc, refusals) = pico_verdict(&c, &f, true);
     if rc != 0 {
         s.fail(format!(
-            "pico axis: a clean fixture on budget refused: {}",
+            "pico axis: a clean fixture refused: {}",
             crate::text::py_str_list(&refusals)
         ));
     }
     let dead = good.replace("pico_keeper", "pico_gone");
     let (dc, df) = pico_text(&dead, Some(fx.pico_dir()));
-    if pico_verdict(&dc, &df, 0, true, &on).0 != 1 {
+    if pico_verdict(&dc, &df, true).0 != 1 {
         s.fail("pico axis: a DEAD needle did not turn the verdict to 1");
     }
     let (pc, pf) = pico_text(&good.replace(":2 ", ":9 "), Some(fx.pico_dir()));
-    if pico_verdict(&pc, &pf, 0, true, &on).0 != 1 {
+    if pico_verdict(&pc, &pf, true).0 != 1 {
         s.fail("pico axis: a line past the end did not refuse");
     }
     let (fc, ff) = pico_text(&dead, None);
@@ -4890,7 +4194,7 @@ fn case_pico_axis(s: &mut Sel) {
             findings_repr(&ff)
         ));
     }
-    if pico_verdict(&PicoCounts::default(), &[], 0, true, &on).0 != 1 {
+    if pico_verdict(&PicoCounts::default(), &[], true).0 != 1 {
         s.fail("pico axis: a tree that records the submodule and cites none of it must refuse");
     }
     let unanchored = PicoCounts {
@@ -4898,22 +4202,22 @@ fn case_pico_axis(s: &mut Sel) {
         line: 1,
         bare: 1,
     };
-    if pico_verdict(&unanchored, &[], 0, false, &on).0 != 0 {
+    if pico_verdict(&unanchored, &[], false).0 != 0 {
         s.fail("pico axis: a tree with no submodule must not demand an anchor");
     }
     let body = ["// ", "orchestrator.rs", ":", "12 and ", "f.rs", ":", "3\n"].concat();
-    let names = HashSet::from(["f.rs".to_string()]);
-    let got = scan_basenames(&[Cited::new("f.rs", &body)], &names);
+    let basename = "foreign basename line-form";
+    let got = counted(&[("f.rs", &body)], basename);
     if got != 1 {
         s.fail(format!(
             "basename axis: one foreign name expected, got {got}"
         ));
     }
-    if pico_verdict(&one_each, &[], got, true, &on).0 != 1 {
-        s.fail("basename axis: one token over a budget of 0 did not refuse");
-    }
-    if pico_verdict(&one_each, &[], got, true, &at(1, 1, 2)).0 != 1 {
-        s.fail("basename axis: one token under a budget of 2 did not refuse");
+    let got = counted(&[("f.rs", &body), ("orchestrator.rs", "")], basename);
+    if got != 0 {
+        s.fail(format!(
+            "basename axis: a name the tree tracks is no foreign one, got {got}"
+        ));
     }
 }
 
@@ -4958,18 +4262,7 @@ fn case_pico_run(s: &mut Sel) {
         &[],
     );
     let pin = Some(&fx.pin);
-    let rows = vec![
-        (
-            "a pico line over a budget of 0",
-            s.verdict(&tree, pin, true, zero(0, 0)),
-            1,
-        ),
-        (
-            "a pico line on budget",
-            s.verdict(&tree, pin, true, with(zero(0, 0), |b| b.pico_line = 1)),
-            0,
-        ),
-    ];
+    let rows = vec![("a pico line", s.verdict(&tree, pin, true), 0)];
     s.rows(rows);
     if PICO_BARE_CITE.search(OWN) || PICO_LINE_CITE.search(OWN) || PICO_ANCHOR_CITE.search(OWN) {
         s.fail(
@@ -5126,27 +4419,17 @@ fn case_zenoh_c_run(s: &mut Sel) {
     let rows = vec![
         (
             "a zenoh-c anchor that resolves",
-            s.verdict(
-                &tree_of("fn zc_keeper()", Some(&fx.zenoh_c)),
-                pin,
-                true,
-                zero(0, 0),
-            ),
+            s.verdict(&tree_of("fn zc_keeper()", Some(&fx.zenoh_c)), pin, true),
             0,
         ),
         (
             "a zenoh-c anchor whose needle is gone",
-            s.verdict(
-                &tree_of("fn zc_gone()", Some(&fx.zenoh_c)),
-                pin,
-                true,
-                zero(0, 0),
-            ),
+            s.verdict(&tree_of("fn zc_gone()", Some(&fx.zenoh_c)), pin, true),
             1,
         ),
         (
             "a zenoh-c anchor with no checkout to resolve it",
-            s.verdict(&tree_of("fn zc_keeper()", None), pin, true, zero(0, 0)),
+            s.verdict(&tree_of("fn zc_keeper()", None), pin, true),
             1,
         ),
     ];
@@ -5275,14 +4558,12 @@ fn case_resolved_spans(s: &mut Sel) {
 mod tests {
     use super::*;
 
-    /// The candidate segments the own-source case is judged against without a tree: every
-    /// segment the budgets name and every declared one, which are the candidates the tree had
-    /// when the budgets were measured.
+    /// The candidate segments the own-source case is judged against without a tree.
     fn proxy_candidates() -> BTreeSet<String> {
-        Budgets::tree()
-            .residue
-            .into_keys()
-            .chain(ROOTLESS_SEGMENTS.iter().map(|s| s.to_string()))
+        ROOTLESS_SEGMENTS
+            .iter()
+            .chain(&[OTHER, "unicast"])
+            .map(|s| s.to_string())
             .collect()
     }
 
@@ -5366,7 +4647,7 @@ mod tests {
 
     /// What a change from `before` to `after` is told, its parent's findings taken off: nothing
     /// where the screen has nothing new, as `change.rs` asks it.
-    fn told(before: &[(&str, &str)], after: &[(&str, &str)], budgets: &Budgets) -> Vec<String> {
+    fn told(before: &[(&str, &str)], after: &[(&str, &str)]) -> Vec<String> {
         let of = |files: &[(&str, &str)]| -> BTreeMap<String, String> {
             let own = |(p, t): &(&str, &str)| (p.to_string(), t.to_string());
             files.iter().map(own).collect()
@@ -5379,203 +4660,112 @@ mod tests {
             .cloned()
             .collect();
         let (was, is) = (Corpus::in_memory(was), Corpus::in_memory(is));
-        let fresh = |ask: &dyn Fn(&Corpus) -> Vec<Found>| -> Vec<Found> {
+        let fresh = |ask: &dyn Fn(&Corpus) -> Vec<Found>| -> Vec<String> {
             let had: BTreeSet<String> = ask(&was).into_iter().map(|f| f.key).collect();
             let mut found = ask(&is);
             found.retain(|f| !had.contains(&f.key));
-            found
+            found.into_iter().map(|f| f.text).collect()
         };
-        if fresh(&|corpus| screen(corpus, &moved, budgets).unwrap()).is_empty() {
+        if fresh(&|corpus| screen(corpus, &moved).unwrap()).is_empty() {
             return Vec::new();
         }
-        let mut said: Vec<String> = fresh(&|corpus| off_budget(corpus, &moved, budgets).unwrap())
-            .into_iter()
-            .map(|f| f.text)
-            .collect();
-        said.dedup();
-        said
+        fresh(&unsubjected)
     }
 
     /// A line-form citation of line `n`, assembled as every path of these fixtures is.
     fn line_cite(n: usize) -> String {
-        format!(
-            "{}:{n}\n",
-            p(&["io", "zenoh-link-commons", "src", "unicast.rs"])
-        )
+        format!("{}:{n}\n", Names::new().unicast)
     }
 
     #[test]
-    fn change_refuses_the_citation_it_adds_and_names_its_file() {
-        let (one, two) = (line_cite(1), line_cite(1) + &line_cite(2));
-        let said = told(
-            &[("docs/a.md", &one), ("docs/b.md", "prose\n")],
-            &[("docs/a.md", &one), ("docs/b.md", &line_cite(2))],
-            &zero(1, 0),
-        );
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].starts_with("2 line-form citation(s), budget 1: this change added one; the files it moves hold docs/b.md x1."),
-            "{said:?}"
-        );
-        // Red when the excess a parent has is laid on a change that adds none, or on one that repays some.
-        let none: Vec<String> = Vec::new();
-        let more = format!("Moved.\n{two}");
-        assert_eq!(
-            told(&[("docs/a.md", &two)], &[("docs/a.md", &more)], &zero(0, 0)),
-            none
-        );
-        assert_eq!(
-            told(&[("docs/a.md", &two)], &[("docs/a.md", &one)], &zero(0, 0)),
-            none
-        );
-        // Red when an excess of the parent hides the one added to it.
-        assert_eq!(
-            told(&[("docs/a.md", &one)], &[("docs/a.md", &two)], &zero(0, 0)).len(),
-            1
-        );
-    }
-
-    #[test]
-    fn change_refuses_a_removed_citation_whose_budget_stayed() {
-        let one = line_cite(1);
-        for after in [&[("docs/a.md", "prose\n")][..], &[][..]] {
-            let said = told(&[("docs/a.md", &one)], after, &zero(1, 0));
-            // Red when a file taken away, or one left with no citation, is asked nothing.
-            assert!(
-                said.iter().any(|s| s.starts_with(
-                    "0 line-form citation(s), budget 1: this change removed one. Lower the budget to 0 in"
-                )),
-                "{said:?}"
-            );
-        }
-    }
-
-    /// This file as a tree whose budgets are `budgets` has it.
-    fn stating(budgets: &Budgets) -> String {
-        let rows: String = budgets
-            .residue
-            .iter()
-            .map(|(seg, n)| format!("\n    (\"{seg}\", {n}),"))
-            .collect();
-        let figures: String = [
-            ("line", budgets.line),
-            ("bare", budgets.bare),
-            ("rootless_line", budgets.rootless_line),
-            ("rootless_bare", budgets.rootless_bare),
-            ("rootless_stale_line", budgets.rootless_stale_line),
-            ("rootless_total", budgets.rootless_total),
-            ("pico_line", budgets.pico_line),
-            ("pico_bare", budgets.pico_bare),
-            ("basename_line", budgets.basename_line),
-        ]
-        .iter()
-        .map(|(name, n)| format!("            {name}: {n},\n"))
-        .collect();
-        format!(
-            "const RESIDUE_ROWS: [(&str, usize); {}] = [{rows}\n];\n\nimpl Budgets {{\n    \
-             pub fn tree() -> Budgets {{\n        Budgets {{\n{figures}        }}\n    }}\n}}\n",
-            budgets.residue.len()
-        )
-    }
-
-    #[test]
-    fn stated_reads_the_budgets_this_file_was_built_with() {
-        let own = stated(OWN).expect("this file states its budgets");
-        assert_eq!(budgeted(&own), budgeted(&Budgets::tree()));
-        assert_eq!(own.rootless_stale_line, Budgets::tree().rootless_stale_line);
-        let budgets = with(zero(3, 1), |b| b.residue = row(OTHER, 2));
-        let read = stated(&stating(&budgets)).expect("the fixture states its budgets");
-        assert_eq!(budgeted(&read), budgeted(&budgets));
-        // Red when a text that leaves one out is read as stating some.
-        assert!(stated("before").is_none());
-        assert!(stated(&stating(&budgets).replace("            bare: 1,\n", "")).is_none());
-        assert!(stated(&stating(&budgets).replace(", 2),", ", two),")).is_none());
-    }
-
-    #[test]
-    fn change_answers_for_a_budget_it_sets_off_the_count() {
-        let one = line_cite(1);
-        let none: Vec<String> = Vec::new();
-        let of = |line: usize| stating(&zero(line, 0));
-        let asked = |was: &str, is: &str| {
-            told(
-                &[("docs/a.md", &one), (SOURCE, was)],
-                &[("docs/a.md", &one), (SOURCE, is)],
-                &zero(0, 0),
-            )
-        };
-        // Red when a budget set off the count passes because the parent is off the new one too.
-        let said = asked(&of(1), &of(0));
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].starts_with("1 line-form citation(s), budget 0: this change added one"),
-            "{said:?}"
-        );
-        // The parent is one over, the change two under.
-        let said = asked(&of(0), &of(3));
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].starts_with("1 line-form citation(s), budget 3: this change removed one"),
-            "{said:?}"
-        );
-        // Red when the change that sets a budget right is told of the one it stood on.
-        assert_eq!(asked(&of(0), &of(1)), none);
-    }
-
-    #[test]
-    fn change_leaves_the_excess_of_a_parent_whatever_else_of_this_file_it_moves() {
-        let (one, two) = (line_cite(1), line_cite(1) + &line_cite(2));
-        let three = format!("{two}{}", line_cite(3));
-        let none: Vec<String> = Vec::new();
-        let of = |line: usize| stating(&zero(line, 0));
-        let edited = of(1) + "// More.\n";
-        // Red when an edit of this file that moves no budget answers for the parent's count.
-        let was = of(1);
-        let before = [("docs/a.md", two.as_str()), (SOURCE, was.as_str())];
-        let after = |text| [("docs/a.md", text), (SOURCE, edited.as_str())];
-        assert_eq!(told(&before, &after(&two), &zero(1, 0)), none);
-        assert_eq!(told(&before, &after(&three), &zero(1, 0)).len(), 1);
-        // Red when a parent that has no such file yet has no excess to take off.
-        assert_eq!(
-            told(&[("docs/a.md", &two)], &after(&two), &zero(1, 0)),
-            none
-        );
-        // Red when the parent's excess is of its count and not of its distance: the change repays
-        // one citation with its budget, and the one over is still the parent's.
-        let repaid = of(0);
-        let after = [("docs/a.md", one.as_str()), (SOURCE, repaid.as_str())];
-        assert_eq!(told(&before, &after, &zero(1, 0)), none);
-    }
-
-    #[test]
-    fn change_sees_the_counts_a_tracked_name_and_a_rooted_citation_move() {
-        let cites = format!("{}:3\n", ["unique", "rs"].join("."));
-        let named = p(&["crates", "x", &["unique", "rs"].join(".")]);
-        let budgets = with(zero(0, 0), |b| b.basename_line = 1);
-        let said = told(
-            &[("docs/a.md", &cites)],
-            &[("docs/a.md", &cites), (&named, "fn f() {}\n")],
-            &budgets,
-        );
-        // Red when only the moved files' own citations are screened: this one moved none.
-        assert!(
-            said.iter()
-                .any(|s| s.starts_with("0 foreign basename line-form citation(s), budget 1")),
-            "{said:?}"
-        );
+    fn change_refuses_the_last_subject_of_an_arm_and_no_other() {
         let n = Names::new();
+        let anchor = format!("`{}` @ `needle`\n", n.unicast);
+        let one = [("docs/a.md", anchor.as_str()), ("docs/b.md", "prose\n")];
+        // The anchor is what teaches a segment too.
+        let said = told(&one, &[("docs/a.md", "prose\n"), ("docs/b.md", "prose\n")]);
+        let none: Vec<&str> = said.iter().map(String::as_str).collect();
+        assert_eq!(
+            none,
+            [
+                "no citation uses the anchored form, so the arm that grades it could never fail",
+                "no rooted citation teaches a root-less segment, so the arm that grades it could \
+                 never fail",
+            ]
+        );
+        // Red when a file taken away is asked nothing.
+        assert_eq!(told(&one, &one[1..]).len(), 2);
+        // Red when an anchor moved to another file, or one of two taken out, is the last one gone.
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(
+            told(&one, &[("docs/a.md", "prose\n"), ("docs/b.md", &anchor)]),
+            empty
+        );
+        let two = [("docs/a.md", anchor.as_str()), ("docs/b.md", &anchor)];
+        assert_eq!(told(&two, &one), empty);
+        // Red when what the parent has no subject for is laid on the change.
+        assert_eq!(
+            told(&[("docs/a.md", "prose\n")], &[("docs/a.md", "more\n")]),
+            empty
+        );
+        // Red when a citation with no anchor is refused by the change that adds it: the landing
+        // counts it beside main's.
+        let added = anchor.clone() + &line_cite(1);
+        assert_eq!(told(&one, &[("docs/a.md", &added), one[1]]), empty);
+    }
+
+    #[test]
+    fn change_refuses_the_lane_that_stops_running_the_resolution_arm() {
+        let stopped = WIRED.replace("--resolve", "");
+        let said = told(&[(RUNCI, WIRED)], &[(RUNCI, &stopped)]);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("no live line of"), "{said:?}");
+    }
+
+    /// Each count over `files` that is not zero, with what holds it.
+    fn held(files: &[(&str, &str)]) -> Vec<(String, Vec<(String, usize)>)> {
+        let tallies = GATE
+            .counts(&Corpus::in_memory(files.iter().copied()))
+            .expect("the gate holds counts")
+            .expect("the files read");
+        let held = |tally: Tally| tally.held.into_iter().collect::<Vec<_>>();
+        let of = tallies.into_iter().map(|(name, tally)| (name, held(tally)));
+        of.filter(|(_, held)| !held.is_empty()).collect()
+    }
+
+    #[test]
+    fn counts_name_each_file_that_holds_a_citation_with_no_anchor() {
+        let n = Names::new();
+        let two = line_cite(1) + &line_cite(2);
+        let files = [("docs/a.md", two.as_str()), ("docs/b.md", &line_cite(3))];
+        let of = |rel: &str, n: usize| (rel.to_string(), n);
+        // Red when a file's count is the tree's, or a file is left out.
+        assert_eq!(
+            held(&files),
+            [(
+                "line-form".to_string(),
+                vec![of("docs/a.md", 2), of("docs/b.md", 1)]
+            )]
+        );
+        // Red when only the file that exposes a token is read: the token is in the other.
         let token = format!("{}\n", n.rl_other);
         let rooted = format!("`{}` @ `needle`\n", n.rooted_other);
-        let said = told(
-            &[("docs/a.md", &token), ("docs/b.md", "prose\n")],
-            &[("docs/a.md", &token), ("docs/b.md", &rooted)],
-            &zero(0, 0),
+        assert_eq!(held(&[("docs/a.md", &token)]), []);
+        assert_eq!(
+            held(&[("docs/a.md", &token), ("docs/b.md", &rooted)]),
+            [(format!("root-less `{OTHER}`"), vec![of("docs/a.md", 1)])]
         );
-        // Red when a citation that exposes a token of another file is told of no file at all.
-        let opening = format!(
-            "1 root-less `{OTHER}` citation(s), budget 0: this change added one; none of the files"
-        );
-        assert!(said.iter().any(|s| s.starts_with(&opening)), "{said:?}");
+        // Red when a name the tree tracks stays a foreign one, or a file that is no prose is read.
+        let name = ["unique", "rs"].join(".");
+        let cites = format!("{name}:3\n");
+        let foreign = [(
+            "foreign basename line-form".to_string(),
+            vec![of("docs/a.md", 1)],
+        )];
+        assert_eq!(held(&[("docs/a.md", &cites)]), foreign);
+        let tracked = p(&["crates", "x", &name]);
+        assert_eq!(held(&[("docs/a.md", &cites), (&tracked, "")]), []);
+        assert_eq!(held(&[("docs/.atomic/a.md", &cites)]), []);
     }
 
     #[test]
@@ -5589,14 +4779,10 @@ mod tests {
             .change(&corpus, &moved("docs/.atomic/store.json"))
             .is_none());
         assert!(GATE.change(&corpus, &moved("docs/a.md")).is_some());
-        // Red when a generated file whose name a citation can hold is passed over.
-        assert!(GATE
-            .change(&corpus, &moved(&p(&["out", "unique.rs"])))
-            .is_some());
     }
 
     #[test]
-    fn run_verdicts_hold_every_budget_both_ways() {
+    fn run_verdicts_refuse_what_one_tree_shows_and_count_the_rest() {
         holds("run_verdicts");
     }
 
@@ -5611,17 +4797,17 @@ mod tests {
     }
 
     #[test]
-    fn residue_refusal_names_the_exposing_file_and_each_row() {
+    fn an_exposed_segment_names_the_file_that_taught_it() {
         holds("residue_exposure");
     }
 
     #[test]
-    fn pico_axis_counts_resolves_and_holds_its_budgets() {
+    fn pico_axis_counts_and_resolves_each_form() {
         holds("pico_axis");
     }
 
     #[test]
-    fn pico_run_holds_the_pico_line_budget() {
+    fn pico_run_counts_a_pico_line_and_refuses_none() {
         holds("pico_run");
     }
 
