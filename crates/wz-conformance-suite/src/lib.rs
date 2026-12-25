@@ -31,6 +31,9 @@
 //! item; an item the implementation reads from its configuration is answered from the PIXIT
 //! ([`resolve()`]).
 //!
+//! wz's crate of zenoh's Rust API states its build by the features it is built with
+//! ([`Statement::of_rust_build`]), and is answered by rows of the same file.
+//!
 //! An implementation that carries no statement, upstream zenoh and zenoh-pico among them, answers
 //! the PICS in a [`CitedAnswers`] file instead: each answer cites, by anchor, the upstream source
 //! that shows it, and [`check_cited_answers()`] holds the file to the proforma.
@@ -95,6 +98,9 @@ pub const CITED_ANSWER_FILES: &[(&str, &str)] = &[
 
 /// The build declaration the answers are read against, `deploy/wz-config.toml`.
 pub const WZ_CONFIG: &str = include_str!("../../../deploy/wz-config.toml");
+
+/// The manifest of wz's crate of zenoh's Rust API, whose features its answers are read from.
+pub const WZ_RUST_MANIFEST: &str = include_str!("../../wz-zenoh/Cargo.toml");
 
 /// The format names and the one version of each this crate reads.
 pub const REQUIREMENTS_FORMAT: &str = "wz-conformance-requirements";
@@ -349,8 +355,10 @@ pub struct AnswerFile {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerRow {
+    /// `pico` or `c`, or `rust` for zenoh's Rust API.
     pub abi: String,
     pub item: String,
+    /// A capability of the declaration; for the Rust API, a feature of its crate.
     pub capability: Option<String>,
     pub limit: Option<String>,
     pub policy: Option<String>,

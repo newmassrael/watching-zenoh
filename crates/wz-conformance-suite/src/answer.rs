@@ -12,11 +12,14 @@
 //! The catalogue is what the answer file is checked against: the capabilities, limits, policies
 //! and protocol facts `deploy/wz-config.toml` declares.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
-use crate::{AnswerFile, AnswerKind, PicsProforma, WZ_CONFIG};
+use crate::{AnswerFile, AnswerKind, PicsProforma, WZ_CONFIG, WZ_RUST_MANIFEST};
+
+/// The `abi` of a row that answers for zenoh's Rust API.
+pub(crate) const RUST_API: &str = "rust";
 
 /// The committed pin of the protocol facts, `crates/wz-conformance-suite/facts_pin.toml`.
 pub const FACTS_PIN: &str = include_str!("../facts_pin.toml");
@@ -168,6 +171,19 @@ pub struct Catalogue {
     pub limits: BTreeMap<String, u64>,
     pub policies: BTreeMap<String, CataloguePolicy>,
     pub facts: BTreeMap<String, CatalogueFact>,
+    /// The features of wz's crate of zenoh's Rust API, each with what it turns on.
+    pub rust_features: BTreeMap<String, Vec<String>>,
+}
+
+/// The features of a crate's manifest, each with what it turns on.
+fn features(manifest: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        features: BTreeMap<String, Vec<String>>,
+    }
+    toml::from_str::<Manifest>(manifest)
+        .map(|manifest| manifest.features)
+        .map_err(|e| format!("the manifest of the Rust API's crate: {e}"))
 }
 
 fn rows<'a>(table: &'a toml::Table, key: &str) -> Result<&'a [toml::Value], String> {
@@ -205,7 +221,8 @@ fn texts(row: &toml::Value, kind: &str, key: &str) -> Result<Vec<String>, String
 }
 
 impl Catalogue {
-    /// Reads the catalogue from a declaration's text. A declaration without protocol facts has
+    /// Reads the catalogue from a declaration's text, which names no feature of the Rust API's
+    /// crate. A declaration without protocol facts has
     /// none; one with a fact that names no ABI's value, names nothing that holds it, or has an
     /// entry that is not `<file> @ <text>`, is refused.
     pub fn parse(declaration: &str) -> Result<Catalogue, String> {
@@ -283,12 +300,17 @@ impl Catalogue {
             limits,
             policies,
             facts,
+            rust_features: BTreeMap::new(),
         })
     }
 
-    /// The catalogue of the committed `deploy/wz-config.toml`.
+    /// The catalogue of the committed `deploy/wz-config.toml`, with the features of the committed
+    /// crate of zenoh's Rust API.
     pub fn committed() -> Result<Catalogue, String> {
-        Catalogue::parse(WZ_CONFIG)
+        Ok(Catalogue {
+            rust_features: features(WZ_RUST_MANIFEST)?,
+            ..Catalogue::parse(WZ_CONFIG)?
+        })
     }
 }
 
@@ -328,6 +350,42 @@ impl Statement {
                 .filter_map(|(id, fact)| fact.values.get(abi).map(|v| (id.clone(), v.clone())))
                 .collect(),
         }
+    }
+
+    /// What a build of wz's crate of zenoh's Rust API with `features` states: each feature of the
+    /// crate with whether the build has it, itself or by another, and each policy at its default.
+    ///
+    /// Refused: a feature the crate has not, and a build that does not run the cooperative engine,
+    /// which the Rust API's rows answer for (the tokio engine is the one of a build with both).
+    pub fn of_rust_build(catalogue: &Catalogue, features: &[&str]) -> Result<Statement, String> {
+        let known = &catalogue.rust_features;
+        let mut on = BTreeSet::new();
+        let mut asked: Vec<&str> = features.to_vec();
+        while let Some(feature) = asked.pop() {
+            let turns_on = known
+                .get(feature)
+                .ok_or_else(|| format!("the crate of the Rust API has no feature {feature}"))?;
+            if on.insert(feature) {
+                // An entry that is no feature of the crate is a dependency's.
+                asked.extend(
+                    turns_on
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|entry| known.contains_key(*entry)),
+                );
+            }
+        }
+        if on.contains("engine-tokio") || !on.contains("engine-coop") {
+            return Err("the build does not run the cooperative engine".to_string());
+        }
+        Ok(Statement {
+            capabilities: known
+                .keys()
+                .map(|id| (id.clone(), on.contains(id.as_str())))
+                .collect(),
+            limits: BTreeMap::new(),
+            ..Statement::defaults(catalogue, RUST_API)
+        })
     }
 }
 
@@ -471,7 +529,7 @@ pub fn resolve(
 mod tests {
 
     use super::*;
-    use crate::Suite;
+    use crate::{CitedAnswers, Suite};
 
     fn committed() -> (PicsProforma, AnswerFile, Catalogue) {
         (
@@ -673,6 +731,86 @@ mod tests {
             c["T-BATCH-UNICAST"],
             PicsAnswer::Configured("X-IUT-BATCH-UNICAST".into())
         );
+    }
+
+    /// A build of the Rust API is a drop-in for upstream's default build, which has the same links,
+    /// so the two answer every item alike.
+    #[test]
+    fn a_rust_build_answers_as_upstream_s_does() {
+        let (pics, answers, catalogue) = committed();
+        let statement = Statement::of_rust_build(
+            &catalogue,
+            &["engine-coop", "transport_tcp", "transport_udp"],
+        )
+        .unwrap();
+        let rust = answer(&pics, &answers, &statement).unwrap();
+        let cited = CitedAnswers::committed().unwrap();
+        let (_, upstream) = cited
+            .iter()
+            .find(|(_, cited)| cited.implementation == "zenoh")
+            .expect("upstream's answers");
+        for item in &pics.items {
+            let row = upstream
+                .answers
+                .iter()
+                .find(|row| row.item == item.id)
+                .expect("upstream answers every item");
+            let expected = match (&row.answer, &row.pixit) {
+                (Some(word), _) => worded(item.answer, word).expect("an answer of the item"),
+                (None, Some(pixit)) => PicsAnswer::Configured(pixit.clone()),
+                (None, None) => panic!("{}: upstream answers in no way", item.id),
+            };
+            assert_eq!(rust.get(&item.id), Some(&expected), "{}", item.id);
+        }
+    }
+
+    #[test]
+    fn the_upper_tester_s_build_of_the_rust_api_has_no_datagram_link() {
+        let (pics, answers, catalogue) = committed();
+        let manifest: toml::Table = std::fs::read_to_string(
+            wz_codegen_build::data_dir("conformance/ut-zenoh-wz").join("Cargo.toml"),
+        )
+        .unwrap()
+        .parse()
+        .unwrap();
+        let features: Vec<&str> = manifest["dependencies"]["zenoh"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|feature| feature.as_str().unwrap())
+            .collect();
+        let statement = Statement::of_rust_build(&catalogue, &features).unwrap();
+        let rust = answer(&pics, &answers, &statement).unwrap();
+        assert_eq!(rust["T-DGRAM-LINK"], PicsAnswer::Support(false));
+        assert_eq!(rust["T-MCAST"], PicsAnswer::Support(false));
+        assert_eq!(rust["T-STREAM-LINK"], PicsAnswer::Support(true));
+        assert_eq!(rust["T-ROLE-ROUTER"], PicsAnswer::Support(true));
+    }
+
+    #[test]
+    fn a_rust_build_has_what_its_features_bring() {
+        let catalogue = Catalogue::committed().unwrap();
+        let app = Statement::of_rust_build(&catalogue, &["app-transport"]).unwrap();
+        assert!(app.capabilities["engine-coop"], "by app-transport");
+        assert!(!app.capabilities["transport_udp"]);
+
+        let refused =
+            |features: &[&str]| Statement::of_rust_build(&catalogue, features).unwrap_err();
+        assert_eq!(
+            refused(&["engine-coop", "no-such-link"]),
+            "the crate of the Rust API has no feature no-such-link"
+        );
+        for other in [
+            &["transport_tcp"][..],
+            &["engine-coop", "engine-tokio"],
+            &["default"],
+        ] {
+            assert_eq!(
+                refused(other),
+                "the build does not run the cooperative engine",
+                "{other:?}"
+            );
+        }
     }
 
     #[test]
