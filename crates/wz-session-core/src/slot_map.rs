@@ -133,7 +133,8 @@ impl<K> Handle<K> {
         word_at(at, generation).map(Self::of)
     }
 
-    /// [`Self::at`] as the walk every table shares makes it ([`next_row`]), with no call.
+    /// [`Self::at`] as the walk every table shares ([`next_row`]) and the body that adds a slot make
+    /// it, with no call.
     #[inline(always)]
     fn in_walk(at: usize, generation: u16) -> Option<Self> {
         word_of(at, generation).map(Self::of)
@@ -2535,8 +2536,9 @@ unsafe fn add_span_slot<'a>(
     // one, and with it a handle.
     let added = cols.slots.checked_add(1)?;
     let at = linked(added)?;
-    // The generation as a handle names it, its low half ([`Meta::named`]).
-    let named = RawHandle::at(at, core.floor as u16)?;
+    // The generation as a handle names it, its low half ([`Meta::named`]). Made in line: the room
+    // read above says it has an index, which the body the free slots' takes share need not ask.
+    let named = RawHandle::in_walk(at, core.floor as u16)?;
     // SAFETY: the span's first slot and the slots' stride (the caller's contract), the slot below
     // their room.
     #[cfg(feature = "commit-rows")]
