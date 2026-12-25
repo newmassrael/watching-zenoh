@@ -64,7 +64,10 @@ before submission: nothing of them has to wait for the integrator.
      gate `calls`); whether each test it adds behind a feature has a
      leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
-     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the landing
+     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether each job whose entry
+     of job_reads.toml it changes is read as the entry says, or without one (`lane_digest.py --range`,
+     gate `job-reads`), where a job whose entry stands while a script it runs changed is Layer C0's to
+     find after the landing; whether the landing
      can write the feature models its crates' manifests give (`sce_feature_model.py --owed`, gate `model`,
      which says those it writes); and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
@@ -313,6 +316,13 @@ TIP_GATES = (
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
     TipGate("lanes", "scripts/lib/lanes_gate.py", ("python3", "-I", "-B", "scripts/lib/lanes_gate.py", "--check"),
             reads=LANES_READS),
+    # the entries of job_reads.toml the item adds, takes out or gives other
+    # packages, each held to what the reader reads of its job. A row taken out that its job still needs
+    # keys the job by the whole tree, and the leg of Layer C0 that says so runs after the landing. It is
+    # asked only where the item moves that file, since reading one job takes tens of seconds.
+    TipGate("job-reads", "scripts/lib/lane_digest.py",
+            ("python3", "-I", "-B", "scripts/lib/lane_digest.py", "--range", "{base}..{head}"),
+            reads=("scripts/lib/job_reads.toml",)),
     # the feature models the state machines are gated by, each written by the landing
     # from its crate's manifest (the action `feature-models`). One the item leaves behind its manifest is
     # said and refuses nothing; a manifest the landing could write no model from is refused, since every
@@ -2521,6 +2531,33 @@ def selftest() -> int:
         followed = fx.commit({**to_root, "scripts/lib/lanes.toml": declared.replace("crates:app", ".:app")})
         got, said, unknown = gates_say(in_crates, followed, lane_gate)
         expect("and one whose declaration follows the workspace passes", got == [] and said == [], (got, said))
+        # Gate `job-reads`: the real check, over a job whose build only its entry says.
+        of_rows = ("import sys\nfrom pathlib import Path\n"
+                   f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport lane_digest\n"
+                   "assert sys.argv[1] == '--range'\n"
+                   "found, asked = lane_digest.changed_row_findings(Path.cwd(), *sys.argv[2].split('..'))\n"
+                   "print('\\n'.join(found))\nsys.exit(1 if found else 0)\n")
+        rows, head_row = "scripts/lib/job_reads.toml", 'schema = "wz-job-reads/1"\n'
+        one_row = head_row + '\n[[job]]\nid = "ci.yml:built"\npackages = ["crates:app"]\nreason = "read at run time"\n'
+        build = '      - run: for p in $(cat list); do cargo build -p "$p"; done\n'
+        workflow = "on: push\njobs:\n  built:\n    runs-on: ubuntu-latest\n    steps:\n" + build
+        at(in_crates)
+        with_rows = fx.commit({"scripts/lib/lane_digest.py": of_rows, rows: one_row, ".github/workflows/ci.yml": workflow})
+        rows_gate = tuple(g for g in TIP_GATES if g.name == "job-reads")
+        rowless = fx.commit({rows: head_row})
+        got, said, unknown = gates_say(with_rows, rowless, rows_gate)
+        # Red when a row a job is unreadable without can land out, or the gate is not among TIP_GATES.
+        expect("an item that takes out a row its job still needs is refused, for that job",
+               [g.name for g, _ in got] == ["job-reads"]
+               and "job ci.yml:built cannot be read without an entry" in got[0][1] and said == [], (got, said))
+        read_whole = fx.commit({".github/workflows/ci.yml": workflow.replace(build, "      - run: cargo build -p app\n")})
+        got, said, unknown = gates_say(with_rows, read_whole, rows_gate)
+        expect("CONTROL: the row taken out with the call it stood for passes", got == [] and said == [], (got, said))
+        at(with_rows)
+        unread = fx.commit({".github/workflows/ci.yml": workflow + "  other:\n    runs-on: ubuntu-latest\n    steps:\n" + build})
+        got, said, unknown = gates_say(with_rows, unread, rows_gate)
+        # The bound the gate states: such a job is Layer C0's to find.
+        expect("and an item that changes no row is not asked", got == [] and said == [], (got, said))
         at(judged)
         with_verify = judged
         # Gate `model`, its script's part played by one that holds a manifest's names to its model.
