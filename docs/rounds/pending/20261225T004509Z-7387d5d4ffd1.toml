@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three tests of what the analyzer reads of a session with a zenohd judge recorded wires, where each of them ran a router and named what half a second held.
+'''
+changes = '''
+- zenohd_wire_dissection: its three live tests pinned the message names a session held after a sleep. A KeepAlive wz sends as a session is established made them red; on a slow host the next interval's would have too.
+- That KeepAlive is the tick pace of keep-alive-pace, which the demo opens under: zenoh-pico sends one there, upstream zenoh only after a whole silent interval. The engine is unchanged.
+- An example records three sessions, wz publishing, subscribing and being routed to; each ends at the router's first KeepAlive, so it holds all the router had to say.
+- The tests that read them run without a router, in the plain test lane: the sequence of messages of each side, the one interest, the routed payload under its resolved key, damage refused, and the declared names partitioned.
+- Two legs of Layer Ewirez and three witness rows went with the live tests.
+'''
+verification = '''
+- Tip 9457f5333e6908736b6e8348150e5906778d0c27: upstream_citation_anchor_gate passed over this repository. At its parent b965b06c086: the 8 tests named recorded_ passed, and crossimpl_corpus and lane_reach_gate.
+- At 13412393abb, before the last merge of main: clippy of wz-integration-tests by default rc 0, host_test_rule_gate and the static gates passed.
+- With the prefix of a declared key dropped by the reader, the subscription and the routed test turn red.
+- No lane was run, and not capture_anonymise --verify-corpus over the three captures.
+'''
+carry = '''
+- None.
+'''
