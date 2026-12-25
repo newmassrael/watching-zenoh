@@ -96,7 +96,7 @@ pub fn command(
 ) -> Report {
     let (base, but) = match named(args) {
         Ok(named) => named,
-        Err(why) => return refused("brings", &why.to_string()),
+        Err(why) => return refused("brings", why),
     };
     let differs = [
         "diff",
