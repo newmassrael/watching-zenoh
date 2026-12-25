@@ -231,10 +231,10 @@ typedef uint8_t zext_link_address_family_t;
  * THREADS. The session calls open, send, close and drained from its own
  * threads (the thread that steps the session, or one that writes to it), one
  * call at a time per link. A call may call back into the transport (report
- * CLOSED from inside close, hand bytes to another link from inside send). It may call any function of the
- * session whose link it is on as well, and none of them waits there for the
- * call to return: the session's locks may be held below it, so one that would
- * send, declare, ask or close is refused with ZEXT_ERR_TRANSPORT_TX_FAILED, a
+ * CLOSED from inside close, hand bytes to another link from inside send). It
+ * may call any function of the session whose link it is on as well, and none
+ * of them waits there for the call to return: the session's locks may be held
+ * below it, so one that would send, declare, ask or close is refused with ZEXT_ERR_TRANSPORT_TX_FAILED, a
  * step with ZEXT_ERR_STEP_REENTERED, and one that lets go of something
  * (undeclares or drops an entity, a listener, a query, a get) leaves it to
  * the session's next step, where a callback of it may still run before its

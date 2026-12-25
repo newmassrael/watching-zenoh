@@ -3650,18 +3650,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// close came to: the locks the frames below hold are held through a close as well.
     #[inline(always)]
     pub fn shut(&self) -> Option<Shut> {
-        let word = self.standing.0.load(Ordering::Acquire);
-        // The word of a session at [`Standing::OPEN`], and with no call out where its word counts them.
-        if word == 0 {
-            return None;
-        }
         #[cfg(feature = "app-transport")]
         {
+            let word = self.standing.0.load(Ordering::Acquire);
+            // The word of a session at [`Standing::OPEN`] with no call out.
+            if word == 0 {
+                return None;
+            }
             self.shut_by(word)
         }
         #[cfg(not(feature = "app-transport"))]
         {
-            Some(Shut::Closed)
+            self.is_shut().then_some(Shut::Closed)
+        }
+    }
+
+    /// Whether [`Self::shut`] names a reason, for the many that ask no more of it: the read of the
+    /// one mark alone where the session's links call no program.
+    #[inline(always)]
+    pub(crate) fn is_shut(&self) -> bool {
+        #[cfg(feature = "app-transport")]
+        {
+            self.shut().is_some()
+        }
+        #[cfg(not(feature = "app-transport"))]
+        {
+            self.standing.0.load(Ordering::Acquire) != Standing::OPEN
         }
     }
 
@@ -18420,7 +18434,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn live_held(&self) -> Option<LiveCore<'_, L, C, Abi>> {
-        if self.shut().is_some() {
+        if self.is_shut() {
             return None;
         }
         let guard = self.lock();
@@ -18432,7 +18446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut sites = self.takes.live_sites.lock();
             *sites.entry((at.file(), at.line())).or_insert(0) += 1;
         }
-        if self.shut().is_some() {
+        if self.is_shut() {
             return None;
         }
         Some(LiveCore {
@@ -19776,7 +19790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(send) => send,
                 None => {
                     let send = self.send_held();
-                    if self.shut().is_some() {
+                    if self.is_shut() {
                         return outcome;
                     }
                     send
@@ -25026,7 +25040,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Where none is, the session's state says.
         #[cfg(feature = "group")]
         if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
-            return self.shut().is_none();
+            return !self.is_shut();
         }
         self.live().is_some_and(|core| transport_under(&core.0))
     }
@@ -25143,7 +25157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Only a client waits for its link's write: a session of another kind reads nothing of its
         // state for it, and so takes no lock a group's or a listener's step would not.
         if !self.waits_written {
-            return Some(self.shut().is_none());
+            return Some(!self.is_shut());
         }
         let on = match stepped.owes {
             Some(WindowOwes { failed: true, .. }) => return Some(!self.fails_unwritten),
@@ -25230,7 +25244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Only a client waits for its link's write: a session of another kind reads nothing of its
         // state for it, and so takes no lock a group's or a listener's step would not.
         if !self.waits_written {
-            return self.shut().is_none();
+            return !self.is_shut();
         }
         match stepped.owes {
             Some(WindowOwes { failed: true, .. }) => return !self.fails_unwritten,
@@ -25301,7 +25315,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_window_waits)]
         let mut owes =
             (step != Some(BatchStep::Start) && self.waits_written).then(WindowOwes::default);
-        if self.shut().is_none() {
+        if !self.is_shut() {
             #[cfg(wz_send_lock)]
             let send = self.send_held();
             #[cfg(wz_window_waits)]
@@ -26258,7 +26272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ends while its groups are walked is refused too: what it owes a group never leaves.
     #[cfg(feature = "group")]
     pub(crate) fn send_join_on_groups(&self) -> Result<usize, Declined> {
-        let ended = || self.shut().is_some();
+        let ended = || self.is_shut();
         if ended() {
             return Err(Declined::Closed);
         }
@@ -27595,7 +27609,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn sit_to_read(&self, most_us: u64) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
         #[cfg(wz_leaders)]
         let seat = if most_us > 0 && !self.sole_reader {
-            self.seat.sit_while(self, || self.shut().is_none())
+            self.seat.sit_while(self, || !self.is_shut())
         } else {
             self.seat.sit(self)
         };

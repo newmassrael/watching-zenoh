@@ -104,7 +104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(PathRun::Running { run: ran }) => *ran == run,
             _ => false,
         };
-        if !(runs && held.read.live) || self.run_now() != run || self.shut().is_some() {
+        if !(runs && held.read.live) || self.run_now() != run || self.is_shut() {
             return Some(false);
         }
         let Some(set) = held.read.set.clone() else {

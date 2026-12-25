@@ -1465,7 +1465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn way_of(&self, put: &PutOn<'_>) -> Option<PutWay> {
         #[cfg(test)]
         self.takes.ways.fetch_add(1, Ordering::Relaxed);
-        if self.shut().is_some() {
+        if self.is_shut() {
             return None;
         }
         let brings = match put.by {
@@ -2508,7 +2508,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A plan stands for the session's life: none is read once its close began or it ended, so
         // a put that reads one was taken before the close, as one past the door's reading of the
         // session is (`Self::life`).
-        if self.is_closing() || self.shut().is_some() {
+        if self.is_closing() || self.is_shut() {
             return None;
         }
         let kept = self.prepared.read(filter, own.body.is_some())?;
@@ -2644,7 +2644,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A plan stands for the session's life: none is read once its close began or it ended
         // (`Self::life`).
-        if self.shut().is_some() || self.is_closing() {
+        if self.is_shut() || self.is_closing() {
             return None;
         }
         // A put on a thread that held the session would read one kept before a write of that same
@@ -2720,7 +2720,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let filter = row_of(filter)?;
         // As in `Self::put_prepared`: a plan stands for the session's life.
-        if self.is_closing() || self.shut().is_some() {
+        if self.is_closing() || self.is_shut() {
             return None;
         }
         let kept = self.prepared.read(filter, own.body.is_some())?;
@@ -5427,7 +5427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The holder may have let go of the session since the publish found it held, with
         // nobody left to send what was handed.
         if let Some(mut core) = self.try_lock() {
-            if self.shut().is_none() {
+            if !self.is_shut() {
                 self.send_handed(&mut core.0);
             }
         } else if kept {
@@ -5744,7 +5744,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::holds_back`]: the word `Self::way_of` reads, for a write not
     /// made yet. A closed session holds none back: its write is refused by the take.
     pub fn holds_back(&self, filter: FilterId) -> bool {
-        let held = self.shut().is_none()
+        let held = !self.is_shut()
             && row_of(filter).and_then(|row| self.verdicts.way(row, PutBrings::Nothing))
                 == Some(PutWay::HeldBack);
         if held {
@@ -5925,14 +5925,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
         }
         loop {
-            if self.shut().is_some() {
+            if self.is_shut() {
                 return ToPublish::Closed;
             }
             if let Some(guard) = self.try_lock() {
                 #[cfg(test)]
                 self.takes.core.fetch_add(1, Ordering::Relaxed);
                 // A close that took the session first is seen under it, as `live` sees it.
-                if self.shut().is_some() {
+                if self.is_shut() {
                     return ToPublish::Closed;
                 }
                 return ToPublish::Live(live(LiveCore {
@@ -6002,7 +6002,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
             // A close that took the session first is seen under the lock, as a take sees it.
-            if self.shut().is_some() {
+            if self.is_shut() {
                 return ToPublish::Closed;
             }
             if let Some(send) = send {
