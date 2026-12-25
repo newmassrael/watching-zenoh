@@ -632,6 +632,12 @@ pub trait WireParts: FaceParts {
     /// place carrying no tell, so a build that never answers past a held place holds none of it.
     const TELLS_READER: bool = false;
 
+    /// Whether the faces of the parts' session share its send lock, which a send takes before it
+    /// tries a face's place: each hold of the place that a send could meet is then made under that
+    /// lock or the session's, checked in a debug build
+    /// ([`RankHeld::check_place_under_send_lock`](crate::sync::RankHeld::check_place_under_send_lock)).
+    const UNDER_SEND_LOCK: bool = false;
+
     /// What the record of the parts' link keeps of what the link counts
     /// ([`PlacedLink::counted_by`]).
     #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
@@ -793,6 +799,16 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Whether a place of this kind is told to wake its reader (`Self::tell_reader_or_next`):
     /// another thread's send may hold it, and its parts' reader asks it.
     const TELLS: bool = PlaceLock::<K, InPlace<P>>::WAITS && P::TELLS_READER;
+
+    /// The check of a hold that a send of the session could meet, made where the hold is taken
+    /// ([`WireParts::UNDER_SEND_LOCK`]). A placing before the link is shared, the let go of a link
+    /// and a close are held as they come: a send that meets one writes on no link that stands.
+    #[inline(always)]
+    fn check_order() {
+        if P::UNDER_SEND_LOCK {
+            crate::sync::RankHeld::check_place_under_send_lock();
+        }
+    }
 
     /// Whether the place keeps its reader in no more room than an `Option` of its parts takes:
     /// what a build asserts of the parts it carries, so a place that keeps its reader grows no
@@ -958,6 +974,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::taken`] where it is made.
     #[inline(always)]
     fn taken_here(&self) -> PlaceHold<'_, K, InPlace<P>> {
+        Self::check_order();
         let (mut held, left) = self.place.hold_place_noted();
         if left != 0 {
             self.carry_out(&mut held, left);
@@ -985,6 +1002,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::taken_if_free`] where it is made: a place found free keeps no change.
     #[inline(always)]
     fn taken_if_free_here(&self) -> Option<PlaceHold<'_, K, InPlace<P>>> {
+        Self::check_order();
         self.place.try_hold_place()
     }
 
@@ -1045,6 +1063,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// its row was told (`Self::know_reader`), so a holder of the empty place wakes it too.
     pub fn tell_reader_or_next(&self) {
         const { assert!(Self::TELLS) };
+        Self::check_order();
         self.leave(NEXT_TELL);
     }
 
@@ -1056,6 +1075,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     #[must_use = "a read that owes waits for the holder only where its facts say so"]
     pub fn tell_reader_if_held(&self) -> bool {
         const { assert!(Self::TELLS) };
+        Self::check_order();
         match self.place.leave(NEXT_TELL) {
             Some(free) => {
                 self.let_go(free);
@@ -1237,6 +1257,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     // publish take the place through this one body.
     #[inline(never)]
     pub fn hold_send(&self) -> Option<SiteSend<'_, K, P>> {
+        Self::check_order();
         let (mut held, left) = self.place.hold_place_noted();
         if left != 0 {
             self.carry_out(&mut held, left);
@@ -1280,6 +1301,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::try_hold_send`] where it is made.
     #[inline(always)]
     fn try_hold_send_here(&self) -> Lend<SiteSend<'_, K, P>> {
+        Self::check_order();
         // A place found free keeps no change.
         let Some(mut held) = self.place.try_hold_place() else {
             return Lend::Held;
@@ -2744,6 +2766,33 @@ const fn site_tells<R: SiteRow>() -> bool {
 /// ([`put_face_entries`]), read off the row with nothing of the session's record held: none where the
 /// row holds no link whose pump reads it ([`SiteFacts::placed_wait`]).
 pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
+    row_entry(
+        row,
+        at,
+        #[cfg(wz_link_steps)]
+        || row_step_due_ms(row),
+    )
+}
+
+/// [`row_wait`] of a row whose stack's timer `step_due_ms` reads: what a session whose faces'
+/// places are taken under a lock of its own ([`WireParts::UNDER_SEND_LOCK`]) asks, which it takes
+/// for the read. Asked only of a link the wait would name.
+#[cfg(wz_link_steps)]
+pub fn row_wait_by<R: SiteRow>(
+    row: &R,
+    at: usize,
+    step_due_ms: impl FnOnce() -> Option<u64>,
+) -> Option<FaceEntry> {
+    row_entry(row, at, step_due_ms)
+}
+
+/// The one body of [`row_wait`] and `row_wait_by`.
+#[inline(always)]
+fn row_entry<R: SiteRow>(
+    row: &R,
+    at: usize,
+    #[cfg(wz_link_steps)] step_due_ms: impl FnOnce() -> Option<u64>,
+) -> Option<FaceEntry> {
     let facts = row.site().facts();
     let on = match facts.placed_wait() {
         PlacedWait::None => return None,
@@ -2755,7 +2804,7 @@ pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
     #[cfg(wz_link_steps)]
     let left_ms = on
         .filter(|_| !matches!(look, WireLook::HoldsInput | WireLook::WaitsForBuffer))
-        .and_then(|_| row_step_due_ms(row));
+        .and_then(|_| step_due_ms());
     Some(FaceEntry::of(
         at,
         look,
@@ -2771,6 +2820,19 @@ pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
 #[inline(always)]
 pub fn read_row<R: SiteRow>(row: &R, at: usize) -> RowRead {
     row.site().facts().read_counted(at, || row_wait(row, at))
+}
+
+/// [`read_row`] of a row whose stack's timer `step_due_ms` reads (`row_wait_by`).
+#[cfg(all(wz_link_steps, any(feature = "listen", feature = "group")))]
+#[inline(always)]
+pub fn read_row_by<R: SiteRow>(
+    row: &R,
+    at: usize,
+    step_due_ms: impl FnOnce() -> Option<u64>,
+) -> RowRead {
+    row.site()
+        .facts()
+        .read_counted(at, || row_wait_by(row, at, step_due_ms))
 }
 
 /// A send reaches the session by a try of the place, which waits for nothing: inside a hold of
@@ -4747,6 +4809,8 @@ impl<
     /// says it lies. A dial for a face past the table is let go of.
     pub fn put_dial<P: FacePlaces<K, N>>(&mut self, faces: &mut P, at: usize, dial: Dial<L::Dial>) {
         if let Some(place) = self.relink(faces, at, Link::Dialing) {
+            #[cfg(feature = "link-times")]
+            place.life.dial_addresses(dial.begun.walk.left());
             place.dial.put(dial);
         }
     }
@@ -5044,8 +5108,10 @@ impl<
         let left = dial.begun.walk.left();
         let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts, late);
         let Some(answer) = answer else {
-            // Each address of a host is given the time the first was, which the life counts from
-            // the report of the dial's first ask.
+            #[cfg(feature = "link-times")]
+            row.life.dial_addresses(dial.begun.walk.left());
+            // The next address of a host is given its time by the life, which gives the first its
+            // own at the report of the dial's first ask.
             if let Some(now) = now_us.filter(|_| dial.begun.walk.left() != left) {
                 row.life.dial_passed(now);
             }
