@@ -53,6 +53,7 @@ use super::super::registry::{PushCame, NOTHING_CAME};
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::callbacks::SampleStretch;
+use wz_session_core::link::UnitFrame;
 use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
@@ -64,6 +65,9 @@ use wz_session_core::wireexpr_resolve::ViewedParts;
 mod names;
 #[cfg(wz_pushes_apart)]
 use names::KeptNames;
+
+/// The records of a frame not read yet, and the frame they lie in.
+type Unread<'f> = (&'f [u8], UnitFrame<'f>);
 
 /// A call begun on a subscriber's row.
 type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
@@ -300,11 +304,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand the Pushes at the front of `rest`, the records of a frame of face `face` not read yet, for
     /// as long as each says what the one `repeats` keeps says but for its key and its body, until the
     /// frame's records end or `stops` answers that none is handed so from the next on: how many bytes
-    /// those handed lie in. The run's call ends here, so none is held as another record is read.
-    pub(in crate::engine) fn hand_repeats(
+    /// those handed lie in. Each is handed with its payload named as its range of `frame`, where the
+    /// link lent the records in one. The run's call ends here, so none is held as another record is read.
+    pub(in crate::engine) fn hand_repeats<'f>(
         &self,
         repeats: &mut PushRepeats<Abi>,
-        rest: &[u8],
+        (rest, frame): Unread<'f>,
         (face, reliable, priority): (HeldFace, bool, Priority),
         stops: impl Fn() -> bool,
     ) -> usize {
@@ -344,7 +349,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(wz_pushes_apart))]
                 let known = false;
                 if !known {
-                    let Some(after) = self.name_repeat(repeats, &mut run, left, named, of, runs)
+                    let Some(after) =
+                        self.name_repeat(repeats, &mut run, (left, frame), named, of, runs)
                     else {
                         break;
                     };
@@ -355,7 +361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             if self
-                .hand_stretch(repeats, &mut run, cut_at, &mut left)
+                .hand_stretch(repeats, &mut run, cut_at, &mut left, frame)
                 .is_none()
             {
                 break;
@@ -444,7 +450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
-        rest: &'f [u8],
+        (rest, frame): Unread<'f>,
         (parts, front): (ViewedParts<'f>, &'f [u8]),
         of: (HeldFace, bool, Priority),
         runs: bool,
@@ -457,7 +463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if push.repeated_by(rest, of.1, of.2)
                 || (parts.id == 0 && push.rename(parts.suffix?, front))
             {
-                return self.hand_named(repeats, run, rest, &parts, (came, None), runs);
+                return self.hand_named(repeats, run, (rest, frame), &parts, (came, None), runs);
             }
         }
         let mut live = self.live()?;
@@ -484,7 +490,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Some(rest);
             }
         }
-        self.hand_named(repeats, run, rest, &parts, (came, Some(live)), runs)
+        self.hand_named(
+            repeats,
+            run,
+            (rest, frame),
+            &parts,
+            (came, Some(live)),
+            runs,
+        )
     }
 
     /// The Push kept is on a key `call`'s row alone hears, reached when the rows had moved `reached_at`
@@ -528,7 +541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
-        rest: &'f [u8],
+        (rest, frame): Unread<'f>,
         parts: &ViewedParts<'f>,
         (came, held): (PushCame, Option<LiveCore<'_, L, C, Abi>>),
         runs: bool,
@@ -559,7 +572,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.reached_alone(repeats, run, parts, call, reached_at);
             return Some(rest);
         }
-        let behind = push.first(rest, &mut sample).map(|(_, behind)| behind);
+        let behind = push
+            .first(rest, frame, &mut sample)
+            .map(|(_, behind)| behind);
         #[cfg(wz_links_lent)]
         {
             sample.payload_cell = self.rx_shares.cell();
@@ -596,12 +611,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `cut_at` was read: the session open, no link joined, the rows unmoved. Between two Pushes that one
     /// count is asked, which whatever changes those moves ([`Self::runs_cut`]).
     #[inline(always)]
-    fn hand_stretch(
+    fn hand_stretch<'f>(
         &self,
         repeats: &PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
         cut_at: usize,
-        left: &mut &[u8],
+        left: &mut &'f [u8],
+        frame: UnitFrame<'f>,
     ) -> Option<()> {
         #[cfg(test)]
         self.takes.stretches.fetch_add(1, Ordering::Relaxed);
@@ -610,7 +626,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             sample.link_peer = repeats.link_peer;
         }
-        let Some((frame, after)) = repeats.push.first(left, &mut sample) else {
+        let Some((frame, after)) = repeats.push.first(left, frame, &mut sample) else {
             cold_path();
             return None;
         };

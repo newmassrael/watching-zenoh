@@ -24,7 +24,7 @@ use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
 #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
 use crate::link::BoxedLinkDriver;
-use crate::link::SessionRuntime;
+use crate::link::{SessionRuntime, UnitFrame};
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
 use crate::session_fsm_unicast::{
     SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
@@ -1424,17 +1424,6 @@ pub fn dispatch_datagram<
         on_event,
     )
 }
-
-/// The frame a datagram lies in, where its link hands it up as shareable storage
-/// (`rx-shared-bytes`): the walk carries it to every record it lends
-/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
-/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
-/// bytes and for a batch inflated into a buffer of its own.
-#[cfg(feature = "rx-shared-bytes")]
-pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
-/// The frame a datagram lies in: nothing, in a build that shares no frame.
-#[cfg(not(feature = "rx-shared-bytes"))]
-pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
 /// A datagram a link lends the receive: its bytes, the frame they lie in ([`UnitFrame`]), and
 /// whether the link keeps it where it lies.
@@ -4261,7 +4250,7 @@ mod mandatory_extension_seam_tests {
                     has_ext: false,
                     may_stop: false,
                 },
-                super::UnitFrame::default(),
+                crate::link::UnitFrame::default(),
                 #[cfg(feature = "transport-stats")]
                 &mut |_record: &crate::network_message::RecordClass<'_>| {},
                 #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4411,7 +4400,7 @@ mod walk_admission_tests {
             crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
-            super::UnitFrame::default(),
+            crate::link::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4554,7 +4543,7 @@ mod walk_frame_tests {
     }
 
     /// The records of `payload`, walked as lying in `frame`, into `host`.
-    fn walk(payload: &[u8], frame: super::UnitFrame<'_>, host: &mut Frames<'_>) {
+    fn walk(payload: &[u8], frame: crate::link::UnitFrame<'_>, host: &mut Frames<'_>) {
         let carrier = super::RecordCarrier {
             reliable: true,
             sn: 0,
@@ -4597,7 +4586,11 @@ mod walk_frame_tests {
             frame: &frame,
             carried: alloc::vec::Vec::new(),
         };
-        walk(frame.as_slice(), super::UnitFrame::default(), &mut control);
+        walk(
+            frame.as_slice(),
+            crate::link::UnitFrame::default(),
+            &mut control,
+        );
         assert_eq!(
             control.carried,
             [false, false],

@@ -400,19 +400,6 @@ fn main() {
         u8::from(!(batch_ring && link_batches <= 1))
     );
 
-    // Whether a link's walk hands a host the records it knows by their bytes, for the host to
-    // hand itself as a run (`LentWalk::lends_repeats`): not where something between the walk and
-    // the host reads each record, the transport's counters (`transport-stats`) or the shared bytes
-    // a record is read into (`rx-shared-bytes`), which a record the host handed itself would pass
-    // by. Said to the runtime crates (`links`) too, whose runs of Pushes stand only where the walk
-    // hands them.
-    println!("cargo:rustc-check-cfg=cfg(wz_walk_repeats)");
-    let walk_repeats = !on("CARGO_FEATURE_TRANSPORT_STATS") && !on("CARGO_FEATURE_RX_SHARED_BYTES");
-    if walk_repeats {
-        println!("cargo:rustc-cfg=wz_walk_repeats");
-    }
-    println!("cargo:walk_repeats={}", u8::from(walk_repeats));
-
     // Whether a put on a conduit at rest is laid into the one ring record its link lends and handed
     // over in the call that sends it (`session_actions::PUSHES_AT_REST`): a frame the link's send
     // place opens is written whole in that record and leaves from it, over links that each lend a

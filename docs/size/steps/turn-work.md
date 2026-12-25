@@ -645,8 +645,9 @@ session held. It is deleted, and `read-team` names `push-runs`. What the one way
 
 - a message on another id takes the session's lock once, where the copy of the last id's key was read with none; a key said whole takes none.
   Two keys in turn, which the read had remembered with threads, took it for every message: section 9.8;
-- a build whose repeats are not walked (`transport-stats`, `rx-shared-bytes`), a session with an interceptor, a peer with a routing
-  namespace that does not keep all, and a face of several links hand each Push under the lock;
+- a session with an interceptor, a peer with a routing namespace that does not keep all, and a face of several links hand each Push under
+  the lock. So did a build that counts each record or shares its frames (`transport-stats`, `rx-shared-bytes`), whose repeats were not
+  walked: a Push on one key took the lock for each message there, where the copy had taken none. Section 9.8 walks them;
 - a build without the receive key plans matches a key told by its id against every row, as one said whole is, where four keys in turn
   were remembered with threads: fifteen rows the key does not reach are 1,260 instructions a change of key at section 9.6's 84 a row
   **M**. The library's package carries the plans, and no lost cell is read without them.
@@ -729,6 +730,12 @@ of as one that changed nothing (`let_go_read`), which asks no due and no verdict
 It is not the 80 a name kept would cost, and the lines of the gathered cells are not won by it. What is left of them is
 not the naming's alone: the compares of a record's front (`memcmp`, `FrameRepeat::turned`, 7 lines, 101 instructions a message) and the
 turn behind the read (`turn_marked`, 15.5). A build with threads tells a key it has not kept by the same way, for its first message.
+
+A build that counts each record lent, or whose samples name the frame they lie in, now hands its repeats as every other does
+(`LentWalk::lends_repeats`), and the condition that kept it from them is deleted. A Push the host hands is counted by the walk behind it, off
+its own body, as one the walk lends is (`count_known`); the host is told the frame and names each payload as its range of it
+(`SampleRef::lie_in`), so a callback that keeps one takes a reference and copies nothing. The count is a second read of the record,
+with nothing of the session held, in such a build alone; the others are handed a type of no size for the frame.
 
 The room of the names, by link:
 

@@ -2263,6 +2263,8 @@ pub(crate) fn walk_each_record<'f>(
             each,
             ingress,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            rules,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
         };
         pull::hand_records(rules, payload, &mut admitting)
@@ -2294,7 +2296,11 @@ pub(crate) fn walk_each_record<'f>(
             )
         ))
     ))]
-    let each = &mut Counting { each, counted };
+    let each = &mut Counting {
+        rules,
+        each,
+        counted,
+    };
     #[cfg(not(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
@@ -2337,6 +2343,7 @@ pub(crate) fn walk_each_record<'f>(
     ))
 ))]
 struct Counting<'c, E> {
+    rules: crate::ext_admit::ChainRules,
     each: &'c mut E,
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
@@ -2416,6 +2423,24 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
     fn request_read(&mut self, read: bool) -> bool {
         self.each.request_read(read)
     }
+
+    fn take_known(&mut self, rest: &[u8]) -> usize {
+        let known = self.each.take_known(rest);
+        count_known(
+            self.rules,
+            rest.get(..known).unwrap_or_default(),
+            self.counted,
+        );
+        known
+    }
+
+    fn asks_known(&mut self) -> bool {
+        self.each.asks_known()
+    }
+
+    fn read_alone(&mut self, wire: &[u8]) {
+        self.each.read_alone(wire);
+    }
 }
 
 /// The consumer of a walk on a session with a namespace: each record is offered to the namespace
@@ -2446,6 +2471,8 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
 struct Admitting<'c, 'i, E> {
     each: &'c mut E,
     ingress: Option<&'i mut dyn crate::lent_ingress::LentIngress>,
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    rules: crate::ext_admit::ChainRules,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
@@ -2520,7 +2547,14 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     }
 
     fn take_known(&mut self, rest: &[u8]) -> usize {
-        self.each.take_known(rest)
+        let known = self.each.take_known(rest);
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        count_known(
+            self.rules,
+            rest.get(..known).unwrap_or_default(),
+            self.counted,
+        );
+        known
     }
 
     fn asks_known(&mut self) -> bool {
@@ -2577,6 +2611,47 @@ fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass
     if let Some(class) = RecordClass::of_lent(one) {
         counted(&class);
     }
+}
+
+/// Count the Pushes `known` holds, which the consumer knew by their bytes and handed itself
+/// ([`EachRecord::take_known`]), with `counted`: each by the class of its own body, read as the walk
+/// reads one it lends.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "transport-stats",
+    feature = "alloc",
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
+fn count_known(
+    rules: crate::ext_admit::ChainRules,
+    known: &[u8],
+    counted: &mut dyn FnMut(&RecordClass<'_>),
+) {
+    struct Counted<'c>(&'c mut dyn FnMut(&RecordClass<'_>));
+    impl<'f> EachRecord<'f> for Counted<'_> {
+        fn take_record(
+            &mut self,
+            one: WalkedRecord<'_, 'f>,
+        ) -> Result<(), crate::parse_error::InboundParseError> {
+            count_handed(&one, self.0);
+            Ok(())
+        }
+    }
+    let read = pull::hand_records(rules, known, &mut Counted(counted));
+    debug_assert!(
+        matches!(read, Ok((end, false)) if end == known.len()),
+        "a consumer handed what the walk does not read"
+    );
 }
 
 /// What a record walk hands each record to, and what ends the walk: a record not taken
