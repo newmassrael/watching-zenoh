@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A condition that an item and its one reader must share is stated once: the build script of the session core names it, or the item lives in the module that reads it. A second copy of a feature list had drifted in two crates and left two functions no build form used.
+'''
+changes = '''
+- wz-session-core: build.rs states wz_express_drain (a batching build of the unicast session that sends a put, a query or a reply); flush_express and TxConduits::may_hold_open read it. wz-runtime-tokio: the clock of the writer queue's waits moves from sync.rs into writer_queue.rs, its one reader; the test stand-in's clock is visible to the crate.
+'''
+verification = '''
+- Clippy with warnings denied passes on the two forms that were red (wz with runtime-coop-host and scouting-autoconnect; wz with runtime-tokio and transport-unicast) and on the plain forms of both crates. Where the two are used: the two express drain tests under the model checker and the two tests of the queue's waits pass. The static gates and the landing preflight pass. Not run: the feature legs, the image sizes.
+'''
+carry = '''
+- No image was measured: each form that called the two functions compiles the same bodies, and the other forms lose a body nothing called.
+'''
