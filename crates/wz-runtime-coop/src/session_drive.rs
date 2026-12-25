@@ -7812,7 +7812,7 @@ mod wake_budget_tests {
 
         use super::Counting;
         use crate::session_drive::{
-            SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
+            AfterUnit, OnUnit, SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
         };
         use crate::session_runtime::SessionEntropy;
 
