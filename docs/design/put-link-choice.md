@@ -1088,6 +1088,7 @@ now says whether the hold of the replies takes the message and the bits above it
 the hold's question tests one bit and the count is one shift. The sender's own count is asked only where
 its message was lost. The conduit of a message and what it is pushed on (`Conduit`, `PushOn`) state the
 order of their fields, so the channel and the ride are handed on as one word whatever values a field has.
+`put-gathered-reset` was measured at 20,125 with it, ahead again.
 
 **What a put hands on is read as it was written (LC-K8).** A value stored in pieces and loaded whole makes
 the load wait until the pieces reach the cache: about a dozen cycles each time, and a bare put did it
