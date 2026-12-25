@@ -3662,7 +3662,7 @@ impl SendParts {
             body.encoding = Some(encoding);
         }
         if let Some(source) = self.source_info() {
-            body.source_info = Some(source.to_info());
+            body.source_info = Some(source);
         }
         body.attachment = self.sent_attachment().ok().flatten().or(beside);
     }
