@@ -85,6 +85,9 @@ pub enum Over<'a> {
 }
 
 /// How the run of a test case ended.
+///
+/// It is exhaustive on purpose: a caller matches every way a run ends, so a way added or two
+/// made one would fail its build and not fall to a wildcard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The test case ran to its verdict.
@@ -131,7 +134,8 @@ pub enum At {
 }
 
 /// Run `case` to its end `over` the implementation or a record, and hand its log to `log`, a
-/// record at a time, on the calling thread.
+/// record at a time. The components and `log` run on the calling thread, which this holds until
+/// the run ends; `cancel` is for another.
 ///
 /// The run's instant 0 is what `clock` reads when this is called: the instants of the log and of
 /// the tap count from it. A live run is timed by `clock` alone. `cancel` ends the run whatever
