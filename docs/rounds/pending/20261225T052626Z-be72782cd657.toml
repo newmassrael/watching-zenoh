@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of a put of no payload holds in a build without the zext put door too: the last payload its control makes for a door the build lacks is let go of there, where it had been left held and the test read it as a put that did not spend it.
+'''
+changes = '''
+- wz-capi-pico tests: the stand-in of zext_publisher_put drops the payload it is handed
+'''
+verification = '''
+- vacated_entities tests: 7 passed in the form with the advanced entities and no zext put, 5 passed in the form with the publication options
+- clippy of three forms: no warning; the change is under cfg(test), so no image moves
+'''
+carry = '''
+- none
+'''
