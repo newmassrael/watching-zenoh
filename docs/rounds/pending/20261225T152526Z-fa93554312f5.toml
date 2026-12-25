@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two host forms of wz-capi-pico stopped compiling with «this comparison is always false»: a face's mark has a bit for a query left in the stream because it is too long to keep, and in a build that rejoins none so long that bit was zero, so the question compared a word with nothing. The bit is now absent in such a build, and what asks for it answers without a compare. Nothing else of the mark moved: the other bits are never zero where they are compiled, and a build that has the bit keeps it where it was.
+'''
+changes = '''
+- The mark's bit of a query too long to keep is an Option, None where caps::REJOINS_PAST_A_STORE is false
+- Telling and asking of it do nothing there, and a link's own bits leave it out
+'''
+verification = '''
+- The two forms that failed, clippy with -D warnings by the commands the queue gave (wz-capi-pico, 91da9b4b and e1448979): both rc 0 on the tip
+- wz-capi-coop, features listen,push,query,queryable,grow-with-peers,wz-session-core/limits-zenoh: engine::owed:: and a_query_too_long_to_keep, 15 passed
+- The landing preflight of the tip passes
+- Not measured: the size of the images
+'''
+carry = '''
+- None
+'''
