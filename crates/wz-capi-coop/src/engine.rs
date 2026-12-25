@@ -20431,7 +20431,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether a liveliness subscriber is handed tokens before the peers are asked for the rest,
         // and the declarations of its key the peers are told with that ask.
         #[cfg(feature = "liveliness")]
-        let (mut owes_history, mut held_back) = (false, HeldBack::default());
+        let (mut owes_history, mut held_back) = (None, HeldBack::default());
         // Whether the entity is a subscriber standing on an aggregate, which the router does not
         // host, and the aggregate's row made with it, which it does.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -20536,11 +20536,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
-                owes_history = !CoopTables::<Abi>::TOLD_KEPT || knows();
+                let owes = !CoopTables::<Abi>::TOLD_KEPT || knows();
+                owes_history = owes.then(|| core.engine.transport.links.next_face_id());
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
-                if owes_history
+                if owes
                     && CoopTables::<Abi>::TOLD_KEPT
                     && !replay::fails_whole(true, core.engine.config.whatami)
                 {
@@ -20630,7 +20631,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A history of a session that knows no token asks at once, as no history does.
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest) {
-                if !owes_history {
+                if owes_history.is_none() {
                     core.ask_liveliness_subscriber(handle, HeldBack::default(), legs);
                 } else if CoopTables::<Abi>::TOLD_KEPT {
                     // One that asks after its history is handed is held told to the faces up now,
@@ -20711,9 +20712,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A liveliness subscriber is handed its history now, past the lock.
         #[cfg(feature = "liveliness")]
-        if owes_history {
+        if let Some(before) = owes_history {
             self.liveliness_subscriber_declared(
                 word,
+                before,
                 held_back,
                 #[cfg(feature = "liveliness-to-self")]
                 known,
@@ -23828,12 +23830,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the liveliness subscriber `declared` names ([`Self::declare_row`]) the tokens the
-    /// session knows, and then ask the peers for the rest, told the declarations of its key
-    /// `held_back` names with that ask.
+    /// session knows of the peers of the faces numbered `before` it was declared, and then ask the
+    /// peers for the rest, told the declarations of its key `held_back` names with that ask.
     #[cfg(feature = "liveliness")]
     fn liveliness_subscriber_declared(
         &self,
         declared: EntityRow,
+        before: registry::FaceId,
         held_back: HeldBack,
         #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
     ) -> Result<(), DeclareRefusal> {
@@ -23847,6 +23850,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
         self.tell_history(
             handle,
+            before,
             #[cfg(feature = "liveliness-to-self")]
             known,
         );

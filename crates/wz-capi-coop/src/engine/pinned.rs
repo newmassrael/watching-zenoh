@@ -221,6 +221,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where the last stood. A session closed meanwhile, or the subscriber undeclared, hands no
     /// more; a row whose last call one of these was is let go of as that call ends.
     ///
+    /// `before` is the number the first face to come up since the subscriber was declared takes, whose
+    /// peer's tokens it hears as news (`KnownTokens::before`).
+    ///
     /// `known` is the history of a session told of keys (`EngineState::known_keys`), read as the
     /// subscriber was declared; none has each pin read the tokens as they are then.
     // Out of line: the walk holds a key's whole text, which would stand on the stack under the
@@ -230,6 +233,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn tell_history(
         &self,
         handle: LivelinessSubscriberHandle,
+        before: registry::FaceId,
         #[cfg(feature = "liveliness-to-self")] known: Option<KnownKeys>,
     ) {
         const {
@@ -241,7 +245,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        let mut history = HistoryWalk::new(handle);
+        let mut history = HistoryWalk::new(handle, before);
         #[cfg(feature = "liveliness-to-self")]
         {
             history.known = known;
@@ -265,7 +269,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         };
         let step = |walk: &mut registry::KnownWalk| {
-            let reads = KnownTokens::of_faces(row.key().as_str(), row.links());
+            let reads = KnownTokens {
+                before: history.before,
+                ..KnownTokens::of_faces(row.key().as_str(), row.links())
+            };
             walk.step(&core.app, &core.faces, reads)
         };
         #[cfg(not(feature = "liveliness-to-self"))]
@@ -738,6 +745,7 @@ pub(super) enum GetHand<'w, 'r, Abi: EngineCallbacks> {
 #[cfg(feature = "liveliness")]
 pub(super) struct HistoryWalk {
     handle: LivelinessSubscriberHandle,
+    before: registry::FaceId,
     walk: registry::KnownWalk,
     /// The keys a session told of keys owes its subscriber, those not handed yet.
     #[cfg(feature = "liveliness-to-self")]
@@ -746,10 +754,12 @@ pub(super) struct HistoryWalk {
 
 #[cfg(feature = "liveliness")]
 impl HistoryWalk {
-    /// The history owed to the subscriber `handle` names, before its first token.
-    fn new(handle: LivelinessSubscriberHandle) -> Self {
+    /// The history owed to the subscriber `handle` names of the faces numbered `before` it was
+    /// declared, before its first token.
+    fn new(handle: LivelinessSubscriberHandle, before: registry::FaceId) -> Self {
         Self {
             handle,
+            before,
             walk: registry::KnownWalk::new(),
             #[cfg(feature = "liveliness-to-self")]
             known: None,

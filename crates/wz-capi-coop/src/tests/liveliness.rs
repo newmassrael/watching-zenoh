@@ -884,6 +884,120 @@ fn a_history_is_handed_by_one_walk_of_the_one_hand_out_before_a_live_token() {
     });
 }
 
+/// A neighbour that takes the place another left while a history is handed is told of once: its
+/// token comes as news to the subscriber, which stands already, and the history, which goes on
+/// from the place it stood at, reads it nowhere. The place is the one the history reads, one it
+/// read, and one it has yet to read; every neighbour that stays is told once, too.
+///
+/// Turned red by a history that reads the face that took the place it stands at, or a place after
+/// it, whatever its number (`KnownTokens::before`), which tells the new token twice, and by one
+/// that begins again at the first place where the face it stood at is gone, which tells the others
+/// twice.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_neighbour_that_takes_a_place_left_within_a_history_is_told_once() {
+    use super::listen::{host, world_listening};
+    use wz_session_core::WhatAmI;
+    const HELD: [&str; 3] = ["demo/first", "demo/second", "demo/third"];
+    const NEW: &str = "demo/new";
+    // How many tokens the history told before a neighbour leaves, and which one does.
+    const LEAVES: [(usize, usize); 3] = [(1, 0), (1, 2), (2, 0)];
+
+    each_seed(|seed| {
+        for (told, leaver) in LEAVES {
+            let sim = Sim::new(seed);
+            // As many faces as neighbours, so the one that comes takes the place of the one gone.
+            let (listener, endpoint) =
+                world_listening(&sim, |config| config.max_faces = HELD.len());
+            let at: std::net::SocketAddr = endpoint
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("a tcp endpoint names an address");
+            let mut neighbours = Vec::new();
+            for (n, key) in (0_u8..).zip(HELD) {
+                let neighbour =
+                    sim.tcp_stand_in_dialling(host(3 + n), at, 0xc1 + n, WhatAmI::Client);
+                sim.turns_until("the neighbour's face", || {
+                    listener.faces_up() == usize::from(n) + 1
+                });
+                neighbour.send(Command::DeclareToken(9, key));
+                sim.turns_to_rest();
+                neighbours.push(neighbour);
+            }
+
+            let heard: Heard = Arc::default();
+            // A callback's thread reads no session: the history is handed on a thread of its own, as
+            // by a program that declares beside the thread that reads, and stands in its call while
+            // the test's thread turns the world.
+            let (reached, within) = std::sync::mpsc::channel();
+            let (go_on, goes_on) = std::sync::mpsc::channel::<()>();
+            let sink = {
+                let (into, reached, goes_on) =
+                    (heard.clone(), reached.clone(), Mutex::new(goes_on));
+                LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    let count = {
+                        let mut heard = into.lock().unwrap();
+                        heard.push((sample.kind, sample.keyexpr.to_owned()));
+                        heard.len()
+                    };
+                    if count == told {
+                        let _ = reached.send(true);
+                        // Answered once the place is taken, or by the end of a test that failed.
+                        let _ = goes_on.lock().unwrap().recv();
+                    }
+                })
+            };
+            let gone = neighbours.remove(leaver);
+            // The declaring thread is handed the session by reference.
+            let session: &super::sim::IpEngine = &listener;
+            let came = std::thread::scope(|scope| {
+                let go_on = go_on;
+                scope.spawn(move || {
+                    session
+                        .declare_entity_on_wire(
+                            "demo/*",
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::liveliness_subscriber(true, sink),
+                        )
+                        .expect("the engine has liveliness");
+                    let _ = reached.send(false);
+                });
+                assert_eq!(within.recv(), Ok(true), "CONTROL: the history told {told}");
+                gone.send(Command::Close);
+                sim.turns_until("the neighbour goes", || {
+                    session.faces_up() == HELD.len() - 1
+                });
+                let came = sim.tcp_stand_in_dialling(host(9), at, 0xd1, WhatAmI::Client);
+                sim.turns_until("another comes up", || session.faces_up() == HELD.len());
+                came.send(Command::DeclareToken(1, NEW));
+                sim.turns_to_rest();
+                let _ = go_on.send(());
+                came
+            });
+            sim.turns_to_rest();
+            drop(came);
+
+            let heard = heard.lock().unwrap();
+            let times = |key: &str| heard.iter().filter(|&told| *told == put(key)).count();
+            assert_eq!(
+                times(NEW),
+                1,
+                "the neighbour that came, {told} {leaver}: {heard:?}"
+            );
+            for (n, key) in HELD.into_iter().enumerate() {
+                let read = usize::from(n != leaver || n < told);
+                assert_eq!(times(key), read, "{key}, {told} {leaver}: {heard:?}");
+            }
+        }
+    });
+}
+
 /// A subscriber declared with history on a key no token the session knows is on is handed nothing
 /// by its history's one walk, which alone meets the tokens' keys, and has asked the peers as its
 /// declaration returns: it hears a token that comes alive after. The CONTROL is the session that
