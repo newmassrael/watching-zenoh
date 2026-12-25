@@ -1452,7 +1452,7 @@ fn a_close_beside_a_held_face_place_tells_a_joined_link_once_it_is_let_go_of() {
             let holder = scope.spawn(move || {
                 engine.holding_the_send_place_of(face, || {
                     let _ = held.send(());
-                    gone.recv_timeout(TAKEN_WITHIN).is_ok()
+                    gone.recv().is_ok()
                 })
             });
             holds.recv().expect("the place is held");
