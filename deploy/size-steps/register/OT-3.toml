@@ -10,7 +10,7 @@ owner = "one-drive-1220"
 # The verdict's images do not move: nostd names its arm, and api and pdef are of the threaded one.
 # The package's single-threaded libraries, which no image of the verdict is, lose the host's locks but
 # those of the handles several threads may call and of the pools, 2 locked instructions a call of a
-# handle and 4 a put whose bytes the library copies (files::locked_instructions).
+# handle and 4 a put whose bytes the library copies, whose block's count is 1 more (files::locked_instructions).
 estimate = [0, 0]
 deletes = ["the host's locks of a library whose configuration leaves multi-thread out"]
 adds = []

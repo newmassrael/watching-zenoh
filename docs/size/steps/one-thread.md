@@ -48,12 +48,12 @@ one thread over the program's transport, on x86-64. Zenoh-pico's are 0.
 | locked instructions a put | OT-1 | OT-2 | OT-3 |
 |---|---:|---:|---:|
 | in an open batch | 4, each a count | 0 | 0 |
-| in an open batch, its bytes copied by the library | not read | not read | 4: the pools' lock for the block, taken and given back |
+| in an open batch, its bytes copied by the library | not read | not read | 5: the pools' lock for the block, taken and given back, and the block's count |
 | sent alone, with the pass that follows it | 16: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | 8 | 8 |
 
 The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it. The copied
-put is the one that pays for the shared handles' promise: a program that puts bytes of its own (`z_bytes_from_buf` with
-no deleter, `z_bytes_from_static_buf`) takes no block.
+put is the one that pays for the shared handles' promise, 4 of its 5: a program that puts bytes of its own
+(`z_bytes_from_buf` with no deleter, `z_bytes_from_static_buf`) takes no block.
 
 | locked instructions a call of a shared handle | OT-3 |
 |---|---:|

@@ -234,12 +234,16 @@ fn is_the_librarys((_, trace): &(usize, Option<Backtrace>)) -> bool {
         return true;
     };
     let frames = frames(trace);
+    // A file of this crate is named from its own directory, which the test runs in, and one of
+    // another crate of the workspace by its whole path.
     let ours = frames
         .iter()
-        .find(|frame| frame.file.contains("crates/wz-"));
-    !ours.is_some_and(|frame| {
-        frame.file.contains("crates/wz-capi-pico/tests/")
-            || (cfg!(debug_assertions) && frame.file.contains("crates/wz-host-sync/src/raw.rs"))
+        .map(|frame| frame.file.as_str())
+        .find(|file| file.starts_with("./") || file.contains("crates/wz-"));
+    !ours.is_some_and(|file| {
+        file.starts_with("./tests/")
+            || file.contains("crates/wz-capi-pico/tests/")
+            || (cfg!(debug_assertions) && file.contains("crates/wz-host-sync/src/raw.rs"))
     })
 }
 
