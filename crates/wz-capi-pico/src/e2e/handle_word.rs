@@ -10,7 +10,7 @@
 use alloc::boxed::Box;
 use core::ffi::{c_char, c_void, CStr};
 
-use wz_host_sync::{Mutex, MutexGuard};
+use wz_host_sync::{ThreadsMutex, ThreadsMutexGuard};
 
 /// A NUL-terminated UTF-8 argument; `None` when it is not UTF-8.
 ///
@@ -32,9 +32,10 @@ pub(crate) unsafe fn bytes_arg<'a>(bytes: *const u8, len: usize) -> &'a [u8] {
     }
 }
 
-/// The lock, taken as a panic left it: a panic inside a call was caught at the door, and the state
-/// behind the lock moves only once a call has succeeded.
-pub(crate) fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+/// The lock, one of threads in every build: a handle is called from any of the program's threads, in
+/// a build of one thread too. It is taken as a panic left it: a panic inside a call was caught at
+/// the door, and the state behind the lock moves only once a call has succeeded.
+pub(crate) fn locked<T>(value: &ThreadsMutex<T>) -> ThreadsMutexGuard<'_, T> {
     value.lock()
 }
 
@@ -42,8 +43,8 @@ pub(crate) fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// # Safety
 /// `handle` is null or points at a handle word these modules wrote, whose value is null or a live
-/// `Mutex<T>` they boxed.
-pub(crate) unsafe fn behind<'a, T>(handle: *const *mut c_void) -> Option<&'a Mutex<T>> {
+/// `ThreadsMutex<T>` they boxed.
+pub(crate) unsafe fn behind<'a, T>(handle: *const *mut c_void) -> Option<&'a ThreadsMutex<T>> {
     if handle.is_null() {
         return None;
     }
@@ -51,7 +52,7 @@ pub(crate) unsafe fn behind<'a, T>(handle: *const *mut c_void) -> Option<&'a Mut
     if value.is_null() {
         return None;
     }
-    Some(&*value.cast::<Mutex<T>>())
+    Some(&*value.cast::<ThreadsMutex<T>>())
 }
 
 /// Box a value behind a handle word, made where it stays: `make` writes it in the place it is
@@ -62,21 +63,22 @@ pub(crate) unsafe fn behind<'a, T>(handle: *const *mut c_void) -> Option<&'a Mut
 /// `make` writes a whole `T` at the place it is handed before it returns.
 #[cfg(feature = "transfer-endpoint")]
 pub(crate) unsafe fn adopt_in<T>(make: impl FnOnce(*mut T)) -> *mut c_void {
-    let at = core::ptr::NonNull::from(Box::leak(Box::<Mutex<T>>::new_uninit())).cast::<Mutex<T>>();
-    // SAFETY: `at` is a box of its own, valid for writes of a `Mutex<T>` and aligned for it, and
-    // nothing else reaches it; its value is written by `make` (the caller's contract) before the
+    let at = core::ptr::NonNull::from(Box::leak(Box::<ThreadsMutex<T>>::new_uninit()))
+        .cast::<ThreadsMutex<T>>();
+    // SAFETY: `at` is a box of its own, valid for writes of a `ThreadsMutex<T>` and aligned for it,
+    // and nothing else reaches it; its value is written by `make` (the caller's contract) before the
     // handle is handed out.
-    unsafe { make(Mutex::init_lock_at(at).as_ptr()) };
+    unsafe { make(ThreadsMutex::init_lock_at(at).as_ptr()) };
     at.as_ptr().cast::<c_void>()
 }
 
-/// Let go of the `Mutex<T>` a live handle of these modules holds: the release their owned types'
-/// facts name, which the rule's one drop body runs.
+/// Let go of the `ThreadsMutex<T>` a live handle of these modules holds: the release their owned
+/// types' facts name, which the rule's one drop body runs.
 ///
 /// # Safety
-/// `handle` is a live `Mutex<T>` these modules boxed, let go of once.
+/// `handle` is a live `ThreadsMutex<T>` these modules boxed, let go of once.
 pub(crate) unsafe fn free_held<T>(handle: *mut c_void) {
-    drop(Box::from_raw(handle.cast::<Mutex<T>>()));
+    drop(Box::from_raw(handle.cast::<ThreadsMutex<T>>()));
 }
 
 #[cfg(test)]
@@ -102,12 +104,12 @@ mod tests {
     #[test]
     fn a_boxed_value_is_found_behind_its_word_until_it_is_let_go() {
         let drops = AtomicUsize::new(0);
-        let word: *mut c_void = Box::into_raw(Box::new(Mutex::new(Counted {
+        let word: *mut c_void = Box::into_raw(Box::new(ThreadsMutex::for_threads(Counted {
             value: 7,
             drops: &drops,
         })))
         .cast();
-        // SAFETY: `word` holds the live `Mutex<Counted>` boxed above, let go of once, last.
+        // SAFETY: `word` holds the live `ThreadsMutex<Counted>` boxed above, let go of once, last.
         unsafe {
             locked(behind::<Counted<'_>>(&word).expect("a live value")).value += 1;
             let found = behind::<Counted<'_>>(&word).expect("a live value");

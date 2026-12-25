@@ -30,6 +30,9 @@ pub mod fed_input;
 // The tasks of a test, polled where it says or turned to their ends in the order of a seed.
 pub mod turns;
 
+// The bytes a frame leaves in a value moved out of it, told by what the stack held before.
+pub mod stack;
+
 // A multicast group of a test's own on the host's loopback.
 pub mod loopback_group;
 

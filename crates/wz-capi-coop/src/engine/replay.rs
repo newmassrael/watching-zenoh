@@ -4081,7 +4081,7 @@ mod tests {
         unsafe {
             PlanRoom::init_at(
                 core::ptr::NonNull::from(&mut *place).cast(),
-                crate::engine::table_rows::TableRows::for_a_test(0),
+                crate::engine::table_rows::UnmadeRows::for_a_test(0),
                 1,
             )
         };

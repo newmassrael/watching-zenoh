@@ -52,14 +52,14 @@ const ANY_CHUNKS: &str = "**";
 
 /// A key as the tree holds it: the text it shares with every key that passes through it.
 #[derive(Clone)]
-pub struct HeldKey {
+pub struct TreeKey {
     text: Arc<str>,
     end: u32,
     /// Where its last chunk starts.
     chunk: u32,
 }
 
-impl HeldKey {
+impl TreeKey {
     fn chunk(&self) -> &str {
         &self[self.chunk as usize..]
     }
@@ -71,7 +71,7 @@ impl HeldKey {
     }
 }
 
-impl Deref for HeldKey {
+impl Deref for TreeKey {
     type Target = str;
 
     fn deref(&self) -> &str {
@@ -79,7 +79,7 @@ impl Deref for HeldKey {
     }
 }
 
-impl core::fmt::Debug for HeldKey {
+impl core::fmt::Debug for TreeKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Debug::fmt(&**self, f)
     }
@@ -108,7 +108,7 @@ impl AskedKey for String {
     }
 }
 
-impl AskedKey for HeldKey {
+impl AskedKey for TreeKey {
     fn text(&self) -> &str {
         self
     }
@@ -194,7 +194,7 @@ impl KeySet {
         }
     }
 
-    pub(crate) fn iter(self, keys: &KeyTree) -> impl Iterator<Item = &HeldKey> + '_ {
+    pub(crate) fn iter(self, keys: &KeyTree) -> impl Iterator<Item = &TreeKey> + '_ {
         keys.heads(self.0).into_iter().map(|node| keys.key(node))
     }
 }
@@ -221,7 +221,7 @@ struct HeadRow {
 #[derive(Clone)]
 struct KeyNode {
     /// Its last chunk is the node's own.
-    key: HeldKey,
+    key: TreeKey,
     /// The hash of `key`, which a remote chooses.
     hash: u32,
     next_in_chain: Option<Place>,
@@ -514,7 +514,7 @@ impl KeyTree {
         at.expect("a key expression has a chunk")
     }
 
-    fn add(&mut self, parent: Option<Place>, hash: u32, key: HeldKey) -> Place {
+    fn add(&mut self, parent: Option<Place>, hash: u32, key: TreeKey) -> Place {
         let wild = is_wild(key.chunk());
         let place = self.nodes.insert(KeyNode {
             key,
@@ -573,7 +573,7 @@ impl KeyTree {
     }
 
     /// The key of the node at `place`.
-    pub(crate) fn key(&self, place: Place) -> &HeldKey {
+    pub(crate) fn key(&self, place: Place) -> &TreeKey {
         &self.nodes[place].key
     }
 
@@ -748,9 +748,9 @@ impl KeyTree {
 }
 
 /// The key `text` spells up to `end`, whose last chunk starts at `start`.
-fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> HeldKey {
+fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> TreeKey {
     let narrow = |at: usize| u32::try_from(at).expect("a key's length is a u16 on the wire");
-    HeldKey {
+    TreeKey {
         text: Arc::clone(text),
         end: narrow(end),
         chunk: narrow(start),

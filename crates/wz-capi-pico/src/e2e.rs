@@ -45,8 +45,8 @@ mod handle_word;
 #[cfg(feature = "transfer-endpoint")]
 pub(crate) use handle_word::adopt_in;
 pub(crate) use handle_word::{behind, bytes_arg, free_held, locked, utf8_arg};
-// The doors' lock: the host's (`wz-host-sync`, the leaf both libraries that compile the doors
-// link), with `std` or without, which takes no memory when it is first taken on any host. The
+// The doors' lock: the host's of threads (`wz-host-sync`, the leaf both libraries that compile the
+// doors link), with `std` or without, which takes no memory when it is first taken on any host. The
 // transfer endpoint, whose body both C ABIs compile, takes it from `wz-host-sync` itself.
 #[cfg(any(
     feature = "e2e-sender",
@@ -54,7 +54,7 @@ pub(crate) use handle_word::{behind, bytes_arg, free_held, locked, utf8_arg};
     feature = "instance-key",
     feature = "message-payload"
 ))]
-pub(crate) use wz_host_sync::Mutex;
+pub(crate) use wz_host_sync::ThreadsMutex;
 
 pub(crate) use crate::refusal_slot::{clear_refusal, write_refusal};
 
@@ -64,7 +64,7 @@ pub(crate) use crate::refusal_slot::{clear_refusal, write_refusal};
     feature = "transfer-receiver",
     feature = "transfer-sender"
 ))]
-pub(crate) fn unlocked<T>(value: Mutex<T>) -> T {
+pub(crate) fn unlocked<T>(value: ThreadsMutex<T>) -> T {
     value.into_inner()
 }
 
@@ -185,7 +185,7 @@ fn cell_values(
     feature = "message-payload"
 ))]
 pub(crate) fn adopt<T>(value: T) -> *mut c_void {
-    Box::into_raw(Box::new(Mutex::new(value))).cast::<c_void>()
+    Box::into_raw(Box::new(ThreadsMutex::for_threads(value))).cast::<c_void>()
 }
 
 /// The text of a loaned key expression, read through the pico ABI; `None` for the gravestone and

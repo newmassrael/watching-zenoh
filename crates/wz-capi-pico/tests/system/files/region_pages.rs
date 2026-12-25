@@ -62,7 +62,13 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_host_test_support::stall::until;
 
-#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "app-transport"))]
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
 #[path = "../../support/pipe_pair.rs"]
 mod pipe_pair;
 
@@ -1105,7 +1111,13 @@ fn the_pages_an_open_and_each_entity_write_measured() {
 /// The pages two sessions hold once a face joins them over a transport the program supplies, whose
 /// links keep their rows and queues with their session: each one's block, and what the join mapped
 /// beside the two.
-#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "app-transport"))]
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
 #[test]
 #[ignore = "a measurement of the pages of a program's links; run with --ignored --nocapture"]
 fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
