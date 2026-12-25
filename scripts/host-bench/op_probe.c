@@ -528,20 +528,33 @@ static int op_declare_qbl(void) {
 // Whether the session's read task waits in poll or select (see the header).
 static int tells_rest;
 
-static int op_open(void) {
+// The two parts of an open the program's thread executes, each a function of its own that op_open alone calls, once an
+// open: what callgrind counted of the call of one is what that part cost (scripts/lib/opcount_waits.py, PARTS).
+__attribute__((noinline)) static int opens_session(z_owned_session_t *opened) {
     z_owned_config_t config;
     if (make_config(&config) < 0) return -1;
-    z_owned_session_t opened;
     link_opened = NO_LINK;
     if (tells_rest) {
         expect_rest();
         atomic_store_explicit(&opening, 1, memory_order_relaxed);
     }
-    const z_result_t rc = z_open(&opened, z_move(config), NULL);
+    const z_result_t rc = z_open(opened, z_move(config), NULL);
     atomic_store_explicit(&opening, 0, memory_order_relaxed);
+    return rc;
+}
+
+__attribute__((noinline)) static void closes_session(z_owned_session_t *opened) {
+    z_drop(z_move(*opened));
+    // No tail call, which would leave the close to its caller.
+    __asm__ volatile("");
+}
+
+static int op_open(void) {
+    z_owned_session_t opened;
+    const int rc = opens_session(&opened);
     if (rc < 0) return rc;
     const int rested = tells_rest ? await_rest(REST_S) : 0;
-    z_drop(z_move(opened));
+    closes_session(&opened);
     return rested;
 }
 

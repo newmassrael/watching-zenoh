@@ -134,7 +134,7 @@ import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
 from bx_patterns import covers, may_overlap, minimal, problem  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 #: What the arm that builds nothing reads (changed_gate_selftests.py), so a submission that moves the
 #: declaration is told before it lands: bx.toml, and a module its imports read out of scripts/lib.

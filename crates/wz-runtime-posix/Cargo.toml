@@ -171,6 +171,10 @@ fragment-pacing = ["wz-runtime-coop/fragment-pacing"]
 # datagram a group's socket refused waits by on a link that keeps it (`wz-runtime-coop`'s
 # `multicast-send-hold`). Off by default.
 multicast-send-hold = ["fragment-pacing", "wz-runtime-coop/multicast-send-hold"]
+# The host datagram sockets' word of whether they take a datagram now (`wait_to_send` with no
+# wait), which a link asks before it promises a publish to all of its faces or none room
+# (`wz-runtime-coop`'s `room-promises`). Off by default: a socket then says it always does.
+room-promises = ["wz-runtime-coop/room-promises"]
 # Each datagram of a group link read with the address it was sent to and the interface it arrived
 # on, and kept only where it was sent to the link's group or a `#join=` group of it
 # (`wz-dgram-dest`): what lets several group links of one host share a port, the host handing
@@ -270,6 +274,7 @@ workspace = true
 
 # Why wz has a feature upstream does not, one line a feature.
 [package.metadata.wz.basis]
+room-promises = "use: A program that publishes to all of its links or to none has a datagram link whose socket is full send none of it, in place of the other links sending it alone."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its

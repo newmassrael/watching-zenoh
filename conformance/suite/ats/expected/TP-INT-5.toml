@@ -1,0 +1,47 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "fail"
+zenoh = "fail"
+wz-zenoh = "fail"
+zenoh-c = "fail"
+wz-zenoh-c = "fail"
+
+[[why]]
+libraries = ["zenoh-pico", "wz-pico"]
+text = '''
+zenoh-pico takes an Interest over a unicast link and does nothing with it. It tells every peer of what
+it declares and undeclares, asked or not, so the end of an Interest ends nothing. wz's library does
+as it does.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`',
+    '`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(_z_session_t *zn, const _z_network_message_t *n_msg) {`',
+]
+
+[[why]]
+libraries = ["zenoh", "wz-zenoh", "zenoh-c", "wz-zenoh-c"]
+text = '''
+The definition has the Interest of mode final stop the undeclarations too. The pinned implementation
+holds what it told a client past that Interest, as the client does, and tells it of the undeclaration;
+between peers it does not. wz's libraries do as it does.
+'''
+sources = [
+    '`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `.remove_simple_resource(res)`',
+    '`zenoh/src/net/routing/hat/peer/interests.rs` @ `.remove_simple_resource_interest(msg.id);`',
+]
+
+[faults]
+NamesWhole = "pass"
+UndeclaresUnsaid = "pass"
+KeepsInterest = "fail"
+DeclaresUnasked = "fail"
+UndeclaresUntold = "fail"
+TellsNothingLater = "inconc"
+NeverEnds = "inconc"
+SendsNothing = "inconc"
+MakesNoEntity = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"
