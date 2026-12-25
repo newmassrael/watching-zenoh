@@ -127,12 +127,12 @@ source "$here/build-evidence.sh"
 # The legs, each a row `package|scope|features|test-name-filter|handed-off-tests` with its features
 # joined by commas, none for a package in its own default form. They are the row table
 # `nondefault_test_legs.toml` (`scripts/lib/row_table.py`), whose header says what each field means,
-# read through `row_table.py --legs`, the one reader every program of the legs shares and the one
+# read through `leg_table.py`, the one reader every program of the legs shares and the one
 # judge of a row's shape. `LEG_NAMES` holds each leg's name, which is its key (`leg_keys`).
 LEGS_TABLE="$here/nondefault_test_legs.toml"
 LEGS=()
 LEG_NAMES=()
-if ! legs_listed="$(python3 "$here/row_table.py" --legs "$LEGS_TABLE")"; then
+if ! legs_listed="$(python3 "$here/leg_table.py" "$LEGS_TABLE")"; then
     echo "nondefault-tests: FAIL -- $LEGS_TABLE does not read as a table of legs" >&2
     exit 1
 fi
