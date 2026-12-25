@@ -618,6 +618,11 @@ does not carry (`ReadyRows`, `SessionDue`, the quiet look), which would cost it 
 the unit is done with, where the link called the session back from inside its receive. A unit lies where
 the link holds it between the two calls, so what was kept for the way out of the callback goes with it.
 
+A take ends at a record it leaves (a Query, a Reply, a run for the program). The walk hands that record
+with the take's frames gone, and the next take reads on in the unit the link still holds; a walk that
+ends first lets go of it (`FaceRx::end`). So the program's callback stands on the walk's frame and not
+on the take's.
+
 | the link's two calls | what they do |
 |---|---|
 | `next_unit` | reads as far as the next whole unit, and holds it where it lies: in the buffer, in the stream's own place, or at the head of a lending socket's queue |
@@ -632,7 +637,18 @@ the link holds it between the two calls, so what was kept for the way out of the
 | `take_or_lose` beside `take_input`, `UdpPort::put_back` | a take of its own for the link's end, and a datagram put back behind its slot |
 
 It is estimated, not measured: nine to thirteen fewer lines of L1 a batch received, and the receive's
-frame no longer under a callback. The images are to give back what 5a left, pdef 96 and api 144.
+frame no longer under a callback. It gives the images nothing back: nostd grew by 192 and pdef by 304
+before `unit_over` read the front at one site.
+
+What is left of the pump, in the order it is taken:
+
+| step | what goes |
+|---|---|
+| 5e | `links_tell` and `ReadyRows` on a step a mark called for: a row holds the bit of its link, the door's one reading of the marks is handed to the pump's loop, and the loop turns the rows whose bit stands; `row_step` folds into that loop |
+| 5f | the walk of the rows on a step with nothing to do: the earliest due, the marks to look at and one word of flags lie together in one line of the session |
+
+The four images hold neither `links_tell` nor the look that stands, so 5e owes them what 5a and 5d left
+from `row_step`, `walk_read` and the take alone.
 
 ## 7. Risks
 
