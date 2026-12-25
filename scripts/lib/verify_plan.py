@@ -195,9 +195,9 @@ class Unit:
 UNITS: tuple[Unit, ...] = (
     Unit("library", "wz-capi-pico", "library", targets=LIB_TESTS, least=2005),
     # The library is built without `std`, which the engine's tests are written on.
-    Unit("library", "wz-capi-coop", "library", tests_with=("std",), least=1912),
+    Unit("library", "wz-capi-coop", "library", tests_with=("std",), least=1926),
     Unit("library", "wz-runtime-coop", "library", least=886),
-    Unit("library", "wz-session-core", "library", lanes=SAFETY, least=5527),
+    Unit("library", "wz-session-core", "library", lanes=SAFETY, least=5538),
     # The C library's memory instruments, `#[ignore]`d in every default sweep: an allocation failed at
     # every point of a call, each a process of its own, and the allocations of each operation family
     # after open, in the library's build. One test at a time, as each sweep runs its processes at once.
@@ -208,9 +208,9 @@ UNITS: tuple[Unit, ...] = (
          targets=LIB_TESTS, least=878),
     Unit("kit-client", "wz-session-mcu", "kit:client-fixed-get", lanes=SAFETY, least=147),
     Unit("kit-client", "wz-runtime-coop", "kit:client-fixed-get", lanes=SAFETY, least=295),
-    Unit("kit-client", "wz-session-core", "kit:client-fixed-get", lanes=SAFETY),
+    Unit("kit-client", "wz-session-core", "kit:client-fixed-get", lanes=SAFETY, least=2204),
     Unit("kit-pico", "wz-runtime-coop", "kit:pico-abi", lanes=SAFETY, least=680),
-    Unit("kit-pico", "wz-session-core", "kit:pico-abi", lanes=SAFETY, least=4592),
+    Unit("kit-pico", "wz-session-core", "kit:pico-abi", lanes=SAFETY, least=4601),
     # The interpreter's written units: forms miri_inventory.py does not make (a few tests named of
     # a module whose other tests open sockets, which it does not have; a build script's
     # environment; a module of the host's calls the interpreter has). It makes the rest.

@@ -25,7 +25,7 @@ and resolves the set when the lane runs:
 
 A crate whose tests are written behind a feature its build leaves out is tested with that feature
 added (`Unit.tests_with`): the library is built without `std`, which the tests of `wz-capi-coop` are
-written on, and built as the library is the crate compiled 264 of its tests and none of the
+written on, and built as the library is the crate compiled 264 of its tests, and none of the
 engine's. What the added feature changes outside the tests there is the checks of the lock order and
 the task that keeps a lease beside the reads.
 
