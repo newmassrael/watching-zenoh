@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Six abstract test cases judge what a session does between its opening and its end. TP-KA-2 and TP-KA-3 are on the KeepAlive an implementation sends and those it reads, TP-CLOSE-3 on the Close of its peer, TP-DECL-3 and TP-DECL-4 on the undeclaration of a subscriber, and TP-ROUTE-3 on a router that reads two. None waits on a time to say that nothing came: a sample or a Push sent after what is judged says it. An undeclaration may carry a key expression of the scope 0 with no suffix, which zenoh's own session writes and reads as no key, so the case takes it for none.
+'''
+changes = '''
+- conformance/suite/ats: the cases, components and configurations of TP-KA-2, TP-KA-3, TP-CLOSE-3, TP-DECL-3, TP-DECL-4 and TP-ROUTE-3, and six templates
+- conformance/suite/requirements/base-network.toml: B-DECL-5 says that an extension of the scope 0 with no suffix names no key
+- conformance/suite/purposes/network.toml: TP-DECL-3 holds only an extension with a key to a/b
+- crates/wz-conformance-run: the made implementation holds each of its subscribers, sends a KeepAlive as its session opens, reads one, and ends its link at a Close; fifteen faults
+- crates/wz-conformance-run: the made router holds several subscribers of a face and takes undeclarations
+- conformance/suite/ats/records: eleven records, of zenoh-pico and of wz-zenoh-c
+'''
+verification = '''
+- cargo test -p wz-conformance-run --lib -- interpreted catalog: 62 passed
+- cargo test -p wz-conformance-suite --lib -- ats documents structure check upper: 94 passed
+- wz_conformance_run_it records: 4 passed
+- wz_integration_tests_system conformance_cases_netns: 2 passed over six libraries; the six cases pass on each that selects them
+- clippy -D warnings of wz-conformance-run, wz-conformance-suite and wz-integration-tests: exit 0
+- land_preflight.py --tip: exit 0
+'''
+carry = '''
+- TP-CLOSE-3 lets one message of the session pass after the Close it sends, since it can have crossed it on the link
+- As a client, wz-zenoh and wz-zenoh-c undeclare with an extension that names no key, and zenoh with none
+- TP-JOIN-1 and TP-JOIN-2 need a multicast link in the lower tester
+'''
