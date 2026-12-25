@@ -222,7 +222,10 @@ fn a_declaration_read_late_joins_the_pieces_that_followed_it_again() {
             false,
             &frame_carrying(&push(receiver_space(7, None), &piece)),
         );
-        asked.send(0, true, &put(step as u8, 4));
+        // The wait for the lost segment is over once enough follow it.
+        for n in 0..A_STEP {
+            asked.send(0, true, &put(n as u8, 4));
+        }
         let took = asked.step(&alloc::format!("step {step}"));
         compared += took
             .iter()
