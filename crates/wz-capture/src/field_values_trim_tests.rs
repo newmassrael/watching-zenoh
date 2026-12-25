@@ -131,7 +131,7 @@ fn a_call_at_the_ceiling_folds_what_arrived_and_knows_the_key_a_gone_row_declare
     tap.send(&declare_kexpr(7, "demo/pose"));
     let mut cursor = 0;
     let mut settled = 0;
-    for step in 0..40i64 {
+    for step in 1..=40i64 {
         for part in 0..2 {
             tap.pose(step * 10 + part);
         }
