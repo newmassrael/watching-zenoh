@@ -5192,18 +5192,13 @@ selftest() {
     held="$(PICO_CMP_SEPARATE_THREADS=1 opprofile_ir "$dir/threads")/$(PICO_CMP_SEPARATE_THREADS=0 opprofile_ir "$dir/threads")"
     selftest_check "opprofile_ir: the totals of a run's threads kept apart are summed, a run of one file is read alone" \
         "$held" "42/"
-    held="$(bench_transport=tcp
+    held="$(for n in tcp multicast; do
         for op in get declare-recv open put; do
-            opprofile_relayed "$op" && printf 'relayed '
-            opprofile_windowed "$op" && printf 'windowed '
+            bench_transport="$n" opprofile_relayed "$op" && printf 'relayed '
+            bench_transport="$n" opprofile_windowed "$op" && printf 'windowed '
             printf '%s/' "$op"
         done
-        bench_transport=multicast
-        for op in get declare-recv open put; do
-            opprofile_relayed "$op" && printf 'relayed '
-            opprofile_windowed "$op" && printf 'windowed '
-            printf '%s/' "$op"
-        done)"
+    done)"
     selftest_check "opprofile_relayed and opprofile_windowed: what a transport's operations are read through" "$held" \
         "relayed get/relayed windowed declare-recv/windowed open/put/get/declare-recv/windowed open/put/"
     mkdir -p "$dir/window"
