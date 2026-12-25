@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+bx judges main's forms after each landing by itself now: bx.toml declares the set, whose plan is this repository's, and names it in [land] after. bx keeps the answers and hands them to the next plan. The static gates are judged there beside the forms. An item that conflicts with main is returned when bx finds the conflict, where it only wrote it down before.
+
+The forms a landing asks for no longer stop at the edge of the changed crate's workspace. The zenoh programs on the cooperative engine (lane E19) build crates by their path from a workspace of their own, and no landing asked them to compile. They are asked now where they name a pub item the change took or moved.
+
+A landing whose forms come near the memory the hook lets their derivation take is named after it lands, before one is refused for it. The budget is not raised.
+'''
+changes = '''
+- bx.toml: [checks.postsubmit-forms], in the fleet's lowest band; [land] after and early = "return".
+- postsubmit_forms.py --plan: a tree of which no form was read, or a lane the reader gave no unit, is a failure and not the answer that nothing is to be judged. A form's line asks bx to keep its pass; a lane's does not, since its verdict hangs on the tools of its machine. Each part of C0 and C0s is judged at a turn.
+- postsubmit_forms.py: a derivation that held 3/4 or more of the budget of nondefault_legs.py in tool_budgets.toml adds a unit, postsubmit-forms:memory, that fails and says both numbers; the next derivation under that line has it pass.
+- leg_forms.py asks a package of another workspace that builds a changed one by its path, for its uses alone, and names in a form's unit every manifest cargo opens to load its workspace.
+- lane_digest.py reads the imports of its own code by line and not by syntax tree.
+'''
+verification = '''
+- On the joined tip the selftests of gate_ledger.py, lane_digest.py (524 cases), lane_graph.py (187), leg_forms.py, nondefault_legs.py, postsubmit.py, postsubmit_forms.py (108) and tool_memory_gate.py (97) pass, and so do the static gates.
+- Six changes of the memory unit's lines, each made alone, are red.
+- The derivation on the joined tip, asking across workspaces, peaks at 306 MB over a range of 28 items and 341 MB over one of 44, of the hook's 512 MB; its line of 3/4 is 384 MB.
+- Read over three landings of 2026-12-24: 358, 45 and 22 forms before the ask across workspaces, 366, 45 and 22 after; the eight are the programs of the three differential workspaces, four fuzz packages and the slot node.
+- Not run: the plan over this repository, a turn of bx after a landing, the memory unit against bx, and the compiles of the eight forms added.
+'''
+carry = '''
+- The memory named is that of the turn's own range. A turn that reads several landings at once asks more than each of them did before landing, so it can name a range no hook was near refusing.
+- On a landing of 366 forms the cooperative programs' compile ranks 227th, past the 30 asked before a landing, so it is judged after it; the lane's legs run after it too.
+- scripts/land.sh still starts the older turn of the same units after each submission, until ten landings are read to have had bx's.
+- The time and memory of a whole plan over this repository are not measured.
+- The kept analyses of lane_digest.py are made again once, since its code moved.
+'''
