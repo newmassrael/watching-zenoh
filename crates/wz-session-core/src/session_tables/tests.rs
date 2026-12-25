@@ -16526,7 +16526,7 @@ fn a_key_is_cut_by_its_facts_where_its_text_cuts_it() {
         let stated = own_stated(cut, None, false);
         for key in ["demo/a", "demo/a/**", "demo/a$*/b", "*/a", "a", ""] {
             assert_eq!(
-                Ok(stated.cut_read(key, Some(KeyFacts::of(key)))),
+                Ok(stated.cut_read(key, KeyFacts::of(key))),
                 stated.cut(key, Quota::UNBOUNDED),
                 "{cut:?} of {key:?}"
             );

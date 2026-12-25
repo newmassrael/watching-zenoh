@@ -197,6 +197,8 @@ impl EntityKeyDeclaration {
 }
 
 /// How many bytes of `key` its non-wild prefix ([`non_wild_prefix`]) covers.
+// Out of line: a key that holds a wildcard and a refused one alone are searched.
+#[inline(never)]
 fn non_wild_len(key: &str) -> usize {
     let bytes = key.as_bytes();
     match bytes.iter().position(|&b| b == b'*') {
@@ -297,15 +299,16 @@ impl KeyStated {
         if !longest.admits(key.len()) {
             return Err(RegisterError::KeyexprTooLong);
         }
-        Ok(self.cut_read(key, None))
+        Ok(self.cut_read(key, KeyFacts::of(key)))
     }
 
-    /// [`Self::cut`] of a key within the session's bound, read off its text's facts where the
-    /// caller read them: a key with no wildcard is not searched for its first.
-    pub(super) fn cut_read<'k>(&self, key: &'k str, facts: Option<KeyFacts>) -> OwnCut<'k> {
-        let (prefix, _) = match facts {
-            Some(facts) if self.cut == OwnPrefix::NonWild && !facts.holds_wildcard() => (key, ""),
-            _ => self.cut.split(key),
+    /// [`Self::cut`] of a key within the session's bound, whose text's facts the caller read for an
+    /// entity that declares its non-wild prefix: a key with no wildcard is not searched for its
+    /// first.
+    pub(super) fn cut_read<'k>(&self, key: &'k str, facts: KeyFacts) -> OwnCut<'k> {
+        let (prefix, _) = match self.cut {
+            OwnPrefix::NonWild if !facts.holds_wildcard() => (key, ""),
+            cut => cut.split(key),
         };
         // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
         // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
@@ -544,8 +547,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 RegisterError::KeyexprTooLong,
             )));
         }
-        // A listener's row keeps the facts of its key; a write filter's keeps none.
-        let facts = matches!(entity, RowAsk::Listener(_)).then(|| KeyFacts::of(key));
+        // A listener's row keeps the facts of its key, and a non-wild prefix is cut by them.
+        let facts = match (&*entity, stated.cut) {
+            (RowAsk::WriteFilter { .. }, OwnPrefix::Whole | OwnPrefix::Nothing) => {
+                KeyFacts::default()
+            }
+            _ => KeyFacts::of(key),
+        };
         let cut = stated.cut_read(key, facts);
         if links.is_some() && !self.declare_rules.honours() {
             return Err(refused(Unnamed::SetNotHonoured));
@@ -619,7 +627,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         ask.make_untold();
                     }
                     let into = DeclaredTable::of_listener(ask.kind);
-                    let facts = facts.unwrap_or_else(|| KeyFacts::of(key));
                     self.write_listener(
                         (key, facts),
                         form,
