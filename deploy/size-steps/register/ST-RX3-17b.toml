@@ -1,0 +1,22 @@
+title = "one thread keeps the ids of a list every node holds by their places, each with the row it reached"
+design = "docs/size/steps/turn-work.md"
+section = "9.9"
+status = "branch"
+branch = "st-rx3-17-1226"
+change = "I191e17dce5d7893aad6c82a4c6e2b75d367520a7"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# For the forty cells of several keys the profile of one thread loses, whose ids are of a list given at the open.
+# No image named here names push-runs.
+# RAM of one link of one thread on 64 bits, read by the size test: what is kept of its Pushes was 120 B and is 160.
+# So +40 a link until what follows is on main, and the replacement ST-RX3 is not closed before both are:
+# 1. a dictionary laid in one block, 72 B less a session by its design, to be measured there: -32 with one link, +8 with two;
+# 2. the query plane's address each link's records hold (FaceRecords::plane, 8 B), given to the gets' lane: 0 with two links.
+# Each link after the second is 32 more then.
+estimate = [0, 0]
+deletes = [
+    "the length of a kept Push's room, kept beside the front whose end tells it",
+    "the match of a listed id's key against every subscription, once for each message",
+]
+after = ["ST-RX3-17a"]
