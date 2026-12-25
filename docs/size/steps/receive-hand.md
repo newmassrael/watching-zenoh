@@ -133,8 +133,9 @@ What is deleted: the eight asks, and the place's hold, let-go and cut among the 
 ## 7. A message on a key the one before it was not on
 
 Sixteen Frames of one receive, one thread, 8 B, a different key of thirteen bytes in each and one subscriber
-on a wildcard (M, at d1ca3bd473b): 4,179 instructions a message, where a repeat of the key costs 1,050. None of
-it is built; it comes after the step that reads a link's bytes where they lie.
+on a wildcard (M, at d1ca3bd473b): 4,179 instructions a message, where a repeat of the key costs 1,050. Of it
+rxs-K1 is built, the key read and proved once; the rest comes after the step that reads a link's bytes where
+they lie.
 
 | what a new key pays | instructions (M) | what the code asks | what may go |
 |---|---:|---|---|
@@ -150,7 +151,10 @@ it is built; it comes after the step that reads a link's bytes where they lie.
 - **The key is read and proved twice by one receive**: by the read of the whole Push (`read_push`), and again by
   `front_of`, which reads past the key only to learn where the Push's body begins. The first read holds the
   key's own bytes, so where they end in the wire is a subtraction. That is 184 of the 4,179 (D), for every
-  message a repeat does not answer, one alone in its receive too.
+  message a repeat does not answer, one alone in its receive too. rxs-K1 takes it away: the note keeps the low
+  byte of the address its key ends at, and the keep takes the Push's own address from it. A key that is an id
+  alone has no bytes there, so its end is counted from the id, and a Push whose id is written longer than it
+  need be is not kept.
 - The pattern's walk is 859 for thirteen bytes against twelve: three bodies for a pattern whose one wildcard is
   its last chunk. A pattern read once, at its declaration, into the plain bytes before its first wildcard would
   refuse or pass most keys by a compare; what it holds is to be laid beside the facts the table keeps already,

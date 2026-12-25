@@ -803,6 +803,19 @@
 "wz-capi-c:transfer_endpoint:::ce1a8f8f session-step" = ""
 "wz-capi-c:transfer_endpoint:::ce1a8f8f transfer-endpoint" = ""
 
+# The smallest session a program's own link carries: one face, one thread, no policy of the defaults
+# and nothing listened for, the form nearest to zenoh-pico's own client. The whole suite, so a test
+# that takes a listener, a second lock or a wider table for granted fails here; the seat a flag marks
+# and the get whose Finals are counted by no face (`engine::seat::tests::`,
+# `engine::get::tests::`) are built in it too. Scope `lane`: some 650 tests ran 20 s on a build
+# host beside other runs (2026-12-25).
+"wz-capi-coop:*:2d28dffa" = "wz-capi-coop|lane||"
+"wz-capi-coop:*:2d28dffa -default" = ""
+"wz-capi-coop:*:2d28dffa app-transport" = ""
+"wz-capi-coop:*:2d28dffa push" = ""
+"wz-capi-coop:*:2d28dffa query" = ""
+"wz-capi-coop:*:2d28dffa std" = ""
+
 # The engine's suite where one thread steps the session (no `threads`): the links, the handshake,
 # the reassembly and the waits a build with a read task states beside it. Scope `lane`: its tests
 # ran 112 s beside other runs on a 32-core host (2026-12-14). With `time-base`: a session on the
@@ -1225,15 +1238,6 @@
 "wz-capi-coop:engine::filter_scope::tests:::d050a176" = "wz-capi-coop|hook|engine::filter_scope::tests::|"
 "wz-capi-coop:engine::filter_scope::tests:::d050a176 publish-target" = ""
 
-# The engine with queries and nothing its defaults turn on, the smallest build that holds a get:
-# without threads the event sink of the read states a take of units with no lock to hold, and
-# without `get-legs-by-face` a get's column of Finals takes four bytes where the reading of its
-# row took eight, so the row is judged whole with the padding beside that column
-# (`engine::get::tests::`). A change to either compiled in no form its author built.
-"wz-capi-coop:engine::get::tests:::1696d3ac" = "wz-capi-coop|hook|engine::get::tests::|"
-"wz-capi-coop:engine::get::tests:::1696d3ac -default" = ""
-"wz-capi-coop:engine::get::tests:::1696d3ac query" = ""
-
 # The session's half of a node's gossip on a node that routes, whose router and not its own table
 # holds the locators a dial that ended goes on to (`engine::gossip::tests::`).
 "wz-capi-coop:engine::gossip:::00bb9cbb" = "wz-capi-coop|hook|engine::gossip::|"
@@ -1427,16 +1431,6 @@
 "wz-capi-coop:engine::seat::tests:::34595c67 -default" = ""
 "wz-capi-coop:engine::seat::tests:::34595c67 std" = ""
 "wz-capi-coop:engine::seat::tests:::34595c67 threads" = ""
-
-# The session's one reader (`concurrent-reads` off, a default of the crate), as the zenoh-pico
-# preset builds the engine: a read beside the reader reads nothing and no read leads another. The
-# reader's seat itself (`engine::seat::tests::`), and the read task's tests on a host's links,
-# the program's read beside the task among them (`tests::listen_host::`). The crate's other
-# defaults are named, so the switch is the one the rows leave out. A build of one thread marks
-# the seat with a flag, which the first row reads without `threads`.
-"wz-capi-coop:engine::seat::tests:::8c0048c7" = "wz-capi-coop|hook|engine::seat::tests::|"
-"wz-capi-coop:engine::seat::tests:::8c0048c7 -default" = ""
-"wz-capi-coop:engine::seat::tests:::8c0048c7 std" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508" = "wz-capi-coop|hook|engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone|"
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 app-transport" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 group" = ""
@@ -5998,7 +5992,8 @@
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 time-base" = ""
 
 # Two segment senders at once in a build of one thread (`single-thread`): each piece of a split is
-# joined in a block of the pools, which both splits reach, so their lock is one of threads there. With the model checker (`model`), so the two run under every schedule of theirs.
+# joined in a block of the pools, which both splits reach under a lock of threads the splits share.
+# With the model checker (`model`), so the two run under every schedule of theirs.
 "wz-capi-pico:files::segment_senders_across_threads:::3d537e62" = "wz-capi-pico|lane|files::segment_senders_across_threads::|"
 "wz-capi-pico:files::segment_senders_across_threads:::3d537e62 -default" = ""
 "wz-capi-pico:files::segment_senders_across_threads:::3d537e62 model" = ""

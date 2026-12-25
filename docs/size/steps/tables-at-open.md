@@ -57,7 +57,7 @@ So one of the four images of the verdict moves at step 1: pdef.
 - **The records of builds**: five manifests of `deploy/fixtures/manifests/measured` list the
   feature. Each records a build that was made from a committed tree, so none is edited; a new record
   replaces it when its platform is built again.
-- **The public header**: `crates/wz-capi-core/include/zext/memory.h` tells a program what
+- **The public header**: `crates/wz-capi-port/include/zext/memory.h` tells a program what
   `zext_config_get_plan` states in the on-use form.
 
 The form is an axis option and not a capability: `deploy/wz-config.toml` gives it no id, the header
@@ -119,9 +119,10 @@ Three things had another user:
 `grow-with-peers` is not `tables-on-use`: `wz-capi-c` and `wz-zenoh` name it so that what remote
 peers add may pass the rows the build fixes, on the allocator, after the open. It is outside this
 replacement. `bounded::OnUse` stays while those two crates name it, for `ChainGrowth for
-GrowingTable`, `ChainStore for OnUse`, `HeapChains` and `OwnSessionChains`: whether a chain with no
-limit of size may take memory after the open is the owner's answer to give, and the bodies are
-decided by it.
+GrowingTable`, `ChainStore for OnUse`, `HeapChains`, `OwnSessionChains` and
+`chain_staging::OwnStaging`: whether a chain with no limit of size may take memory after the open is
+the owner's answer to give, and the step `ALLOC-grown-chains` of the register deletes the bodies or is
+withdrawn by it.
 
 ## 5. The target
 

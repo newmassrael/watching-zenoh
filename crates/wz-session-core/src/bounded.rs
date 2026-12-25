@@ -5710,8 +5710,11 @@ impl<const N: usize> BoundedString<N, Profile> {
 impl<const N: usize, P: Storage> BoundedString<N, P> {
     /// The declared logical byte capacity `N`. Advisory on `Heap`; the hard
     /// byte limit `push_str` / `push` enforce on [`Static`].
+    pub const CAPACITY: usize = N;
+
+    /// [`Self::CAPACITY`], of a string at hand.
     pub const fn capacity(&self) -> usize {
-        N
+        Self::CAPACITY
     }
 
     /// Append a string slice. `Ok(())` always on `Heap`;

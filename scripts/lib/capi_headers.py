@@ -41,7 +41,7 @@ import abi_register  # noqa: E402  (the registers, and the rule a token is resol
 
 ROOT = Path(__file__).resolve().parents[2]
 #: The headers the pico library's packages hold: zext.h, its zext/ headers and zext_spi.h.
-PICO_INCLUDE = Path("crates/wz-capi-core/include")
+PICO_INCLUDE = Path(abi_register.ZEXT_INCLUDE)
 
 
 class Unshippable(Exception):
@@ -175,7 +175,7 @@ def selftest() -> int:
         put(PICO_INCLUDE / "zext" / "b.h", "/* " + abi_register.token_of("gone") + " */\n")
         why = refused(lambda: stage(out, root, numbers=Numbers(root, pico)))
         expect("a token that names no record is refused, by its file, and nothing is staged",
-               why is not None and why.startswith("crates/wz-capi-core/include/zext/b.h:")
+               why is not None and why.startswith(f"{PICO_INCLUDE.as_posix()}/zext/b.h:")
                and not out.exists(), why)
         (root / PICO_INCLUDE / "zext" / "b.h").unlink()
         written = stage(out, root, numbers=Numbers(root, pico))

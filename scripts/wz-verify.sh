@@ -208,9 +208,9 @@ take_sources() {
         rm -f -- "$scratch"
     fi
     # The blobs `add -A` writes name files no commit holds: they land in a scope of the listing
-    # (git_tree.py --scratch), never in the repository's objects.
+    # (git_scratch.py), never in the repository's objects.
     # shellcheck disable=SC2016  # the script is the inner shell's
-    GIT_INDEX_FILE="$scratch" python3 -I "$root/scripts/lib/git_tree.py" --scratch "$tree" -- bash -c '
+    GIT_INDEX_FILE="$scratch" python3 -I "$root/scripts/lib/git_scratch.py" "$tree" -- bash -c '
         set -euo pipefail
         tree="$1"
         into="$2"
@@ -560,7 +560,7 @@ store_selftest() {
     printf 'fn g() {}\n' >"$tree/tools/wz-verify/src/added.rs"
     rm -f -- "$tree/rust-toolchain.toml"
     take_sources "$taken.edited"
-    git -C "$tree" checkout -q -- . && rm -f -- "$tree/tools/wz-verify/src/added.rs"
+    git -C "$tree" checkout -q -- tools/wz-verify rust-toolchain.toml other.txt && rm -f -- "$tree/tools/wz-verify/src/added.rs"
     edited="$(commit_of "$taken.edited")"
     git -C "$tree" archive "$edited" | tar -C "$fixture/copy" -xf -
     # Red when what is built is read from the checkout again and not from what was keyed.
@@ -588,7 +588,12 @@ store_selftest() {
 
     # This script itself, in the fixture's checkout, asked a gate that allows no build.
     local unbuilt rc=0
-    ln -s -- "$root/scripts" "$tree/scripts"
+    # Each file by its name: the reader of a lane's inputs (scripts/lib/lane_digest.py) takes a word
+    # that names the directory for all of it, in the key of every lane that calls this file.
+    mkdir -p -- "$(dirname -- "$tree/scripts/lib/git_scratch.py")"
+    ln -s -- "$root/scripts/wz-verify.sh" "$tree/scripts/wz-verify.sh"
+    ln -s -- "$root/scripts/lib/artifact-root.sh" "$tree/scripts/lib/artifact-root.sh"
+    ln -s -- "$root/scripts/lib/git_scratch.py" "$tree/scripts/lib/git_scratch.py"
     unbuilt="$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" || rc=$?
     # Red when it builds the binary it lacks, or passes a gate nothing asked.
     expect "a call that allows no build judges nothing where no binary is kept: $unbuilt" \
@@ -597,7 +602,7 @@ store_selftest() {
     sources="$plain" keep_entry "$fixture/kept" "$(store_entry "$plain")"
     expect "CONTROL: and is answered where one is" \
         test "$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" = "ran a_gate"
-    rm -f -- "$tree/scripts"
+    rm -f -- "$tree/scripts/wz-verify.sh" "$tree/scripts/lib/artifact-root.sh" "$tree/scripts/lib/git_scratch.py"
 
     local store="$fixture/store" i now
     # What a slow writer has written so far is read off the store: its file holds the first half.

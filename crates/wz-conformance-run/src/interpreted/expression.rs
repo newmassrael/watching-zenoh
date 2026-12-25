@@ -304,6 +304,10 @@ impl Scalar {
             },
             (Scalar::Bool(held), Type::Bool) => Ok(Datum::Bool(held)),
             (Scalar::Text(text), Type::Text(most)) if text.len() <= *most => Ok(Datum::Text(text)),
+            // A text written where octets stand is the octets of its UTF-8.
+            (Scalar::Text(text), Type::Octets(most)) if text.len() <= *most => {
+                Ok(Datum::Octets(text.into_bytes()))
+            }
             (Scalar::Other(Datum::Octets(held)), Type::Octets(most)) if held.len() <= *most => {
                 Ok(Datum::Octets(held))
             }
@@ -491,6 +495,11 @@ mod tests {
             Ok(Datum::Text("ab".to_string()))
         );
         assert!(into(text("abc"), Type::Text(2)).is_err());
+        assert_eq!(
+            into(text("ab"), Type::Octets(2)),
+            Ok(Datum::Octets(b"ab".to_vec()))
+        );
+        assert!(into(text("abc"), Type::Octets(2)).is_err());
         let held = || Scalar::Other(Datum::Octets(vec![1, 2]));
         assert_eq!(into(held(), Type::Octets(2)), Ok(Datum::Octets(vec![1, 2])));
         assert!(into(held(), Type::Octets(1)).is_err());
