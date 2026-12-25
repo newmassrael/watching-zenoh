@@ -4319,16 +4319,29 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The session is done with `unit` and reads on (`SessionDatagramLink::unit_after`): the next one
-    /// where the link holds input. A place of the stream's own that holds more past the unit stays
-    /// the link's, the front there read once, as the next unit's.
+    /// where the link holds input. A place of the stream's own stays the link's while it holds more
+    /// past the unit, the front there read once, as the next unit's.
+    // Laid out for a batch that ends its place, as most do: `unit_over`, which asks what only a
+    // buffer or a kept unit has, is not run for it.
     pub(crate) fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
         #[cfg(feature = "placed-reads")]
-        if self.rx.place.get().is_some() && !self.gone() {
+        if self.rx.place.get().is_some() {
             let start = self.rx.spent.get().wrapping_add(unit.used());
-            if start < self.rx.held.get() {
+            let ends = start == self.rx.held.get();
+            if ends || !self.gone() {
                 self.rx.out.set(false);
                 self.unit_passed();
                 self.rx.spent.set(start);
+                if ends {
+                    self.rx.place.set(None);
+                    self.rx.spent.set(0);
+                    self.rx.held.set(0);
+                    self.rx.behind.set(Behind::Part);
+                    self.stream_socket().let_go_input(start);
+                    if !self.input_held() {
+                        return None;
+                    }
+                }
                 return self.receive_placed();
             }
         }
@@ -9558,6 +9571,28 @@ mod tests {
             assert_eq!(received(&link), None);
             assert_eq!(link.lost(), None);
         }
+    }
+
+    /// A place that ends with its batch goes back as the session reads on from that batch, which is
+    /// handed nothing where the stream tells of no more, and asks the stream for no other place. The
+    /// CONTROL is the batch put behind, a later receive's. Turned red by a link that keeps the place
+    /// of a batch read to its end, or that lets go of it twice.
+    #[cfg(feature = "placed-reads")]
+    #[test]
+    fn a_place_that_ends_with_its_batch_goes_back_as_the_session_reads_on() {
+        let link = placing(buffer());
+        let stream = link.held::<Placing>();
+        stream.put(&batch(b"one"));
+        let unit = link.next_unit().expect("a whole batch");
+        assert!(stream.held.get(), "CONTROL: the unit's");
+        assert!(link.unit_after(unit).is_none());
+        assert!(!stream.held.get());
+        assert_eq!(stream.let_go.get(), 1);
+        assert!(!link.holds_input());
+        stream.put(&batch(b"two"));
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+        assert_eq!(stream.let_go.get(), 2);
+        assert_eq!(link.lost(), None);
     }
 
     /// A link closed while its session holds a unit in a place of its stream's reads its peer out
