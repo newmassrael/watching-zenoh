@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The script that runs a gate of tools/wz-verify built a copy of the gates' sources in the checkout's own target directory. Cargo names a package by its place under its workspace, so the copy's library had the name of the checkout's, and what cargo keeps of its build named the copy's files. A cargo test --release run in the checkout asked whether those files had moved, found they had not, and tested the library of another commit: a red that was not its own, or a pass that was not. It stood from 2026-12-24 06:35 (54be6d555cc) and was found by a session that read a build machine's slot.
+'''
+changes = '''
+- scripts/wz-verify.sh builds a copy in target/of-sources, where the copies still build on each other, and takes the binary from there.
+- Each call takes away target/sources, the copy an earlier run left in the checkout's directory. Cargo then misses the files the wrong library was built from and builds it again.
+- The script's selftest asks, by a cargo that only says where it was told to build, that a copy and the checkout build apart, for both packages.
+- docs/design/land-submit-side.md, section 4, says why.
+'''
+verification = '''
+- shellcheck is clean and the static gates pass; those gates ran through the changed script, with a binary of bx's making.
+- The script's selftest was not run by its author: a landing's preflight runs it, as an arm of a changed script.
+- The wrong reuse itself was not made again here; the cause is read from cargo's records in a build machine's slot and from the script.
+- No lane's verdict was of such a library: no lane of main runs a cargo test of tools/wz-verify, and the one a branch adds builds in the dev profile, in target/debug. What was run by hand with --release since that time is not to be believed.
+'''
+carry = '''
+- A slot stays wrong until a run of this script passes through it, or until target/sources is taken out of it.
+- The first copy built in each slot after this builds its dependencies again.
+'''
