@@ -3301,7 +3301,7 @@ def validate_limits(limits: list[dict]) -> list[str]:
 POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 # Who does what a policy says once a session's router speaks for it: one of the words, or the
-# values the router does as.
+# values the router does as. `any` is the router in one way whatever the value.
 ON_NODE_KEY = "on_node"
 ON_NODE_WORDS = ("session", "router", "any")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
@@ -3347,8 +3347,8 @@ def policy_binding_problems(pid: str, pol: dict) -> list[str]:
 
 def on_node_problems(pid: str, pol: dict) -> list[str]:
     """Who does what a policy says once the session's router speaks for it (`on_node`): the
-    session, the router, the router in a way no value asks to be otherwise, or the values the
-    router does as, some of the policy's and not all of them. Every policy states it: one that did
+    session, the router, the router in one way whatever the value, or the values the router does
+    as, some of the policy's and not all of them. Every policy states it: one that did
     not would be a value a node was told and does not run."""
     where = f"policy `{pid}`"
     if ON_NODE_KEY not in pol:
@@ -3387,14 +3387,24 @@ def router_sources() -> dict[str, str]:
     return out
 
 
-def router_policy_findings(policies: list[dict], sources: dict[str, str]) -> list[str]:
+def policy_forms(text: str) -> dict[str, set[str]]:
+    """The accessors each form of the session core's `policy.rs` reads off a snapshot at once
+    (`ErrForm::of`), so what takes a form reads each of them."""
+    forms = re.finditer(r"impl (\w+) \{(?:(?!\nimpl )[\s\S])*?pub const fn of\(policy: &SessionPolicy\)"
+                        r" -> Self \{([\s\S]*?)\n    \}", text)
+    return {form[1]: set(re.findall(r"policy\.(\w+)\(\)", form[2])) for form in forms}
+
+
+def router_policy_findings(policies: list[dict], sources: dict[str, str],
+                           forms: dict[str, set[str]]) -> list[str]:
     """Each policy's `on_node` against what the router's sources read: a policy that is the
-    router's is read there, by its accessor or by its type, and one that is not is read nowhere
-    in it."""
+    router's is read there, by its accessor, by its type or in a form of several (`forms`), and one
+    that is not is read nowhere in it."""
     out: list[str] = []
     for pol in policies:
         pid = pol["id"]
-        reads = re.compile(rf"\.\s*{snake(pid)}\(\)|\bpolicy::{camel(pid)}\b")
+        held_in = "".join(rf"|\b{form}::of\(" for form, read in forms.items() if snake(pid) in read)
+        reads = re.compile(rf"\.\s*{snake(pid)}\(\)|\bpolicy::{camel(pid)}\b{held_in}")
         readers = [name for name, text in sources.items() if reads.search(text)]
         if pol[ON_NODE_KEY] == "router" and not readers:
             out.append(f"policy `{pid}`: `{ON_NODE_KEY}` is 'router', and no source of "
@@ -11402,7 +11412,9 @@ def cmd_check() -> int:
                     decl["caps"], manifest_package(ROOT / "crates" / crate / "Cargo.toml"),
                     path.parent.name, manifest_features(path))
         findings += host_reach_findings(*host_graph())
-        findings += router_policy_findings(decl["policies"], router_sources())
+        findings += router_policy_findings(
+            decl["policies"], router_sources(),
+            policy_forms((ROOT / "crates/wz-session-core/src/policy.rs").read_text(encoding="utf-8")))
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
@@ -13545,10 +13557,17 @@ def cmd_selftest() -> int:
     on_router = [{**p, ON_NODE_KEY: "router"} for p in pdecl["policies"]]
     reads_both = {"a.rs": "if policy.eager_flush() {}\nuse x::policy::WireMode;\n"}
     expect("a policy is the router's exactly where the router's sources read it",
-           router_policy_findings(on_router, reads_both) == []
-           and router_policy_findings(pdecl["policies"], {"a.rs": "fn other() {}"}) == []
-           and len(router_policy_findings(on_router, {"a.rs": "fn eager_flush_of() {}"})) == 2
-           and len(router_policy_findings(pdecl["policies"], reads_both)) == 2)
+           router_policy_findings(on_router, reads_both, {}) == []
+           and router_policy_findings(pdecl["policies"], {"a.rs": "fn other() {}"}, {}) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn eager_flush_of() {}"}, {})) == 2
+           and len(router_policy_findings(pdecl["policies"], reads_both, {})) == 2)
+    forms = policy_forms("impl Other {\n    pub const fn new() -> Self {\n    }\n}\n\n"
+                         "impl BothForm {\n    pub const fn of(policy: &SessionPolicy) -> Self {\n"
+                         "        Self { a: policy.eager_flush(), b: policy.wire_mode() }\n    }\n}\n")
+    expect("a form read off a snapshot at once reads each policy it holds",
+           forms == {"BothForm": {"eager_flush", "wire_mode"}}
+           and router_policy_findings(on_router, {"a.rs": "let f = BothForm::of(&p);"}, forms) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn f(f: BothForm) {}"}, forms)) == 2)
     # A policy that turns on what a capability's code carries (`capability`).
     carried_bare = with_policy.replace('kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
                                        'kconfig = "WZ_POLICY_EAGER_FLUSH"\ncapability = "a"\n')
