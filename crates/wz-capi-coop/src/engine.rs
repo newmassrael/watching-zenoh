@@ -13508,8 +13508,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .set(self.engine.verdict_writes.get() + 1);
         // Under a hold the let-go after this may read them otherwise, and writes them again there.
         let before = self.engine.verdicts_at.replace(Some(inputs));
-        let own_stands = wz_session_core::session_tables::OWN_COUNTED
-            && before.is_some_and(|before| before.with_written_of(inputs) == inputs);
         let tables = tables(&self.app);
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
         // which a hold that moved one of them writes through here too: every one is forgotten, and
@@ -13524,6 +13522,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         if tables.keeps_no_write_filter() && published.verdicts.none_written() {
             return;
         }
+        let own_stands = wz_session_core::session_tables::OWN_COUNTED
+            && before.is_some_and(|before| before.with_written_of(inputs) == inputs);
         // What the faces' peers declare reaches the router and not the session once the router
         // speaks for it: the router routes each write by its own tables, and no filter holds
         // anything back. Under `write-filter-scope = off` the deployment's peers declare nothing.
