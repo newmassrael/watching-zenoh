@@ -434,18 +434,14 @@ pub(crate) fn text_of(bytes: &[u8]) -> Option<&str> {
 /// the words before it read too, so only a text shorter than one word is read by its bytes.
 fn is_ascii(bytes: &[u8]) -> bool {
     const WORD: usize = core::mem::size_of::<usize>();
-    let mut all = 0;
-    if let Some(last) = bytes.last_chunk::<WORD>() {
-        all = usize::from_ne_bytes(*last);
-        for word in bytes.as_chunks::<WORD>().0 {
-            all |= usize::from_ne_bytes(*word);
-        }
-    } else {
-        for &byte in bytes {
-            all |= usize::from(byte);
-        }
+    // Each reading ends at the first byte past ASCII: one that gathered every byte first is turned
+    // into vector code several times its size, over texts of a few words.
+    let ascii =
+        |word: &[u8; WORD]| usize::from_ne_bytes(*word) & usize::from_ne_bytes([0x80; WORD]) == 0;
+    match bytes.last_chunk() {
+        Some(last) => ascii(last) && bytes.as_chunks().0.iter().all(ascii),
+        None => bytes.iter().all(u8::is_ascii),
     }
-    all & usize::from_ne_bytes([0x80; WORD]) == 0
 }
 
 /// The length of the NUL-terminated `text`, `0` for a null one: what each `_from_str` door hands
