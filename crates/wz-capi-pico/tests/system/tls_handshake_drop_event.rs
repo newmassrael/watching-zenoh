@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(feature = "tls-mbedtls", feature = "event-ring"))]
+#![cfg(all(
+    target_os = "linux",
+    feature = "tls-mbedtls",
+    feature = "event-ring",
+    feature = "time-base"
+))]
 
 //! A `tls/` listener on the cooperative engine tells the node's event log when it ends a
 //! connection without a stream (`docs/capi-pico-on-coop-engine.md`, the L6 record): to the peer a
@@ -14,14 +19,16 @@
 //! whose second is the channel's own code (not 0: a failed handshake has one).
 //!
 //! A client that connects and says nothing is dropped once the accept budget passes, and its
-//! event's first integer is `ZEXT_EVENT_TLS_DROP_STALLED` with the code 0 (a stall has none).
+//! event's first integer is `ZEXT_EVENT_TLS_DROP_STALLED` with the code 0 (a stall has none). The
+//! budget passes on the time of the test, which stands but where the test moves it.
 //!
 //! The arena running out is held below the provider, where the arena can be made small
 //! (`wz-tls-mbedtls`'s `arena_exhaustion`): here it is the one the provider starts, 4 MiB, so
 //! `ZEXT_EVENT_TLS_DROP_NO_ROOM` is not reached through the ABI.
 //!
 //! The two tests share the process's event log, so they run one at a time and each reads from the
-//! log's end as it was when the test began.
+//! log's end as it was when the test began; and they are an executable of their own, as another
+//! test's refused handshake would write to the log they read.
 //!
 //! RED reproduction: with `Timed::tell_the_log` left out of `accept`, the junk connection is
 //! dropped as before and the log never receives the event.
@@ -32,7 +39,6 @@ use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose, Engine};
 use wz_capi_pico::event_log::{
@@ -46,7 +52,13 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_OK,
 };
-use wz_host_test_support::{free_port, localhost_cert_key_pem};
+use wz_host_test_support::kept_port::KeptPort;
+use wz_host_test_support::localhost_cert_key_pem;
+use wz_host_test_support::stall::until;
+
+#[path = "../support/program_time.rs"]
+mod program_time;
+use program_time::ProgramTime;
 
 fn base64_of(pem: &str) -> CString {
     CString::new(general_purpose::STANDARD.encode(pem)).unwrap()
@@ -59,25 +71,27 @@ unsafe fn insert(cfg: &mut z_owned_config_t, key: u8, value: &CStr) {
     );
 }
 
-/// A session that listens on `tls/127.0.0.1:port`, presenting the certificate `cert` and its key.
-unsafe fn listen(port: u16, cert: &str, key: &str) -> z_owned_session_t {
+/// A session on `time` that listens on `tls/127.0.0.1` at `port` with a certificate of its own.
+unsafe fn listen(time: &ProgramTime, port: &KeptPort) -> z_owned_session_t {
+    let (cert, key) = localhost_cert_key_pem();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    let endpoint = CString::new(format!("tls/127.0.0.1:{port}")).unwrap();
+    time.rule(&mut cfg);
+    let endpoint = CString::new(format!("tls/127.0.0.1:{}", port.port())).unwrap();
     insert(&mut cfg, Z_CONFIG_LISTEN_KEY, &endpoint);
     insert(
         &mut cfg,
         Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-        &base64_of(cert),
+        &base64_of(&cert),
     );
     insert(
         &mut cfg,
         Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-        &base64_of(key),
+        &base64_of(&key),
     );
     let mut session: z_owned_session_t = std::mem::zeroed();
     let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
-    assert_eq!(rc, Z_OK, "the listener opens on tls/127.0.0.1:{port}");
+    assert_eq!(rc, Z_OK, "the listener opens on {endpoint:?}");
     session
 }
 
@@ -100,44 +114,41 @@ unsafe fn log_end() -> u64 {
     }
 }
 
-/// The first event from `*cursor` on that the library wrote for a dropped handshake, for at most
-/// ten seconds: its two integers.
+/// The next event from `*cursor` on that the library wrote for a dropped handshake, if one is
+/// there: its two integers.
 unsafe fn dropped_handshake_event(cursor: &mut u64) -> Option<[u64; 2]> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
+    loop {
         let mut event = zext_event_t::default();
         let mut args = [0u64; 4];
         assert_eq!(
             zext_event_read(cursor, &mut event, args.as_mut_ptr(), args.len()),
             Z_OK
         );
-        if event.kind == ZEXT_EVENT_RECORD {
-            if event.source == ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED {
-                assert_eq!(event.level, ZEXT_EVENT_LEVEL_LIBRARY);
-                assert_eq!(event.arg_count, 2, "why, and the channel's code");
-                return Some([args[0], args[1]]);
-            }
-            continue;
+        if event.kind != ZEXT_EVENT_RECORD {
+            return None;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if event.source == ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED {
+            assert_eq!(event.level, ZEXT_EVENT_LEVEL_LIBRARY);
+            assert_eq!(event.arg_count, 2, "why, and the channel's code");
+            return Some([args[0], args[1]]);
+        }
     }
-    None
 }
 
 #[test]
 fn a_client_that_is_not_speaking_tls_is_dropped_and_the_event_log_is_told() {
     let _one_at_a_time = LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (time, port) = (ProgramTime::new(), KeptPort::take());
     unsafe {
-        let (cert, key) = localhost_cert_key_pem();
-        let port = free_port();
-        let mut listener = listen(port, &cert, &key);
+        let mut listener = listen(&time, &port);
 
         let mut cursor = log_end();
-        let mut junk = TcpStream::connect(("127.0.0.1", port)).expect("the port accepts");
+        let mut junk = TcpStream::connect(("127.0.0.1", port.port())).expect("the port accepts");
         junk.write_all(&[b'G'; 200]).expect("junk leaves");
 
-        let event = dropped_handshake_event(&mut cursor)
-            .expect("the event log was told of the dropped connection");
+        let event = until("the event of the dropped connection", || {
+            dropped_handshake_event(&mut cursor)
+        });
         assert_eq!(
             event[0], ZEXT_EVENT_TLS_DROP_OTHER,
             "a failed handshake is not a stall and not a lack of room"
@@ -152,17 +163,19 @@ fn a_client_that_is_not_speaking_tls_is_dropped_and_the_event_log_is_told() {
 #[test]
 fn a_client_that_never_speaks_is_dropped_as_a_stall_and_the_event_log_is_told() {
     let _one_at_a_time = LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (time, port) = (ProgramTime::new(), KeptPort::take());
     unsafe {
-        let (cert, key) = localhost_cert_key_pem();
-        let port = free_port();
-        let mut listener = listen(port, &cert, &key);
+        let mut listener = listen(&time, &port);
 
         let mut cursor = log_end();
-        // Connected and silent: held open past the accept budget, so the listener ends it.
-        let silent = TcpStream::connect(("127.0.0.1", port)).expect("the port accepts");
+        let silent = TcpStream::connect(("127.0.0.1", port.port())).expect("the port accepts");
 
-        let event = dropped_handshake_event(&mut cursor)
-            .expect("the event log was told of the stalled connection");
+        // The budget counts from the accept, which is the listener's to make, so the time moves
+        // on until the event comes.
+        let event = until("the event of the stalled connection", || {
+            time.advance_ms(1_000);
+            dropped_handshake_event(&mut cursor)
+        });
         assert_eq!(
             event[0], ZEXT_EVENT_TLS_DROP_STALLED,
             "a peer that sent nothing is a stall"
