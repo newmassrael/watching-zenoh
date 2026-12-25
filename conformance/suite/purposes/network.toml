@@ -27,6 +27,24 @@ when = "The UT puts through the publisher."
 then = "The Push the LT reads carries its own network QoS extension (id 0x1) whose value is priority 2 with D and E set (0x1a); the Frame's QoS extension, the transport's priority channel, is not what this purpose reads."
 
 [[purpose]]
+id = "TP-PUSH-3"
+requirements = ["B-PUT-3", "B-PUT-1", "B-DEL-1", "B-BODY-1", "B-ENC-1"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "TIMESTAMP-NEW", "PUBLISHER-PUT", "PUBLISHER-DELETE"]
+with = "A session is established, the UT has declared a publisher on a/b and made a timestamp, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts through the publisher with the timestamp, then deletes with it."
+then = "The Put, and then the Del, that the LT reads carries the timestamp: its time and the id of its clock."
+
+[[purpose]]
+id = "TP-PUSH-4"
+requirements = ["B-PUT-3", "B-PUT-1", "B-DEL-1"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "TIMESTAMP-NEW", "PUBLISHER-PUT", "PUBLISHER-DELETE"]
+with = "A session is established, the UT has declared an advanced publisher on a/b and made a timestamp, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts through the publisher with the timestamp, then deletes with it."
+then = "The Put, and then the Del, that the LT reads carries the timestamp the UT gave, not one the advanced publisher made."
+
+[[purpose]]
 id = "TP-DECL-1"
 requirements = ["B-DECL-1", "B-DECL-2", "B-DECL-4"]
 configuration = "CF-UC-IUT-DIALS"
@@ -131,6 +149,16 @@ primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
 with = "A session is established."
 when = "The UT gets a/b; the LT answers the Request it reads with one Response whose body is an Err, and one ResponseFinal of its id."
 then = "The UT indicates one reply, an error with the bytes of the Err, then the end of the query."
+
+[[purpose]]
+id = "TP-REPLY-1"
+requirements = ["B-REPLY-2", "B-REPLY-1", "B-DEL-1", "B-BODY-1"]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b, and the UT replies to the query it is indicated that a/b is deleted, with an attachment."
+then = "The LT reads a Response whose Reply holds a Del with an attachment extension (id 0x2) of the bytes the UT gave."
 
 [[purpose]]
 id = "TP-INT-1"

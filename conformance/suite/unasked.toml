@@ -19,17 +19,6 @@ format = "wz-conformance-unasked"
 format_version = 1
 
 [[unasked]]
-requirement = "B-ENC-1"
-text = '''
-A 64-bit value takes at most nine bytes; when a ninth byte is present, all eight of its bits are
-value bits and none is a continuation bit.
-'''
-because = "unwritten"
-why = '''
-No case sends or reads a value that needs nine bytes, as the time of a timestamp does.
-'''
-
-[[unasked]]
 requirement = "B-ENC-2"
 because = "unobservable"
 why = '''
@@ -494,12 +483,6 @@ why = "No case sends a router an Interest."
 
 [[unasked]]
 requirement = "B-BODY-1"
-text = "or one Del (id 0x02)"
-because = "unwritten"
-why = "No case sends or reads a Del."
-
-[[unasked]]
-requirement = "B-BODY-1"
 text = "A receiver refuses a body of another id."
 because = "unwritten"
 why = '''
@@ -509,13 +492,9 @@ for it.
 
 [[unasked]]
 requirement = "B-PUT-1"
-text = '''
-when T is set, the timestamp: its time as a variable-length integer and the id of its clock as a
-variable-length integer length (at most 16) and that many bytes, with no length before the two;
-when E is set, the encoding (B-ZENC-1); the extensions when Z is set;
-'''
+text = "when E is set, the encoding (B-ZENC-1); the extensions when Z is set;"
 because = "unwritten"
-why = "No case sends or judges a Put with a timestamp, an encoding or an extension."
+why = "No case sends or judges a Put with an encoding or an extension."
 
 [[unasked]]
 requirement = "B-PUT-2"
@@ -524,8 +503,9 @@ why = "No case sends or judges an extension of a Put."
 
 [[unasked]]
 requirement = "B-DEL-1"
+text = "source info id 0x1 byte sequence"
 because = "unwritten"
-why = "No case sends or reads a Del."
+why = "No case sends or judges a Del with a source info."
 
 [[unasked]]
 requirement = "B-QUERY-1"
@@ -553,6 +533,12 @@ requirement = "B-REPLY-1"
 text = "a consolidation follows, as in B-QUERY-1"
 because = "unwritten"
 why = "No case sends or judges a Reply with a consolidation."
+
+[[unasked]]
+requirement = "B-REPLY-2"
+text = "in its Put"
+because = "unwritten"
+why = "No case replies with a Put that has an attachment."
 
 [[unasked]]
 requirement = "B-ERR-1"
