@@ -1350,16 +1350,17 @@ os_needs = []
 # one. A build without it has zenoh-pico's side alone, so each is a constant of the build and no
 # rule of zenoh's is linked. The pico ABI has it off: no session of zenoh-pico's follows one, so
 # a build that names nothing is zenoh-pico's, and a package profile that turns it on states the
-# values its sessions run (a link held for the lease its peer advertised, `link-lease`). Two
+# values its sessions run (a link held for the lease its peer advertised, `link-lease`). Three
 # policies of it leave out the other side: `request-target`, whose first value every original's
-# sessions run, and `fragment-first-after-gap`, whose first value is zenoh's, zenoh-pico's being
-# judged a defect, so a build without the capability has no code of the defect.
+# sessions run, and `fragment-first-after-gap` and `reply-ext-chain`, whose first value is
+# zenoh's, zenoh-pico's being judged a defect, so a build without the capability has no code of
+# the defect.
 upstream_on = ["zenoh", "zenoh-c"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap and reply-ext-chain, which hold zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -12248,8 +12249,9 @@ zenoh-pico = "off"
 id = "reply-ext-chain"
 kind = "choice"
 kconfig = "WZ_POLICY_REPLY_EXT_CHAIN"
-choices = ["refuse", "read-past"]
-default = "refuse"
+choices = ["read-past", "refuse"]
+default = "read-past"
+defect = "z_get 0 scene-reply-with-an-extension"
 capability = "zenoh-session-rules"
 upstream = "Reads past an extension a Reply carries that is not mandatory, as every other zenoh body's reader does, and refuses the Reply only for a mandatory one."
 scope = "session"
@@ -12259,11 +12261,11 @@ wire = "none"
 since = 2
 help = '''
 What a node does with a Reply whose own extension chain carries an extension.
-No extension is declared on a Reply. `refuse` refuses the message for any
-extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
-the query is not handed that reply. `read-past` reads past one that is not
+No extension is declared on a Reply. `read-past` reads past one that is not
 mandatory, as zenoh does, and refuses the message only for a mandatory one.
-A build without the zenoh-session-rules capability has only refuse.
+`refuse` refuses the message for any extension there, mandatory or not, as
+zenoh-pico's reader of a Reply does, so the query is not handed that reply.
+A build without the zenoh-session-rules capability has only read-past.
 '''
 
 [policy.original_default]
@@ -12271,12 +12273,15 @@ A build without the zenoh-session-rules capability has only refuse.
 # entry's mandatory bit
 # (`vendor/zenoh-pico/src/protocol/codec/message.c` @
 # `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {`).
-zenoh-pico = "refuse"
-# zenoh reads each entry as an unknown extension and refuses only a mandatory one
-# (`commons/zenoh-codec/src/zenoh/reply.rs` @ `let (u, ext) = extension::read(reader, "Reply", ext)?;`,
+# The bit is there so that a reader passes an extension it does not know, and zenoh-pico
+# passes one on every other body, so the default is what zenoh runs: it refuses only a
+# mandatory one (`commons/zenoh-codec/src/zenoh/reply.rs` @
+# `let (u, ext) = extension::read(reader, "Reply", ext)?;`,
 # `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {`).
-zenoh-c = "read-past"
-zenoh = "read-past"
+zenoh-pico = "refuse"
+
+[policy.basis]
+read-past = "upstream: zenoh reads an extension it does not know past where it is not mandatory (`commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {`)."
 
 [[policy]]
 id = "tls-material-at-link"
@@ -13525,7 +13530,7 @@ router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "restart"
 stale-sn-chain = "end"
-reply-ext-chain = "refuse"
+reply-ext-chain = "read-past"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
@@ -13653,7 +13658,7 @@ router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "restart"
 stale-sn-chain = "end"
-reply-ext-chain = "refuse"
+reply-ext-chain = "read-past"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
