@@ -1372,7 +1372,7 @@
                 "close-with-reason",
                 "fin"
               ],
-              "default": "fin",
+              "default": "close-with-reason",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
