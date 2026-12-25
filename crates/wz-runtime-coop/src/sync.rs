@@ -2467,6 +2467,34 @@ mod face_place_tests {
 
     type Place = FacePlace<Confined<TestOwner>, u32>;
 
+    /// A debug build fails the wait of a thread on a face's place it holds, before the wait, and
+    /// the place is free once the hold unwound; a try inside the hold finds it held. The CONTROL is
+    /// a wait on another place inside the same hold. Turned red by a wait that goes on to the lock,
+    /// where the thread waits on itself for ever (`place_waited`).
+    #[cfg(all(any(unix, windows), debug_assertions, feature = "std"))]
+    #[test]
+    fn a_debug_build_fails_a_wait_on_a_place_its_own_thread_holds() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        extern crate std;
+        let place = FacePlace::<super::Shared, u32>::empty();
+        let other = FacePlace::<super::Shared, u32>::empty();
+        place.hold(1);
+        other.hold(2);
+        let inside = catch_unwind(AssertUnwindSafe(|| {
+            place.lend(|_| {
+                assert_eq!(place.try_lend(|value| *value), Lend::Held);
+                assert_eq!(other.lend(|value| *value), Some(2), "CONTROL");
+                place.lend(|value| *value)
+            })
+        }));
+        let why = inside.expect_err("the wait fails");
+        assert_eq!(
+            why.downcast_ref::<&str>().copied(),
+            Some("a face's place is waited on by the thread that holds it")
+        );
+        assert_eq!(place.lend(|value| *value), Some(1), "free once unwound");
+    }
+
     /// A face whose lend can wait is tried, and not waited on, while the calling thread holds a
     /// mark that bars a wait on a face, one nested in another as well; a kind whose lend never
     /// waits is lent under it, and a mark dropped or unwound bars nothing after. Turned red by a
