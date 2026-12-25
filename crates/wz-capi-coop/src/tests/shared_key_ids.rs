@@ -1051,19 +1051,20 @@ fn names_what_it_is_handed() -> bool {
     kept
 }
 
-/// The retraction [`subscriber_named_under`] reads of a subscriber whose key goes by `id` and
-/// `suffix` on its link: beside that key, or beside none where the build keeps no such value.
-fn retracted(id: ExprId, suffix: Option<String>) -> (bool, ExprId, Option<String>) {
+/// What [`subscriber_named_under`] reads of a subscriber whose key goes by `id` and `suffix` on its
+/// link: its declaration beside that key and its retraction beside the same, or the declaration
+/// alone where the build keeps no such value, as a retraction by the id alone names no key.
+fn told_and_retracted(id: ExprId, suffix: Option<String>) -> Vec<(bool, ExprId, Option<String>)> {
+    let mut wire = vec![(true, id, suffix.clone())];
     if names_what_it_is_handed() {
-        (false, id, suffix)
-    } else {
-        (false, 0, None)
+        wire.push((false, id, suffix));
     }
+    wire
 }
 
 /// [`subscriber_named_under`] from a session whose retractions name what `naming` says
-/// (`retraction-naming`), a value of the build's domain. A retraction that names no key is recorded
-/// as none.
+/// (`retraction-naming`), a value of the build's domain. A retraction that names no key leaves
+/// no name in the record, though the stand-in was told it, which this waits for.
 fn subscriber_named_by(
     sim: &Sim,
     ids: Option<SharedKeyIds>,
@@ -1118,8 +1119,7 @@ fn a_subscribers_retraction_on_a_literal_link_names_its_key_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_, wire) = subscriber_named_under(&sim, None, KeyWireForm::Literal);
-        let whole = Some(ASKED.to_owned());
-        assert_eq!(wire, [(true, 0, whole.clone()), retracted(0, whole)]);
+        assert_eq!(wire, told_and_retracted(0, Some(ASKED.to_owned())));
     });
 }
 
@@ -1131,7 +1131,7 @@ fn a_subscribers_retraction_on_a_shared_link_names_the_dictionary_id() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_, wire) = subscriber_named_under(&sim, Some(dictionary()), KeyWireForm::Shared);
-        assert_eq!(wire, [(true, 41, None), retracted(41, None)]);
+        assert_eq!(wire, told_and_retracted(41, None));
     });
 }
 
@@ -1144,7 +1144,7 @@ fn under_none_a_subscribers_retraction_names_no_key() {
         let sim = Sim::new(seed);
         let (declared, wire) =
             subscriber_named_by(&sim, None, KeyWireForm::Declared, RetractionNaming::None);
-        assert_eq!(wire, [(true, declared, None), (false, 0, None)]);
+        assert_eq!(wire, [(true, declared, None)]);
     });
 }
 
@@ -1155,7 +1155,7 @@ fn a_subscribers_retraction_on_a_declared_link_names_the_declaration() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (declared, wire) = subscriber_named_under(&sim, None, KeyWireForm::Declared);
-        assert_eq!(wire, [(true, declared, None), retracted(declared, None)]);
+        assert_eq!(wire, told_and_retracted(declared, None));
     });
 }
 
