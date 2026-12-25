@@ -1271,8 +1271,8 @@ mod tests {
             original_default("initial-push-remote", Original::ZenohC),
             Some("north-bound-peer")
         );
-        // A First after a gap restarts, zenoh's rule, in every original's sessions: zenoh-pico
-        // drops it with the open message, a defect no session opens at unless it states it.
+        // A First after a gap restarts, zenoh's rule, in every original's sessions: what zenoh-pico
+        // does is judged by the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap`.
         for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
             assert_eq!(original_default("fragment-first-after-gap", original), None);
             assert_eq!(

@@ -217,30 +217,29 @@ impl<C> RejoinPair<C> {
             .chain
             .as_ref()
             .is_some_and(|chain| staging.staged_len(chain) > 0);
-        // A start marker is read as the start it is, whatever the message under way, as zenoh reads
-        // the markers first; under `drop` one past a gap goes with that message instead.
-        let starts = frag.markers.is_some_and(|markers| markers.first)
-            && (frag.first_after_gap.restarts() || frag.follows || !holds);
-        let mut superseded = None;
-        if starts {
-            if holds {
-                superseded = Some(ReassemblyDropReason::Superseded);
-            }
-            buf.clear(staging);
-        } else if holds {
-            if frag.priority != buf.priority || !frag.follows {
-                buf.clear(staging);
-                return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::OutOfOrder));
-            }
-        } else if frag.markers.is_some() {
+        let (first, dropped) = match frag.markers {
+            Some(markers) => (markers.first, markers.dropped),
+            None => (false, false),
+        };
+        if frag.markers.is_some() && !first && !holds {
             return FragmentRead::Answered(Rejoined::dropped(
                 ReassemblyDropReason::MissingStartMarker,
             ));
         }
-        if frag.markers.is_some_and(|markers| markers.dropped) {
+        // A start marker is read as the start it is, whatever the message under way, as zenoh reads
+        // the markers first; under `drop` one past a gap goes with that message instead.
+        let starts = first && (frag.first_after_gap.restarts() || frag.follows);
+        let out_of_order = holds && !starts && (frag.priority != buf.priority || !frag.follows);
+        if first || dropped || out_of_order {
             buf.clear(staging);
+        }
+        if out_of_order {
+            return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::OutOfOrder));
+        }
+        if dropped {
             return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::SenderDropped));
         }
+        let superseded = (first && holds).then_some(ReassemblyDropReason::Superseded);
         buf.priority = frag.priority;
         let chain = match &mut buf.chain {
             Some(chain) => chain,

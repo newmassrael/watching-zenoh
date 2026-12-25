@@ -8,7 +8,8 @@
 //! pico program compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a
 //! zenoh-c program compiled once against the real zenoh-c and once against `wz-capi-c`; each wz
 //! arm is held to what its original did, but where what zenoh-pico did is judged a defect
-//! (`deploy/capi-pico-differential/cells.toml`), where both are held to what zenoh-c did. A run where
+//! (the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap`
+//! of `deploy/capi-pico-differential/cells.toml`), where both are held to what zenoh-c did. A run where
 //! the two originals print alike grades nothing. No outcome is written here; an original's is the
 //! expected value.
 //!
@@ -437,7 +438,7 @@ fn build_listeners(dir: &Path) -> Listeners {
 #[derive(Clone, Copy)]
 enum PicoHeldTo {
     ZenohPico,
-    /// What zenoh-pico does is judged a defect.
+    /// What zenoh-pico does is judged by the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap`.
     ZenohC,
 }
 
@@ -476,7 +477,8 @@ fn grade(listeners: &Listeners, fragments: &[Vec<u8>], control: usize, held_to: 
 }
 
 /// Both wz arms hand their subscriber the messages after a gap zenoh-c hands, the second and the
-/// third, where zenoh-pico loses the second, which came whole: three messages, the first losing its
+/// third, where zenoh-pico loses the second, which came whole, as the cell
+/// `z_declare_subscriber 0 scene-first-fragment-after-a-gap` judges: three messages, the first losing its
 /// last fragment, the second's First following that gap, the third following the second. Turned
 /// red by a session of either interface whose reassembly reads the gap before the marker
 /// (`fragment-first-after-gap` = `drop`).
