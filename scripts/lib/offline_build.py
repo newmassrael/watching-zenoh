@@ -127,6 +127,12 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {
+    "--check": ("deploy/offline-build.json", "rust-toolchain.toml", ".gitmodules", "**/Cargo.toml",
+                "**/Cargo.lock", "**/build.rs", "deploy/*/src/**", "scripts/*.sh"),
+}
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[2]

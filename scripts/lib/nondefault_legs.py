@@ -155,6 +155,9 @@ import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harnes
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv")}
+
 #: The fields of a record, as `emit_leg_records` writes them.
 FIELDS = ("idx", "key", "scope", "pkg", "env", "features", "filter", "skips", "label")
 #: What joins the arguments of one field.
