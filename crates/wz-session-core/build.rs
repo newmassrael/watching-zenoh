@@ -227,6 +227,17 @@ fn main() {
         println!("cargo:rustc-cfg=wz_asked_replies");
     }
 
+    // Whether a delivery of this build reads the source info of a body lent where its frame lies
+    // (`network_message::LentBody`): a publication's does, and a reply's under the feature its
+    // record says it by. A body of any other build keeps none.
+    println!("cargo:rustc-check-cfg=cfg(wz_lent_source_info)");
+    if on("CARGO_FEATURE_PUBSUB_PUT")
+        || on("CARGO_FEATURE_PUBSUB_DELETE")
+        || (on("CARGO_FEATURE_CODEC_RESPONSE") && on("CARGO_FEATURE_REPLY_SOURCE_INFO"))
+    {
+        println!("cargo:rustc-cfg=wz_lent_source_info");
+    }
+
     // Whether this build reads a group's Frame (`multicast_rx`, `group_step`): the condition of
     // that arm, which the crate-private record walk it lends a group's records through reads as
     // this cfg, so that a group build missing one of these codecs compiles neither instead of a
