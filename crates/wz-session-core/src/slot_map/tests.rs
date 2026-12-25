@@ -3211,23 +3211,21 @@ fn a_table_keeps_its_rows_apart_where_its_column_does() {
 fn a_growable_tables_head_kept_past_its_borrows_reaches_its_slot() {
     use crate::bounded::Heap;
     use core::sync::atomic::Ordering::Relaxed;
-    assert!(
-        SlotMap::<Test, u64, 4, Heap, TestHead>::ROWS_STAY_APART,
-        "CONTROL: a table whose rows lie apart from it"
-    );
+    // CONTROL: a table whose rows lie apart from it.
+    const { assert!(SlotMap::<Test, u64, 4, Heap, TestHead>::ROWS_STAY_APART) };
     let mut map = SlotMap::<Test, u64, 4, Heap, TestHead>::new();
-    let vacant = map.vacant_in(Default::default()).expect("a free slot");
+    let vacant = map.vacant_in(()).expect("a free slot");
     let held = vacant.head();
     let (kept, _) = vacant.insert(10);
     let beside = map
-        .lend_for_insert(Default::default())
+        .lend_for_insert(())
         .insert(20)
         .expect("room for a second row");
-    for (_, row) in map.lend(Default::default()).into_iter_mut() {
+    for (_, row) in map.lend(()).into_iter_mut() {
         *row += 1;
     }
     assert!(matches!(
-        map.lend(Default::default()).remove(beside),
+        map.lend(()).remove(beside),
         Some(Removal::Taken(21))
     ));
     // SAFETY: the head of a standing slot of a table whose rows lie apart from it, which stands;
@@ -3245,7 +3243,7 @@ fn a_growable_tables_head_kept_past_its_borrows_reaches_its_slot() {
         Some(&11),
         "the row the walk changed, read back by the kept head"
     );
-    assert_eq!(map.head_in(Default::default(), kept), Some(held));
+    assert_eq!(map.head_in((), kept), Some(held));
     // SAFETY: the head of the live row the table hands, read while the table is not changed.
     assert_eq!(unsafe { held.as_ref() }.word.load(Relaxed), 9);
 }

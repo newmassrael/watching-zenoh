@@ -1675,20 +1675,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:KindRows"
-count = 2
-bytes = 178
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-capi-port/src/abi_places.rs:110",
-  "crates/wz-session-core/src/on_use.rs:1197",
-]
-source = "crates/wz-session-core/src/on_use.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:LentBytes"
 count = 2
 bytes = 343
