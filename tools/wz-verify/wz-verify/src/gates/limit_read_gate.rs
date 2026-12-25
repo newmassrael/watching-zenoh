@@ -210,6 +210,11 @@ pub const ALLOWED: &[Site] = &[
         "KEYEXPR_PLACE_WORDS",
         "a constant that sizes the words of a set of a table's rows, one bit a row of the build's declared key expressions; a session's limits hold the rows it admits to fewer",
     ),
+    Site::new(
+        "crates/wz-session-core/src/session_tables/told.rs",
+        "ROW_FACES",
+        "the size of a row's told set, one bit for each place of the build's face table, those of its groups among them: the bits lie in the row itself, whose size the build fixes; a session's limits hold the faces it admits to fewer",
+    ),
 ];
 
 /// A site that reads a snapshot it built itself from another statement than its creator's, so
