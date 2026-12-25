@@ -1538,6 +1538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let kind_of = |kind: DeclaredKind, complete: bool| match kind {
                 DeclaredKind::Subscriber => HeldKind::Subscriber,
                 DeclaredKind::Queryable => HeldKind::Queryable { complete },
+                #[cfg(feature = "liveliness")]
                 DeclaredKind::Token => HeldKind::Token,
             };
             match said {
