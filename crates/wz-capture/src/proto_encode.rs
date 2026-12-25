@@ -649,7 +649,7 @@ impl EncodeSchema {
     ) -> Result<Judged<'v>, EncodeError> {
         let mut encoder = Encoder {
             schema: self,
-            lent: lent.map(|lengths| Lent {
+            lent: lent.map(|lengths| Loans {
                 lengths,
                 named: vec![false; lengths.len()],
             }),
@@ -692,17 +692,17 @@ fn json_name(message: &Msg, f: &Fld, names: &LinkedNames) -> Result<String, Prot
 }
 
 /// The bytes a caller lends, and which of them a value has named.
-struct Lent<'n> {
+struct Loans<'n> {
     lengths: &'n [usize],
     named: Vec<bool>,
 }
 
 struct Encoder<'s, 'n> {
     schema: &'s EncodeSchema,
-    lent: Option<Lent<'n>>,
+    lent: Option<Loans<'n>>,
 }
 
-impl Lent<'_> {
+impl Loans<'_> {
     /// The lent bytes the object `entries` names, or why it names none.
     fn named_by(&mut self, entries: &[(String, Json5Value)]) -> Result<Value<'static>, String> {
         let [(key, Json5Value::Number(text))] = entries else {
@@ -779,7 +779,7 @@ impl<'s> Encoder<'s, '_> {
     /// Whether every run of lent bytes was named: one that was not is a mistake its
     /// caller would find on the wire.
     fn all_named(&self) -> Result<(), EncodeError> {
-        let left = |lent: &Lent<'_>| lent.named.iter().position(|named| !named);
+        let left = |lent: &Loans<'_>| lent.named.iter().position(|named| !named);
         match self.lent.as_ref().and_then(left) {
             None => Ok(()),
             Some(at) => Err(self.value_error(
