@@ -880,11 +880,15 @@ mod tests {
             standing_of(&count, "TP-ROUTE-1", "wz-zenoh"),
             Standing::Runs
         );
-        assert_eq!(
-            standing_of(&count, "TP-JOIN-1", "wz-zenoh"),
-            Standing::Unselected(vec!["T-MCAST".into()]),
-            "the build the upper tester links has no multicast link"
-        );
+        let group = r#"    { asks = "SESSION-OPEN peer listen-on group", said = { every = "Ok" } },
+"#;
+        let alone = count_of(&edited(group, ""));
+        let lacks = "SESSION-OPEN peer listen-on group";
+        let lacks = Standing::Lacks(vec![(lacks.into(), Ability::NotBuilt)]);
+        for tester in ["zenoh", "wz-zenoh", "zenoh-pico"] {
+            assert_eq!(standing_of(&count, "TP-JOIN-1", tester), Standing::Runs);
+            assert_eq!(standing_of(&alone, "TP-JOIN-1", tester), lacks, "{tester}");
+        }
         let mute = count_of(&edited(
             r#"    { asks = "GET target consolidation query-timeout payload", said = { every = "Ok" } },
 "#,
