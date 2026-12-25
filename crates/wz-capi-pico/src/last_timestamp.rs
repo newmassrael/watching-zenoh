@@ -66,6 +66,15 @@ pub(crate) enum Reading {
     Read(u64),
 }
 
+/// The order [`SessionTime::gave`] is said in: a build of one thread asks no order between threads,
+/// so it writes the word with no locked instruction.
+#[cfg(feature = "advanced")]
+const SAID: Ordering = if cfg!(feature = "single-thread") {
+    Ordering::Relaxed
+} else {
+    Ordering::SeqCst
+};
+
 /// Every time one session gives; see the module doc.
 pub(crate) struct SessionTime {
     /// The last time given, of a session whose node holds no clock or that is apart from it.
@@ -120,7 +129,7 @@ impl SessionTime {
             // says `apart`, then reads `gave` and the clock's last stamp. In the one order of the
             // four, either this reads `apart` or the other's reading holds this stamp.
             if !self.gave.load(Ordering::SeqCst) {
-                self.gave.store(true, Ordering::SeqCst);
+                self.gave.store(true, SAID);
             }
             if self.apart.load(Ordering::SeqCst) {
                 return self.give_apart(stamp, clock);

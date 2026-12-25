@@ -1413,12 +1413,12 @@ run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
-# xtask, and the pinned `sce-codegen` and codec generator `codec-gen`, each of those two built once
-# per machine for the SCE pin and kept in the oracle store). The landing queue derives it on every
+# xtask, over the products of the two actions below it). The landing queue derives it on every
 # candidate that changes what it reads, so a commit carries the sources alone and two branches never
 # meet in a generated file; one that does carry `out/**` and meets another's is settled by deriving
 # it again. A branch that wants the new code before that, to build against it, runs
-# `bx --action regen-codegen`.
+# `bx --actions -- regen-codegen`, which takes the generators the fleet keeps; `bx --action` makes
+# both again.
 #
 # `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
 # it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
@@ -1447,6 +1447,8 @@ inputs = [
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
+    "products/codec-gen",
+    "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
@@ -1462,6 +1464,72 @@ inputs = [
 ]
 outputs = ["out/**"]
 cache = true
+memory = { floor_mb = 2048, want_mb = 2048 }
+
+# THE TWO GENERATORS regen-codegen runs, each a product made once in the fleet for its inputs and laid
+# at products/<name> of the copy ("The products" in scripts/lib/sce-codegen-oracle.sh). Built inside
+# that run, once per machine and one after the other, they were 5 to 10 minutes of a landing after a
+# move of the SCE pin, and the memory their compile peaks at (12.6 GB) was reserved by every
+# regeneration, which itself peaks at 1.05 GB. bx runs a chain in one place, one action after another,
+# so on the day the pin moves the fleet still waits for both once (153 and 180 s in the first such
+# run, given 10 cores, which needed 10.8 GB). A build that links the host's C library is not
+# byte-reproducible across copies, so one traced run is kept, as `wz-verify`'s is.
+#
+# `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
+# libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
+# list of documents, is not among them.
+[actions.sce-codegen]
+run = "bash scripts/build-sce.sh --product products/sce-codegen"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "rust-toolchain.toml",
+    "scripts/build-sce.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+]
+products = ["products/sce-codegen"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 14336, want_mb = 14336 }
+
+[actions.codec-gen]
+run = "bash scripts/build-codec-gen.sh --product products/codec-gen"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "Cargo.toml",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-codegen-build/src/**",
+    "crates/wz-session-core/src/keyexpr_canon/pass.rs",
+    "crates/wz-switchboard-codegen/**",
+    "crates/wz-switchboard-schema/**",
+    "rust-toolchain.toml",
+    "scripts/build-codec-gen.sh",
+    "scripts/build-sce.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+    "xtask/Cargo.lock",
+    "xtask/Cargo.toml",
+    "xtask/src/bin/codec_gen.rs",
+    "xtask/src/codec_set.rs",
+    "xtask/src/forge.rs",
+    "xtask/src/lib.rs",
+]
+products = ["products/codec-gen"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 14336, want_mb = 14336 }
 
 # THE FEATURE MODELS the state machines are gated by (sources/features/, scripts/lib/sce_feature_model.py):
 # each is a function of its crate's `[features]`, so a commit that adds a feature carries the manifest
@@ -2330,12 +2398,12 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in three sets. A turn's answers are read
-# when it ends, so the lanes no landing waits for, the static gates first, are a set of some 340 units that ends by
-# itself, and no part of the one that compiles forms for hours; nor is what the landing costs in instructions.
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in four sets. One turn of a set runs
+# at a time, so the lanes no landing waits for, the static gates first, are a set of some 340 units of their own, as is what
+# the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
-# `postsubmit-lanes` judges each part of those lanes that main moved, one turn at a time. `postsubmit-forms` judges the
-# forms the landing asks for, the legs built in them, what is red or was not answered, and those that waited longest
+# `postsubmit-lanes` judges each part of those lanes that main moved. `postsubmit-forms` judges the
+# forms the landing asks for, what is red or was not answered, and those that waited longest
 # (`scripts/lib/postsubmit_forms.py`, "The plan of a turn bx takes"). bx keeps the answers and hands them to the next plan, so
 # the plan reads no store of this repository. Unlike the other sets' it reads the history of the range it is given.
 #
@@ -2351,6 +2419,13 @@ priority = "measurement"
 
 [checks.postsubmit-forms]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan"]
+local = "never"
+priority = "measurement"
+
+# `postsubmit-legs` judges the test legs: a set of its own, so that whether main compiles is answered without waiting for
+# them. By night, 01:00 to 07:00 in Korea, a turn takes as many of those that owe an answer as it has hours for.
+[checks.postsubmit-legs]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-legs"]
 local = "never"
 priority = "measurement"
 
@@ -2463,7 +2538,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-lanes", "postsubmit-counts", "postsubmit-forms"]
+after          = ["postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"
