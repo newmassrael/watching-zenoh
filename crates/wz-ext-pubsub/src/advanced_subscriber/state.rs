@@ -2681,7 +2681,7 @@ impl State {
         }
     }
 
-    /// Whether the owed history is to be asked for now: it is, once no other get of every
+    /// Whether the get of the owed history may go out: it may, once no other get of every
     /// publisher's history is out, whose end comes here again. Its get is counted beside the debt's
     /// own count, which its asker gives back once it knows whether the get was taken, so a refused
     /// one lets nothing go.

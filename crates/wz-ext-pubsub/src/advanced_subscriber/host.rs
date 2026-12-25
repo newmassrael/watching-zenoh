@@ -1924,7 +1924,7 @@ unsafe fn ask_history<E: SubscriberHost>(
     refused
 }
 
-/// Ask for every publisher's history if it is owed and may be asked for now, or, when `last`, end
+/// Ask for every publisher's history if it is owed and its get may go out, or, when `last`, end
 /// it as one no publisher answered: no row came in the time its get would have had. Of the two
 /// counts it is taken up with, the get's is given back by the get's end and the debt's here, after
 /// it, so nothing is let go of before it is known whether the get was taken.
@@ -2116,7 +2116,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             let run = unsafe { decide(shared, |state| Finish::of_tag(tag).run(state)) };
             // SAFETY: as above.
             unsafe { hand_run(shared, run, None) };
-            // One owed while this get of every history was out is asked for now.
+            // One owed while this get of every history was out is asked at this end.
             // SAFETY: as above.
             unsafe { pay_history(shared, false) };
         }
