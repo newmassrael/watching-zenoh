@@ -37,7 +37,7 @@ use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{
-    CarriedEncoding, EncodingHint, EncodingRef, SampleKind, SourceInfo, TimestampHint,
+    CarriedEncoding, EncodingHint, EncodingRef, SampleKind, SourceInfo, SourceRef, TimestampHint,
 };
 use wz_session_core::session_zid::SessionZid;
 
@@ -742,7 +742,7 @@ pub trait SampleKeep {
         &self,
         room: CacheRoom,
         body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     );
 
@@ -761,7 +761,7 @@ impl SampleKeep for CacheStore {
         &self,
         room: CacheRoom,
         body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) {
         // A cache on the heap takes nothing as it admits, so its room holds nothing to fill.
@@ -783,7 +783,7 @@ impl SampleKeep for CacheIn {
         &self,
         room: CacheRoom,
         body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) {
         CacheIn::keep(self, room, body, source_info, timestamp);
@@ -851,7 +851,8 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
     if let Some((keep, room)) = admitted {
         match (&stamped, &opts.timestamp) {
             (Ok(()), Some(timestamp)) => {
-                keep.keep(room, &body, opts.source_info.as_ref(), timestamp);
+                let source = opts.source_info.as_ref().map(SourceInfo::view);
+                keep.keep(room, &body, source, timestamp);
             }
             _ => keep.withdraw(room),
         }
