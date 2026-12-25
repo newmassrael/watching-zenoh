@@ -24,8 +24,7 @@ pub struct StartWindow {
     /// The rows of the endpoints the open tries once beside those it connects behind it, each of
     /// which it waits for whatever its window: that it was reached, refused or given up.
     once: Vec<usize>,
-    /// The longest those tries take on the session's clock, one after another, each a dial and the
-    /// handshake of its link.
+    /// The longest those tries take on the session's clock, one after another.
     tries: Duration,
     /// How long a peer's open waits for its start conditions, where it waits.
     window: Option<Duration>,
@@ -69,10 +68,7 @@ impl StartWindow {
         }
         let dials = u32::try_from(once.len()).unwrap_or(u32::MAX);
         Self {
-            tries: plan
-                .dial
-                .open_timeout
-                .saturating_mul(dials.saturating_mul(2)),
+            tries: plan.dial.open_timeout.saturating_mul(dials),
             once,
             window: plan.dial.start_window.filter(|_| waits),
             behind,
@@ -124,6 +120,12 @@ impl StartWindow {
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn rows(&self) -> (&[usize], &[usize]) {
         (&self.once, &self.behind)
+    }
+
+    /// The longest the open waits for the endpoints it tries once.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn tries(&self) -> Duration {
+        self.tries
     }
 
     /// A peer's window of `window` for the first endpoint its session dials behind its open,

@@ -550,15 +550,27 @@ cells run are the cells counted. A cell's varied parameter takes its class, ever
 the first class of its family the runner can make (`TYPICAL`), and the record says which (`with`).
 A cell runs in a child the program forks, under an alarm, and its record is one line a field: the
 return code or value, a returned pointer placed against the arguments (`null`, `argN`,
-`inside-argN`, `other`), a returned loan as `null` or `non-null` and its readers, an owned target's check and readers, a
-moved source's check, whether an out value or view was left untouched, whether a view is empty after a refusal, and the signal or exit of a
+`inside-argN`, `other`), a returned loan as `null` or `non-null` and its readers, an owned target's
+check and readers, whether a moved source was left with the program, how often a closure was called
+and dropped once the call returned and once the session it was handed to ended, whether an out value
+or view was left untouched, whether a view is empty after a refusal, and the signal or exit of a
 child that did not end by itself. A cell whose row exempts it is not run.
 
 The makers are the families' and grow by family: text, bytes, unsigned and signed values, ids and
 out values, every owned type's gravestone, moved-from and dropped states, and the live, empty and
-one-byte values of strings, slices and payloads. A value only a session makes (a reply error's live
-states) is unmade and says so, as is a length past its buffer (`LENGTH_OF`, the first of the roles
-of 3.2): neither library owns that memory, so such a cell is an exemption row, never a comparison.
+one-byte values of strings, slices and payloads. A reply error's live states are unmade and say so,
+as is a length past its buffer (`LENGTH_OF`, the first of the roles of 3.2): neither library owns
+that memory, so such a cell is an exemption row, never a comparison. The class of options with a
+member out of its range puts every member of an enum's type past its enum, read from the headers with
+the preprocessor condition each stands under; a struct with none has that class unmade.
+
+A session, and what one declares, are made in the cell's own world until step 6 brings the
+deterministic one: the child forks a peer that plays one script on both arms over a loopback link,
+the handshake and, where the cell needs a query, one query. A session with its tasks sends one put
+before they start, because zenoh-pico's first keep-alive goes out as they start unless something was
+sent, and a put that may be dropped is refused when it meets one. The peer asks at a put the session
+sends once its queryable is declared: a key may be declared in a frame before the queryable's, so a
+count of frames would ask one that does not stand yet.
 A loaned-write argument of the class aliased is the mutable loan of the object another argument
 of its type holds, so the call reads and writes one object through both; a function with no such
 other argument has that class unmade. An unmade cell must read alike on the two arms.
@@ -569,7 +581,8 @@ own header constants, an owned target left the gravestone), `pico-defect` holds 
 and a cell with no row is told with both records and judges nothing: that told output is what a
 function's rows are written from, after which its line leaves `not-compared.toml`. A reference
 that did not run whole, and a cell one arm recorded and the other did not, are failures of the run.
-`stronger` also holds a plain out parameter untouched and a refused view empty, as 4.3 states.
+`stronger` also holds a plain out parameter untouched and a refused view empty, as 4.3 states, and
+every value a refusing call was moved consumed: its source left the gravestone, a closure dropped once.
 
 The test runs by name in the `wz_integration_tests_it` target of `wz-integration-tests`
 (`--test wz_integration_tests_it cells_of_the_named_functions -- --ignored`). Its first run, 88
@@ -581,7 +594,7 @@ three left the list. Triaged next (9.2), `z_bytes_get_contiguous_view` and
 pin answers 0 for any text but NULL), and a copy past the largest payload block of wz's memory
 plan, which zenoh-pico's heap does not bound, is an exemption, as an allocation's size is not a
 contract (section 10). The five reply-error functions stay listed: their live states need a
-session (step 6).
+reply.
 
 The options structs and the configs came next: the 31 defaults doors and twelve doors of a config.
 An options struct is read as its bytes with the padding cleared, which a store of each member and a
@@ -591,6 +604,16 @@ is read after it. Their cells found one defect of wz: a null config, which zenoh
 config of no property, was refused by a clone and by an insert. What stays out of the list and in
 the old leg is `z_close_options_default`, which no header declares;
 `pico_option_defaults_twice_and_diff.rs` goes when the atom that cites it does not.
+
+The 38 functions that take options came next, the first whose cells hold a session. What they moved
+in wz: a null pointer is `_Z_ERR_NULL` and a value that holds nothing `Z_EINVAL` at every door, where
+the two had been answered by one code; a put or a reply of no payload is one of no bytes, and a
+declaration handed no place for its handle is the background one, as zenoh-pico reads both; and every
+moved value is consumed on every refusal. What stays apart is zenoh-pico's: it declares and sends
+under a key of no text; it answers the declarations of an events listener on a closed session its
+internal `Z_SYNC_GROUP_CLOSED`, 6, which a program that tests for a negative code reads as success; a
+session's own put and delete, and its list of links, work on after `z_close`; and several refusals
+leave a moved value with a program told not to use it again.
 
 ## 10. What each part would have caught, and what it still would not
 

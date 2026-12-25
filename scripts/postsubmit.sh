@@ -7,7 +7,7 @@
 #   bash scripts/postsubmit.sh             judge the tip of origin/main, unless it has a record
 #   bash scripts/postsubmit.sh --plan      print what a run would judge at the tip; run nothing
 #   bash scripts/postsubmit.sh --again     judge the tip again although it has a record
-#   bash scripts/postsubmit.sh --only <ids>  judge these units of the newest tip and no other
+#   bash scripts/postsubmit.sh --only <ids>  judge these units of the tip and no other
 #   --outcomes <file>                      with --only: write each unit's outcome there, as JSON
 #   --tip <ref>                            judge this commit instead of origin/main's tip
 #   --depth <n>                            landings walked back for a red lane's last pass (40)
@@ -25,7 +25,7 @@
 # judged once: its record says so to the next run, from any worktree of the clone.
 #
 # `--only <id>[,<id>...]` judges the units named, every part of a parted lane by the lane's id, at
-# the tip of origin/main it fetched, and no commit but that: it keeps their receipts, which a run
+# the tip of origin/main it fetched, or the commit --tip names: it keeps their receipts, which a run
 # of the whole tip then inherits, and writes neither the tip's record nor what the sheriff keeps
 # of one. The parts of one lane are verdicts of their own, so a red part leaves the others theirs.
 # bx writes the commit out itself (`bx --checks --at`), so this runs in any checkout, on a branch or
@@ -156,10 +156,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -n "$units_only" && "$tip_ref" != origin/main ]]; then
-    echo "postsubmit: --only judges the newest tip of main; it takes no --tip" >&2
-    exit 2
-fi
 if [[ -n "$outcomes" && -z "$units_only" ]]; then
     echo "postsubmit: --outcomes says the outcomes of the units --only names; a whole tip has a record" >&2
     exit 2

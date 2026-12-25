@@ -44,7 +44,8 @@ use wz_corpus::shapes::DefKind;
 use wz_corpus::type_graph::Def;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::counts::Parts;
+use crate::gate::{Context, Gate, Origin, Reads, Report, Tallies};
 use crate::ssot::{self, Item, Kind, Place};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -405,6 +406,14 @@ impl Gate for TypeTwinGate {
 
     fn check_args(&self) -> &'static [&'static str] {
         &["--no-new"]
+    }
+
+    fn count_reads(&self) -> Option<Reads> {
+        Some(ssot::COUNT_READS)
+    }
+
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
+        Some(ssot::counts(&TypeTwin, tree))
     }
 
     fn cli(&self) -> Cli {

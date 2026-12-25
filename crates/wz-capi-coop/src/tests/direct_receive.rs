@@ -229,7 +229,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// by the read that was under way, and answered. The CONTROL is a sample's callback, which its
 /// link's lend is under. Turned red by a query handed by the walk that read it
 /// (`AskPlace::under_walk` in `Session::walk_read`), by a walk that goes on past a query it
-/// left (what `EventSink::lend_request` answers), and by a read of a callback that takes input.
+/// left (what the walk of its frame answers), and by a read of a callback that takes input.
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn a_query_is_called_for_once_the_receive_has_returned() {
@@ -3526,7 +3526,7 @@ fn what_a_peer_sends_while_a_send_writes_its_link_is_read_at_once() {
                         .borrow_mut()
                         .push((heard.load(Ordering::SeqCst), clock.now_us() - sent_us));
                 }
-                held.set(engine.dial_waits_for_place());
+                held.set(engine.face_waits_for_place(0));
                 let quiet_us = clock.now_us();
                 for _ in 0..IDLE {
                     read();

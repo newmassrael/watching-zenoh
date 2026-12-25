@@ -2385,6 +2385,7 @@ mod tests {
     use super::*;
     use crate::erased_socket::PlacedSockets;
     use crate::link_storage::{RxRegion, TxRegion};
+    use crate::session_drive::{AfterUnit, OnUnit};
     use core::cell::Cell;
     use std::boxed::Box;
     use std::collections::VecDeque;
@@ -2504,6 +2505,43 @@ mod tests {
             peer.try_recv(&mut short),
             Ok(Some(Received::cut_to(4, PEER))),
             "the share tells its link the datagram was cut"
+        );
+    }
+
+    /// A datagram that is no `InitSyn`, from a source the port holds no link to, opens no link and
+    /// takes no row: with room for one peer, each is counted a stray, and the `InitSyn` behind
+    /// them opens the one link. The first is what a peer whose session this listener lost goes on
+    /// sending, and that peer is taken once it opens anew. Turned red by a port that gives a row
+    /// to a source for a datagram that opens nothing, which the source's address alone, never
+    /// proven, would fill the table with.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_port_gives_no_row_for_a_datagram_that_opens_no_session() {
+        // A KeepAlive, an `InitAck`, which answers a dial and opens nothing, and no byte at all.
+        const OPEN_NOTHING: [&[u8]; 3] = [&[0x04], &[0x21, 0x09], &[]];
+        let port = shared(
+            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
+        );
+        for (before, bytes) in (0..).zip(OPEN_NOTHING) {
+            assert_eq!(port.strays(), before);
+            queued_from(&port.socket, bytes, Sender::Stranger);
+            assert!(
+                UdpPort::take_fresh(&port)
+                    .expect("the socket reads")
+                    .is_none(),
+                "{bytes:?} opens no link"
+            );
+        }
+        assert_eq!(port.strays(), 3, "each is counted");
+        queued_from(&port.socket, SYN, Sender::Stranger);
+        let mut peer = UdpPort::take_fresh(&port)
+            .expect("the socket reads")
+            .expect("the row is free for the source that opens");
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), STRANGER))),
+            "its link reads its InitSyn first, and none of what came before"
         );
     }
 
@@ -3404,7 +3442,7 @@ mod tests {
         );
         let shared_link = link(LinkSocket::Port(share));
         assert_eq!(shared_link.link_rx_capacity(), LENT);
-        assert!(shared_link.recv_with(&mut |_| shared_link.keep()));
+        assert!(shared_link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)));
         assert_eq!(
             received(&shared_link).as_deref(),
             Some(SYN),
@@ -4776,10 +4814,10 @@ mod tests {
         assert_eq!(link.foreign().strays, 1);
 
         let mut inner = None;
-        assert!(link.recv_with(&mut |_| {
+        assert!(link.lend(OnUnit::new(&mut |_: &[u8], _: bool| {
             inner = Some(received(&link));
-            link.keep();
-        }));
+            AfterUnit::Keep
+        })));
         assert_eq!(
             inner,
             Some(None),
@@ -5853,10 +5891,10 @@ mod tests {
         };
         let link = driver::<P>(socket);
         queued(link.looped(), b"one");
-        assert!(link.recv_with(&mut |bytes| {
+        assert!(link.lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
             assert_eq!(bytes, b"one");
-            link.keep();
-        }));
+            AfterUnit::Keep
+        })));
         assert!(link.holds_input(), "the kept datagram is input");
         queued(link.looped(), b"two");
         link.service();
