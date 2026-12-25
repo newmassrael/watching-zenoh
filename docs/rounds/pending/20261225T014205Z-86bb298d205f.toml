@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five gates over the tree are green again, by the code where the code was wrong and by the gate's reading where that was. A session's read stands in the line of its send lock for the session's own PICO_SOCKET_TIMEOUT_MS; before, it read the build's, so a value a session stated moved every other wait on its link and not this one. Two readings of test code were wrong: a test module declared pub(crate) was taken for release code, and a test item whose signature names an array type was taken to end at the semicolon inside it.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs, engine/direct.rs: send_lock_wait, the session's value kept beside its send lock; send_held_in_turn reads it
+- crates/wz-capi-coop/src/arena.rs, engine/plan.rs, engine/decl_watch.rs, open_source.rs: a ceiling is a const argument, and a fit is read off the row, the key or the array that holds the value
+- crates/wz-capi-coop/src/arena.rs, engine.rs, crates/wz-session-core/src/peer_tables.rs: the build's counts, the bound on the open's rows and the directory of pools with no arm that panics
+- crates/wz-capi-pico/src/config_members.rs, endpoint.rs, crates/wz-session-core/src/process_limits.rs: a document's budget of handshakes and a clock's bound read through the build's snapshot
+- crates/wz-test-panics: the two tests of its hook, moved from wz-host-test-support, which names no member of the workspace again
+- tools/wz-verify: the two readings of test code, each with a case; the row of the renamed defaults macro and of the renamed OPEN_DIALS; two rows of limit_read taken off
+'''
+verification = '''
+- on 6992a34a4ea8f0557c8a8380be07219ebf9659a8: the five gates over this repository 5 passed (run with --ignored); tests::send_lock 18 passed in the form of its standing leg e71b3f34; the two moved tests 2 passed with their child runs
+- turned red on purpose, not committed here: the wait read off the build (100000000 against 101000000 ns), and the bound on the open's rows set under them, which the compiler refuses with both numbers
+- on 39049a2a58a68774404e21710b0395b571b8c045, whose code the later commits change in the build's counts and the open's bound alone: the gates' own tests 70 passed, wz-capi-pico listen_entries and endpoint 19, wz-session-core process_limits and peer_tables 28, wz-capi-coop engine::plan, open_source and engine::decl_watch 17
+- clippy rc 0, all targets: on 6992a34a4ea wz-capi-coop default and in the form of leg e71b3f34, wz-capi-pico in the form of leg 875ca7de, wz-test-panics, wz-host-test-support, wz-verify; on 39049a2a58a wz-capi-pico with link-settings and listen-set, wz-session-core
+- size of 39049a2a58a against bd451fe66a8: nostd, api and pdef 0 bytes of flash and of RAM; ship was not measured
+- 14 static gates and 4 wz-verify checks rc 0 on 6992a34a4ea
+'''
+carry = '''
+- A listener entry's budget of handshakes is held at the document to the build's MAX_ACCEPT_PENDING and at the open to nothing: a session that states a lower value admits an entry over it.
+'''

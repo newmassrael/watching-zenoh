@@ -8,7 +8,8 @@
 //! apart.
 
 use wz_capi_coop::open_source::RowText;
-use wz_session_core::caps::MAX_LOCATOR_LEN;
+#[cfg(feature = "link-tls-psk")]
+use wz_session_core::endpoint::EndpointView;
 use wz_session_core::endpoint::{read_endpoint, Scheme};
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_directory::LocatorText;
@@ -106,7 +107,7 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<RowText<'_>, crate::
     };
     // Judged for every scheme here, where a refused endpoint is passed over for the next as pico's
     // walk passes over it: the assembly refuses the whole open for a text past its row.
-    if !row.fits(MAX_LOCATOR_LEN) {
+    if !row.fits() {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
     // A unicast `udp/` endpoint nothing listens on names no link ([`Side::Listen`]); a group is
@@ -207,6 +208,7 @@ mod tests {
     use crate::result::{
         ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
     };
+    use wz_session_core::caps::MAX_LOCATOR_LEN;
     use wz_session_core::locator_grammar::split_once_byte as cut;
     use wz_session_core::locator_grammar::{LinkKey, PairRule, UnknownKey};
 
