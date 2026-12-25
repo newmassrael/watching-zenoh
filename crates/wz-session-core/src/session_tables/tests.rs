@@ -77,6 +77,13 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
         .handle
 }
 
+/// How many replies the tables hold, of every get, read through what their set lends the hold.
+#[cfg(feature = "storage-profile")]
+fn rows_held<P: Storage>(tables: &mut SessionTables<Calls, P>) -> usize {
+    let lend = tables.held_lend();
+    tables.held.lend(lend).len()
+}
+
 /// The keys and payloads the standing get `get` holds back, in order, read where they lie.
 #[cfg(feature = "storage-profile")]
 fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
@@ -290,7 +297,7 @@ fn released<F: RowCallbacks, P: Storage, K: DeclaredKind>(
 }
 
 /// Callbacks the tests can tell apart: a number each.
-enum Calls {}
+pub(crate) enum Calls {}
 
 impl RowCallbacks for Calls {
     type Subscriber = u32;
@@ -990,7 +997,7 @@ fn a_key_expression_declaration_names_its_row() {
 /// The session a hold of these tests is given back to: it counts the holds that reach it, each the
 /// last of its declaration, which the tables let go of.
 #[derive(Default)]
-struct GivenBack(core::sync::atomic::AtomicUsize);
+pub(super) struct GivenBack(core::sync::atomic::AtomicUsize);
 
 impl KeyHolds for GivenBack {
     fn release_keyexpr(&self, _: KeyexprHandle) {
@@ -1246,80 +1253,53 @@ fn a_retracted_hold_of_a_growable_table_keeps_its_slot_until_it_is_given_back() 
     a_retracted_hold_keeps_its_slot_until_it_is_given_back(&mut tables);
 }
 
-/// A retracted hold read on two threads, its id on one and its key and length on the other, while
-/// the session's thread declares its key again and other keys, retracts each and gives it back:
-/// each later declaration takes a slot of its own, so every read names none and reads the hold's
-/// own key, with no lock of the session.
+/// A retracted hold read on another thread, its id, its key and its key's length, while the
+/// session's thread declares its key again and another key, retracts each and gives it back, in
+/// every schedule and every store each step may read that the model checker searches: each later
+/// declaration takes a slot of its own, so every read names none and reads the hold's own key, with
+/// no lock of the session. Its bytes are read beside those writes under the interpreter
+/// (`interpreted`).
 ///
 /// # Control
 ///
 /// A retraction that frees the slot while the hold is counted reds the slot a later declaration
-/// takes, and a key or a length written in place while a reader reads it is a data race the
-/// interpreter reports.
+/// takes.
+#[cfg(feature = "model")]
 #[test]
-fn a_retracted_hold_reads_its_own_declaration_beside_later_ones_on_other_threads() {
-    let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
-    let key = "demo/stale";
-    let first = tables.declare_keyexpr(key).unwrap();
-    // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
-    // rows apart from themselves and stand past the scope that reads it.
-    let stale = unsafe { KeyHold::taken(first.handle, first.at) };
-    assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
-    let rounds = if cfg!(miri) { 4 } else { 256 };
-    let done = core::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let ids = scope.spawn(|| {
-            let mut reads = 0usize;
-            loop {
-                let last = done.load(core::sync::atomic::Ordering::Acquire);
-                // SAFETY: the tables stand past the scope, and the hold keeps the row's slot.
-                assert_eq!(
-                    unsafe { stale.mapping_id() },
-                    0,
-                    "a retracted hold names none"
-                );
-                reads += 1;
-                if last {
-                    return reads;
+fn a_retracted_hold_reads_its_own_declaration_beside_later_ones_on_another_thread() {
+    use wz_host_sync::model::{check, scope, switch_point};
+    check(|| {
+        let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+        let key = "demo/stale";
+        let first = tables.declare_keyexpr(key).unwrap();
+        // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
+        // rows apart from themselves and stand past the scope that reads it.
+        let stale = unsafe { KeyHold::taken(first.handle, first.at) };
+        assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+        scope(|threads| {
+            threads.spawn(|| {
+                let at = stale.row_address().expect("a hold the tables placed");
+                for _ in 0..2 {
+                    // SAFETY: the tables stand past the scope, and the hold keeps the row's slot.
+                    assert_eq!(unsafe { stale.mapping_id() }, 0, "names none");
+                    // SAFETY: as above.
+                    let held = unsafe { SessionTables::<Calls, Region>::row_held(at) };
+                    assert_eq!(held.key(), key, "its own key");
+                    assert_eq!(held.head().key_len(), key.len(), "and its length");
+                    switch_point();
                 }
+            });
+            for text in [key, "demo/stale/later"] {
+                let later = tables.declare_keyexpr(text).unwrap();
+                assert_ne!(later.at, first.at, "a slot of its own");
+                assert_eq!(tables.retract_keyexpr(later.handle), Some(later.id));
+                assert_eq!(tables.undeclare_keyexpr(later.handle), None);
             }
         });
-        let texts = scope.spawn(|| {
-            let at = stale.row_address().expect("a hold the tables placed");
-            let mut reads = 0usize;
-            loop {
-                let last = done.load(core::sync::atomic::Ordering::Acquire);
-                // SAFETY: as the ids' reader's.
-                let held = unsafe { SessionTables::<Calls, Region>::row_held(at) };
-                assert_eq!(held.key(), key, "its own key");
-                assert_eq!(held.head().key_len(), key.len(), "and its length");
-                reads += 1;
-                if last {
-                    return reads;
-                }
-            }
-        });
-        for round in 0..rounds {
-            let text = if round % 2 == 0 {
-                key
-            } else {
-                "demo/stale/later"
-            };
-            let later = tables.declare_keyexpr(text).unwrap();
-            assert_ne!(
-                later.at, first.at,
-                "a later declaration takes a slot of its own"
-            );
-            assert_eq!(tables.retract_keyexpr(later.handle), Some(later.id));
-            assert_eq!(tables.undeclare_keyexpr(later.handle), None);
-        }
-        done.store(true, core::sync::atomic::Ordering::Release);
-        assert!(ids.join().expect("the ids' reader ends") >= 1);
-        assert!(texts.join().expect("the texts' reader ends") >= 1);
+        stale.release(&GivenBack::default());
+        assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+        assert!(tables.keyexprs().is_empty(), "the last hold freed the slot");
     });
-    stale.release(&GivenBack::default());
-    assert_eq!(tables.undeclare_keyexpr(first.handle), None);
-    assert!(tables.keyexprs().is_empty(), "the last hold freed the slot");
 }
 
 /// A retracted declaration's row stays counted against the table's rows while a hold of it is: a
@@ -1610,10 +1590,10 @@ fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
             .unwrap();
         tables.declare_token(pattern, form).unwrap();
         for key in ["a/b", "a/c", "a/**", "a", "a//b", deep.as_str()] {
-            let facts = KeyFacts::of(key);
+            let mut asked = AskedKey::new(key);
             let met: Vec<bool> = tables
                 .entity_rows()
-                .map(|(_, row)| pattern_meets(row, key, facts))
+                .map(|(_, row)| pattern_meets(row, &mut asked))
                 .collect();
             let want = keyexpr_intersects(pattern, key);
             assert_eq!(
@@ -1623,6 +1603,60 @@ fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
             );
         }
     }
+}
+
+/// A pin reads the facts of its message's key where a row's answer needs them, and once: a row whose
+/// pattern is the key's text or holds a wildcard answers without them, whether the walk matches the
+/// rows or its key's plan names them. Turned red by
+/// a walk that reads the facts as it is made (`PinnedFanOut::from_origin`) or again for each row.
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
+#[test]
+fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
+    let read = crate::keyexpr_match::keys_read;
+    let mut tables = latched_tables();
+    let mut declare = |key: &str, n| {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    };
+    declare("a/b", 1);
+    declare("a/*", 2);
+    let plan = KeyPlan::default();
+    let planned = tables.read_plan("a/b", &plan);
+    let before = read();
+    for mut fan in [
+        PinnedFanOut::new("a/b", None),
+        PinnedFanOut::of_peer("a/b", None, planned),
+        PinnedFanOut::local("a/b"),
+    ] {
+        assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
+    }
+    assert!(tables.own_sample_reaches_any("a/b"));
+    assert_eq!(read() - before, 0, "no row needed them");
+    for (n, key) in [(3, "c"), (4, "d")] {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    let before = read();
+    let mut fan = PinnedFanOut::new("a/b", None);
+    assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
+    assert_eq!(read() - before, 1, "two rows needed them");
+}
+
+/// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
+/// included, as the match answers for it: a growable backing, which has no bound, pins that row.
+/// Turned red by a match that takes such a key.
+#[cfg(not(feature = "key-set-closed"))]
+#[test]
+fn a_key_deeper_than_the_bound_pins_no_row() {
+    let mut tables = latched_tables();
+    let deep = "a/".repeat(crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) + "b";
+    tables
+        .declare_subscriber("**", Locality::Any, KeyForm::default(), latched(5))
+        .unwrap();
+    let reached = pinned_in_turn(&mut tables, &mut PinnedFanOut::new(&deep, None));
+    assert_eq!(reached.is_empty(), crate::bounded::ENFORCES_CAPACITY);
 }
 
 /// A message on a key a peer declared reaches the rows a walk reaches through the key's plan, and
@@ -4624,9 +4658,13 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         [(std::string::String::from("a"), kept.to_vec())],
         "the first get holds the one of its tied replies the rule keeps, alone"
     );
-    assert_eq!(tables.held.len(), 2, "CONTROL: each get holds a row");
+    assert_eq!(rows_held(&mut tables), 2, "CONTROL: each get holds a row");
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
-    assert_eq!(tables.held.len(), 1, "what a retired get held went with it");
+    assert_eq!(
+        rows_held(&mut tables),
+        1,
+        "what a retired get held went with it"
+    );
     assert_eq!(held_by(&mut tables, first.handle).len(), 1, "and no other");
 }
 
@@ -4729,7 +4767,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
             ReplyAdmitted::Held
         ));
     }
-    let held = |tables: &mut Tables| tables.held.len();
+    let held = rows_held;
     assert_eq!(held(&mut tables), keys.len(), "CONTROL: a row a key held");
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
@@ -5007,7 +5045,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
     }
 
     let mut tables = of_build::<Calls>();
-    let held = |tables: &mut Tables| tables.held.len();
+    let held = rows_held;
     for at_deadline in [
         HeldRepliesAtDeadline::Deliver,
         HeldRepliesAtDeadline::Discard,
@@ -5520,8 +5558,13 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     );
 }
 
-/// The most bytes of keys a test's placed tables keep.
-pub(crate) const PLACED_KEY_BYTES: usize = 4096;
+/// The most bytes of keys a test's placed tables keep: the build's, and no fewer than a test of
+/// them states.
+pub(crate) const PLACED_KEY_BYTES: usize = if crate::caps::KEY_ARENA_BYTES > 4096 {
+    crate::caps::KEY_ARENA_BYTES
+} else {
+    4096
+};
 
 /// A session's tables of the region policy, their rows and their key arena, in a block of their
 /// own.
@@ -6178,7 +6221,6 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
         let mut asked = Vec::new();
         let fired = tables.queryables_lent().fire_matching_queryables(
             "q/a",
-            KeyFacts::of("q/a"),
             crate::pubsub::HeardFrom::remote_through(
                 false,
                 crate::link_restriction::FaceLink::UNNAMED,
@@ -9326,7 +9368,6 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
         let mut asked = Vec::new();
         let fired = tables.queryables_lent().fire_matching_queryables(
             "q/a",
-            KeyFacts::of("q/a"),
             crate::pubsub::HeardFrom::remote_through(
                 remote,
                 crate::link_restriction::FaceLink::UNNAMED,
@@ -12476,63 +12517,53 @@ fn a_retracted_hold_is_counted_apart_from_every_later_declaration() {
 
 /// Holds of a retracted declaration are given back at its row's count from another thread, with no
 /// lock of the session, while the session's thread declares, retracts and gives back later
-/// declarations: each takes a row of its own, and the count is written only atomically, so the
-/// give-backs race no write of the tables, and each lets go of one hold.
+/// declarations, in every schedule and every store each step may read that the model checker
+/// searches: each declaration takes a row of its own, and each give-back lets go of one hold. That
+/// the count races no write of the tables is the interpreter's to say (`interpreted`).
 ///
 /// # Control
 ///
 /// A retraction that frees the slot while holds are counted reds the row a later declaration
-/// takes; a count kept in the row's value, which the table writes whole as it puts a row, reds the
-/// run under the interpreter as a data race on the count.
+/// takes.
+#[cfg(feature = "model")]
 #[test]
-fn a_retracted_hold_given_back_on_another_thread_races_no_write_of_the_tables() {
-    /// The retracted declaration's count, handed to the thread that gives its holds back.
-    struct Retracted(*const KeyexprCount);
-    // SAFETY: the count is atomic, and its row lies where it was put while a hold counts it, in
-    // tables that outlive the thread.
-    unsafe impl Send for Retracted {}
-    let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
-    let first = tables.declare_keyexpr("demo/race/first").unwrap();
-    let count: *const KeyexprCount = tables
-        .keyexprs()
-        .declared(first.handle)
-        .unwrap()
-        .head()
-        .count();
-    let rounds = if cfg!(miri) { 8 } else { 256 };
-    for _ in 0..rounds {
-        // SAFETY: as `Retracted` states.
-        assert_eq!(unsafe { &*count }.retain(first.handle), Ok(()));
-    }
-    assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
-    let retracted = Retracted(count);
-    std::thread::scope(|scope| {
-        let giver = scope.spawn(move || {
-            let retracted = retracted;
-            // SAFETY: as `Retracted` states.
-            let count = unsafe { &*retracted.0 };
-            (0..rounds)
-                .filter(|_| count.release_shared(first.handle))
-                .count()
-        });
-        for _ in 0..rounds {
-            let again = tables.declare_keyexpr("demo/race/again").unwrap();
-            assert_ne!(
-                again.handle.place(),
-                first.handle.place(),
-                "each later declaration takes a row of its own"
-            );
-            assert!(tables.retract_keyexpr(again.handle).is_some());
-            assert_eq!(tables.undeclare_keyexpr(again.handle), None);
+fn a_retracted_hold_given_back_on_another_thread_lets_go_of_one_hold() {
+    use wz_host_sync::model::{check, scope};
+    const HOLDS: usize = 2;
+    check(|| {
+        let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+        let first = tables.declare_keyexpr("demo/race/first").unwrap();
+        // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
+        // rows apart from themselves and stand past the scope that reads it.
+        let own = unsafe { KeyHold::taken(first.handle, first.at) };
+        // SAFETY: the tables stand past the scope.
+        let count = unsafe { KeyexprFacts::count_at(first.at) };
+        for _ in 0..HOLDS {
+            assert_eq!(count.retain(first.handle), Ok(()));
         }
-        assert_eq!(
-            giver.join().ok(),
-            Some(rounds),
-            "every hold but the last is given back at the row"
-        );
+        assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+        scope(|threads| {
+            let giver = threads.spawn(|| {
+                (0..HOLDS)
+                    .filter(|_| count.release_shared(first.handle))
+                    .count()
+            });
+            for _ in 0..HOLDS {
+                let again = tables.declare_keyexpr("demo/race/again").unwrap();
+                assert_ne!(
+                    again.handle.place(),
+                    first.handle.place(),
+                    "a row of its own"
+                );
+                assert!(tables.retract_keyexpr(again.handle).is_some());
+                assert_eq!(tables.undeclare_keyexpr(again.handle), None);
+            }
+            assert_eq!(giver.join(), HOLDS, "every hold but the last");
+        });
+        own.release(&GivenBack::default());
+        assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+        assert!(tables.keyexprs().is_empty(), "the last hold freed the slot");
     });
-    assert_eq!(tables.undeclare_keyexpr(first.handle), None);
-    assert!(tables.keyexprs().is_empty(), "the last hold freed the slot");
 }
 
 /// A declaration's row keeps its key's length in the integer of its table's policy: on a bounded
@@ -13272,13 +13303,17 @@ fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
     };
     assert_ne!(own.plain_params(), levels.plain_params(), "CONTROL: apart");
     assert_eq!(
-        row.plain_params_by(Some(own)),
+        row.plain_params_by(Some(own.to_bits())),
         own.plain_params(),
         "the levels a write states"
     );
     tables.keep_write_filter_plain(filter, None);
     assert_eq!(row.plain_params(), None, "the general way");
-    assert_eq!(row.plain_params_by(Some(own)), None, "whatever it states");
+    assert_eq!(
+        row.plain_params_by(Some(own.to_bits())),
+        None,
+        "whatever it states"
+    );
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
@@ -17634,12 +17669,19 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
 /// declaration answers, as zenoh-pico finds a resource once on a declaration. A key declared for
 /// the first time asks besides whether another declaration holds the id it takes. Turned red by a
 /// second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
-/// telling (`SessionTables::tell_keyexpr`).
+/// telling (`SessionTables::tell_keyexpr`), or by a search for a key whose text the key arena holds
+/// for nothing.
 #[test]
 fn a_declaration_finds_the_declaration_of_its_key_once() {
+    use crate::bounded::{KeyFound, KeyMaker};
     use crate::slot_map::finds;
 
+    type Key = <Built as Storage>::Key;
     let mut tables = of_build::<Calls>();
+    // Keys that are shared answer that nothing holds a new text, and no declaration is looked for
+    // by it.
+    let unheld = <<Built as Storage>::Keys as KeyMaker<Key>>::lookup(&tables.keys, "demo/once");
+    let by_key = usize::from(!KeyFound::<Key>::held_by_none(&unheld));
     let mut finds_of = |entity| {
         let ask = Asked {
             key: "demo/once",
@@ -17653,7 +17695,7 @@ fn a_declaration_finds_the_declaration_of_its_key_once() {
     let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     let (first, made, row) = finds_of(subscriber(1));
     assert!(made, "CONTROL: the first declares the key");
-    assert_eq!(first, 2, "the key, then the id it takes");
+    assert_eq!(first, by_key + 1, "the key, then the id it takes");
     let held = [
         ("a subscriber", subscriber(2)),
         (

@@ -2612,14 +2612,12 @@ mod tests {
     /// An observer with nothing registered whose application tables are the session's one table set
     /// of the build's policy.
     fn observer_of_build<K: super::ObserverSinks>(
-    ) -> super::SlotObserverOf<K, crate::built_tables::Built> {
-        let mut tables = core::mem::MaybeUninit::uninit();
-        super::SlotObserverOf {
-            // SAFETY: the place is this frame's, and `init_empty_at` writes whole tables there.
-            tables: unsafe {
-                super::ObserverTables::init_empty_at(tables.as_mut_ptr());
-                tables.assume_init()
-            },
+    ) -> super::SlotObserverOf<K, crate::built_tables::Built>
+    where
+        K::Tables<crate::built_tables::Built>: crate::built_tables::OfBuild,
+    {
+        let observer = super::SlotObserverOf {
+            tables: crate::built_tables::OfBuild::of_build(),
             #[cfg(feature = "switchboard")]
             switchboard: super::SwitchboardRegistry::new(),
             #[cfg(feature = "declare-subscriber")]
@@ -2633,7 +2631,25 @@ mod tests {
             #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
             token_holders: super::TokenHolders::new(),
             room: Default::default(),
-        }
+        };
+        // The region policy's watchers' lists are lent their rows as its tables are, in memory the
+        // test process leaks: the observer holds their handles and moves with them.
+        #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+        let observer = {
+            let mut observer = observer;
+            let lines = super::SlotObserverOf::<K, crate::built_tables::Built>::places(0);
+            // SAFETY: the lines are of the observer that lies in this frame, whose lists hold no
+            // watcher and are reached by nothing else here; the rows are leaked, so they stand
+            // unmoved for as long as the observer does.
+            core::mem::forget(unsafe {
+                crate::bounded::TestRows::lend(
+                    core::ptr::NonNull::from(&mut observer).cast::<u8>(),
+                    lines.seq_lines(),
+                )
+            });
+            observer
+        };
+        observer
     }
 
     type Req = Requesters<BoxedReplySink, BoxedReplySink>;

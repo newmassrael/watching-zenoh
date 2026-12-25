@@ -1,0 +1,15 @@
+title = "the first entities told lie beside the words every declaration writes"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.19"
+status = "branch"
+branch = "ao-plan-hold-1225"
+change = "I412e758d84871e6bc005e9b6c511e64a90a19f29"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place: a page a session that declares a subscriber and no key expression, in a
+# build that keeps what each face was told. The four images keep none, so they hold the same bytes:
+# nostd, pdef and api read +0 at 11679d238e2 against main 068b7b6c718, and ship was not measured.
+estimate = [0, 0]
+deletes = ["the entities' told rows past the key expressions' in the state"]
+after = ["AO-region-words"]

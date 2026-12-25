@@ -64,10 +64,13 @@ use core::fmt;
 // is updated by a loop.
 #[cfg(all(feature = "alloc", not(target_has_atomic = "32")))]
 use crate::atomic_update::TryUpdate;
-#[cfg(target_has_atomic = "32")]
+#[cfg(all(target_has_atomic = "32", not(feature = "model")))]
 use core::sync::atomic::AtomicU32;
 #[cfg(not(target_has_atomic = "32"))]
 use portable_atomic::AtomicU32;
+// The word the model checker searches the accesses of.
+#[cfg(feature = "model")]
+use crate::atomic::AtomicU32;
 
 use crate::bounded::KeyPlans;
 use crate::bounded::{
@@ -77,7 +80,7 @@ use crate::bounded::{
 use crate::caps;
 use crate::declare_form::RetractionKey;
 use crate::key_gate::{ClassId, KeyGate};
-use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text_with, KeyFacts};
+use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_asked, AskedKey, KeyFacts};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
@@ -86,8 +89,8 @@ use crate::policy::{
 };
 use crate::policy_binding::{Bound, PolicyValue};
 use crate::pubsub::{
-    admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
-    HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
+    admit_from_peer, any_local_match, fire_into_planned, row_hears, Admission, HeardFrom, RowRef,
+    SubscriberRows, SubscriberRowsView,
 };
 use crate::qos::QosLevels;
 #[cfg(all(
@@ -3154,13 +3157,13 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.plain_params_by(None)
     }
 
-    /// The facts a write that states the levels `own` is sent the plain way from: plain where the
-    /// entity's writes are, and sent by those levels, or by the entity's ([`Self::plain_params`])
-    /// where it states none.
+    /// The facts a write that states the levels of the bits `own` ([`QosLevels::to_bits`]) is sent
+    /// the plain way from: plain where the entity's writes are, and sent by those levels, or by the
+    /// entity's ([`Self::plain_params`]) where it states none.
     #[cfg(feature = "alloc")]
     pub fn plain_params_by(
         &self,
-        own: Option<QosLevels>,
+        own: Option<u32>,
     ) -> Option<crate::publish_options::PlainPutParams> {
         self.plain.get()?;
         let word = || {
@@ -3169,7 +3172,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
                 .word()
                 .load(core::sync::atomic::Ordering::Relaxed)
         };
-        QosLevels::plain_params_in(own.map_or_else(word, QosLevels::to_bits))
+        QosLevels::plain_params_in(own.unwrap_or_else(word))
     }
 
     /// Whether the session's own entities count.
@@ -8561,7 +8564,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 if !self.fan_admitted(fan) {
                     return None;
                 }
-                Some(self.walk_rows(fan.key, &mut fan.planned, &mut fan.place.next))
+                Some(self.walk_rows(fan.key.text(), &mut fan.planned, &mut fan.place.next))
             }
             // A query names its key by its text: its walk matches each queryable by the query's rule.
             #[cfg(all(feature = "request-query", feature = "storage-profile"))]
@@ -8575,12 +8578,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Put a peer's message `fan` walks to the key gate, once, at its walk's first pin, by the
     /// rule [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps: whether the message may
-    /// reach a row. A refused one, or one deeper than the matcher's bound, reaches none.
+    /// reach a row. A refused one reaches none.
     fn fan_admitted(&mut self, fan: &mut PinnedFanOut<'_>) -> bool {
         if fan.ungated {
             fan.ungated = false;
             if matches!(
-                admit_from_peer(&mut self.key_gate, fan.key, fan.class),
+                admit_from_peer(&mut self.key_gate, fan.key.text(), fan.class),
                 Admission::Refused
             ) {
                 fan.reaches_none = true;
@@ -8639,10 +8642,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn compiled(&self, key: &str) -> PlannedRows {
         #[cfg(test)]
         plans::COMPILES.with(|count| count.set(count.get() + 1));
-        let facts = KeyFacts::of(key);
+        let mut key = AskedKey::new(key);
         let mut rows = PlannedRows::EMPTY;
         for (handle, row) in self.entity_rows() {
-            if pattern_meets(row, key, facts) {
+            if pattern_meets(row, &mut key) {
                 let held = rows.insert(handle.place());
                 debug_assert!(held, "a plan has a bit for every place of the table");
             }
@@ -8673,13 +8676,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let mut cursor = 0;
         let walk = self.walk_rows(key, &mut read, &mut cursor);
-        let facts = KeyFacts::of(key);
+        let mut key = AskedKey::new(key);
         // The rows reached are found before any is handed the message; a row of another kind is
         // handed no sample (`SubscriberRows::sink_at`).
         let mut handed_rows = PlannedRows::EMPTY;
         while let Some((handle, row)) = self.next_entity(&mut cursor) {
             let place = handle.place();
-            if walk.meets(&mut cursor, row, key, facts)
+            if walk.meets(&mut cursor, row, &mut key)
                 && row_hears(row.stated.origin.get(), row.links, heard)
             {
                 let held = handed_rows.insert(place);
@@ -8705,8 +8708,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// read without pinning a row: what a put asks of its own subscribers before its first leg,
     /// when the legs to its peers and the one to the session's own subscribers share what it sends.
     pub fn own_sample_reaches_any(&self, key: &str) -> bool {
-        let fan = PinnedFanOut::local(key);
-        !fan.reaches_none && self.entity_rows().any(|(_, row)| fan_reaches(&fan, row))
+        let mut fan = PinnedFanOut::local(key);
+        self.entity_rows()
+            .any(|(_, row)| fan_reaches(&mut fan, row))
     }
 
     /// Hold `rows`, the rows a plan names for a message on `key`, to the rows of the one table of
@@ -8714,11 +8718,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// write of a row reached without its door.
     #[cfg(debug_assertions)]
     fn hold_to_walk(&self, key: &str, rows: &PlannedRows) {
-        let facts = KeyFacts::of(key);
+        let mut asked = AskedKey::new(key);
         for (handle, row) in self.entity_rows() {
             debug_assert_eq!(
                 rows.contains(handle.place()),
-                pattern_meets(row, key, facts),
+                pattern_meets(row, &mut asked),
                 "the plan of {key:?} is what a walk finds at {}",
                 handle.place()
             );
@@ -9713,7 +9717,9 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
 /// from. Held by whoever delivers the message or the token, beside the key, across the calls it
 /// makes with the tables let go, so the tables keep nothing of a delivery under way.
 pub struct PinnedFanOut<'k> {
-    key: &'k str,
+    /// The key, whose facts a row the walk matches it against asks for: a walk of the rows a plan
+    /// names reads none of them.
+    key: AskedKey<'k>,
     /// What the walk read off its key's delivery plan, with the count of moves it was read under:
     /// what the plan in its peer's alias's row named where the build keeps plans and the peer
     /// named the key by one ([`SessionTables::read_plan`]), read again where the rows moved since
@@ -9726,7 +9732,7 @@ pub struct PinnedFanOut<'k> {
     /// A peer's message the key gate has not been asked of yet: asked at the first pin, so that a
     /// refusal is counted once for the message and not once for each row.
     ungated: bool,
-    /// Deeper than the matcher's bound, or refused by the key gate: the message reaches no row.
+    /// Refused by the key gate: the message reaches no row.
     reaches_none: bool,
     /// The link of the face a peer's message or token came over, which a row hears it through
     /// only when its links admit it ([`RowLinks::admits`]); unnamed until it is said
@@ -9837,7 +9843,7 @@ enum WalkRows<Pr: Presence> {
 }
 
 impl<Pr: Presence> WalkRows<Pr> {
-    /// Whether the walk on `key`, read as `facts`, reaches `row`, the row just before `next`, by its
+    /// Whether the walk on `key` reaches `row`, the row just before `next`, by its
     /// pattern: named by the key's plan, as every row its walk is given is, or matched against the
     /// key ([`pattern_meets`]). `next`, the place the walk looks for its next row from, is moved on
     /// to the next row the plan names.
@@ -9845,15 +9851,14 @@ impl<Pr: Presence> WalkRows<Pr> {
         &self,
         next: &mut usize,
         row: &KindsRow<Key, S, L, T, Q, M, Lt>,
-        key: &str,
-        facts: KeyFacts,
+        key: &mut AskedKey<'_>,
     ) -> bool {
         match self {
             Self::Named(rows) => {
                 Pr::read(rows).go_on(next);
                 true
             }
-            Self::Matched => pattern_meets(row, key, facts),
+            Self::Matched => pattern_meets(row, key),
         }
     }
 }
@@ -9872,19 +9877,23 @@ fn move_plans<P: Storage>(count: &mut PlanCount<P>) {
 }
 
 /// Whether the pattern of `row`, a row whose calls are handed a message, a token or a query, meets
-/// `key`, read as `facts`: a row of any other kind meets no key. The three kinds match by one rule,
+/// `key`: a row of any other kind meets no key. The three kinds match by one rule,
 /// as a key no matcher takes (one with an empty chunk, or deeper than the matcher's bound) meets no
 /// pattern of any of them. What a plan of the key holds for the row, whoever named the key and from
 /// whichever face.
 fn pattern_meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
     row: &KindsRow<Key, S, L, T, Q, M, Lt>,
-    key: &str,
-    facts: KeyFacts,
+    key: &mut AskedKey<'_>,
 ) -> bool {
     matches!(
         row.callback.kind().facts().record,
         KindRecord::Sample | KindRecord::Token | KindRecord::Query
-    ) && keyexpr_intersects_text_with(text(&row.key.key), row.facts, key, facts)
+    ) && meets(row, key)
+}
+
+/// Whether the pattern of `row`, whatever its kind, meets `key`.
+fn meets<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>, key: &mut AskedKey<'_>) -> bool {
+    keyexpr_intersects_asked(text(&row.key.key), row.facts, key)
 }
 
 /// The kind of row a [`PinnedFanOut`] reaches: the subscribers, for a message, or the liveliness
@@ -9892,9 +9901,8 @@ fn pattern_meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
 #[derive(Clone, Copy, Debug)]
 enum FanReach {
     /// A message: `remote` when it is a peer's, not the session's own, which reads which origins
-    /// of the rows admit it, and what [`KeyFacts`] read of its key, which the rows' patterns are
-    /// matched with. A token's rule reads no facts, so its fan reads none of its key.
-    Samples { remote: bool, facts: KeyFacts },
+    /// of the rows admit it.
+    Samples { remote: bool },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
     Tokens {
@@ -9916,7 +9924,7 @@ impl FanReach {
         row: &KindsRow<Key, S, L, T, Q, M, Lt>,
     ) -> bool {
         match self {
-            Self::Samples { remote, .. } => {
+            Self::Samples { remote } => {
                 handed(row, KindRecord::Sample)
                     && row_hears(
                         row.stated.origin.get(),
@@ -9955,19 +9963,12 @@ fn handed<Key: KeyBacking, S, L, T, Q, M, Lt>(
 }
 
 /// Whether `fan` reaches `row`: a row that takes its record by what the row alone decides
-/// ([`FanReach::hears`]) and whose pattern meets its key, read as the facts a message's fan holds; a
-/// token's fan reads none of its key.
+/// ([`FanReach::hears`]) and whose pattern meets its key ([`meets`]).
 fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
-    fan: &PinnedFanOut<'_>,
+    fan: &mut PinnedFanOut<'_>,
     row: &KindsRow<Key, S, L, T, Q, M, Lt>,
 ) -> bool {
-    fan.reach.hears(fan.face, row)
-        && match fan.reach {
-            FanReach::Samples { facts, .. } => {
-                keyexpr_intersects_text_with(text(&row.key.key), row.facts, fan.key, facts)
-            }
-            FanReach::Tokens { .. } => keyexpr_intersects(text(&row.key.key), fan.key),
-        }
+    fan.reach.hears(fan.face, row) && meets(row, &mut fan.key)
 }
 
 /// What one pin of the one table of entities walks for ([`SessionTables::pin`]): a message's or
@@ -10027,17 +10028,25 @@ impl PinReach<'_, '_> {
         row: &Subscriber<F, P>,
         rows: &WalkRows<P::PlanPresence>,
     ) -> bool {
-        match self {
-            Self::Fan(fan) => match rows {
-                WalkRows::Named(rows) => {
+        // The rows' one match is asked after the kinds' own rules, once for all of them: an arm of
+        // its own in each kind is the match compiled again.
+        let key = match self {
+            Self::Fan(fan) => {
+                if let WalkRows::Named(rows) = rows {
                     <P::PlanPresence as Presence>::read(rows).go_on(next);
-                    fan.reach.hears(fan.face, row)
+                    return fan.reach.hears(fan.face, row);
                 }
-                WalkRows::Matched => fan_reaches(fan, row),
-            },
+                if !fan.reach.hears(fan.face, row) {
+                    return false;
+                }
+                &mut fan.key
+            }
             #[cfg(all(feature = "request-query", feature = "storage-profile"))]
             Self::Query(query) => {
-                handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
+                if !handed(row, KindRecord::Query) || !query.heard_by(queryable_ref(row)) {
+                    return false;
+                }
+                query.key()
             }
             Self::Verdict { now, taken } => {
                 if *taken {
@@ -10049,9 +10058,10 @@ impl PinReach<'_, '_> {
                 listener.told.set(owed);
                 **now = owed;
                 *taken = true;
-                true
+                return true;
             }
-        }
+        };
+        meets(row, key)
     }
 }
 
@@ -10083,7 +10093,7 @@ impl<'k> PinnedFanOut<'k> {
     /// row, `historical` when it answers a CURRENT interest. A token is put to no key gate.
     pub fn token(key: &'k str, historical: bool) -> Self {
         Self {
-            key,
+            key: AskedKey::new(key),
             planned: None,
             reach: FanReach::Tokens {
                 historical,
@@ -10203,14 +10213,13 @@ impl<'k> PinnedFanOut<'k> {
     }
 
     fn from_origin(key: &'k str, remote: bool, class: Option<ClassId>) -> Self {
-        let facts = KeyFacts::of(key);
         Self {
-            key,
+            key: AskedKey::new(key),
             planned: None,
-            reach: FanReach::Samples { remote, facts },
+            reach: FanReach::Samples { remote },
             class,
             ungated: remote,
-            reaches_none: past_matcher_depth(key, facts),
+            reaches_none: false,
             face: FaceLink::UNNAMED,
             place: PinPlace::START,
         }
@@ -10392,12 +10401,11 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryable
     fn fire_matching_queryables<D: FnMut(QueryableHandle, RowAccess<'_, Self::Sink>)>(
         &mut self,
         keyexpr: &str,
-        keyexpr_facts: KeyFacts,
         heard: HeardFrom,
         target: Option<crate::query_mode::QueryTarget>,
         deliver: D,
     ) -> usize {
-        fire_queryables(self, keyexpr, keyexpr_facts, heard, target, deliver)
+        fire_queryables(self, keyexpr, heard, target, deliver)
     }
 }
 
@@ -10436,12 +10444,11 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueriesMu
     fn fire_matching_queryables<D: FnMut(QueryableHandle, RowAccess<'_, Self::Sink>)>(
         &mut self,
         keyexpr: &str,
-        keyexpr_facts: KeyFacts,
         heard: HeardFrom,
         target: Option<crate::query_mode::QueryTarget>,
         deliver: D,
     ) -> usize {
-        fire_queryables(self, keyexpr, keyexpr_facts, heard, target, deliver)
+        fire_queryables(self, keyexpr, heard, target, deliver)
     }
 }
 
@@ -10603,5 +10610,81 @@ pub mod told;
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// A retracted declaration's slot reached by a holder on another thread while the tables write
+/// their own, read by the interpreter alone (the `miri` lane), which runs its threads one at a time
+/// by a seeded order and tells a byte two of them reach with nothing between them: a fact of the
+/// memory the model checker, which sees the atomics and not the bytes, cannot see. Clippy compiles
+/// it too, so it is kept.
+#[cfg(test)]
+#[cfg(any(miri, clippy))]
+mod interpreted {
+    use super::tests::{placed, Calls, GivenBack, PLACED_KEY_BYTES};
+    use super::{KeyHold, KeyexprFacts, Region, SessionTables};
+    use crate::built_tables::rows;
+
+    const ROUNDS: usize = 8;
+
+    /// Turned red by a key or a length written in place while a reader reads it.
+    #[test]
+    fn a_retracted_hold_is_read_beside_no_write_of_its_slot() {
+        let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+        let key = "demo/stale";
+        let first = tables.declare_keyexpr(key).unwrap();
+        // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
+        // rows apart from themselves and stand past the scope that reads it.
+        let stale = unsafe { KeyHold::taken(first.handle, first.at) };
+        assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let at = stale.row_address().expect("a hold the tables placed");
+                for _ in 0..ROUNDS {
+                    // SAFETY: the tables stand past the scope, and the hold keeps the row's slot.
+                    assert_eq!(unsafe { stale.mapping_id() }, 0, "names none");
+                    // SAFETY: as above.
+                    let held = unsafe { SessionTables::<Calls, Region>::row_held(at) };
+                    assert_eq!(held.key(), key, "its own key");
+                    assert_eq!(held.head().key_len(), key.len(), "and its length");
+                }
+            });
+            for _ in 0..ROUNDS {
+                let later = tables.declare_keyexpr("demo/stale/later").unwrap();
+                assert_eq!(tables.retract_keyexpr(later.handle), Some(later.id));
+                assert_eq!(tables.undeclare_keyexpr(later.handle), None);
+            }
+        });
+        stale.release(&GivenBack::default());
+        assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+    }
+
+    /// Turned red by a count kept in the row's value, which the table writes whole as it puts a
+    /// row.
+    #[test]
+    fn a_hold_given_back_beside_the_tables_races_no_write_of_them() {
+        let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+        let first = tables.declare_keyexpr("demo/race/first").unwrap();
+        // SAFETY: the row lies where it was put while a hold counts it, in tables that stand past
+        // the scope.
+        let count = unsafe { KeyexprFacts::count_at(first.at) };
+        for _ in 0..ROUNDS {
+            assert_eq!(count.retain(first.handle), Ok(()));
+        }
+        assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    assert!(count.release_shared(first.handle));
+                }
+            });
+            for _ in 0..ROUNDS {
+                let again = tables.declare_keyexpr("demo/race/again").unwrap();
+                assert!(tables.retract_keyexpr(again.handle).is_some());
+                assert_eq!(tables.undeclare_keyexpr(again.handle), None);
+            }
+        });
+        assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+        assert!(tables.keyexprs().is_empty(), "the last hold freed the slot");
+    }
+}
 #[cfg(test)]
 mod went;

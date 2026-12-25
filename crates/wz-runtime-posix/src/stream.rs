@@ -22,7 +22,11 @@
 //!
 //! With `stream-socket-buffers` the dial and the listener size each socket's two buffers as the
 //! endpoint's `#config` states (`so_sndbuf`, `so_rcvbuf`) over the layer of its link kind the dial
-//! holds, before it connects or binds, as upstream's tcp link sizes its socket at its making.
+//! holds, before it connects or binds, as upstream's tcp link sizes its socket at its making. With
+//! `link-socket-place` they place it as the endpoint states too (`SocketPlace`), in upstream's order
+//! (`io/zenoh-link-commons/src/tcp.rs` @
+//! `fn socket_with_config(&self, addr: &SocketAddr) -> ZResult<TcpSocket> {`): its device, its
+//! buffers, its mark, and then the address a dial leaves from.
 
 use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -34,6 +38,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::WaitOn;
 }
+use wz_runtime_coop::socket_place::SocketPlace;
 #[cfg(feature = "stream-socket-buffers")]
 use wz_runtime_coop::stream_link::endpoint_buffers;
 use wz_runtime_coop::stream_link::{
@@ -77,6 +82,31 @@ fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> 
             set_option(fd, libc::SOL_SOCKET, name, &bytes).map_err(PosixNetError::Buffer)?;
         }
     }
+    Ok(())
+}
+
+/// Give `fd`, a socket of `at`'s family, the options its endpoint and its kind state before it binds
+/// or connects: the device `place` names, the two buffers (`size_buffers`) and `place`'s mark.
+#[inline(always)]
+fn stated_options(
+    fd: c_int,
+    at: &SocketAddr,
+    buffers: StreamBuffers,
+    place: &SocketPlace<'_>,
+) -> Result<(), PosixNetError> {
+    #[cfg(feature = "link-socket-place")]
+    if let Some(iface) = place.iface() {
+        crate::net::bind_device(fd, iface)?;
+    }
+    size_buffers(fd, buffers)?;
+    #[cfg(feature = "link-socket-place")]
+    if let Some(class) = place.mark() {
+        if !crate::net::set_traffic_class(fd, at.is_ipv4(), class)? {
+            wz_runtime_coop::socket_place::tell_unmarked(at.is_ipv4());
+        }
+    }
+    #[cfg(not(feature = "link-socket-place"))]
+    let _ = (at, place);
     Ok(())
 }
 
@@ -133,6 +163,9 @@ fn open_refused(error: PosixNetError) -> LinkOpenError {
         PosixNetError::Buffer(_) => LinkOpenError::Unsupported,
         // As is an option the kernel does not have.
         PosixNetError::KeepAlive(_) => LinkOpenError::Unsupported,
+        // As is a mark the kernel refuses.
+        #[cfg(feature = "link-socket-place")]
+        PosixNetError::MulticastOption(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
 }
@@ -212,6 +245,17 @@ impl PosixTcpSocket {
         buffers: StreamBuffers,
         keepalive: TcpKeepalive,
     ) -> Result<Self, PosixNetError> {
+        Self::connect_started_placed(to, buffers, keepalive, SocketPlace::NONE)
+    }
+
+    /// [`Self::connect_started_with`] over a socket placed as `place` states: bound to its device,
+    /// marked, and leaving from its address, each where it states one.
+    pub fn connect_started_placed(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+        place: SocketPlace<'_>,
+    ) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&to)?;
         // Owned from here, so an early return closes it.
         let this = Self {
@@ -219,9 +263,12 @@ impl PosixTcpSocket {
             local: to,
             peer: to,
         };
-        size_buffers(fd, buffers)?;
+        stated_options(fd, &to, buffers, &place)?;
         connection_options(fd, keepalive)?;
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
+        if let Some(local) = place.local() {
+            call_at(fd, local, libc::bind).map_err(PosixNetError::Bind)?;
+        }
         match call_at(fd, to, libc::connect) {
             // Under way, which `connected` reads; a signal does not stop it either.
             Ok(()) | Err(libc::EINPROGRESS | libc::EINTR) => {}
@@ -302,18 +349,18 @@ impl PosixTcpDial {
         StreamBuffers::NONE
     }
 
-    /// The buffers a socket of this dial to `peer` is given: what its endpoint states over the
-    /// kind's layer.
+    /// The buffers a socket of this dial for `endpoint` is given: what it states over the kind's
+    /// layer.
     #[cfg(feature = "stream-socket-buffers")]
-    fn buffers_for(&self, peer: DialPeer<'_>) -> Result<StreamBuffers, LinkOpenError> {
-        Ok(endpoint_buffers(peer.endpoint())?.over(self.layer))
+    fn buffers_for(&self, endpoint: &str) -> Result<StreamBuffers, LinkOpenError> {
+        Ok(endpoint_buffers(endpoint)?.over(self.layer))
     }
 
     /// See the form of this function with `stream-socket-buffers`: a build that sizes no socket
     /// reads no endpoint's buffers.
     #[cfg(not(feature = "stream-socket-buffers"))]
-    fn buffers_for(&self, peer: DialPeer<'_>) -> Result<StreamBuffers, LinkOpenError> {
-        let _ = peer;
+    fn buffers_for(&self, endpoint: &str) -> Result<StreamBuffers, LinkOpenError> {
+        let _ = endpoint;
         Ok(self.layer())
     }
 }
@@ -329,14 +376,16 @@ impl StreamDial for PosixTcpDial {
         PosixTcpSocket::connect_started_with(to, self.layer(), self.keepalive).map_err(open_refused)
     }
 
-    // The socket is sized as the endpoint states, over the kind's layer.
+    // The socket is sized as the endpoint states, over the kind's layer, and placed as it states.
     fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<PosixTcpSocket, LinkOpenError> {
-        let buffers = self.buffers_for(peer)?;
-        PosixTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
+        let buffers = self.buffers_for(peer.endpoint())?;
+        let place = SocketPlace::dialled(peer.endpoint(), to, crate::net::resolve)?;
+        PosixTcpSocket::connect_started_placed(to, buffers, self.keepalive, place)
+            .map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -346,12 +395,13 @@ impl StreamDial for PosixTcpDial {
             PosixTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(open_refused)
         }
 
-        // The port's socket is sized as the endpoint states, and the kernel gives each connection
-        // it accepts the listening socket's buffers.
-        #[cfg(feature = "stream-socket-buffers")]
+        // The port's socket is sized and placed as the endpoint states, and the kernel gives each
+        // connection it accepts the listening socket's buffers, its device and its mark.
+        #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
         fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<PosixTcpListener, LinkOpenError> {
-            let buffers = endpoint_buffers(endpoint)?.over(self.layer);
-            PosixTcpListener::bind_with(at, buffers, self.keepalive).map_err(open_refused)
+            let buffers = self.buffers_for(endpoint)?;
+            let place = SocketPlace::listened(endpoint, crate::net::resolve)?;
+            PosixTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(open_refused)
         }
     }
 }
@@ -392,10 +442,21 @@ impl PosixTcpListener {
         buffers: StreamBuffers,
         keepalive: TcpKeepalive,
     ) -> Result<Self, PosixNetError> {
+        Self::bind_placed(at, buffers, keepalive, SocketPlace::NONE)
+    }
+
+    /// [`Self::bind_with`] over a socket bound to the device `place` names and marked as it states,
+    /// as each connection it accepts is.
+    pub fn bind_placed(
+        at: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+        place: SocketPlace<'_>,
+    ) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&at)?;
         // Owned from here, so an early return closes it.
         let this = Self { fd, keepalive };
-        size_buffers(fd, buffers)?;
+        stated_options(fd, &at, buffers, &place)?;
         keep_alive(fd, keepalive)?;
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an answer.
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;

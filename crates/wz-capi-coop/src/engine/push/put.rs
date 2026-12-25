@@ -169,9 +169,8 @@ pub(in crate::engine) enum PutNamed<'a> {
 pub(in crate::engine) struct PutKey<'p> {
     pub(in crate::engine) keyexpr: &'p str,
     pub(in crate::engine) wire: PutWire<'p>,
-    /// What the put's write filter counts on the key, under `write-filter-scope = link`
-    /// (`filter_scope`): the faces and groups it is sent to are those whose peers declared it.
-    /// `None` for a put no filter names, and under the other scopes.
+    /// What the faces' peers are asked on the key (`FilterMatch::under`), a put no filter names
+    /// among them; `None` where the put goes to every face and every group.
     pub(in crate::engine) matching: Option<FilterMatch<'p>>,
     /// The links its publisher is limited to, as the filter's row keeps them
     /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
@@ -579,33 +578,6 @@ const _: () = assert!(
     core::mem::size_of::<(Option<FanoutError>, LegFate)>() <= core::mem::size_of::<usize>()
 );
 
-/// [`Leg::send_to`] of a put a take kept (`HeldPuts`), under the name the link's sends are made
-/// under: the one message every leg hands its link, written from the head as its take kept it, so
-/// no leg asks the Push's form again. A kept head is one the link writes from its parts, so the
-/// link never hands the put back for an owned send.
-#[cfg(wz_prepared_puts)]
-#[inline(always)]
-fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink, B>(
-    put: &KeptPut<'_, B>,
-    actions: &LinkActions<C, D>,
-    how: FaceSend,
-) -> LegSent {
-    let sent = actions.send_kept(put, push_ask(how));
-    debug_assert!(sent.is_some(), "a link hands back a head it kept");
-    let (failed, fate) = match sent {
-        Some(Ok(Probed::NoRoom)) => (None, LegFate::NoRoom),
-        Some(Ok(_)) => (None, LegFate::Took),
-        Some(Err(error)) => leg_sent(actions, Err(error)),
-        None => (None, LegFate::TookNothing),
-    };
-    LegSent {
-        failed,
-        fate,
-        #[cfg(test)]
-        planned: fate == LegFate::Took,
-    }
-}
-
 /// What the legs of a kept put read beside it (`KeptPut::beside`): its caller's report of its
 /// sends, as `LinkLeg::report`.
 #[cfg(all(wz_prepared_puts, wz_write_reports))]
@@ -644,8 +616,23 @@ impl<'l, 'a> Leg<'l, 'a> {
         let named = (sender != 0).then(|| actions.set_chain_sender(sender));
         let sent = match self {
             Self::Taken(leg) => leg.send_as(actions, how),
+            // The one message every leg of a kept put hands its link, written from the head as its
+            // take kept it.
             #[cfg(wz_prepared_puts)]
-            Self::Kept(put) => send_kept_on(put, actions, how),
+            Self::Kept(put) => {
+                let sent = actions.send_kept(put, push_ask(how));
+                // A kept head is one every link writes, so none hands the put back.
+                debug_assert!(sent.is_some(), "a link hands back a head it kept");
+                let sent = sent.map_or(LegSent::of(None, LegFate::TookNothing), |sent| {
+                    leg_sent(actions, sent)
+                });
+                #[cfg(test)]
+                let sent = LegSent {
+                    planned: sent.fate == LegFate::Took,
+                    ..sent
+                };
+                sent
+            }
         };
         if let Some(named) = named {
             actions.set_chain_sender(named);
@@ -1072,11 +1059,8 @@ impl LinkLeg<'_> {
         actions.set_chain_sender(named);
         match sent {
             None => LegSent::of(Some(FanoutError::ExceedsCapacity), LegFate::TookNothing),
-            Some(Ok(Probed::NoRoom | Probed::Chain)) => LegSent::of(None, LegFate::NoRoom),
-            Some(sent) => {
-                let (failed, fate) = leg_sent(actions, sent.map(|_| ()));
-                LegSent::of(failed, fate)
-            }
+            Some(Ok(Probed::Chain)) => LegSent::of(None, LegFate::NoRoom),
+            Some(sent) => leg_sent(actions, sent),
         }
     }
 
@@ -1211,8 +1195,7 @@ impl LinkLeg<'_> {
         if sent.is_ok() {
             reservation.commit();
         }
-        let (failed, fate) = leg_sent(actions, sent);
-        Some(LegSent::of(failed, fate))
+        Some(leg_sent(actions, sent.map(|()| Probed::Sent)))
     }
 
     /// [`Self::offer_to`] of the put as the descriptor of `buffer` (`Self::shm_push`), offered
@@ -1286,37 +1269,21 @@ impl LinkLeg<'_> {
         #[cfg(not(feature = "transport-shm"))]
         let _ = shm;
         let (key, parts) = self.push_on(actions);
-        let (failed, fate) = match actions.send_put(key, parts, send, push_ask(how)) {
-            Some(Ok(Probed::NoRoom)) => (None, LegFate::NoRoom),
-            Some(Ok(_)) => (None, LegFate::Took),
-            Some(Err(error)) => leg_sent(actions, Err(error)),
-            None => {
-                let wz_session_core::session_actions::SendAs {
-                    reliable,
-                    express,
-                    priority,
-                } = send;
-                match self.owned_push(actions, key) {
-                    Ok(push) => {
-                        let sent = actions.send_network_message_asked(
-                            push,
-                            reliable,
-                            express,
-                            priority,
-                            asked_by(how),
-                        );
-                        leg_sent(actions, sent)
-                    }
-                    Err(refused) => (Some(refused), LegFate::TookNothing),
-                }
-            }
-        };
-        LegSent {
-            failed,
-            fate,
-            #[cfg(test)]
-            planned: false,
+        if let Some(sent) = actions.send_put(key, parts, send, push_ask(how)) {
+            return leg_sent(actions, sent);
         }
+        let wz_session_core::session_actions::SendAs {
+            reliable,
+            express,
+            priority,
+        } = send;
+        let push = match self.owned_push(actions, key) {
+            Ok(push) => push,
+            Err(refused) => return LegSent::of(Some(refused), LegFate::TookNothing),
+        };
+        let ask = asked_by(how);
+        let sent = actions.send_network_message_asked(push, reliable, express, priority, ask);
+        leg_sent(actions, sent.map(|()| Probed::Sent))
     }
 }
 
@@ -1388,7 +1355,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
         match put.by {
             PutBy::Bare(facts, own)
-                if own.levels.get().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
+                if own.levels.bits().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
             {
                 let (reliable, congestion) = PutBy::bare_rides(facts, own.levels);
                 self.drops(reliable, congestion) != droppable
@@ -1404,8 +1371,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
     fn own_way(levels: wz_session_core::qos::OwnLevels) -> Option<Option<PlainPutParams>> {
-        match levels.get() {
-            Some(levels) => levels.plain_params().map(Some),
+        match levels.bits() {
+            Some(bits) => QosLevels::plain_params_in(bits).map(Some),
             None => Some(None),
         }
     }
@@ -1483,7 +1450,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Bare(_, own) => self
                 .ways
                 .plain_way(row_of(put.filter()?)?)
-                .and_then(|way| own.levels.get().map_or(Some(way), QosLevels::plain_params))
+                .and_then(|way| {
+                    own.levels
+                        .bits()
+                        .map_or(Some(way), QosLevels::plain_params_in)
+                })
                 .filter(|way| {
                     let (reliable, congestion) = PutBy::plain_rides(way);
                     self.drops(reliable, congestion)
@@ -1884,11 +1855,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(wire) => PutWire::Given(wire),
                     None => PutWire::Row(WireKey::literal()),
                 },
-                matching: None,
+                matching: Self::match_on(core, Plane::Subscribers, keyexpr, false),
                 links: RowLinks::ANY,
                 node: None,
                 #[cfg(feature = "link-history-gate")]
-                gate: None,
+                gate: match put.by {
+                    PutBy::Options(opts) => match opts.publisher {
+                        Some(filter) => Self::gates_of_publisher(core, filter)?,
+                        None => None,
+                    },
+                    PutBy::Plain(_) | PutBy::Bare(..) => None,
+                },
             }),
             PutNamed::Row(filter) => {
                 // SAFETY: the filter stands across its entity's put: its entity's owner, the one
@@ -1936,6 +1913,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-history-gate")]
             gate: None,
         }
+    }
+
+    /// What the gates of the publisher holding write filter `filter` read now, for a put that lends
+    /// its own key and names the publisher (`PublishOptions::publisher`). `None` for a filter the
+    /// tables hold no more: its publisher went with its session, and its gate with it, so the put
+    /// is sent nowhere.
+    #[cfg(feature = "link-history-gate")]
+    fn gates_of_publisher(
+        core: &EngineState<L, C, Abi>,
+        filter: FilterId,
+    ) -> Option<Option<crate::engine::history_gates::GatedBy>> {
+        tables(&core.app).kept_write_filter(row_of(filter)?)?;
+        Some(
+            core.engine
+                .history_gates
+                .gated_by(row_of(filter), || core.engine.now_us()),
+        )
     }
 
     /// `key`, read off write filter `filter`'s row under the take `core` is, with what its
@@ -2480,8 +2474,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter, own.body.is_some())?;
-        let reached = kept.reached();
+        let (kept, reached) = self.prepared.read(filter, own.body.is_some())?;
+        let reached = &reached;
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
         let way = Self::own_way(own.levels)?;
@@ -2624,8 +2618,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a prepared put is read on a thread that holds its session"
         );
         // One forgotten since the mark was read lets the lock go, and a take sends the put.
-        let kept = self.prepared.read(row, own.body.is_some())?;
-        let reached = kept.reached();
+        let (kept, reached) = self.prepared.read(row, own.body.is_some())?;
+        let reached = &reached;
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
         // Kept since the lock was waited for or tried, by a put of other levels: a take sends this
@@ -2692,7 +2686,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter, own.body.is_some())?;
+        let (kept, _) = self.prepared.read(filter, own.body.is_some())?;
         let (mapping_id, qos) = kept.of_groups()?;
         let way = Self::own_way(own.levels)?;
         let (qos, send) = match way {
@@ -2808,7 +2802,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn entity_way(put: &PutOn<'_>) -> Option<PlainPutParams> {
         match put.by {
-            PutBy::Bare(facts, own) => own.levels.get().and_then(|_| facts.levels().plain_params()),
+            PutBy::Bare(facts, own) => own
+                .levels
+                .bits()
+                .and_then(|_| facts.levels().plain_params()),
             PutBy::Options(_) | PutBy::Plain(_) => None,
         }
     }
@@ -5465,7 +5462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => Some(PutKey {
                     keyexpr: leg.keyexpr(),
                     wire: PutWire::Given(&whole),
-                    matching: None,
+                    matching: Self::match_on(core, Plane::Subscribers, leg.keyexpr(), false),
                     links: RowLinks::ANY,
                     node: None,
                     #[cfg(feature = "link-history-gate")]
@@ -5537,7 +5534,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own: None,
         }) {
             FilteredPut::Sent(sent) => sent,
-            // A publish no publisher made has no filter to hold it back, and is no plain put.
+            // A publish its caller names has no filter to hold it back, and is no plain put; one
+            // whose publisher is gone (`Self::gates_of_publisher`) is sent nowhere.
             FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
     }
@@ -6098,13 +6096,17 @@ fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
 /// publish's failure it means, if any ([`leg_failure`]).
 fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
-    sent: Result<(), SendWireError>,
-) -> (Option<FanoutError>, LegFate) {
+    sent: Result<Probed, SendWireError>,
+) -> LegSent {
+    if sent == Ok(Probed::NoRoom) {
+        return LegSent::of(None, LegFate::NoRoom);
+    }
+    let sent = sent.map(|_| ());
     let fate = LegFate::of(&sent);
     let failed = sent
         .err()
         .and_then(|error| leg_failure(error, actions.fails_unsent()));
-    (failed, fate)
+    LegSent::of(failed, fate)
 }
 
 /// The key a put names on the link of `actions`: as the link names any key (`key_on_link`), then

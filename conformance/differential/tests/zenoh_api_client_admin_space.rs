@@ -71,7 +71,9 @@ mod observer {
             endpoints(connect)
         ))
         .expect("a configuration zenoh reads");
-        up_zenoh::open(config).wait().expect("an upstream node opens")
+        up_zenoh::open(config)
+            .wait()
+            .expect("an upstream node opens")
     }
 
     /// The answers a GET of `selector` from `asker` gets, as `(key, payload)`.
