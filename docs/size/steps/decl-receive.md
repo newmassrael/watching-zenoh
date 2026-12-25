@@ -605,6 +605,10 @@ observer, of its policy's type, and is lent for one record by `&mut`. The 264 B 
 through (5.7). A token's get is looked up once, and a Declare is read in the place its hold is taken to.
 Judged on the frames of the chain, with no Push and no Declare costing an instruction more.
 
+**DRX-9. A token and its key told in one frame, and leaving no mark.** Its table is section 10, what is built
+10.7 and what is left 10.8. The two messages stay two, as zenoh-pico's, and leave together. A declaration sent
+is not won by what is built (E).
+
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole
 declared key, which is more. At most 151 was there to take, in decl/sub alone. `rxs-T3` falls with it on
@@ -821,3 +825,188 @@ and goes one way:
 - The order of the refusals is kept: a program is answered as now for every kind and state.
 - 257 to about 160 (E), so about 95 an item of one record and twice that in one of two. No field is added.
 - A diet, after rxs-L1, which writes the ring's half of the same call. Both wait for IDLE-1 on main.
+
+## 10. A token's declaration: DRX-9
+
+Status: being built, 2026-12-25. Sections 10.1 to 10.4 are the table it was planned by, of the one-message
+form; 10.6 and on are the cells as measured since, in both forms, and what is built. The default stays
+zenoh-pico's two messages, and the cells are compared in both forms side by side.
+
+A liveliness token is told in two messages, its key's declaration and its own, and taken back in two. The
+reference sends one and one, the key written out. zenoh-pico sends two and two, as wz does. One thread, main
+`a7f89afbc80` (M):
+
+| cell | reference | wz | over |
+|---|---:|---:|---:|
+| declare, the session that receives | 7,906 | 10,644 | +2,738 |
+| declare, the session that declares | 7,127 | 12,878 | +5,751 |
+| undeclare, the session that receives | 7,201 | 10,038 | +2,837 |
+| undeclare, the session that declares | 7,456 | 10,514 | +3,058 |
+
+### 10.1 Function by function
+
+wz's own instructions, the 25 largest of each cell (M); they are 52% to 58% of it, and the rest is not listed. **The
+reference's and zenoh-pico's functions are not measured for these cells**, so no line below is set beside one of
+theirs. "2nd" marks what is there for the second message; "wz" what a token's one message would still pay that
+nothing reads.
+
+**The session that receives** (declare, undeclare):
+
+| function | declare | undeclare | |
+|---|---:|---:|---|
+| `seat_wait`, `pump`, `wait_ready`, `to_front`, `pending` | 1,377 | 1,377 | the turn; how much is 2nd is not read |
+| `OnUnit`'s call | 425 | 425 | half 2nd |
+| `lend_view` | 399 | 395 | half 2nd |
+| `DirectSink::declare` | 327 | 325 | half 2nd |
+| `row_turn`, `session_turn` | 449 | 449 | `row_turn` half 2nd |
+| `receive` | 310 | 310 | |
+| `dispatch_declare_record` | 287 | 194 | half 2nd |
+| `received_meta`, `walk_lent` | 414 | 414 | half 2nd |
+| `write_verdicts_at`, `let_go_moved`, `retracting` | 639 | 639 | **wz** (10.2) |
+| `keyexpr_walk`, `relate`, `keyexpr_chunk_relate` | 650 | 650 | the token met with the program's subscriber |
+| `KeySpace::kept`, `resolve_rows`, `bind_place` | 473 | under 112 each | the key's row in part, 2nd |
+
+**The session that declares**:
+
+| function | declare | undeclare | |
+|---|---:|---:|---|
+| `seat_wait`, `pump`, `wait_ready`, `session_turn` | 1,329 | 1,329 | the turn |
+| `next_untold`, `SpanCols::next` | 1,105 | - | most of it 2nd: the walk starts at the key's row and goes through every kind's table to the token's |
+| `first_retraction`, `first_bit_from` | - | 704 | half 2nd (E) |
+| `dispatch_network_message_in` | 422 | 422 | half 2nd |
+| `send_once`, `RingLend::lend`, `push_within`, `hand_over`, `lay`, `push`, `write_message` | 1,702 | 1,703 | half 2nd |
+| `write_face` | 316 | 338 | |
+| `say_declared` | 192 | - | half 2nd |
+| `owe_retraction`, `hold_told_slot`, `send_change` | - | 443 | half 2nd |
+| `declare_keyexpr_on` | 137 | - | 2nd |
+| `declare`, `admit`, `decided_apart`, `declare_stated` | 747 | - | |
+| `canon_status` | 230 | - | the key's form |
+| `undeclare`, `undo`, `undeclare_row_as` | - | 629 | |
+
+### 10.2 What would go
+
+1. **The key's message.** `EntityKeyDeclaration::rule` alone decides it. Under the policy's value `zenoh` a token
+   already declares no key and is announced on the caller's, by its id where the caller declared it and written
+   out where not. So no new body is written, and none is deleted either: the whole key's declaration stays for a
+   liveliness subscriber.
+2. **The mark a token leaves.** The declaration planes answer a token's record `Told::Elsewhere`, which reads as a
+   move, so `dispatch_declare_record` marks the peers' tables written and the let-go after it reads the due and
+   writes every verdict again. What reads that mark is the filters' verdicts, the put's plans, the matching
+   listeners and the due, and no one of them reads a token: a lost link's tokens move a count of their own
+   (`retractions_moved`). DRX-1 took the same from a key's record. A Final keeps its mark, and so does the first
+   record that shows the peer answers Interests.
+
+The receivers of zenoh and of zenoh-pico take a token and its undeclaration with the key written out (read in
+their sources at 1.10.2, not run).
+
+### 10.3 Whether they win
+
+What a second message costs is read off cells that differ by one, at `72740394ec0`, a main before the tokens'
+(M, their difference D): received, decl/sub 7,779 less decl/pub 4,654 is 3,124, and 7,151 less 4,173 is 2,978; sent,
+undecl/sub 10,941 less undecl/pub 8,246 is 2,695. The kinds differ too, so that a token's costs the same is an
+estimate. No pair of cells differs by one message in a declaration sent. It is summed from 10.1: half of a
+message's lines, 1,158; 885 of the walk's; the key's 137, and 50 of `KeySpace::kept`; and 930 for the callees not
+listed, in the share an undeclaration sent shows. That is 3,160 (E).
+
+| cell | wz (M) | the key's message (E) | after | reference (M) | over | the mark (E) |
+|---|---:|---:|---:|---:|---:|---:|
+| declare, received | 10,644 | -3,124 | 7,520 | 7,906 | **-386** | -500 to -639 |
+| undeclare, received | 10,038 | -2,978 | 7,060 | 7,201 | **-141** | -500 to -639 |
+| undeclare, sent | 10,514 | -2,695 | 7,819 | 7,456 | **+363** | none |
+| declare, sent | 12,878 | -3,160 | 9,718 | 7,127 | **+2,591** | none |
+
+- **The two received cells win** by the message alone, narrowly, and with the mark by 641 to 1,025.
+- **The two sent cells do not.** Nothing read here holds 2,591. Which of our lines the reference does not have is
+  not to be told without its functions, so the step does not start until they are measured.
+- The message can be measured before any code: a session that states `entity-key-declaration = zenoh` tells a token
+  so today. It moves the first column of estimates to M.
+
+### 10.4 What is to be decided first
+
+- **The default's meaning.** `zenoh-pico`, the default, is zenoh-pico's own wire, which declares a token's key. To
+  send one message by default either that value stops being its library's, or the default moves to `zenoh`, which
+  moves how a subscriber is announced too, or the cells are compared under `zenoh`, the form the reference has.
+- **A key declared by the session and handed as text** is written out. To name it by its id costs a search of
+  the keys at each declaration, and zenoh does not look either.
+
+### 10.5 What the step owes
+
+DRX-8 left the image of static rows 16 B larger, and one instruction more for every Declare there: the room's
+address, made at the dispatch's start. DRX-9 pays both back.
+
+### 10.6 The four cells in both forms
+
+At main `377c806f10f` (M), before any of 10.7. "One message" is a session opened with
+`entity-key-declaration = zenoh`. zenoh-pico sends two messages and is measured with threads alone.
+
+| cell | threads | reference | zenoh-pico | wz, two messages | wz, one message |
+|---|---|---:|---:|---:|---:|
+| declare, received | many | 6,435 | 6,391 | 10,673 | 8,415 |
+| declare, sent | many | 8,439 | 6,532 | 13,805 | 9,969 |
+| undeclare, received | many | 5,731 | 5,138 | 10,128 | 8,471 |
+| undeclare, sent | many | 9,047 | 5,151 | 11,490 | 8,728 |
+| declare, received | one | 7,790 | - | 10,028 | 7,782 |
+| declare, sent | one | 7,127 | - | 12,768 | 8,957 |
+| undeclare, received | one | 7,085 | - | 9,416 | 7,838 |
+| undeclare, sent | one | 7,456 | - | 10,410 | 7,632 |
+
+zenoh-pico wins all four with two messages, so the number of messages is not the whole of what wz pays: the
+rest is work wz's own path does. A watcher is told alike, its key's declaration and then its Interest. Measured
+over the reference: 20,357 against 11,332 to begin one and 12,557 against 9,437 to end it, on the session that
+asks; 5,471 against 3,787 and 4,791 against 4,073 on the one that is asked.
+
+### 10.7 What is built
+
+Each is one commit or a few, and each deletes what it replaces. No step below has been measured by a run yet; the
+instructions named are estimates of the lines of 10.6's tables by function that no longer run.
+
+1. **A token marks nothing.** The second of 10.2, on the session that receives. A Declare's record answers
+   whether it moved what a verdict reads, and a key's own Declare is taken apart from the others.
+2. **The verdicts' count moves for the rows a verdict reads.** On the session that declares. A token's row, a
+   key's and a liveliness subscriber's moved the count the filters' verdicts are kept by, so each was followed by a
+   verdict written again, 1,633 (M), and by every kept put prepared again. A subscriber's row and a queryable's move
+   it now, and no other.
+3. **The telling counts no move of the links.** The walk that tells a face what it is owed reached the face by the
+   door that counts a move of the links, so the step after any declaration of the session's own ran a whole turn:
+   about 2,300 (E). A move is counted where the links did move, and where a declaration was not told whole.
+4. **A key's message leaves in the frame of the one made on it.** Its declaration goes ahead of the entity's, or of
+   the Interest's; its retraction goes behind the entity's, or behind the Interest's end. The bytes of each message
+   and their order stay as they were: what moves is where one frame ends and the next begins. It takes the second
+   send from the sender, and from the receiver the second read of a batch.
+5. **A history with no token to hand asks at once.** A watcher that asks for its history was told in two plans, its
+   key in the first and its Interest after the tokens the session knows were handed. Where it knows none there is
+   nothing to hand first, so both go in the first plan, in one frame. Where it knows one the two still go in two
+   frames, the tokens handed between them: that is the case the measured cell `decl/wat` is, its token standing as
+   the watch begins, so this step does not take its second send.
+
+How the fourth is held to be safe:
+
+- the walk hands the link two changes and settles both or neither, so a link with no room owes both still;
+- a pair is made up to the frame's room less 128 bytes, which the heads of the frame and of both messages do not
+  reach at the widest ids, so no pair is cut into fragments;
+- a frame of the two that is lost is two messages lost, in every place a build counts them;
+- a link that names keys in a form of its own, a shared dictionary's or each key whole, is sent the two apart;
+- a build whose links rewrite or carry each message by itself sends the two apart, as does a build whose session
+  comes back over a new link, one that declares a key at its first use, and one that tells each row as it is
+  declared.
+
+The three images the bytes are judged on are all of that last kind, so none of them holds the pair, and what the pair
+costs in the library's own build is not read off them. At `5c6b4385ba8` over main `4551322e15f` (M): static rows
+-192 B, the client -80, the whole interface +32, that last all read-only data; static RAM 0 in each.
+
+A client that is refused whole on its one link writes each row as it is announced, so its declaration still
+goes in two frames. Its retraction goes in one.
+
+### 10.8 What is left
+
+| what | where | instructions (E) |
+|---|---|---:|
+| one neighbour's face looked for again by each stage (`next_held`, `first_bit_from`, `FaceTable`, `BlockRows`) | sent | 1,000 |
+| the walk from the first owed row through every kind's table | declare, sent | 690 |
+| the row written, marked owed, walked to and read again, where zenoh-pico sends from the call's arguments | sent | not split |
+| the key checked as text a second time | declare, sent | 133 |
+| the key's own frame ahead of a history that hands a token | watcher declared, both | not split |
+
+With the sums of 10.6, a declaration sent by two messages would read about 9,790 after 10.7 and 8,965 after the
+second and fourth lines above (E), with threads, against 8,439. **It is not yet won**, and the rest is in the third
+line, which is to be read beside zenoh-pico's four paths before a step is planned on it.

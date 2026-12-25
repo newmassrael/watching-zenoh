@@ -1,0 +1,31 @@
+title = "a write's stamp, encoding, attachment, pieces and delete sent from its publisher's kept head"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p1b-body-1225"
+change = "Id880cbbf02b133fdd7ddfd48d7348cf026b566fb"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The second tip of LC-9's step after O-0: a write of a publisher that brings a time stamp, an
+# encoding, an attachment, a source or several pieces, and a delete, goes from the head its bare put
+# goes from, with no options made and nothing of the session taken. A bare put has a call of its own
+# (SessionApi::publish_kept) in which nothing asks what a write may bring.
+# IMAGES of 622af4ae891 against main a3c5f5a8c1c, both tips of the step, flash:
+# pico-client-coop-nostd +2304, pico-default +4640, pico-api-coop-nostd +4496, the DLL +4864; RAM +0
+# in each. The first tip's +16, +32, +96 and +32 are among them and are NOT paid here. By symbol in
+# the DLL: write_family +1539, a function of the cooperative session +960, lay_body +613. Not
+# measured again after main was merged.
+# STILL TO GO, on the next tip: PushForm::Head, the general way's own writer of a plain Put after a
+# head, stands beside the one that writes a body after it.
+# MEASURED on 622af4ae891, instructions of the sending end before -> after (compared stack): stamp
+# 74,377 -> 39,593 (53,895), encoding 69,385 -> 34,361 (49,365), attachment 69,689 -> 34,729
+# (52,417), delete 61,161 -> 26,825 (39,487), report 62,633 -> 31,545 (64,203), all 79,609 -> 44,473
+# (63,499); pieces 89,417 -> 56,153 still lose to 52,118. A bare put 3,193 -> 3,190.
+# MEASURED, threads, main 1c4cd2d0555 -> 622af4ae891, 36 cells of throughput, latency, CPU and
+# memory over the compared stack, 11 runs each: won 4 -> 28, undecided 1 -> 2, lost 31 -> 6. Lost:
+# pieces, throughput 0.805 at 8 B and 0.899 at 64 B and CPU 1.058 at 8 B; priority, throughput 0.979
+# at 8 B; memory of the sending end 3,348 KiB over 3,284 and of the receiving end 3,332 over 3,296.
+# A publisher's own encoding and attachment, delete-all and delete-report are not sent this way yet.
+deletes = ["the options made for a publisher's write that brings its body alone"]
+after = ["LC-9P1a"]

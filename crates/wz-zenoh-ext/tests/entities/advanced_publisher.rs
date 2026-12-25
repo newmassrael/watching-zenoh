@@ -22,6 +22,7 @@
 
 use wz_host_test_support::seeds::each_seed;
 use zenoh::{
+    query::{ConsolidationMode, ReplyKeyExpr},
     sample::SampleKind,
     test_support::World,
     time::{Timestamp, TimestampId, NTP64},
@@ -29,7 +30,7 @@ use zenoh::{
 };
 use zenoh_ext::{AdvancedPublisherBuilderExt, CacheConfig, MissDetectionConfig};
 
-use super::{alone, cached, closed, handed, pair, texts, tokens};
+use super::{alone, answered, cached, closed, handed, pair, texts, tokens};
 
 /// A cache of three answers a get with the last three of four puts, in the order they were put, on
 /// the publisher's key and stamped by its node. Turned red by a cache that keeps its first samples,
@@ -187,6 +188,69 @@ fn a_timestamp_set_on_a_delete_is_the_one_it_is_kept_with() {
         assert_eq!(kept[0].timestamp(), Some(&given));
         let stamped = kept[1].timestamp().expect("the publisher's stamp");
         assert_eq!(stamped.get_id().to_le_bytes(), writer.zid().to_le_bytes());
+    });
+}
+
+/// A publisher on a node that holds no clock stamps what it caches by the time its session reads,
+/// here the world's. CONTROL: the node holds none, so a cache sequenced by timestamps is refused
+/// (`a_timestamped_cache_on_a_node_that_does_not_stamp_is_refused`). Turned red by a stamp read off
+/// the host's clock.
+#[test]
+fn a_publisher_without_a_node_clock_stamps_by_its_sessions_time() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [reader, writer] = pair(&world);
+        let key = "zext/cache/clockless";
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default())
+            .sample_miss_detection(MissDetectionConfig::default())
+            .wait()
+            .expect("a numbered cache asks no clock");
+        let at = world.wall_time();
+        publisher.put("bare").wait().expect("put");
+        world.turns_to_rest();
+        let kept = cached(&world, &reader, key);
+        assert_eq!(texts(&kept), ["bare"]);
+        let stamp = kept[0].timestamp().expect("a cached sample is stamped");
+        assert_eq!(*stamp.get_time(), at);
+        assert_eq!(stamp.get_id().to_le_bytes(), writer.zid().to_le_bytes());
+    });
+}
+
+/// The `now` of a `_time` range is the time the samples are stamped by: a cache asked for what was
+/// put in the last seconds leaves out what is older by the world's time. CONTROL: a range that
+/// reaches past the older sample has both. Turned red by a cache that reads `now` off the host's
+/// clock, years after either sample.
+#[test]
+fn the_now_of_a_time_range_is_the_time_the_samples_are_stamped_by() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, reader] = pair(&world);
+        let key = "zext/cache/range";
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default().max_samples(2))
+            .wait()
+            .expect("a cache on a node that stamps is declared");
+        publisher.put("older").wait().expect("put");
+        let later = world.wall_time().as_secs() + 30;
+        while world.wall_time().as_secs() < later {
+            world.turns_to_rest();
+        }
+        publisher.put("newer").wait().expect("put");
+        for (range, kept) in [
+            ("[now(-15s)..]", vec!["newer"]),
+            ("[now(-60s)..]", vec!["older", "newer"]),
+        ] {
+            let replies = reader
+                .get(format!("{key}/@adv/**?_time={range}"))
+                .consolidation(ConsolidationMode::None)
+                .accept_replies(ReplyKeyExpr::Any)
+                .wait()
+                .expect("the get is sent");
+            assert_eq!(texts(&answered(&world, &replies)), kept, "{range}");
+        }
     });
 }
 
