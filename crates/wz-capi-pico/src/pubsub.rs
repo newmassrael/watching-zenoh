@@ -7505,11 +7505,15 @@ mod tests {
 
     /// A publisher kept past its session keeps none of its engine: the session's drop drops the
     /// engine, and then a put is refused with `Z_ERR_SESSION_CLOSED` as zenoh-pico's put answers
-    /// with no session, no key is lent, a matching status is refused with `Z_ERR_SESSION_CLOSED`,
+    /// with no session, its key is lent as zenoh-pico's publisher lends its own, and a key made of a
+    /// loan taken before the drop is its text alone, a matching status is refused with
+    /// `Z_ERR_SESSION_CLOSED`,
     /// a matching listener with `Z_ERR_GENERIC` as pico refuses it, its closure let go of, and the
     /// undeclaration answers `Z_OK` and leaves the block null. Turned red by a handle that counts
     /// the engine (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past
-    /// the session's drop.
+    /// the session's drop; by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`);
+    /// and by a key made of the loan that counts the engine that went
+    /// (`DeclaredKeyexpr::standing_engine`).
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -7549,8 +7553,10 @@ mod tests {
                 Z_OK
             );
             let loaned = z_publisher_loan(&publisher);
-            assert!(
-                !z_publisher_keyexpr(loaned).is_null(),
+            let lent = z_publisher_keyexpr(loaned);
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(lent),
+                Some(key),
                 "CONTROL: the publisher lends its key while its session stands"
             );
             let mut status = z_matching_status_t { matching: true };
@@ -7571,7 +7577,11 @@ mod tests {
                 ),
                 Z_ERR_SESSION_CLOSED
             );
-            assert!(z_publisher_keyexpr(loaned).is_null(), "no key is lent");
+            assert_eq!(z_publisher_keyexpr(loaned), lent, "the same loan");
+            assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(key));
+            let mut copy: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+            assert_eq!(crate::keyexpr::z_keyexpr_clone(&mut copy, lent), Z_OK);
+            assert!(engine.hold().is_none(), "the copy holds no engine");
             assert_eq!(
                 z_publisher_get_matching_status(loaned, &mut status),
                 Z_ERR_SESSION_CLOSED
@@ -7594,6 +7604,12 @@ mod tests {
                 Z_OK
             );
             assert!(publisher.handle.is_null(), "the block is null");
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(crate::keyexpr::z_keyexpr_loan(&copy)),
+                Some(key),
+                "the copy is its own"
+            );
+            crate::keyexpr::z_keyexpr_drop(crate::keyexpr::z_keyexpr_move(&mut copy));
         }
     }
 

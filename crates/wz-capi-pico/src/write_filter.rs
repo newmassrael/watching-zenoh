@@ -239,11 +239,10 @@ pub(crate) unsafe fn with_filter<R>(
 }
 
 impl FilterHandle {
-    /// The loan `z_publisher_keyexpr` and `z_querier_keyexpr` hand back ([`WriteFilter::lend`]);
-    /// null once the last holder of the entity's session let go of it.
+    /// The loan `z_publisher_keyexpr` and `z_querier_keyexpr` hand back ([`WriteFilter::lend`]),
+    /// the entity's as long as it stands: this block keeps the memory its row lies in.
     pub(crate) fn loaned_keyexpr(&self) -> *const z_loaned_keyexpr_t {
-        self.engine()
-            .map_or(core::ptr::null(), |engine| self.entity().lend(&engine))
+        self.entity().lend()
     }
 
     /// What `z_publisher_id` and `z_querier_id` report: the `eid` the filter's row keeps, with the
@@ -295,10 +294,12 @@ impl WriteFilter {
     }
 
     /// The loan of the entity's key, in the words of the filter's row, written as it was
-    /// declared: a closed session's too, whose close leaves the filter its row, as zenoh-pico's
-    /// publisher and querier keep their key past it. Read where the entity keeps it, with no lock
-    /// of the session taken; the engine held is what the row stands by.
-    pub(crate) fn lend(&self, _held: &EngineHold) -> *const z_loaned_keyexpr_t {
+    /// declared, as zenoh-pico's publisher and querier keep their key in themselves
+    /// (`vendor/zenoh-pico/include/zenoh-pico/net/publish.h` @ `_z_declared_keyexpr_t _key;`): a
+    /// closed session's too, whose close leaves the filter its row, and one whose engine went.
+    /// The engine goes where it lies and writes over neither the row's words nor the key's text,
+    /// and nothing is taken of its memory after, which whoever holds the engine weakly keeps.
+    pub(crate) fn lend(&self) -> *const z_loaned_keyexpr_t {
         self.loan.as_ptr().cast_const().cast()
     }
 
@@ -611,7 +612,7 @@ mod tests {
         let keyexpr = unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) };
         assert_eq!(keyexpr, "demo/filtered");
         // SAFETY: the loan is the filter's row's, as above.
-        let named = unsafe { crate::keyexpr::declared_of(filter.lend(pico.engine())) }
+        let named = unsafe { crate::keyexpr::declared_of(filter.lend()) }
             .expect("a key of the session's")
             .wire(EngineHold::as_ref(pico.engine()));
         assert_ne!(
