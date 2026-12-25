@@ -247,20 +247,21 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows `rows_at` bytes into the
-    /// block at `block`, of `bytes`, whose pages `account` commits, before any table adds a row; the block and
-    /// its account stand while the half does.
+    /// block at `block`, of `bytes`, whose pages `account` commits, before any table adds a row;
+    /// the block is committed up to `from`, at most `rows_at` ([`AfterArena::rows_in`]); the block
+    /// and its account stand while the half does.
     #[cfg(wz_rows_late)]
     pub(in crate::engine) unsafe fn commit_rows(
         at: NonNull<Self>,
         (block, account): (NonNull<u8>, LateRef),
-        (rows_at, bytes): (usize, usize),
+        (from, rows_at, bytes): (usize, usize, usize),
         kept: usize,
     ) -> bool {
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
         // its rows by these very writes, and the block is the account's.
         unsafe {
             let half = addr_of_mut!((*at.as_ptr()).app).cast::<u8>();
-            let mut walk = OpenCommit::new(block, rows_at, account);
+            let mut walk = OpenCommit::new(block, from, account);
             commit_laid_out(
                 NonNull::new_unchecked(half),
                 Self::APP_LAID,
