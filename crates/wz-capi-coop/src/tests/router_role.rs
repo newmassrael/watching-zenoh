@@ -771,7 +771,7 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
 /// A session closed before its router is made makes none: it routes no face and holds no router
 /// of keys its open drew for it. The CONTROL is a hub of the same config left open, whose call
 /// makes its router. Turned red by a router made for a session already closed
-/// (`Session::make_router`).
+/// (`Session::make_node`).
 #[test]
 fn a_session_closed_before_its_router_is_made_makes_none() {
     each_seed(|seed| {

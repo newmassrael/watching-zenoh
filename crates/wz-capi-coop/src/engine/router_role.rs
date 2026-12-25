@@ -759,12 +759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn route_faces(&self) -> usize {
         let routed = {
             let _seat = self.seat.sit_when_free(self);
-            if self.router.get().is_none() {
-                let made = self.with_faces_lent(true, |faces| self.make_node(faces));
-                self.tell_becoming(made.flatten());
-                #[cfg(feature = "group")]
-                self.route_groups();
-            }
+            self.routes_from_here();
             self.turned().filter(|face| self.route_face(face)).count()
         };
         #[cfg(feature = "threads")]
@@ -774,10 +769,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Make the engine's router, once, with the session's own entities and the groups it joined its
     /// faces: what a node's opening makes before its first face comes up (`Self::begin_links`),
-    /// which is all [`Self::route_faces`] does while no face is up.
+    /// which is all [`Self::route_faces`] does while no face is up. Called in the reader's seat,
+    /// with no face's read slot held.
     pub(super) fn routes_from_here(&self) {
-        if self.router.get().is_none() && self.make_router() {
-            self.host_session_entities();
+        if self.router.get().is_none() {
+            let made = self.with_faces_lent(true, |faces| self.make_node(faces));
+            self.tell_becoming(made.flatten());
             #[cfg(feature = "group")]
             self.route_groups();
         }

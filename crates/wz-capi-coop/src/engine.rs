@@ -20812,7 +20812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A router made since the look above may host the row as it stood then.
         #[cfg(feature = "router")]
-        if !routed && matches!(found, Some(Ok(Ok((Some(_), _))))) {
+        if !routed && taken.is_some() {
             self.unhost_in_router(row);
         }
         // The aggregate the row stood on last, which the router hosted for it, is let go of with
