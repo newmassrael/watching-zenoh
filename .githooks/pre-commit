@@ -534,7 +534,8 @@ if [[ -n "$staged_lock_subject" ]] || (( merge_follows )); then
         if _merge_owes 'these locks'; then
             echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
         else
-            echo "  Refresh each in its own directory, with no version moved, and stage it:" >&2
+            echo "  python3 scripts/lib/cargo_locks.py --write refreshes those that build a crate of" >&2
+            echo "  another workspace. Any other in its own directory, with no version moved, staged:" >&2
             echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
             echo "  (a workspace that holds wz under its root is refreshed in its layout," >&2
             echo "  scripts/lib/pinning_layout.py --lay-out, and its lock copied back)" >&2

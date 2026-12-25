@@ -636,6 +636,86 @@ fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
     }
 }
 
+/// A dial's socket and a port's are placed as the endpoint states, read back from the kernel: on the
+/// device it names, a dial's at the address it binds by, a port's at the address listened on whatever
+/// address it binds by, and each with its mark, which a connection the port accepts takes. An
+/// endpoint that states none (the CONTROL) is on no device and marked with nothing. What no socket
+/// can be placed at opens nothing. Turned red by a dial or a port that drops the endpoint's place
+/// (`StreamDial::dial_for` and `listen_for` handed `SocketPlace::NONE`), or by an option left out of
+/// `stated_options`.
+#[cfg(all(feature = "link-socket-place", target_os = "linux"))]
+#[test]
+fn a_dial_and_a_port_are_placed_as_the_endpoint_states() {
+    use wz_host_test_support::socket_place::{of, Place};
+
+    let port = host::TcpDial::DEFAULT
+        .listen_for(at(0), "tcp/127.0.0.1:0#iface=lo;bind=127.0.0.9:0;dscp=0x28")
+        .expect("a placed port");
+    let to = port.local();
+    let placed = |device: &str, class, local: SocketAddr| {
+        let SocketAddr::V4(local) = local else {
+            panic!("an IPv4 address: {local}");
+        };
+        let device = device.to_owned();
+        Place {
+            device,
+            class,
+            local,
+        }
+    };
+    assert_eq!(of(raw(port.input_wait())), placed("lo", 0x28, to));
+    let dial = |config: &str| {
+        host::TcpDial::DEFAULT.dial_for(to, DialPeer::of(&format!("tcp/{to}{config}")))
+    };
+
+    // The ends of a dial begun are the kernel's once it is made.
+    let made = |config: &str| {
+        let mut near = dial(config).unwrap_or_else(|refused| panic!("{config}: {refused:?}"));
+        until("a dial being made", || {
+            near.connected().expect("no refusal").then_some(())
+        });
+        near
+    };
+
+    let near = made("#bind=127.0.0.2:0;dscp=0x50");
+    let (local, _) = ip_ends(&near);
+    assert_eq!(local.ip(), Ipv4Addr::new(127, 0, 0, 2));
+    assert_eq!(of(raw(near.input_wait())), placed("", 0x50, local));
+    let far = accepted(&port);
+    assert_eq!(of(raw(far.input_wait())).class, 0x28, "the port's");
+
+    let near = made("#iface=lo");
+    assert_eq!(
+        of(raw(near.input_wait())),
+        placed("lo", 0, ip_ends(&near).0)
+    );
+    let near = made("");
+    assert_eq!(
+        of(raw(near.input_wait())),
+        placed("", 0, ip_ends(&near).0),
+        "CONTROL"
+    );
+
+    for refused in [
+        "#iface=lo;bind=127.0.0.2:0",
+        "#bind=[::1]:0",
+        "#bind=nowhere",
+    ] {
+        assert_eq!(
+            dial(refused).err(),
+            Some(LinkOpenError::Unsupported),
+            "{refused}"
+        );
+    }
+    for refused in ["#iface=wz-no-such-if0", "#bind=192.0.2.1:0"] {
+        assert_eq!(
+            dial(refused).err(),
+            Some(LinkOpenError::Refused),
+            "{refused}"
+        );
+    }
+}
+
 /// A link that took only part of a frame is woken by its stream's room alone: its owner's
 /// wait, made for room as well while the link owes the stream (`LinkWait::input_or_room`),
 /// ends once the far end reads, with no input and no send, and the one step it wakes writes the

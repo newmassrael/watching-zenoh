@@ -16,8 +16,13 @@
 //! [`SendGate`]: crate::send_gate::SendGate
 //! [`Latch`]: crate::send_gate::Latch
 
-use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(feature = "model"))]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
 
+// The flag the model checker searches the accesses of.
+#[cfg(feature = "model")]
+use crate::atomic::AtomicBool;
 use crate::runtime_cell::FlagCell;
 #[cfg(feature = "codec-linkstate")]
 use crate::runtime_cell::WordCell;
@@ -176,8 +181,6 @@ impl<W: WordCell> HoldingLatch<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::sync::atomic::AtomicU32;
-    use std::sync::Arc;
 
     #[test]
     fn a_gate_answers_the_last_value_stored() {
@@ -247,25 +250,41 @@ mod tests {
     }
 
     /// The edge the orderings are chosen for: a value written with no ordering of its own before
-    /// the gate is opened is seen by every thread that sees the gate open. On a machine that
-    /// orders every store this passes with weaker orderings too; it states the contract the
-    /// readers rely on rather than proving the orderings.
-    #[test]
-    fn what_was_written_before_the_gate_opened_is_seen_by_a_sender_that_sees_it_open() {
-        for _ in 0..200 {
-            let shared = Arc::new((SendGate::new(false), AtomicU32::new(0)));
-            let reader = {
-                let shared = shared.clone();
-                std::thread::spawn(move || {
-                    while !shared.0.is_open() {
-                        core::hint::spin_loop();
-                    }
-                    shared.1.load(Ordering::Relaxed)
-                })
-            };
-            shared.1.store(7, Ordering::Relaxed);
-            shared.0.open();
-            assert_eq!(reader.join().expect("the reader ran"), 7);
+    /// the gate is opened is seen by every thread that sees the gate open, in every schedule and
+    /// every store each load may read that the model checker searches. The CONTROL is that a
+    /// search saw the gate open and one saw it closed. Turned red by an open with no `Release` or
+    /// a read of the gate with no `Acquire`.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use std::sync::atomic::AtomicUsize as Seen;
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicU32;
+        use wz_host_sync::model::{check, scope};
+
+        #[test]
+        fn what_was_written_before_the_gate_opened_is_seen_by_a_sender_that_sees_it_open() {
+            let seen = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&seen);
+            check(move || {
+                let gate = SendGate::new(false);
+                let limit = AtomicU32::new(0);
+                scope(|threads| {
+                    threads.spawn(|| {
+                        let open = gate.is_open();
+                        if open {
+                            assert_eq!(limit.load(Ordering::Relaxed), 7);
+                        }
+                        counted[usize::from(open)].fetch_add(1, Ordering::Relaxed);
+                    });
+                    limit.store(7, Ordering::Relaxed);
+                    gate.open();
+                });
+            });
+            assert!(
+                seen.iter().all(|runs| runs.load(Ordering::Relaxed) > 0),
+                "CONTROL: {seen:?}"
+            );
         }
     }
 }
