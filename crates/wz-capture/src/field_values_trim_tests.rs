@@ -306,7 +306,8 @@ fn an_id_declared_again_and_again_names_the_key_of_each_row_held_and_no_more_is_
         // One message or two, so that the ceiling falls now before a declaration
         // and now after it.
         for _ in 0..1 + step % 2 {
-            tap.pose(step as i64);
+            // Never the zero a writer leaves out.
+            tap.pose(step as i64 + 1);
             sent.push(Some(name));
         }
         // Another selector than the last call's, so every call begins its walk.
