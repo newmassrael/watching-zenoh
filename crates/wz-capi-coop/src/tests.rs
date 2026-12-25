@@ -7786,6 +7786,8 @@ mod dial_in_flight;
 mod redial_step;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// A session whose open returned before its links, which its steps open.
+mod returning_open;
 // What a session's open writes beside its state, and how the words of its life move.
 mod session_holders;
 // Two closes that wait for their session's threads, asked at once on two threads of the model
