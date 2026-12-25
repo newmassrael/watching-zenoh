@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session under retraction-naming none now retracts a subscriber, a queryable and a liveliness token by the entity's id alone. It wrote the octets 5F 02 02 00 beside the id of a subscriber and of a queryable: the key extension with no scope and no suffix, which names no key and which no peer needs. The rule came from commit d4201d45408, which read the message zenoh's session makes, with an empty wire expression (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`), as the octets of the link. That message goes from the session to its own routing face and stays there; what the link carries is made anew by the hat, with the null wire expression (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`, `zenoh/src/net/routing/hat/client/queries.rs` @ `ext_wire_expr: WireExprType::null(),`, `zenoh/src/net/routing/hat/client/token.rs` @ `ext_wire_expr: WireExprType::null(),`). The conformance suite measured it: two new cases, TP-DECL-5 for a queryable and TP-DECL-6 for a token, stand beside TP-DECL-3, and a client's undeclarations on the wire are: zenoh and zenoh-c 03 id, 85 id 5F 02 00 00 and 87 id 5F 02 00 00; zenoh-pico and wz's pico library 03 id, 05 id and 87 id 5F 02 02 with the key's id; wz's zenoh and zenoh-c libraries, from this change, 03 id, 05 id and 07 id. Upstream's four octets beside a queryable and a token are its codec writing the null expression; the meaning is the same, and wz sends four octets fewer. The extension is needed only where the id names nothing on the link: between routers, whose declarations go by their key, and for a token a face was never told of. The receive side still reads the empty extension, which upstream sends.
+'''
+changes = '''
+- crates/wz-session-core: RetractionName::NoKey names nothing for every kind; DeclaredKind::retracted_beside_an_empty_key is deleted
+- crates/wz-session-core, wz-runtime-tokio, wz-capi-coop: the tests of the empty key hold the id alone, and one holds the octets 03, 05 and 07 with the id at the end of the frame
+- crates/wz-package-face and deploy/wz-config.toml (retraction-naming): the text of none, with the generated policy sources
+- conformance/suite: TP-DECL-5 and TP-DECL-6, each with its case, its verdicts and two records, and B-DECL-7 says when the extension is needed
+- crates/wz-conformance-run: the made implementation declares and undeclares queryables and tokens as it does subscribers
+- conformance/suite/ats/records/wz-zenoh-c: the records that held the empty extension are taken again
+'''
+verification = '''
+- wz-session-core with the two features sets of the lanes and both values of retraction-naming: 12 and 44 tests by name (retraction_naming, a_retraction_owed_for_room, lent_tests) pass
+- wz-runtime-tokio: 20 tests by name (retraction, retract) pass; wz-capi-coop: 33 tests (shared_key_ids) pass with declared allowed and without
+- wz-conformance-run: 64 unit tests (interpreted, catalog) and 4 record tests pass; wz-conformance-suite: 98 unit tests pass
+- conformance_cases_netns above zenoh, zenoh-c, zenoh-pico, wz-zenoh, wz-zenoh-c and wz-pico: each verdict is the stated one, TP-DECL-5 and TP-DECL-6 pass on all six
+- clippy with all targets of wz-session-core, wz-runtime-tokio, wz-capi-coop, wz-package-face, wz-conformance-run, wz-conformance-suite and wz-integration-tests: no warning
+- size-verdict of the merge under these commits: nostd, pdef, api and ship move by 0 bytes of flash and of RAM
+'''
+carry = '''
+- TP-KA-1 and TP-LEASE-1 wait for the runtime of the next SCE pin
+- The cases of a delete reply's attachment, of a listener's KeepAlive to each peer and of a publication's given timestamp come next
+'''
