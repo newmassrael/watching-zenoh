@@ -2919,7 +2919,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // inside the conduit, and a flush that is lets go once it has written. It takes the
         // conduit by the call that answers no refusal, so its build compiles no second try.
         if R::SENDS_END_IN_CALL {
-            return conduits.with_conduit(on.priority, |batch| write(batch, &mut emit.deadline));
+            return conduits.with_conduit(on.priority, |batch| write(batch, deadline));
         }
         // A probe's one try is the first try of a take that tries until the lock is free.
         let wait = matches!(take, ConduitTake::Wait);

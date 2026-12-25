@@ -5201,6 +5201,11 @@ mod lent_frame_refusal {
             attachment: Some(b"a"),
             ..Default::default()
         };
+        #[cfg(feature = "pubsub-ts-stack")]
+        let stacked = crate::metadata::PushMetadata {
+            ts_stack: Some(crate::ts_stack::TsStack::new(1)),
+            ..Default::default()
+        };
         let own = PutHead::new(7, QosLevel::DEFAULT);
         let parts = |kind, meta, head| super::super::PushParts {
             kind,
@@ -5223,17 +5228,11 @@ mod lent_frame_refusal {
             );
         }
         #[cfg(feature = "pubsub-ts-stack")]
-        {
-            let stacked = crate::metadata::PushMetadata {
-                ts_stack: Some(crate::ts_stack::TsStack::new(1)),
-                ..Default::default()
-            };
-            assert_eq!(
-                parts(SampleKind::Put, &stacked, own).kept_head(key),
-                None,
-                "a timestamp stack"
-            );
-        }
+        assert_eq!(
+            parts(SampleKind::Put, &stacked, own).kept_head(key),
+            None,
+            "a timestamp stack"
+        );
         for (name, kind, meta, head) in [
             (
                 "another declaration",
