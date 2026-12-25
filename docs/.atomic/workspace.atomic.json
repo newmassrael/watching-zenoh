@@ -9095,6 +9095,52 @@
         "5d of one-read, which owes pdef 96 and api 144 and writes the pump and its turns again",
         "the instructions and L1 misses of a message on the measurement host"
       ]
+    },
+    "Round 7708": {
+      "decision_summary": "Four texts said otherwise than the code they describe, found by reading each against it: a refused end of a transfer also answers for a message refused once every piece was sent, a close may meet a link the program ended after the session let it go, the transfer model named a folder the code left, and the lifecycle model called its structure one of the future whose rules the engine of today mostly keeps.",
+      "changes_bullets": [
+        "zext/transfer_endpoint.h and wz_capi_c.h: the refused end names both refusals it stands for",
+        "AppTransportService: the comment of CloseOnlyWhenLetGo says what the invariant states",
+        "TransferProtocol: the host of the receiver's place is wz-app-schema's",
+        "EntityLifecycles and its row of the formal README: which parts the engine keeps by other means, and the three not built"
+      ],
+      "verification_bullets": [
+        "on 65e96b646045a96ac9762c465c64c9fb506b3122 land_preflight.py --tip rc 0 and abi_register --check rc 0: a comment of a header moves no ABI record",
+        "on 564ea2270a4ad450b0b9c10252f399ceffea8865 14 static gates and 4 wz-verify gates rc 0; the commit after it takes back one comment",
+        "no statement of a model or of code moved, so no model was explored again and no crate was built"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The comment of z_query_reply that a reply is complete when the callback returns stands in the pinned zenoh-pico header, which is not ours to change."
+      ]
+    },
+    "Round 7709": {
+      "decision_summary": "Four calls answered alike on both libraries and wrong on both, and are answered right by wz alone. z_time_now_as_str wrote a machine's local time before a Z, the mark of UTC, and writes UTC. z_scout given a locator no scout can ask on answered that it had scouted, and answers _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN (-91). z_info_peers_zid of a peer listed the clients that had dialled it as peers, and lists peers alone, in both C libraries. zp_send_keep_alive of a session that listens answered success and sent nothing to a dialler, and sends it. Each difference is a row of the pico differential table as a pico defect, and a message that lost one of its fragments has its row beside them.",
+      "changes_bullets": [
+        "z_time_now_as_str renders the wall time in UTC on every platform; the local-time rendering (wall_render_local, its Windows conversion) is deleted.",
+        "z_scout refuses a locator whose link cannot carry a scout, with the code its scheme earns.",
+        "z_info_peers_zid and z_info_routers_zid each list the one role they name, by the number the role has on the wire; the masks WHATAMI_ROUTER_ONLY and WHATAMI_NON_ROUTER are deleted.",
+        "zp_send_keep_alive sends on every link of a session, listening or dialling; TransportHeld and Session::transport_held are deleted.",
+        "zext says that a multicast group needs an interface to join on and that a get hears no answer it has no link for.",
+        "cells.toml gains five scene rows, each judged by a test that drives both libraries."
+      ],
+      "verification_bullets": [
+        "wz-integration-tests system, both libraries: the wall time, the peer list and the missing fragment, 3 passed; its it target: the scout's locator and the program-driven reads, 2 passed.",
+        "wz-capi-c connectivity (app-transport, config-drive, session-step): 5 passed; wz-capi-pico --lib zid, scout, platform, os, result: 85 passed; session_check in the one-thread form: 9 passed.",
+        "Clippy -D warnings exits 0 for wz-capi-pico, wz-capi-c and wz-integration-tests by default and for wz-capi-coop with --all-features.",
+        "Size against the merge base: nostd +16, pdef +16, api +16, ship -108; RAM +0 in all four.",
+        "cargo check of wz-capi-pico for x86_64-pc-windows-msvc exited 0 before main was merged in.",
+        "Not run: the other of the 15 feature forms the range lists; the gmtime path of Zephyr and lwIP was not compiled.",
+        "The defects were shown red by the programs that reported them, not measured again here before the change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A udp scouting locator whose interface opens no socket still answers success from z_scout."
+      ]
     }
   },
   "inventory_entries": {
