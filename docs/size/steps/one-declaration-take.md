@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-25.
 
-The structural replacement OD: a program's declaration goes from the C door to its row in one body and
+The structural replacement ODT: a program's declaration goes from the C door to its row in one body and
 under one take of the session's lock, and no step of it is made twice. The peer's half of a declaration
 is `docs/size/steps/decl-receive.md`'s, the arrays the rows lie in `docs/size/steps/tables-at-open.md`'s.
 
@@ -25,14 +25,14 @@ the step named has gone in (E, counted in the source).
 
 | part | now (M) | after (E) | step |
 |---|---:|---:|---|
-| the door's layers, from the exported function to the engine's | 661 | 240 | OD-4 |
-| the session taken and let go of, three times a declaration | 200 | 65 | OD-1 |
-| what a let go judges | 260 | 90 | OD-2 |
-| the handle looks its row up again | 100 | 0 | OD-1 |
-| the row seated: found, taken, written, its columns placed | 990 | 440 | OD-3 |
-| the key: found, its facts read, its number made | 577 | 430 | OD-3, OD-4 |
-| judged apart, under the lock | 228 | 110 | OD-2 |
-| told to the faces and the groups | 221 | 20 | OD-2 |
+| the door's layers, from the exported function to the engine's | 661 | 240 | ODT-4 |
+| the session taken and let go of, three times a declaration | 200 | 65 | ODT-1 |
+| what a let go judges | 260 | 90 | ODT-2 |
+| the handle looks its row up again | 100 | 0 | ODT-1 |
+| the row seated: found, taken, written, its columns placed | 990 | 440 | ODT-3 |
+| the key: found, its facts read, its number made | 577 | 430 | ODT-3, ODT-4 |
+| judged apart, under the lock | 228 | 110 | ODT-2 |
+| told to the faces and the groups | 221 | 20 | ODT-2 |
 | one declaration | 3,237 | 1,395 | |
 | two | 6,474 | 2,790 | |
 
@@ -42,19 +42,19 @@ The bar is 2,987, so about 200 is to spare (E), which is thin: it is judged by a
 
 | step | what goes | bodies deleted |
 |---|---|---|
-| OD-1 | the take that asks for a lost link before the declaration, and the take that lends the handle its key after it | `write_row_owner`, `EntityHandle::keyless`, `EntityFacts::lends_key` |
-| OD-2 | a declaration announced while no face is up and no group is joined; the deadline written again by a hold that moved the verdicts alone | `let_go_at`, `publish_verdicts_at` |
-| OD-3 | a free slot hung on the free list to be taken off it; the walk of the key rows a number is made by | `add_free_span_slot`'s use by a declaration |
-| OD-4 | four layers of the door, each with a copy of what is asked | `declare_stated`, `declare_entity`, `declare_read`, `declare_by` |
+| ODT-1 | the take that asks for a lost link before the declaration, and the take that lends the handle its key after it | `write_row_owner`, `EntityHandle::keyless`, `EntityFacts::lends_key` |
+| ODT-2 | a declaration announced while no face is up and no group is joined; the deadline written again by a hold that moved the verdicts alone | `let_go_at`, `publish_verdicts_at` |
+| ODT-3 | a free slot hung on the free list to be taken off it; the walk of the key rows a number is made by | `add_free_span_slot`'s use by a declaration |
+| ODT-4 | four layers of the door, each with a copy of what is asked | `declare_stated`, `declare_entity`, `declare_read`, `declare_by` |
 
-**OD-1.** Whether the session's link is lost is asked at the start of the take that writes the row, and
+**ODT-1.** Whether the session's link is lost is asked at the start of the take that writes the row, and
 the key is lent to the handle's row by the owner the declaration states. An option that is refused is
 told before the lost link is, where the link was told first; each kind keeps its codes.
 
-**OD-2.** A row waits in the table for the face that comes up: its replay is what tells it. So a
+**ODT-2.** A row waits in the table for the face that comes up: its replay is what tells it. So a
 declaration asks once whether anyone hears, and tells no one when none does. This moves the first cell
 alone; the other four have a face up. The verdicts and the deadline each keep what they were last
 written at, and a let go writes the one whose own inputs moved.
 
-**OD-3.** No two keys share a number before the counter has gone round, so the rows are walked for one in
+**ODT-3.** No two keys share a number before the counter has gone round, so the rows are walked for one in
 use only after it has.

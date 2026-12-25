@@ -5,7 +5,7 @@ status = "not-started"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-declaration-1225"
-# Step 4 of 4 of the replacement OD.
+# Step 4 of 4 of the replacement ODT.
 estimate = [-600, 0]
 deletes = ["door::declare_stated", "door::declare_entity", "door::declare_read", "door::declare_by"]
-after = ["OD-3"]
+after = ["ODT-3"]
