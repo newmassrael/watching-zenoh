@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An all-or-none put (policy multi-route-atomic-tx) was refused by name on a session that joined a multicast group. It is now carried: each group the put reaches is asked for room before any link is sent it, beside the faces, and the put goes to all of them or to none. A socket that keeps nothing promises what it takes at that moment. No lock is held from the asking to the write, so another put, a keep-alive or another session on the same socket may take that room between them; the send made under the promise then waits in the socket until it is taken, so the group is sent the put late and is not left out. The first frame of a chain counts as begun and the rest goes to its end whatever the put's own deadline. Where a group takes nothing of a begun chain for a whole lease, the rest is cut, the members are told to let go of what they hold of it, the put is counted a drop and answers Expired, and the group stays open.
+'''
+changes = '''
+- crates/wz-session-core: a push stage for a group's send under a promise, which closes nothing where its chain is cut; built only with room-promises, session-multicast, codec-push and a heap.
+- crates/wz-capi-coop: the all-or-none put asks the groups in its first pass and sends to them in its second, in each form of the engine's locks; the refusal of a session that joined a group is gone.
+- The docs of the C header, the Rust builder and the policy say a multicast group is among the links.
+- scripts/lib/nondefault_test_legs.toml: a leg for each lock form of the new tests, one for the session core's, and a lane's leg for the search of two threads' schedules.
+- docs/zenoh-logic-as-sce-kinds: row 218 names the groups and cites the lines it speaks of; the new test file has its row.
+'''
+verification = '''
+- cargo test -p wz-capi-coop atomic_tx:: passes in the four forms of the engine's locks: 14 tests with link-sets and model, 12 each with WZ_COOP_VALUE_LOCKS=off, without threads, and with threads and one send lock.
+- cargo test -p wz-session-core a_groups_promised_put_is_cut passes (1 test) with room-promises, session-multicast and tx-kept-chain.
+- cargo clippy --all-targets -D warnings exits 0 for wz-capi-coop (five forms), wz-session-core, wz-capi-c and zenoh.
+- The search of two threads' schedules reads a drawn sample, not every schedule: every schedule of one preemption took over four minutes.
+- No mutation was run: that the tests turn red by the changes their comments name was not observed.
+'''
+carry = '''
+- On a transport bound to a drive thread a wait is a look: a send made under a promise whose room was taken since cannot wait there.
+- A plain blocking put on a unicast datagram link over the program's transport that answers would-block still loses that datagram; it is the next item of this lane.
+'''

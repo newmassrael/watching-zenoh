@@ -657,24 +657,23 @@ config WZ_POLICY_MULTI_ROUTE_ATOMIC_TX
 	help
 	  Whether a publish may ask to be delivered to all of the links it reaches or to
 	  none. Off, the call that asks is refused and a put goes out as upstream's does,
-	  to each link on its own terms. On, a publish that asks first reserves room in
-	  the outbound queue of every link it may use, without waiting. If every link
-	  promised room, each is sent the frame under its reservation, so none of them
-	  can find the room taken, and the session's own subscribers are then delivered
-	  to. If any link had no room, nothing is sent to any link or to any subscriber of
-	  the session, no sequence number is spent, every reservation is given back and the
-	  publish ends having delivered to nobody; it does not close the session and it
-	  counts no drop. A link that is down or was never told the key takes no part and
-	  does not stop the others. A payload too long to be sent whole reserves the room
-	  of every frame of its chain on every link before any frame is sent, links that
-	  share a queue counted together, and no frame of the chain asks for room again,
-	  so the chain reaches every link whole or no link at all. A multicast group is
-	  reserved as a link is: it promises room for every datagram of the chain in the
-	  same first phase, and a group that has none ends the publish for every link
-	  and every group; a group with no link takes no part. A link whose frames are
-	  written in slots of a pool may still wait for a slot. A publish from shared
-	  memory reserves nothing and is refused when it asks. Only the tokio engine
-	  reads this policy; the others refuse a publish that asks.
+	  to each link on its own terms. On, a publish that asks first asks every link it
+	  may use to promise room, without waiting. If every link promised room, each is
+	  sent the publish under its promise, and the session's own subscribers are then
+	  delivered to. If any link had no room, nothing is sent to any link or to any
+	  subscriber of the session, no sequence number is spent, every promise is given
+	  back and the publish ends having delivered to nobody; it does not close the
+	  session and it counts no drop. A link that is down or was never told the key
+	  takes no part and does not stop the others. A payload too long for a link's queue
+	  is promised the room of its first frame, and once begun it goes on to its end
+	  whatever the publish's own deadline. A link that then takes nothing of it for a
+	  whole lease is given up; on a multicast group the rest is cut and counted as a
+	  drop, the call answers that its wait ran out, and the group stays open. A
+	  multicast group is asked as a link is, and one with no link takes no part. A
+	  socket that queues nothing promises what it takes at that moment: when another
+	  sender fills it before the publish is written, the publish waits there until the
+	  socket takes it, so that link is sent the publish late and is not left out. A
+	  router session, and a build without the form, refuse a publish that asks.
 	  Upstream: Sends a put to each link on its own terms: a link whose queue is
 	  full drops the frame or waits for room while the other links take it, so one
 	  put can reach some links and not others.

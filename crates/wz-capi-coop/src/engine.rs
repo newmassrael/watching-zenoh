@@ -333,10 +333,10 @@ mod direct;
 // The leave to write on a face's link through the handle its read keeps apart from the place.
 #[cfg(feature = "interest-answer")]
 mod link_writer;
-// The face's row's acts that a module beside `direct` takes: a group's and the router's, and a
-// send's wait that reads the one its link states.
+// The face's row's acts that a module beside `direct` takes: a group's where its place is taken
+// apart from the session's lock, the router's, and a send's wait that reads the one its link states.
 #[cfg(any(
-    feature = "group",
+    all(feature = "group", not(wz_one_lock)),
     feature = "router",
     all(feature = "link-times", wz_send_waits, not(wz_one_link))
 ))]
