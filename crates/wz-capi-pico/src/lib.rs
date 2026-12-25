@@ -1362,6 +1362,10 @@ mod layout_pins {
             "z_owned_closure_query_t" => size_of::<crate::query::z_owned_closure_query_t>(),
             "z_owned_queryable_t" => size_of::<crate::query::z_owned_queryable_t>(),
             "z_owned_querier_t" => size_of::<crate::querier::z_owned_querier_t>(),
+            #[cfg(feature = "advanced")]
+            "ze_owned_advanced_publisher_t" => size_of::<crate::advanced::AdvPubBlock>(),
+            #[cfg(feature = "advanced")]
+            "ze_owned_advanced_subscriber_t" => size_of::<crate::advanced::AdvBlock<()>>(),
             _ => return None,
         })
     }
@@ -1377,14 +1381,32 @@ mod layout_pins {
     #[test]
     fn every_pinned_count_is_the_rust_declarations_size_in_words() {
         let mut checked = 0;
+        let mut unnamed = Vec::new();
         for (name, words) in pins("WZ_PIN_WORDS(") {
             let words: usize = words.trim().parse().expect("a pin states a count of words");
-            let bytes = rust_bytes(name.trim()).unwrap_or_else(|| panic!("{name} names no type"));
+            let Some(bytes) = rust_bytes(name.trim()) else {
+                unnamed.push(name.trim());
+                continue;
+            };
             assert_eq!(bytes % WORD, 0, "{name} is a whole number of words");
             assert_eq!(bytes / WORD, words, "{name}");
             checked += 1;
         }
-        assert_eq!(checked, 11, "every pin of the file was read");
+        let advanced = [
+            "ze_owned_advanced_publisher_t",
+            "ze_owned_advanced_subscriber_t",
+        ];
+        let absent: &[&str] = if cfg!(feature = "advanced") {
+            &[]
+        } else {
+            &advanced
+        };
+        assert_eq!(unnamed, absent, "the types this build does not declare");
+        assert_eq!(
+            checked + unnamed.len(),
+            13,
+            "every pin of the file was read"
+        );
     }
 
     #[test]

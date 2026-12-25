@@ -9902,22 +9902,22 @@ def _packages_by_manifest() -> dict[pathlib.Path, dict]:
 
 
 @functools.cache
-def workspace_features() -> dict:
-    """Every workspace package's `[features]` table, keyed by manifest path (`workspace_packages`)."""
-    return {manifest: p["features"] for manifest, p in _packages_by_manifest().items()}
-
-
 def manifest_features(path: pathlib.Path) -> dict:
-    feats = workspace_features().get(path.resolve())
-    if feats is None:
-        raise KeyError(f"{path} is not a package of the crates workspace")
-    return feats
+    """The `[features]` of the manifest at `path`, as cargo gives them and read of that file alone
+    (`sce_feature_model.manifest_features`): cargo opens every manifest of the workspace and looks for every
+    target's source to answer it, so whatever asked would be made again for a change of any of them."""
+    import sce_feature_model
+
+    try:
+        return sce_feature_model.manifest_features(path.read_text(encoding="utf-8"))
+    except ValueError as err:
+        raise OSError(f"{path}: {err}") from err
 
 
 @functools.cache
 def manifest_package(manifest: pathlib.Path) -> dict:
     """The package `manifest` names, as `cargo metadata --no-deps` describes it, which may be a
-    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_features`]
+    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_packages`]
     does, for the same reason."""
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline",

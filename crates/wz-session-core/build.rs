@@ -216,6 +216,17 @@ fn main() {
         println!("cargo:rustc-cfg=wz_asked_requests");
     }
 
+    // Whether such a walk leaves a peer's reply, and the end of its replies, beside a Query
+    // (`reply::ReplyAsk`): the room is one for either, so a build that answers no query has none.
+    println!("cargo:rustc-check-cfg=cfg(wz_asked_replies)");
+    if asked_requests
+        && on("CARGO_FEATURE_CODEC_RESPONSE")
+        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL")
+        && on("CARGO_FEATURE_RX_RESPONSE")
+    {
+        println!("cargo:rustc-cfg=wz_asked_replies");
+    }
+
     // Whether this build reads a group's Frame (`multicast_rx`, `group_step`): the condition of
     // that arm, which the crate-private record walk it lends a group's records through reads as
     // this cfg, so that a group build missing one of these codecs compiles neither instead of a

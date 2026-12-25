@@ -213,9 +213,12 @@ const OWED_TOKENS: u8 = 1;
 const OWED_GETS: u8 = 2;
 const OWED_MATCHING: u8 = 4;
 const OWED_JOBS: u8 = 8;
-/// The columns to be told of room for a get, that came or that did not in time.
+/// The columns to be told of room for a get that came.
 #[cfg(all(feature = "advanced", feature = "query"))]
-const OWED_ROOM: [u8; 2] = [16, 32];
+const OWED_ROOM: u8 = 16;
+/// The columns to be told that no room for a get came in time.
+#[cfg(all(feature = "advanced", feature = "query"))]
+const OWED_NO_ROOM: u8 = 32;
 
 /// The bits of a row's mark that name its owner, one past the owner's place; the run it was given in
 /// is above them.
@@ -294,9 +297,11 @@ impl LaterMarks {
         const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
         empty_at_zero::<AtomicU32>();
         assert!(NOBODY == 0, "zeroed memory names no owner");
-        match wz_session_core::bounded::Arena::table_bytes::<AtomicU32>(LATER_MARKS) {
+        let bytes = wz_session_core::bounded::Arena::table_bytes::<AtomicU32>(LATER_MARKS);
+        assert!(bytes.is_some(), "the owners' marks pass the address space");
+        match bytes {
             Some(bytes) => bytes,
-            None => panic!("the owners' marks pass the address space"),
+            None => 0,
         }
     };
 
@@ -440,7 +445,7 @@ impl Owners {
         }
         #[cfg(all(feature = "advanced", feature = "query"))]
         if let Some(last) = calls.get_room {
-            bits |= OWED_ROOM[usize::from(last)];
+            bits |= if last { OWED_NO_ROOM } else { OWED_ROOM };
         }
         if calls.jobs_due_ms.is_some() {
             bits |= OWED_JOBS;
@@ -465,9 +470,11 @@ impl Owners {
             matching: bits & OWED_MATCHING != 0,
             // Room that came is told before a wait that ended without it.
             #[cfg(all(feature = "advanced", feature = "query"))]
-            get_room: [false, true]
-                .into_iter()
-                .find(|last| bits & OWED_ROOM[usize::from(*last)] != 0),
+            get_room: if bits & OWED_ROOM != 0 {
+                Some(false)
+            } else {
+                (bits & OWED_NO_ROOM != 0).then_some(true)
+            },
             jobs_due_ms: (bits & OWED_JOBS != 0)
                 .then(|| self.jobs_due_ms.swap(0, Ordering::AcqRel)),
         }
@@ -4275,6 +4282,34 @@ mod tests {
             0..MAX_FACE_SETS,
             "a row past the table"
         );
+    }
+
+    /// The word of room for a get is taken as it was owed, once: that it came, that it did not come
+    /// in time, or neither. Both owed before a thread takes them are taken as room that came, which
+    /// is told first. Turned red by one bit for the two words, or by the late one read first.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[test]
+    fn the_word_of_room_for_a_get_is_taken_as_it_was_owed() {
+        let owners = Owners::new(LaterMarks::for_a_test());
+        let owe = |get_room| {
+            owners.owe(super::SeatCalls {
+                get_room,
+                ..Default::default()
+            });
+        };
+        for word in [None, Some(false), Some(true)] {
+            owe(word);
+            assert_eq!(owners.owes(), word.is_some(), "{word:?}");
+            assert_eq!(owners.take_owed().get_room, word);
+            assert!(!owners.owes(), "{word:?}: taken once");
+        }
+        owe(Some(true));
+        owe(Some(false));
+        assert_eq!(owners.take_owed().get_room, Some(false), "both owed");
     }
 
     /// A row is its owner's of the run it was given in alone: released and moved only by that

@@ -65,6 +65,7 @@
 //! under, at the piece's instant.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 #[cfg(feature = "dissect")]
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -654,6 +655,9 @@ pub(crate) struct E2eJudging {
     pieces: SegmentLedger,
     transfers: TransferLedger,
     kept: E2eTable,
+    /// The lists a ceiling took messages or payloads of before this judge read
+    /// them.
+    trimmed: BTreeSet<usize>,
 }
 
 impl E2eJudging {
@@ -666,8 +670,10 @@ impl E2eJudging {
             pieces,
             transfers,
             kept,
+            trimmed,
         } = self;
         frames.relist(moves);
+        *trimmed = trimmed.iter().map(|list| moves.list(*list)).collect();
         pieces.renumber_lists(|list| moves.list(list));
         transfers.relist(moves);
         Arc::make_mut(kept).relist(moves);
@@ -685,7 +691,13 @@ impl E2eJudging {
                 judges_frames,
                 ..E2eJudgements::default()
             }),
+            trimmed: BTreeSet::new(),
         }
+    }
+
+    /// A ceiling took messages of the list at `list` before this judge read them.
+    pub(crate) fn let_go(&mut self, list: usize) {
+        self.trimmed.insert(list);
     }
 
     /// What it made of every sample it met, by record.
@@ -775,6 +787,7 @@ impl E2eJudging {
                     || self.rules.segment_for(SegmentKey::Resolved(key)).is_some()
             });
             return if covered {
+                self.let_go(sample.list);
                 Judged::UNDECIDED
             } else {
                 Judged::NONE
@@ -786,10 +799,11 @@ impl E2eJudging {
         let Some(keyexpr) = sample.keyexpr else {
             return Judged::UNDECIDED;
         };
-        let Some(message) = self.transfer(keyexpr, sample) else {
+        let Some(mut message) = self.transfer(keyexpr, sample) else {
             let payload = sample.slot.is_here().then_some(sample.payload);
             return self.frame(keyexpr, payload, sample);
         };
+        message.front_trimmed = message.misses_its_front() && self.trimmed.contains(&sample.list);
         let whole = message.whole.as_ref();
         let judged = match whole.and_then(|whole| Some((whole.key.as_ref().ok()?, &whole.bytes))) {
             Some((key, bytes)) => self.frame(key, Some(bytes), sample),
@@ -984,9 +998,9 @@ impl E2eMemory {
             self.key = Some(String::from(text));
             self.fold = crate::ordered_fold::Resumable::default();
         }
-        let grouping = crate::node::SessionGrouping::of(&self.nodes.nodes_across_trims(dissection));
+        let grouping = crate::node::SessionGrouping::of(&self.nodes.nodes(dissection));
         self.fold
-            .advance_across_trims(dissection, &grouping, &mut self.stats, progress, || {
+            .advance(dissection, &grouping, &mut self.stats, progress, || {
                 crate::payload::PayloadFold::judging_everything(dissection, &grouping, map)
             })?;
         for copy in self.fold.copies_mut() {

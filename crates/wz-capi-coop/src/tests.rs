@@ -303,6 +303,8 @@ fn own_key(
         retracts: true,
         announced: true,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -317,6 +319,8 @@ fn filter_key(
         retracts: false,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -500,6 +504,18 @@ enum Command {
         all(feature = "listen", feature = "interest-answer", feature = "queryable")
     ))]
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
+    /// Declare subscriber `.1` on the key id `.0` of the sender's space names, with no suffix.
+    /// Sent only by the tests of a filter's scope (`tests::filter_scope`), and compiled where they
+    /// are, as the next.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    DeclareSubscriberById(
+        wz_session_core::wire_id::ExprId,
+        wz_session_core::wire_id::EntityId,
+    ),
+    /// In one batch window: undeclare id `.0` of the sender's space, then declare the key `.1`
+    /// under it.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    RebindKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
     /// compiled where they are.
@@ -2425,6 +2441,32 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     true,
                     false,
                 );
+            }
+            #[cfg(all(feature = "push", feature = "listen"))]
+            Command::DeclareSubscriberById(key, id) => {
+                use wz_session_core_test_support as fx;
+                let declare = fx::stamped(fx::declare(fx::decl_subscriber(id.into(), key, None)));
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Declare(Box::new(declare)),
+                    true,
+                    false,
+                );
+            }
+            #[cfg(all(feature = "push", feature = "listen"))]
+            Command::RebindKeyexpr(id, key) => {
+                use wz_session_core_test_support as fx;
+                let _ = self.actions.batch_start();
+                for declare in [
+                    fx::stamped(fx::declare(fx::undecl_kexpr(id.into()))),
+                    fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key))),
+                ] {
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Declare(Box::new(declare)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "push")]
             Command::PushAliasThenUndeclare(id, value) => {

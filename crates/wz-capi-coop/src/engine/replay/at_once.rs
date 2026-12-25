@@ -358,6 +358,7 @@ pub(super) fn ahead<
                 .filter(|place| {
                     super::super::FaceRec::up(place).is_some()
                         && !place.replay.reaches(*told_at)
+                        && !place.replay.waits_for_gateways()
                         && place.replay.admits_changes()
                         && links.admits(link_sets::face_link(&place.row))
                         && place.replay.asks().asked(*row, change)
@@ -367,7 +368,7 @@ pub(super) fn ahead<
                 continue;
             };
             // The entity is named by a key expression its peer was not told.
-            if !matches!(send(core, at, legs, change, push_id), Sent::Took) {
+            if !matches!(send(core, at, legs, Some(change), push_id), Sent::Took) {
                 break;
             }
         }

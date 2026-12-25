@@ -118,6 +118,8 @@ fn run_ci_of(corpus: &Corpus) -> Result<Option<String>, String> {
 
 /// `cargo tree <args>` of the workspace; empty when what it inverts is not in the selection.
 fn tree_of(corpus: &Corpus, args: &[&str]) -> Result<String, String> {
+    // Locked, so an answer is one the machine keeps while no manifest moves.
+    let args = &[&["--locked"][..], args].concat();
     let run = corpus.cargo_tree("", args).map_err(|e| e.to_string())?;
     if run.code == Some(0) {
         return Ok(run.stdout.clone());

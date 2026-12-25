@@ -4,12 +4,14 @@
 //! The delivery of a peer's reply to the get it answers, in a session whose read steps its one
 //! link itself (`direct`).
 //!
-//! The Response is read into its reply under the session's lock, where its frame lies (or into its
-//! owned projection, for one the lent form does not represent); the face's key gate admits it, the
-//! get its id names is read off the id in one look, and the tables admit it to that get's row (its
-//! standing, its gate, its consolidation), beginning a call of the get's callback for a reply they
-//! let through. The lock is let go of, the call is made, and ended with no lock held. A request id
-//! names one get's row, so a reply reaches one get at most.
+//! What the Response says is read off its view where its frame lies, and in a build that answers
+//! queries too that view is let go of and the reply is handed here once the read of its link's
+//! input has returned (`EventSink::ask_place`). Its key is read under the session's lock (the whole
+//! into its owned projection, for one the lent form does not represent); the face's key gate admits
+//! it, the get its id names is read off the id in one look, and the tables admit it to that get's
+//! row (its standing, its gate, its consolidation), beginning a call of the get's callback for a
+//! reply they let through. The lock is let go of, the call is made, and ended with no lock held. A
+//! request id names one get's row, so a reply reaches one get at most.
 //!
 //! The reply's key is the frame's, a text of the face's peer, or this walk's own room's. The peer
 //! is written only by the dispatch of the face's records, which the read makes one at a time and

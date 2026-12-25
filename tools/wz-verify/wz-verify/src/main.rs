@@ -140,7 +140,8 @@ fn cli(args: Vec<String>) -> u8 {
         ));
     }
     let readings = readings();
-    let cx = Context::new(root).keeping(readings.clone());
+    let of_files = code().and_then(counts::OfFiles::of_this_machine);
+    let cx = Context::new(root).keeping(readings.clone(), of_files.map(Arc::new));
     let code = answer(&cx, &command, &rest);
     if let Some(readings) = readings {
         readings.keep();

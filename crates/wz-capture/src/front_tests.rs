@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use crate::e2e_row_tests::{Wire, LINKS};
 use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
-use crate::field_values_tests::Numbered;
+use crate::field_values_tests::{as_begun, Numbered};
 use crate::fields_json::{fields_json_since_remembering_progress, FieldsMemory, Since, Trees};
 use crate::filter::Filter;
 use crate::front::small_heads::with_head;
@@ -219,7 +219,7 @@ fn a_values_memory_answers_a_larger_limit_from_what_it_kept_under_a_smaller() {
                     limit,
                 )
             });
-            assert_eq!(doc, fresh, "{link:?} within {limit}");
+            assert_eq!(as_begun(&doc), fresh, "{link:?} within {limit}");
             if limit == 3 {
                 kept = memory.memory();
             }
