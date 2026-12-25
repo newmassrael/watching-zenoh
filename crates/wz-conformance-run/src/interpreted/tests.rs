@@ -129,8 +129,6 @@ faults! {
     KeepsFirst,
     /// It goes on telling what follows an Interest after the Interest of mode final.
     KeepsInterest,
-    /// It takes a Close of the link alone for none.
-    KeepsLinkAlone,
     /// It sends no KeepAlive.
     KeepsNothing,
     /// It keeps the last link it took, and no other.
@@ -1458,13 +1456,7 @@ impl Implementation {
         const EXTENDED: u8 = 0x80;
         match message[0] & 0x1f {
             _ if self.closed => return,
-            CLOSE if self.handle > 0 => {
-                const SESSION: u8 = 0x20;
-                if message[0] & SESSION == 0 && self.fault == Fault::KeepsLinkAlone {
-                    return;
-                }
-                return self.ends_link(now);
-            }
+            CLOSE if self.handle > 0 => return self.ends_link(now),
             CLOSE => return self.confirms(now, 1, 5),
             KEEP_ALIVE => {
                 match self.fault {

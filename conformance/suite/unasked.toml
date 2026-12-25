@@ -220,6 +220,14 @@ why = "No case agrees on what these extensions carry on."
 
 [[unasked]]
 requirement = "B-CLOSE-1"
+text = "clear, only the link"
+because = "unwritten"
+why = '''
+No case sends a Close that leaves S clear, and no configuration has a session of two links.
+'''
+
+[[unasked]]
+requirement = "B-CLOSE-1"
 text = "then the extensions when Z is set."
 because = "unwritten"
 why = "No case sends a Close with an extension, or judges one it reads."
@@ -256,6 +264,12 @@ why = '''
 The case reads that the link ends: none asks what the implementation still does with the
 session.
 '''
+
+[[unasked]]
+requirement = "B-CLOSE-5"
+text = "The reason changes nothing of this."
+because = "unwritten"
+why = "The Close the case sends is of one reason."
 
 [[unasked]]
 requirement = "B-KA-2"
