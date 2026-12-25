@@ -274,9 +274,11 @@ the night takes is the second, hosted judgement on main.
 | `analyzer-crates`, `analyzer-docs` | nightly | C1bt, C1bw, C1bx, C1by, C1bz |
 | `capi-c-arms` | nightly (`nightly.yml`) | C1cc, C1ce, C1st, C1sp, P, the ABI arms and the second oracle |
 | `e2e-demo`, `e2e-demo-pico`, `e2e-router-scale` | nightly (`nightly.yml`) | the demo-spawning e2e lanes; `release.yml` runs E on a tag push too, and the postsubmit tier after each landing that moves it |
+| `upper-testers` | nightly (`nightly.yml`) | C1ut, the conformance suite's upper testers above every library; the postsubmit tier runs it after each landing that moves it |
 | `portability` | nightly (`nightly.yml`) | the macOS and Windows build; `platform.yml` judges those hosts once a night as well |
 
-The five jobs marked `nightly.yml` run in that workflow's night rather than `ci.yml`'s: the
+The jobs marked `nightly.yml` run in that workflow's night rather than `ci.yml`'s. `upper-testers`
+began there; the other five moved: the
 step each lane job ends with, which keeps a failed lane's logs, took `ci.yml` past
 `soft_job_gate.py`'s OVERSIZE ceiling, and those five were night-only with no job needing them.
 

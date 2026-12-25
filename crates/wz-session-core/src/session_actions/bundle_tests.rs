@@ -13497,9 +13497,10 @@ mod unicast_transport {
     /// the host is handed the Query from its place, and the next lend reads what follows, telling
     /// of no record twice and of no empty frame. The CONTROL is a datagram its link does not keep,
     /// whose Query is handed by its walk. Turned red by a walk that goes on past a Query left
-    /// (what `LentRecords::request_read` answers), by one that goes on inside a `Frame` it read to its
+    /// (what `LentRecords::asked_read` answers), by one that goes on inside a `Frame` it read to its
     /// end (`unit_walk::walk_units`, which would tell of an empty frame), and by a Query left off a
-    /// datagram that is not kept (`LentRecords::request_read`).
+    /// datagram that is not kept (`LentRecords::asked_read`). A reply and the end of a request's
+    /// replies are left as a Query is, by a build that hands them so.
     #[cfg(all(
         wz_asked_requests,
         feature = "rx-in-place",
@@ -13526,8 +13527,12 @@ mod unicast_transport {
             }
 
             fn record(&mut self, record: InPlaceRecord<'_, '_>) {
-                let (id, _) = record.request_key().expect("a Request");
-                self.handed.push((id, !self.lent));
+                let id = record.request_key().map(|(id, _)| id);
+                #[cfg(wz_asked_replies)]
+                let id = id
+                    .or(record.response_id())
+                    .or(record.response_final().map(|end| end.request_id));
+                self.handed.push((id.expect("a record left"), !self.lent));
             }
 
             fn takes_asks(&self) -> bool {
@@ -13562,6 +13567,24 @@ mod unicast_transport {
         let mut followed = frame(&[&query(3)]);
         followed.extend_from_slice(&keep_alive);
         let alone = frame(&[&query(4)]);
+        #[cfg(wz_asked_replies)]
+        let answered = {
+            let key = crate::wire_key::WireKey::literal("demo/a").expect("a literal key");
+            let reply = crate::response_build::ResponseReplyBuilder::new(5, key, b"v")
+                .build()
+                .expect("build")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec();
+            let end = crate::response_final_build::build_response_final(
+                6,
+                crate::sample::QosLevel::DEFAULT,
+            )
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec();
+            frame(&[&reply, &end, &query(7)])
+        };
         // Each datagram, whether its link passes over one that ended in a Query
         // (`UnicastTransport`'s `InputTurn::ends_datagram`), the ids its lends hand, one a lend, and
         // the events the last lend tells.
@@ -13573,6 +13596,12 @@ mod unicast_transport {
             (true, true, &followed, &[3], 2, 1),
             (true, true, &alone, &[4], 1, 0),
             (false, false, &two, &[1, 2], 1, 0),
+            #[cfg(wz_asked_replies)]
+            (true, false, &answered, &[5, 6, 7], 4, 0),
+            #[cfg(wz_asked_replies)]
+            (true, true, &answered, &[5, 6, 7], 3, 0),
+            #[cfg(wz_asked_replies)]
+            (false, false, &answered, &[5, 6, 7], 1, 0),
         ] {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);

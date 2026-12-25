@@ -65,8 +65,15 @@ faults! {
     CountsKeepAlive,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
+    /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
+    DeclaresTwice,
+    /// It declares every entity to a peer that did not ask, which it may.
+    DeclaresUnasked,
     /// It declares to an Interest what the Interest does not match, too.
     DeclaresUnmatched,
+    /// It declares each key expression whole and names it by its id alone, which is as good as
+    /// after a declared one.
+    DeclaresWhole,
     /// Its InitSyn is of a peer.
     DialsAsPeer,
     /// It takes nothing of the best-effort channel.
@@ -130,6 +137,8 @@ faults! {
     LosesDeclared,
     /// It closes with the last put it was given not sent.
     LosesLastPut,
+    /// It does not hold the key expressions it declared itself.
+    LosesNamed,
     /// The upper tester could not hold what it observed.
     LosesObservations,
     /// It makes no entity beside a session.
@@ -244,6 +253,8 @@ faults! {
     UndeclaresOtherKey,
     /// It undeclares an entity and does not say so.
     UndeclaresUnsaid,
+    /// It undeclares an entity it had not declared to its peer.
+    UndeclaresUntold,
     /// Its Fragments are larger than its peer takes.
     WidensFragments,
 }
@@ -263,8 +274,6 @@ struct Implementation {
     listens: bool,
     /// Its subscribers, queryables and tokens.
     entities: Vec<Entity>,
-    /// The key expression of each subscriber it made before its peer opened the session.
-    before: Vec<String>,
     /// The sequence number of the next Frame or Fragment it sends.
     numbered: u8,
     /// The largest sequence number of its session.
@@ -273,6 +282,8 @@ struct Implementation {
     peer_takes: usize,
     /// The key expression its peer declared, after its id.
     declared: Option<(u8, String)>,
+    /// The key expressions it declared, each after its id.
+    named: Vec<(u8, String)>,
     /// The id of the Request of each query it indicated, after the handle of the query.
     queries: Vec<(u8, u8)>,
     /// Its gets, in the order it made them.
@@ -423,6 +434,10 @@ impl Implementation {
         let Some((before, _)) = key.split_once('/') else {
             return (0x20, of_text(0, key));
         };
+        let before = match self.fault {
+            Fault::DeclaresWhole => key,
+            _ => before,
+        };
         // One id for one text, whichever key expressions it named before.
         let id = before.as_bytes()[0] & 0x0f;
         let after = &key[before.len()..];
@@ -430,6 +445,10 @@ impl Implementation {
             return (0x20, of_text(0, key));
         }
         self.frames(now, &declares(id, before));
+        self.named.push((id, before.to_owned()));
+        if after.is_empty() {
+            return (0x40, vec![id]);
+        }
         let scope = match self.fault {
             Fault::NamesUndeclared => 0x10,
             Fault::NamesOneOfSeveral => {
@@ -736,6 +755,8 @@ impl Implementation {
         } else if holds("TOKEN_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             self.declares(now, number, TOKEN, keyexpr);
+        } else if holds("KEYEXPR_DECLARE") {
+            self.makes(now, number);
         } else if holds("SUBSCRIBER_UNDECLARE") {
             self.undeclares(after("subscriber").unwrap()[0], now);
             self.confirms(now, number, 0);
@@ -828,11 +849,8 @@ impl Implementation {
             Fault::RepeatsId => 1,
             _ => u8::try_from(self.entities.len()).unwrap() + 1,
         };
-        if self.listens {
-            self.before.push(keyexpr.clone());
-        } else if made && self.fault != Fault::SendsNothing {
-            let (flags, key) = self.names(now, &keyexpr);
-            self.frames(now, &[&[0x1e, kind | flags, id], &key[..]].concat());
+        if !self.listens && made && self.fault != Fault::SendsNothing {
+            self.tells(now, kind, id, &keyexpr);
         }
         self.entities.push(Entity {
             handle: self.handle,
@@ -840,6 +858,34 @@ impl Implementation {
             id,
             key: keyexpr,
         });
+    }
+
+    /// Sends the declaration of an entity.
+    fn tells(&mut self, now: Instant, kind: u8, id: u8, keyexpr: &str) {
+        let (flags, key) = self.names(now, keyexpr);
+        self.frames(now, &[&[0x1e, kind | flags, id], &key[..]].concat());
+    }
+
+    /// Whether it tells a peer that opened its session what it declared without being asked.
+    fn tells_unasked_too(&self) -> bool {
+        matches!(self.fault, Fault::DeclaresUnasked | Fault::DeclaresTwice)
+    }
+
+    /// Tells the peer that opened its session what it declared before.
+    fn tells_unasked(&mut self, now: Instant) {
+        if !self.tells_unasked_too() {
+            return;
+        }
+        let entities = self.entities.iter();
+        let told: Vec<_> = entities
+            .map(|of| (of.kind, of.id, of.key.clone()))
+            .collect();
+        for (kind, id, key) in told {
+            self.tells(now, kind, id, &key);
+            if self.fault == Fault::DeclaresTwice {
+                self.tells(now, kind, id + 0x10, &key);
+            }
+        }
     }
 
     /// Undeclares the entity of the handle `handle`.
@@ -866,8 +912,16 @@ impl Implementation {
             self.entities.remove(at);
         }
         match self.fault {
+            Fault::UndeclaresUntold => self.frames(now, &[0x1e, undoes, id]),
+            // The peer that asked for nothing was told of nothing.
+            _ if self.listens && !self.tells_unasked_too() => {}
             Fault::UndeclaresUnsaid => {}
             Fault::UndeclaresById => self.frames(now, &[0x1e, undoes, id]),
+            Fault::DeclaresTwice => {
+                for id in [id, id + 0x10] {
+                    self.frames(now, &[0x1e, undoes, id]);
+                }
+            }
             // The flag M, no scope and no text.
             Fault::UndeclaresEmptyKey => {
                 self.frames(now, &[0x1e, 0x80 | undoes, id, 0x5f, 0x02, 0x02, 0]);
@@ -909,6 +963,24 @@ impl Implementation {
         for _ in 0..ends {
             self.frames(now, &[0x1a, request]);
         }
+    }
+
+    /// The key expression of the Request `message`, whose scope is of what it declared itself, as
+    /// the lower tester names none of its own in one. `None` for a scope it declared nothing under.
+    fn key_of_request(&self, message: &[u8]) -> Option<String> {
+        const NAMED: u8 = 0x20;
+        const SENDERS: u8 = 0x40;
+        assert_eq!(message[0] & SENDERS, 0, "a scope of the lower tester's");
+        let before = match message[2] {
+            0 => "",
+            _ if self.fault == Fault::LosesNamed => return None,
+            id => &self.named.iter().find(|(of, _)| *of == id)?.1,
+        };
+        let after = match message[0] & NAMED {
+            0 => "",
+            _ => std::str::from_utf8(&message[4..][..usize::from(message[3])]).unwrap(),
+        };
+        Some([before, after].concat())
     }
 
     /// The handle of the queryable a Request on `key` reaches.
@@ -973,15 +1045,20 @@ impl Implementation {
         of.expect("a query it indicated").1
     }
 
-    /// Answers the Interest `message`, current and future, in the subscribers on `a/**`.
+    /// Answers the Interest `message`, current and future, in the subscribers or the queryables on
+    /// `a/**`.
     fn answers_interest(&mut self, message: &[u8], now: Instant) {
         const CURRENT_AND_FUTURE: u8 = 0x79;
         const SUBSCRIBERS_ON_A_KEY: u8 = 0x32;
+        // With the key expressions, whose declarations `names` makes as it needs them.
+        const QUERYABLES_ON_A_KEY: u8 = 0x35;
         assert_eq!(message[0], CURRENT_AND_FUTURE);
-        assert_eq!(
-            message[2..],
-            [SUBSCRIBERS_ON_A_KEY, 0, 4, b'a', b'/', b'*', b'*']
-        );
+        assert_eq!(message[3..], [0, 4, b'a', b'/', b'*', b'*']);
+        let asked = match message[2] {
+            SUBSCRIBERS_ON_A_KEY => SUBSCRIBER,
+            QUERYABLES_ON_A_KEY => QUERYABLE,
+            other => panic!("{other} is no kind a case asks for"),
+        };
         if self.fault == Fault::SendsNothing {
             return;
         }
@@ -993,13 +1070,13 @@ impl Implementation {
         if self.fault == Fault::EndsFirst {
             self.frames(now, &ends);
         }
-        for (id, key) in (1..).zip(self.before.clone()) {
+        let entities = self.entities.iter().filter(|of| of.kind == asked);
+        let held: Vec<_> = entities.map(|of| (of.id, of.key.clone())).collect();
+        for (id, key) in held {
             if key.starts_with("a/") || self.fault == Fault::DeclaresUnmatched {
                 let (flags, key) = self.names(now, &key);
-                self.frames(
-                    now,
-                    &[&[0x3e, interest, 0x02 | flags, id], &key[..]].concat(),
-                );
+                let head = [0x3e, interest, asked | flags, id];
+                self.frames(now, &[&head[..], &key].concat());
             }
         }
         if !matches!(self.fault, Fault::EndsFirst | Fault::NeverEnds) {
@@ -1012,6 +1089,7 @@ impl Implementation {
         const INIT_SYN: u8 = 0xc1;
         const OPEN_SYN: u8 = 0x42;
         const FRAME: u8 = 0x25;
+        const INTEREST: u8 = 0x19;
         let cookie = match self.fault {
             Fault::GivesHeldCookie => HELD_COOKIE,
             _ => &[7; COOKIE],
@@ -1031,6 +1109,7 @@ impl Implementation {
                 assert_eq!(message[1..4], [100, 1, COOKIE as u8]);
                 if message[4..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
                     self.puts(now, &[0x62, 0x0a, 0x05]);
+                    self.tells_unasked(now);
                 } else if self.fault == Fault::SpeaksUnopened {
                     self.puts(now, &[0x04]);
                 } else if self.fault != Fault::SendsNothing {
@@ -1038,8 +1117,11 @@ impl Implementation {
                 }
             }
             FRAME => {
-                assert_eq!(message[1], 1, "the initial sequence number");
-                self.answers_interest(&message[2..], now);
+                assert!(matches!(message[1], 1 | 2), "from the initial number on");
+                match message[2] & 0x1f {
+                    INTEREST => self.answers_interest(&message[2..], now),
+                    _ => self.takes(&message[2..], now),
+                }
             }
             other => panic!("{other} is not sent to a node that listens"),
         }
@@ -1064,7 +1146,9 @@ impl Implementation {
             DECLARE => {}
             REQUEST if self.fault == Fault::GivesNothing => {}
             REQUEST => {
-                let (key, _) = key(2);
+                let Some(key) = self.key_of_request(message) else {
+                    return self.ends_request(now, message[1]);
+                };
                 let Some(reached) = self.reached(&key) else {
                     if self.fault == Fault::AnswersUnmatched {
                         self.answers_request(now, message[1], &key, b"none");
@@ -1354,7 +1438,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         handle: 0,
         listens: false,
         entities: Vec::new(),
-        before: Vec::new(),
+        named: Vec::new(),
         numbered: 5,
         largest: 0,
         peer_takes: 0,

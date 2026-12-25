@@ -274,7 +274,8 @@ impl Readings {
             &mut self.judge,
             None,
         );
-        out.push(("values", values.expect("a document")));
+        let values = values.expect("a document");
+        out.push(("values", crate::field_values_tests::as_begun(&values)));
         let table =
             transfers_since_json(&c.d, ids, &self.judge, text, 0, &mut TransfersMemory::new());
         out.push(("transfers", table));
