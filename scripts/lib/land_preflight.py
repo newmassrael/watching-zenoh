@@ -176,7 +176,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Callable, Iterator
+from typing import IO, Callable, Iterable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -186,6 +186,7 @@ from git_tree import (  # noqa: E402
     GitError,
     checkout_apart,
     clean_env,
+    common_dir_of,
     git,
     held_submodules,
     in_scratch,
@@ -679,12 +680,14 @@ def _is_ancestor(root: Path, a: str, b: str) -> bool:
         return False
 
 
-def _has_commit(root: Path, rev: str) -> bool:
-    try:
-        git(root, "cat-file", "-e", f"{rev}^{{commit}}")
-        return True
-    except GitError:
-        return False
+def _commits_here(root: Path, revs: Iterable[str]) -> set[str]:
+    """Those of `revs` that name a commit of the clone, asked of git in one call."""
+    asked = sorted(set(revs))
+    if not asked:
+        return set()
+    said = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check"], env=repo_env(root), check=True,
+                          input="".join(f"{rev}^{{commit}}\n" for rev in asked), capture_output=True, text=True)
+    return {rev for rev, line in zip(asked, said.stdout.splitlines(), strict=True) if line.split()[1:2] == ["commit"]}
 
 
 def _merge(root: Path, land: LandMerges, p1: str, p2: str, within: float) -> tuple[str, set[str]]:
@@ -943,7 +946,8 @@ def _preflight_merges(root: Path, report: Report, asked: str, queue: list[Queued
     if queue is None:
         report.notes.append("the queue was not read; only main was")
         return
-    report.carriers = [i for i in queue if _has_commit(root, i.commit) and _is_ancestor(root, head, i.commit)]
+    here = _commits_here(root, (i.commit for i in queue))
+    report.carriers = [i for i in queue if i.commit in here and _is_ancestor(root, head, i.commit)]
     try:
         with stages.of("queue's merges"):
             _stack(root, report, queue, left, ledger_only, merge)
@@ -1010,7 +1014,7 @@ def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], led
     of the tip; one that changes the register moves what the register judges of the item."""
     base, head = report.base, report.head
     ancestors: dict[tuple[str, ...], tuple[str, set[str]]] = {}
-    here = {item.commit for item in queue if _has_commit(root, item.commit)}
+    here = _commits_here(root, (item.commit for item in queue))
     with concurrent.futures.ThreadPoolExecutor(max_workers=GITS_AT_ONCE) as pool:
         asked = {commit: pool.submit(_touched, root, base, commit, ancestors) for commit in {head, *here}}
     touched = {commit: one.result() for commit, one in asked.items()}
@@ -1150,12 +1154,13 @@ def uncarried_rounds(root: Path, base: str, head: str, queue: list[Queued] | Non
     """The round descriptors a landing of `head` on `base` would file that no open item of `queue` files as the
     same blob at the same path; every one of them where the queue was not read (None)."""
     out: list[str] = []
-    for path in added_rounds(root, base, head):
+    paths = added_rounds(root, base, head)
+    here = _commits_here(root, (item.commit for item in queue or [])) if paths else set()
+    for path in paths:
         mine = _filed(root, head, path)
         if mine is None:
             continue
-        carried = queue is not None and any(
-            _has_commit(root, item.commit) and _filed(root, item.commit, path) == mine for item in queue)
+        carried = any(_filed(root, commit, path) == mine for commit in here)
         if not carried:
             out.append(path)
     return out
@@ -1167,7 +1172,8 @@ def rounds_left(root: Path, base: str, head: str, queue: list[Queued]) -> tuple[
     an open item files in another text is that item's round, and this branch may hold that item's
     commit: left out here it would be gone from what that item lands."""
     paths = added_rounds(root, base, head)
-    lacking = [item.name() for item in queue if not _has_commit(root, item.commit)]
+    here = _commits_here(root, (item.commit for item in queue))
+    lacking = [item.name() for item in queue if item.commit not in here]
     if paths and lacking:
         return [], (f"whether {_some(paths)} is the round of an open item is not known: the commit of "
                     f"{', '.join(lacking)} is not in this clone")
@@ -1270,7 +1276,8 @@ def fetch_items(root: Path, items: list[Queued]) -> None:
     """Fetch the commits of `items` the clone lacks from their refs; one still missing after it is
     named by `preflight`."""
     for pattern in ITEM_REFS:
-        refs = [pattern.format(target=TARGET, id=i.id) for i in items if not _has_commit(root, i.commit)]
+        here = _commits_here(root, (i.commit for i in items))
+        refs = [pattern.format(target=TARGET, id=i.id) for i in items if i.commit not in here]
         # In one call; a ref the remote no longer has fails it whole, and then each in its own.
         if refs and not _fetched(root, refs) and len(refs) > 1:
             for ref in refs:
@@ -1303,8 +1310,10 @@ class Gates:
         self.running: list[Asked] = []
         env = {**clean_env(), **({ASK_IN: str(ask_in)} if ask_in is not None else {}),
                **({} if builds else {TOOL_BUILD: "none"})}
+        scripts = sorted({gate.script for gate in gates})
+        held = set(_text(at, "ls-tree", "--name-only", merged, "--", *scripts).splitlines()) if scripts else set()
         for gate in gates:
-            if not _text(at, "ls-tree", "--name-only", merged, "--", gate.script).strip():
+            if gate.script not in held:
                 self.notes.append(f"gate {gate.name} was not run: the merge has no {gate.script}")
                 continue
             if gate.reads and not _text(at, "diff", "--name-only", base, merged, "--", *gate.reads).strip():
@@ -1476,7 +1485,7 @@ def submodules_of(copy: Path) -> None:
 def own_copy(root: Path, name: str, tip: str, submodules: Callable[[Path], None] = submodules_of) -> Path:
     """The worktree `name` of the clone at `tip`: made the first time, moved after that, and made again where git cannot
     move it (a move that was ended leaves its lock). Who holds the lock it is the copy of alone moves it."""
-    common = Path(_text(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    common = common_dir_of(root)
     copy = common.parent.joinpath(*COPIES, name)
     unhooked = ("-c", "core.hooksPath=/dev/null")
     try:
@@ -1506,7 +1515,7 @@ def generated(root: Path, at: Path, merged: str, asks: list[Generator], bx: str,
     print(f"land preflight: the item changes what {' and '.join(names)} reads: bx runs it on the merge, or takes the "
           f"result it keeps; the integrator takes this one", flush=True)
     try:
-        common = _text(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        common = common_dir_of(root)
         with open(Path(common, f"wz-{GENERATES}.lock"), "a", encoding="utf-8") as turn:
             fcntl.flock(turn, fcntl.LOCK_EX)
             git(root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", str(at), merged)
@@ -1530,8 +1539,9 @@ def cmd_ahead(root: Path, bx: str | None, head: str = "HEAD", base: str = BASE) 
         print(f"land preflight: the queue was not read: {why}", file=sys.stderr)
         return EXIT_USAGE
     fetch_items(root, queue)
+    here = _commits_here(root, (item.commit for item in queue))
     for item in queue:
-        if _has_commit(root, item.commit):
+        if item.commit in here:
             print(f"item {item.commit}")
         else:
             print(f"land preflight: {item.name()} is left out: its commit is not in this clone", file=sys.stderr)
@@ -1560,7 +1570,7 @@ def _ahead_of(root: Path, bx: str, stages: Stages) -> tuple[list[Queued] | None,
 def main_red(root: Path) -> list[str]:
     """What the judge of the queue's forms last said of main, nothing where it said nothing."""
     try:
-        common = _text(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        common = common_dir_of(root)
         return Path(common, *MAIN_RED).read_text(encoding="utf-8").splitlines()
     except (GitError, OSError):
         return []
@@ -1656,6 +1666,8 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
 def land_script_arms(expect: Callable[..., None]) -> None:
     """`scripts/land.sh` itself, run in a fixture repository whose remote is itself and whose queue is
     a program that says one open item and keeps what is submitted to it."""
+    import fcntl  # noqa: PLC0415 -- not on Windows, where nothing submits
+
     with Fixture() as fx:
         root = fx.root
         for key, value in (("core.hooksPath", "/dev/null"), ("commit.gpgsign", "false"), ("gc.auto", "0")):
@@ -1744,9 +1756,22 @@ def land_script_arms(expect: Callable[..., None]) -> None:
 
         # Red when a call that submitted nothing has the queue's tip compiled.
         expect("land.sh: a call that submits nothing starts no compile and says nothing of main", not (tools / "forms").exists() and not (tools / "main-forms").exists())
+        doors = root / ".git" / "wz-land-doors"
+        for name in ("left", "read"):
+            (doors / name).mkdir(parents=True)
+            os.utime(doors / name, (1, 1))
+        reader = os.open(doors / "read", os.O_RDONLY)
+        fcntl.flock(reader, fcntl.LOCK_SH)
         rc, said, took, after = land(own, "--commit", own)
+        os.close(reader)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
+        door = doors / _text(root, "rev-parse", f"{start}:scripts").strip()
+        # Red when main's preflight is taken out under another name than its tree's, one nobody took stays, or
+        # one goes from under the call that reads it.
+        expect("land.sh: main's preflight is kept by its tree, an old one goes, and one that is read stays",
+               sorted(p.name for p in doors.iterdir()) == sorted([door.name, "read"]), sorted(doors.iterdir()))
+        taken = door.stat().st_ino
         expect("land.sh: a submission starts the compile of the queue's tip once",
                (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
         # Red when a submission says nothing of main's forms.
@@ -1780,7 +1805,8 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             rc, said, took, after = land(own, "--commit", own, *told)
             expect(f"land.sh: a main that {what} is said, and nothing is submitted",
                    rc == 1 and took == [] and after == own and "could not be taken out of it or run" in said
-                   and not list((root / ".git").glob("wz-land-door.*"))
+                   and not {_text(root, "rev-parse", f"{TARGET}:scripts").strip(), *(p.name for p in doors.glob("making.*"))}
+                   & {p.name for p in doors.iterdir()}
                    and not _text(root, "status", "--porcelain", "--", "docs").strip(), (what, rc, said))
         git(root, "branch", "-f", TARGET, start)
         # A wait ends with the item, and before it where a form of the queue's tip does not compile with it.
@@ -1799,6 +1825,8 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         (tools / "item").write_text("item - id9\n", encoding="utf-8")
         kept.unlink(missing_ok=True)
         rc, said, took, _ = land(own, "--commit", own)
+        # Red when a call takes out again what an earlier one kept.
+        expect("land.sh: a later call reads the preflight an earlier one kept", door.stat().st_ino == taken, taken)
         expect("land.sh: a submission with no number yet is submitted, and called by its id",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines() and "submitted as item id9" in said
                and "item -" not in said and kept.read_text(encoding="utf-8") == f"id9 - {own}\n", (rc, said))
@@ -2346,7 +2374,7 @@ def selftest() -> int:
                             Queued(4, "other", i9)])
         # Red when one item the remote no longer holds keeps another's commit from the clone.
         expect("the commits of the items are fetched, past one whose ref is gone",
-               all(_has_commit(apart, c) for c in (i7, i8, i9)))
+               _commits_here(apart, (i7, i8, i9)) == {i7, i8, i9})
         r = preflight(root, main, start, queue, {})
         expect("a commit main already holds is nothing to land",
                not r.refused() and r.nothing and not any("ok:" in ln for ln in r.lines()), r.lines())
