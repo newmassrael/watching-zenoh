@@ -289,6 +289,20 @@ use wz_session_core::driver_loop::{AskPlace, AskRoom};
 use wz_session_core::response_sink::FaceSink;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 
+/// Where a reader of a session's policies and limits reads them, for a test.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "local-queryable"
+))]
+pub(crate) type SettingsAt = (
+    *const wz_session_core::policy::SessionPolicy,
+    *const wz_session_core::limits::SessionLimits,
+);
+
 /// The record of a face's link, its session and the transport it is stepped with, which the read
 /// steps itself with no loop and no runtime, reading the link as the type the stack's links are
 /// (`LinkOf`): where their set is closed, with no table.
@@ -19587,6 +19601,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn links_held(&self) -> usize {
         super::links_held(&self.lock_called().0)
+    }
+
+    /// Where the engine reads the policies and the limits the session runs under, and where the
+    /// link of each of its faces reads them.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    pub(crate) fn settings_read(&self) -> (SettingsAt, std::vec::Vec<SettingsAt>) {
+        let own = {
+            let held = self.lock_called();
+            (
+                &raw const *held.0.engine.policy,
+                &raw const *held.0.engine.limits,
+            )
+        };
+        let of_links = self
+            .turned()
+            .filter_map(|face| {
+                face.site
+                    .lend(|parts| {
+                        parts.tx.wire().map(|wire| {
+                            let params = &wire.actions.params;
+                            (&raw const *params.policy, &raw const *params.limits)
+                        })
+                    })
+                    .flatten()
+            })
+            .collect();
+        (own, of_links)
     }
 
     /// The rows of the session's face table, and the faces of them a read turns: the dial

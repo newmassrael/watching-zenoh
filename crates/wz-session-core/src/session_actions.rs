@@ -157,7 +157,10 @@ use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 use crate::send_declare_error::SendDeclareError;
 use crate::send_wire_error::SendWireError;
 use crate::session_fsm_unicast::SessionFsmUnicastActions as SessionFsmUnicastActionsTrait;
-use crate::session_init_params::{SessionBytes, SessionInitParams, SessionZid, COOKIE_MAX};
+use crate::session_init_params::{
+    KernelInit, SessionBytes, SessionInitParams, SessionZid, COOKIE_MAX,
+};
+use crate::session_settings::SettingsOwned;
 // R2769 — the accept cookie replaced the bare tag at both ends, so the mint
 // reaches for the carrier's encoder here and the verify names
 // `decode_accept_cookie` at its own site.
@@ -685,7 +688,7 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// the ungated `out_of_band`), so a link to it broke in every build
     /// without that feature. C1bz counted one of them.
     pub iteration_work: R::IterationWork,
-    pub params: SessionInitParams,
+    pub params: KernelInit<R>,
     /// §5.21 routing-namespace — the prefix the keys this session originates are written under,
     /// set where the session is made and never after, as upstream's namespace is its runtime's
     /// config at open
@@ -4219,7 +4222,7 @@ impl MadeIn {
 /// What a link's kernel is made with ([`HalvesMaking::write`]): its parameters, a value laid where
 /// the kernel is made, or written there already by the making of the link
 /// ([`SessionCore::params_place`]), so they are never a value of its frames.
-pub trait KernelParams {
+pub trait KernelParams<R: SessionRuntime> {
     /// Lay the parameters in the kernel at `core`, which then holds them alone, every other byte
     /// zero.
     ///
@@ -4227,22 +4230,25 @@ pub trait KernelParams {
     ///
     /// `core` is valid for writes of a `SessionCore` and holds no live value but, for parameters
     /// written there already, those.
-    unsafe fn lay<R: SessionRuntime, T: TimeSource>(self, core: *mut SessionCore<R, T>);
+    unsafe fn lay<T: TimeSource>(self, core: *mut SessionCore<R, T>);
 }
 
-impl KernelParams for SessionInitParams {
+/// A bundle made as a value is laid in a kernel that owns its settings: one whose settings are lent
+/// is made where they lie ([`crate::session_settings::SettingsRoom`]).
+impl<R: SessionRuntime<Settings: SettingsOwned>> KernelParams<R> for SessionInitParams {
     #[inline(always)]
-    unsafe fn lay<R: SessionRuntime, T: TimeSource>(self, core: *mut SessionCore<R, T>) {
+    unsafe fn lay<T: TimeSource>(self, core: *mut SessionCore<R, T>) {
         // SAFETY: the caller's contract.
-        let written = unsafe { SessionCore::params_place(core) }.write(self);
+        let written =
+            unsafe { SessionCore::params_place(core) }.write(self.held_by::<R::Settings>());
         // The kernel holds them from here: its drop is theirs.
         written.keep();
     }
 }
 
-impl KernelParams for crate::placed::ValueWritten<'_, SessionInitParams> {
+impl<R: SessionRuntime> KernelParams<R> for crate::placed::ValueWritten<'_, KernelInit<R>> {
     #[inline(always)]
-    unsafe fn lay<R: SessionRuntime, T: TimeSource>(self, core: *mut SessionCore<R, T>) {
+    unsafe fn lay<T: TimeSource>(self, core: *mut SessionCore<R, T>) {
         // SAFETY: a field's place of the kernel (the caller's contract), taken as an address.
         let field = unsafe { core::ptr::addr_of!((*core).params) };
         debug_assert!(
@@ -4265,17 +4271,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
     /// `at` is valid for writes of a `SessionCore` for `'p`, holds no live value, and nothing
     /// else reaches it meanwhile.
     #[inline(always)]
-    pub unsafe fn params_place<'p>(
-        at: *mut Self,
-    ) -> crate::placed::ValuePlace<'p, SessionInitParams> {
+    pub unsafe fn params_place<'p>(at: *mut Self) -> crate::placed::ValuePlace<'p, KernelInit<R>> {
         let from = const { core::mem::offset_of!(Self, params) };
-        let past = const {
-            core::mem::offset_of!(Self, params) + core::mem::size_of::<SessionInitParams>()
-        };
+        let past =
+            const { core::mem::offset_of!(Self, params) + core::mem::size_of::<KernelInit<R>>() };
         let after = const {
             core::mem::size_of::<Self>()
                 - core::mem::offset_of!(Self, params)
-                - core::mem::size_of::<SessionInitParams>()
+                - core::mem::size_of::<KernelInit<R>>()
         };
         // SAFETY: the caller's contract, for the whole of the kernel, which the two spans beside
         // its parameters lie in; the parameters' own bytes are handed on as `MaybeUninit`.
@@ -4285,7 +4288,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
             core::ptr::write_bytes(bytes.add(past), 0, after);
             crate::placed::ValuePlace::new(
                 &mut *core::ptr::addr_of_mut!((*at).params)
-                    .cast::<core::mem::MaybeUninit<SessionInitParams>>(),
+                    .cast::<core::mem::MaybeUninit<KernelInit<R>>>(),
             )
         }
     }
@@ -4296,7 +4299,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
 /// keeps them ([`Self::write`]) or takes them as values ([`Self::into_values`]). Written in place,
 /// the session's kernel, the larger half, is never a value of the frame that makes the link.
 #[cfg(not(feature = "session-slot"))]
-pub struct HalvesMaking<R: SessionRuntime, T: TimeSource, P: KernelParams = SessionInitParams> {
+pub struct HalvesMaking<R: SessionRuntime, T: TimeSource, P: KernelParams<R> = SessionInitParams> {
     /// The link, placed.
     place: R::LinkPlace,
     /// The kernel's parameters: a value, or written already where the kernel is made
@@ -4310,7 +4313,7 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource, P: KernelParams = Sess
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<R: SessionRuntime, T: TimeSource, P: KernelParams> HalvesMaking<R, T, P> {
+impl<R: SessionRuntime, T: TimeSource, P: KernelParams<R>> HalvesMaking<R, T, P> {
     /// Keep the link's due in `lend`'s word, a row's of the table that holds the link
     /// (`crate::due_word`), rather than in a word of its own.
     pub fn lend_due(mut self, lend: DueLend<R::Word>) -> Self {
@@ -4476,7 +4479,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         hold: impl FnOnce(
             HalvesMaking<R, T>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
-    ) -> Result<Self, E> {
+    ) -> Result<Self, E>
+    where
+        R: SessionRuntime<Settings: SettingsOwned>,
+    {
         Self::build_placed(R::place_link(driver), params, clock, hold)
     }
 
@@ -4486,7 +4492,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The parameters are a value, or written already where `hold` makes the kernel
     /// ([`KernelParams`]).
     #[cfg(not(feature = "session-slot"))]
-    pub fn build_placed<E, P: KernelParams>(
+    pub fn build_placed<E, P: KernelParams<R>>(
         place: R::LinkPlace,
         params: P,
         clock: T,
@@ -4525,7 +4531,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         driver: R::LinkSink,
         params: SessionInitParams,
         clock: T,
-    ) {
+    ) where
+        R: SessionRuntime<Settings: SettingsOwned>,
+    {
         let place = R::place_link(driver);
         let made_in = MadeIn::default();
         let seed = LinkSeed::open::<R>(&place, &made_in);
@@ -4822,7 +4830,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 links: LinkSet::<R>::default(),
             } in_place {
                 // Laid before the rest, where the making of the link wrote them.
-                params => |_: *mut SessionInitParams| {},
+                params => |_: *mut KernelInit<R>| {},
                 // R121f1 — default ext chains seed both Init roles with the
                 // patch-extension entry that zenoh-pico's accept-side
                 // size-negotiation requires. See
@@ -6438,7 +6446,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION` and abort the
     /// session, which is the R121d immediate symptom this
     /// negotiation closes.
-    pub fn init_ack_params(&self) -> SessionInitParams {
+    pub fn init_ack_params(&self) -> KernelInit<R> {
         // The slot is read HERE and the rule is applied by a function of the value:
         // `negotiated_axis_witness_gate` derives a body axis's result accessors from
         // the `pub fn`s that read the peer-caps slot themselves, so a private helper
@@ -6569,7 +6577,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::sn_mask_for`] over the parameters `params`, for a session still to be built.
-    fn sn_mask_of(params: &SessionInitParams, peer: Option<PeerInitCaps>) -> crate::sn::Sn {
+    fn sn_mask_of(params: &KernelInit<R>, peer: Option<PeerInitCaps>) -> crate::sn::Sn {
         crate::sn::mask_from_res(PeerInitCaps::negotiated_seq_num_res(
             params.seq_num_res.wire_code(),
             peer,
@@ -7328,7 +7336,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// attempts — the multilink property zenoh's `compute_sn` comment names
     /// as the reason for hashing rather than drawing entropy.
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
-    fn open_params(&self) -> Option<SessionInitParams> {
+    fn open_params(&self) -> Option<KernelInit<R>> {
         let initial_sn = self.open_initial_sn()?;
         let mut params = self.params.clone();
         params.initial_sn = crate::sn::to_wire(initial_sn);
@@ -20793,7 +20801,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     }
 
     /// The parameters the session of the bundle this binding acts on was opened with.
-    pub(crate) fn params(&self) -> &crate::session_init_params::SessionInitParams {
+    pub(crate) fn params(&self) -> &KernelInit<R> {
         &self.inner.params
     }
 

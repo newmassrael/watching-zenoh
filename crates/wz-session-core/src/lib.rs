@@ -1003,6 +1003,10 @@ pub mod locator_directory;
 #[cfg(feature = "storage-profile")]
 pub mod session_init_params;
 
+// Where a session's policies and limits lie, and how its links hold them.
+#[cfg(feature = "storage-profile")]
+pub mod session_settings;
+
 // Link-layer value types (TxFrame / RxFrame / LinkEvent / LostCause).
 // RxFrame carries `Vec<u8>` so the module is alloc-gated. The
 // LinkDriver trait + concrete TcpDriver/UdpDriver impls remain in

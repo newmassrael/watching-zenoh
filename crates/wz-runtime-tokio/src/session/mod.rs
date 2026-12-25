@@ -4637,7 +4637,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             shared_half: None,
             clock,
             node_hlc,
-            policy,
+            policy: *policy,
             #[cfg(feature = "query-queryable")]
             final_holds,
             #[cfg(all(feature = "session-matching", feature = "declare-interest"))]

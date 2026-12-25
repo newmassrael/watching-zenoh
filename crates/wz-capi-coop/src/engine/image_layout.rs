@@ -150,6 +150,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("ways", offset_of!(Engine, ways)));
     #[cfg(wz_prepared_puts)]
     engine.push(("prepared", offset_of!(Engine, prepared)));
+    engine.push(("settings", offset_of!(Engine, settings)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("due", offset_of!(Engine, due)));
     #[cfg(all(test, feature = "std"))]
