@@ -107,8 +107,10 @@ use crate::sink::RowAccess;
 use crate::wireexpr_resolve::resolve_wireexpr_into;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::resolve_wireexpr_viewed;
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::wireexpr_resolve::KeyexprBuf;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use crate::wireexpr_resolve::KeyexprOut;
 #[cfg(feature = "storage-profile")]
 use crate::wireexpr_resolve::KeyexprRow;
 // R311y739 — the two-space PAIR: `dispatch_messages` and the record dispatch name it in their
@@ -688,10 +690,11 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         body: &DeclareVariant<'_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
+        composed: KeyexprOut<'_>,
         news: &mut TokenNews,
     ) -> bool {
         let (table, lent) = self.lent_parts();
-        table.take_token_view(lent, body, peer_keyexpr_table, historical, news)
+        table.take_token_view(lent, body, peer_keyexpr_table, historical, composed, news)
     }
 
     /// [`LivelinessSubscriberTable::dispatch_declare`], told whether the declaration is a
@@ -1994,10 +1997,13 @@ impl<P: Storage> RemoteTokens<P> {
     {
         let (keys, face) = lent.parts();
         let from = NewsFrom { historical, face };
+        // Composed in the frame on every profile: a token read where it lies takes no heap.
+        let mut composed = KeyexprRow::new_static();
         self.read_token_view(
             keys,
             body,
             peer_keyexpr_table.into(),
+            (&mut composed).into(),
             &mut |holding, key, held, id| tell_holding(subs, cx, holding, key, held, id, from) > 0,
         );
     }
@@ -2042,16 +2048,16 @@ impl<P: Storage> RemoteTokens<P> {
         id: u64,
         exts: Option<&'k [E]>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
+        composed: KeyexprOut<'k>,
     ) -> (u64, Option<crate::id_map::KeyText<P>>) {
         // A retraction by keyexpr (id `0`) names a token held under the id its declaration was
         // given: the one the keyexpr was found under.
         #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
-            let mut named = KeyexprBuf::new();
             match crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
                 exts,
                 peer_keyexpr_table,
-                &mut named,
+                composed,
             ) {
                 Ok(Some(text)) => self.sourced_id(keys, text).unwrap_or(id),
                 _ => id,
@@ -2062,7 +2068,7 @@ impl<P: Storage> RemoteTokens<P> {
         // Read only to find a token declared by its keyexpr, which a build without
         // `sourced-tokens` holds under the id it came by.
         #[cfg(not(feature = "sourced-tokens"))]
-        let _ = (exts, peer_keyexpr_table);
+        let _ = (exts, peer_keyexpr_table, composed);
         (id, self.0.unbind(keys, TOKEN, id).map(|row| row.keyexpr))
     }
 
@@ -2077,7 +2083,7 @@ impl<P: Storage> RemoteTokens<P> {
         removed: Option<&'r crate::id_map::KeyText<P>>,
         exts: Option<&'r [E]>,
         peer_keyexpr_table: MappingSpaces<'r, PS, OS>,
-        composed: &'r mut KeyexprBuf,
+        composed: KeyexprOut<'r>,
     ) -> Option<&'r str> {
         match removed {
             Some(s) => Some(s.as_ref()),
@@ -2133,6 +2139,7 @@ impl<P: Storage> RemoteTokens<P> {
         body: &DeclareVariant<'_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
+        composed: KeyexprOut<'_>,
         news: &mut TokenNews,
     ) -> bool {
         let (keys, link) = lent.parts();
@@ -2140,6 +2147,7 @@ impl<P: Storage> RemoteTokens<P> {
             keys,
             body,
             peer_keyexpr_table.into(),
+            composed,
             &mut |holding, key, _, id| news.write(holding, key, id, historical, link),
         )
     }
@@ -2171,7 +2179,8 @@ impl<P: Storage> RemoteTokens<P> {
     /// token bound or unbound, and what its key's holders and the rows are told of it handed to
     /// `told` (`Self::told_declared`, `Self::told_undeclared`), whose answer it returns; `false`
     /// for a declaration of no token. The subscribers told at once and the news a caller hands
-    /// out later are both read here.
+    /// out later are both read here. A key the declaration's frame does not hold whole is composed
+    /// in `composed`, the caller's.
     // Out of line: the fan to the subscribers and the news both read a token through it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[inline(never)]
@@ -2180,20 +2189,15 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &P::Keys,
         body: &DeclareVariant<'_>,
         peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
+        composed: KeyexprOut<'_>,
         told: &mut TokenTold<'_>,
     ) -> bool {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
-                // Composed in the frame on every profile: a token read where it lies takes no heap.
-                let mut composed = KeyexprRow::new_static();
                 let resolved = self.0.resolved(
                     keys,
                     TOKEN,
-                    resolve_wireexpr_viewed(
-                        &decl.keyexpr.body,
-                        peer_keyexpr_table,
-                        (&mut composed).into(),
-                    ),
+                    resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed),
                 );
                 self.told_declared(keys, decl.id, resolved, told)
             }
@@ -2204,6 +2208,7 @@ impl<P: Storage> RemoteTokens<P> {
                     undecl.id,
                     undecl.wire_expr.as_option().map(core::slice::from_ref),
                     peer_keyexpr_table,
+                    composed,
                     told,
                 )
             }
@@ -2241,6 +2246,7 @@ impl<P: Storage> RemoteTokens<P> {
                 undecl.id,
                 crate::held_list::HeldList::entries(&undecl.extensions),
                 peer_keyexpr_table,
+                (&mut KeyexprBuf::new()).into(),
                 told,
             ),
             _ => false,
@@ -2303,16 +2309,17 @@ impl<P: Storage> RemoteTokens<P> {
         id: u64,
         exts: Option<&'k [E]>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
+        mut composed: KeyexprOut<'_>,
         told: &mut TokenTold<'_>,
     ) -> bool {
-        let (id, removed) = self.unbind_undeclared(keys, id, exts, peer_keyexpr_table);
+        let (id, removed) =
+            self.unbind_undeclared(keys, id, exts, peer_keyexpr_table, composed.lent());
         let holding = if removed.is_some() {
             Holding::Lost
         } else {
             Holding::Unheld
         };
-        let mut composed = KeyexprBuf::new();
-        Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, &mut composed).is_some_and(
+        Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, composed).is_some_and(
             |key| {
                 told(
                     holding,
@@ -2895,6 +2902,59 @@ mod tests {
             .collect();
         assert_eq!(rows, [(7, "liveliness/a".to_string(), false)]);
         assert_eq!(reg.peer.declared_count(&reg.keys, TOKEN), 1);
+    }
+
+    /// A token taken for a caller that tells it later has the key its frame does not hold whole
+    /// composed in the caller's room, which a session holds one of, and the news keeps the key past
+    /// the room's next use. The CONTROL is a key the frame holds whole, which writes nothing in the
+    /// room. Turned red by a buffer of the reading call's own (`RemoteTokens::read_token_view`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_taken_tokens_key_is_composed_in_the_callers_room() {
+        use wz_codecs::lent::{DeclToken, Declare, DeclareVariant as LentVariant};
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
+        let mut aliases: HashMap<u64, String> = HashMap::new();
+        aliases.insert(3, "liveliness/base".to_string());
+        let mut room = KeyexprRow::new_static();
+        for (id, base, suffix, composed, key) in [
+            (1, 0, "liveliness/whole", "", "liveliness/whole"),
+            (2, 3, "/x", "liveliness/base/x", "liveliness/base/x"),
+        ] {
+            let wire = Declare {
+                body: LentVariant::CodecZenohDeclToken(DeclToken {
+                    id,
+                    keyexpr: Wireexpr {
+                        body: WireexprVariant::WireexprLocal(WireexprLocal {
+                            id: base,
+                            suffix_len: Some(suffix.len() as u64).into(),
+                            suffix: Some(
+                                sce_forge_runtime::codec::Text::try_from(suffix)
+                                    .expect("a key's text"),
+                            )
+                            .into(),
+                        }),
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            let mut news = TokenNews::default();
+            let mut tokens = peers.views_mut().remote.into_tokens();
+            assert!(tokens.take_token_view(
+                &declare.body,
+                &aliases,
+                false,
+                (&mut room).into(),
+                &mut news,
+            ));
+            assert_eq!(room.as_str(), composed, "token {id}");
+            assert_eq!(news.sample().keyexpr, key, "token {id}");
+        }
     }
     use wz_session_core_test_support::*;
 

@@ -1115,6 +1115,19 @@ impl<'k> KeyexprOut<'k> {
         }
     }
 
+    /// The buffer lent on, for a key read before another is composed in it.
+    pub fn lent(&mut self) -> KeyexprOut<'_> {
+        match self {
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "bounded-heapless"),
+                not(feature = "session-fixed-storage")
+            ))]
+            Self::Buf(buf) => KeyexprOut::Buf(buf),
+            Self::Row(row) => KeyexprOut::Row(row),
+        }
+    }
+
     /// Empty the buffer.
     pub fn clear(&mut self) {
         match self {

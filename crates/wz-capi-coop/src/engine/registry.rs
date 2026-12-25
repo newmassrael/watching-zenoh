@@ -2017,13 +2017,17 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 #[cfg(feature = "liveliness")]
 #[inline(never)]
 fn lend_token<Abi: EngineCallbacks>(
-    app: &App<Abi>,
+    app: &mut App<Abi>,
     set: &mut FaceRow,
     #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
 ) -> TokenLent {
+    use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
+    // A key the frame does not hold whole is composed in the session's room, no key of this chain.
+    let mut frame = Default::default();
+    let composed = app.room.buffer(&mut frame);
     let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
     // The aliases are read and the tokens written in one lend of the peer's tables.
     let wz_session_core::peer_tables::PeerTablesMut {
@@ -2051,6 +2055,7 @@ fn lend_token<Abi: EngineCallbacks>(
             declare,
             |_| true,
             spaces,
+            composed,
             room.news.key_room().into(),
             &mut oversize,
         );
@@ -2067,7 +2072,7 @@ fn lend_token<Abi: EngineCallbacks>(
     let historical = wz_session_core::extbound::answers_current_interest(
         declare.interest_id.as_option().copied(),
     );
-    let told = tokens.take_token_view(&declare.body, spaces, historical, &mut room.news);
+    let told = tokens.take_token_view(&declare.body, spaces, historical, composed, &mut room.news);
     if told {
         TokenLent::News
     } else {
