@@ -3746,7 +3746,7 @@ mod tests {
         let mut place = place(24, false);
         assert_ne!(ring, limits(24).sn_mask, "CONTROL: made on another ring");
         place.frame_by(24, ring);
-        place.start_at(u64::from(ring) - 1);
+        place.start_at(0x7e);
         assert_eq!(
             push(&mut place, &socket, message(true, false), LONG),
             PushOutcome::Pushed
