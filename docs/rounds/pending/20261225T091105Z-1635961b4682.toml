@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A send's leg reads the row of its face by the count the open fixed. The commit that ended the walks of the face rows at the last row made also held a read of a row by its number to that word, which a maker moves, so every leg of a send and every read of a face's row loaded one more word. A reader that names a row was told of it; only a walk has to end at the last one made. The open's look at its first row, which a session that dials nothing has not made, is a walk now, so its page stays untouched. The instructions of a leg are not counted here.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/once_rows.rs: BlockRows::get holds a named row to the table's count; the walks end at the last row made, and a whole walk asks no count
+- crates/wz-capi-coop/src/engine/direct.rs: open_links_seated takes the first row by a walk
+'''
+verification = '''
+- wz-runtime-coop library tests once_rows and pump_rows, with alloc, fragment-pacing, link-pipeline and multicast-send-hold, at 410cff1e5f: 14 passed; no_walk_looks_past_the_last_row_made is the changed one
+- wz-capi-coop library tests region, late_rows, open_walk and listen_host, in the form of several threads over a program's transport, at 147d2f3de27: 73 passed, 2 ignored
+- clippy with warnings denied, exit 0: wz-runtime-coop all features at 147d2f3de27; wz-capi-coop default at 94b51a768da
+- Images at 410cff1e5f against main 24aba89a32a: nostd +0, pdef -48, api -64 bytes, RAM +0; ship not measured
+'''
+carry = '''
+- The count of instructions of a leg, 195 before and 193 before the walks' change, is not read of this build.
+'''
