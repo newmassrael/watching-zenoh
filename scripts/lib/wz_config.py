@@ -3548,7 +3548,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
+               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3630,6 +3630,14 @@ CARRIER_FEATURE_PREFIX = "carries-"
 # one original's behaviour, and each other original's own build (its defconfig, its statement, the
 # session an ABI that stands in for it opens, `SessionPolicy::of_original`) has its own.
 ORIGINAL_DEFAULT_KEY = "original_default"
+# The cell of deploy/capi-pico-differential/cells.toml that judges zenoh-pico the defective side in
+# what a policy decides, as its key there. wz keeps the promise and never the defect (owner,
+# 2026-12-24), so the policy's `default` is what upstream runs, zenoh-pico's own value stays in
+# `ORIGINAL_DEFAULT_KEY`, and an ABI that stands in for zenoh-pico runs the `default`. This reader
+# holds the form; that the cell judges so, and names the policy and its default, is held where the
+# table is read (`capi_pico_differential.py --check`), so a row moves no build's inputs.
+DEFECT_KEY = "defect"
+_DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
 
 
 # The feature of `wz-session-core` a build has when it serves the ABI that stands in for an
@@ -3652,10 +3660,16 @@ def carrier_feature(pol: dict) -> str | None:
     return f"{CARRIER_FEATURE_PREFIX}{cid}" if cid is not None else None
 
 
-def original_policy_default(pol: dict, original: str) -> str:
+def original_own_value(pol: dict, original: str) -> str:
     """The value `original`'s own default build gives `pol`: the policy's `default`, unless the
     policy states that original's own (`ORIGINAL_DEFAULT_KEY`)."""
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
+
+
+def original_policy_default(pol: dict, original: str) -> str:
+    """The value a build that stands in for `original` gives `pol`: that original's own
+    (`original_own_value`), but where zenoh-pico's own is a defect (`DEFECT_KEY`) the `default`."""
+    return pol["default"] if DEFECT_KEY in pol and original == "zenoh-pico" else original_own_value(pol, original)
 
 
 def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
@@ -4067,13 +4081,17 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
     `default`, which is the core's default (zenoh-pico's is stated in every policy,
-    `pico_statement_findings`), and zenoh's or zenoh-c's not the `default`; a value of a carried
+    `pico_statement_findings`), and not the `default` where it is a defect (`DEFECT_KEY`); and zenoh's or zenoh-c's not the `default`; a value of a carried
     policy other than its first, which a build without the capability runs (`built_default`),
     only for an original whose ABI the capability reaches (`cap_abis`, each capability's
     `abis`)."""
+    where = f"policy `{pid}`"
+    defect = pol.get(DEFECT_KEY)
+    if DEFECT_KEY in pol and (not isinstance(defect, str) or not _DEFECT_CELL.fullmatch(defect)):
+        return [f"{where}: `{DEFECT_KEY}` is {defect!r}, not the key of a cell that judges zenoh-pico "
+                "the defective side (deploy/capi-pico-differential)"]
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
-    where = f"policy `{pid}`"
     own = pol[ORIGINAL_DEFAULT_KEY]
     if not isinstance(own, dict) or not own:
         return [f"{where}: `{ORIGINAL_DEFAULT_KEY}` is a table of an original to its own value"]
@@ -4088,10 +4106,14 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
         elif value == pol.get("default") and original != "zenoh-pico":
             out.append(f"{where}: {original}'s value is its `default`; state it only where "
                        f"{original}'s own build differs")
-        elif value != pol.get("default") and original == "zenoh-pico":
+        elif value == pol.get("default") and DEFECT_KEY in pol and original == "zenoh-pico":
+            out.append(f"{where}: its `default` is zenoh-pico's own value {value!r}, which the cell of "
+                       f"its `{DEFECT_KEY}` judges a defect; the default is what upstream runs")
+        elif value != pol.get("default") and DEFECT_KEY not in pol and original == "zenoh-pico":
             out.append(f"{where}: zenoh-pico's value is {value!r} and its `default` "
                        f"{pol.get('default')!r}; the default is zenoh-pico's own value, and an "
-                       "original that runs another states it here")
+                       "original that runs another states it here; where a cell judges zenoh-pico's "
+                       f"value a defect, the policy names it in `{DEFECT_KEY}`")
         elif ("capability" in pol and value != values[0]
               and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
             out.append(f"{where}: {original}'s value is {value}, and capability "
@@ -4109,9 +4131,9 @@ _NOTE_ORIGINAL = re.compile(
 
 def note_original_value_problems(pid: str, pol: dict) -> list[str]:
     """What a policy's `upstream` note says an original runs, against the value its own build
-    gives the policy (`original_policy_default`). A sentence of the note that names one of the
+    gives the policy (`original_own_value`). A sentence of the note that names one of the
     policy's values in a code span says that each original it names outside its code spans runs
-    that value; a sentence that names a value other than the `default` names the original that
+    that value, a defect of zenoh-pico's too (`original_own_value`); a sentence that names a value other than the `default` names the original that
     runs it, and names one value, so the original it speaks of is plain. An original's behaviour
     is then stated where its defconfig, its statement and its ABI's sessions read it
     (`ORIGINAL_DEFAULT_KEY`), and not in prose alone."""
@@ -4144,7 +4166,7 @@ def note_original_value_problems(pid: str, pol: dict) -> list[str]:
                        "no original that runs it; a value other than the default is an original's "
                        f"own, named with it and stated in `[policy.{ORIGINAL_DEFAULT_KEY}]`")
         for original in originals:
-            own = original_policy_default(pol, original)
+            own = original_own_value(pol, original)
             if own != value:
                 out.append(f"{where}: its upstream note says {original} runs `{value}`, and "
                            f"{original}'s own value is `{own}`; state {original}'s own value in "
@@ -8298,11 +8320,10 @@ def built_default(pol: dict, carried: bool) -> str:
 
 
 def own_defaults(pol: dict) -> dict[str, str]:
-    """The originals whose own build gives `pol` a value other than its declared default, and that
-    value (`ORIGINAL_DEFAULT_KEY`), in the order of `BASE_ABI`."""
-    own = pol.get(ORIGINAL_DEFAULT_KEY) or {}
-    return {original: own[original] for original in BASE_ABI
-            if own.get(original, pol["default"]) != pol["default"]}
+    """The originals whose stand-in runs `pol` at a value other than its declared default, and that
+    value (`original_policy_default`), in the order of `BASE_ABI`."""
+    return {original: original_policy_default(pol, original) for original in BASE_ABI
+            if original_policy_default(pol, original) != pol["default"]}
 
 
 def rust_of_original_init(field: str, name: str) -> list[str]:
@@ -13803,6 +13824,32 @@ Close early.
            and all(limit_pico_problems("L", {"pico": stated}) != [] for stated in (
                "none", {"bound": "none"}, {**none_said, "value": 1}, {**none_said, "bound": "most"},
                {**none_said, "reason": " "}, {**none_said, "bound": "same"})))
+    # A defect of zenoh-pico's: the four cases of a cell named or not and a default of either value.
+    def defect_of(pid: str, default: str, own: str, cell: object = None) -> list[str]:
+        raw = with_own(with_policy, pid, {"zenoh-pico": own})
+        pol = next(p for p in raw["policy"] if p["id"] == pid)
+        pol.update({"default": default}, **({} if cell is None else {DEFECT_KEY: cell}))
+        return original_default_problems(pid, pol, {})
+
+    judged = "z_close 0 scene-told"
+    expect("a default is zenoh-pico's own value where no cell judges that a defect, and is not where one does",
+           defect_of("eager-flush", "off", "off") == []
+           and any("the default is zenoh-pico's own value" in p for p in defect_of("eager-flush", "on", "off"))
+           and defect_of("eager-flush", "on", "off", judged) == []
+           and any("the default is what upstream runs" in p for p in defect_of("eager-flush", "off", "off", judged)))
+    expect("a defect is named by the key of a cell",
+           all(any("not the key of a cell" in p for p in defect_of("eager-flush", "on", "off", cell))
+               for cell in ("z_close", "", 3)))
+    flawed = {"id": "k", "kind": "bool", "default": "on", "binding": "open", "kconfig": "WZ_POLICY_K",
+              ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}, DEFECT_KEY: judged}
+    expect("a stand-in for zenoh-pico runs the default where its own value is a defect, and the Kconfig with it",
+           original_own_value(flawed, "zenoh-pico") == "off"
+           and original_policy_default(flawed, "zenoh-pico") == "on" == own_build_policy_value(flawed, "zenoh-pico", set())
+           and own_defaults(flawed) == {} == own_defaults({**flawed, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off", "zenoh": "on"}})
+           and kconfig_policy_default(flawed, set()) == "on")
+    expect("a note says zenoh-pico runs its own value of a policy, a defect too",
+           note_original_value_problems("k", {**flawed, "upstream": "zenoh-pico says nothing: `off`."}) == []
+           and note_original_value_problems("k", {**flawed, "upstream": "zenoh-pico says so: `on`."}) != [])
     expect("an original's own value that is no value of the policy is refused",
            own_refused("wire-mode", {"zenoh-pico": "loud"},
                        "zenoh-pico's value 'loud' is not one of its values"))
