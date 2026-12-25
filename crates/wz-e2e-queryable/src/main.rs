@@ -4,6 +4,9 @@
 //! Answers a foreign zenoh-pico `z_get`: one queryable whose callback answers each query with one
 //! Put, the engine ending the reply chain as the callback returns.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 

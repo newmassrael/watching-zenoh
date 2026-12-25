@@ -316,6 +316,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "session-unicast-open",
     "transport-tx-lend",
 ] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

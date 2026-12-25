@@ -1133,6 +1133,7 @@ tempfile = "3"
 # (`scripts/lib/artifact-root.sh`) puts it, through the rule's one Rust reading.
 # Dev-only, std-only, and already in `Cargo.lock`.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # `tests/system/files/groups.rs` reads the IP TTL of a Scout off a member of its group, which is
 # `IP_RECVTTL` and `recvmsg`: no std spelling, and the test is Linux only. The serial test

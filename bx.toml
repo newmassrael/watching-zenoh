@@ -1458,6 +1458,7 @@ inputs = [
     "crates/wz-switchboard-example/sources/**",
     "crates/wz-switchboard-example/wz-switchboard.yaml",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
@@ -1491,7 +1492,9 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 #
 # `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
 # libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
-# list of documents, is not among them.
+# list of documents, is not among them. cargo opens the crate those crates' tests link too, which no
+# generator is built from, so it is declared here and in regen-codegen; it has no dependency, which keeps
+# the crates of tests, and what moves with them, out (derive_outputs_gate.py, `cargo_findings`).
 [actions.sce-codegen]
 run = "bash scripts/build-sce.sh --product products/sce-codegen"
 inputs = [
@@ -1523,6 +1526,7 @@ inputs = [
     "crates/wz-session-core/src/keyexpr_canon/pass.rs",
     "crates/wz-switchboard-codegen/**",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "rust-toolchain.toml",
     "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
@@ -1682,6 +1686,9 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
+# The tool's own budget (scripts/lib/tool_budgets.toml) and the sixteenth bx's grant keeps back, by
+# which its probes run side by side; it held 1,071 MB with the compilers it runs (2026-12-10).
+memory = { floor_mb = 2560, want_mb = 2560 }
 
 # THE GATES BINARY OF tools/wz-verify, made once for its sources (docs/design/land-submit-side.md,
 # 4): a product of bx RFC 0105, kept by bx under the key of these inputs and placed at
@@ -2309,7 +2316,6 @@ inputs = [
     "crates/wz-codegen-build/Cargo.toml",
     "crates/wz-switchboard-codegen/Cargo.toml",
     "crates/wz-switchboard-schema/Cargo.toml",
-    "third-party/*/Cargo.toml",
     "vendor/sce/.cargo/config.toml",
     "vendor/sce/Cargo.toml",
     "vendor/sce/*/Cargo.toml",

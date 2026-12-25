@@ -27,7 +27,7 @@ use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::session_actions::{LinkState, MadeIn, SessionCore, SessionLinkActions};
-use wz_session_core::session_init_params::SessionInitParams;
+use wz_session_core::session_init_params::LentInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "key-wire-forms")]
@@ -508,7 +508,7 @@ pub struct RowLend<'g, T: TransportFaces> {
 #[inline(always)]
 pub unsafe fn kernel_params<'p, T: TransportFaces>(
     session: NonNull<RowSessionOf<T>>,
-) -> ValuePlace<'p, SessionInitParams> {
+) -> ValuePlace<'p, LentInitParams> {
     // SAFETY: the caller's contract; the kernel is a field of the session's place.
     unsafe { SessionCore::params_place(core::ptr::addr_of_mut!((*session.as_ptr()).kernel)) }
 }
@@ -530,7 +530,7 @@ pub unsafe fn kernel_params<'p, T: TransportFaces>(
 unsafe fn write_actions<T: TransportFaces>(
     at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
-    (params, made_in): (ValueWritten<'_, SessionInitParams>, MadeIn),
+    (params, made_in): (ValueWritten<'_, LentInitParams>, MadeIn),
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
@@ -781,7 +781,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn place_actions(
         &self,
         sink: PlacedOf<T>,
-        (params, made_in): (ValueWritten<'_, SessionInitParams>, MadeIn),
+        (params, made_in): (ValueWritten<'_, LentInitParams>, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
@@ -1136,7 +1136,7 @@ impl<T: TransportFaces> TransportState<T> {
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
-        params: ValueWritten<'_, SessionInitParams>,
+        params: ValueWritten<'_, LentInitParams>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         (place, records): (PumpPlace<'p, T>, ValuePlace<'r, K::Dispatch>),
     ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>

@@ -10,6 +10,8 @@
 //! off, which the default build has on) has none of this: `no_engine_rows.rs` reads it.
 #![cfg(feature = "engine-rows")]
 
+use wz_test_panics as _;
+
 use std::alloc::Layout;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};

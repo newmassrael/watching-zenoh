@@ -213,6 +213,7 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
     type Driver = dyn BoxedLinkDriver;
     type Shared<U> = Arc<U>;
     type IterationWork = ();
+    type Settings = crate::session_settings::OwnSettings;
     type KernelPeer = crate::peer_row::PeerCommon<core::sync::atomic::AtomicU64>;
     type EntropyDraw = NoEntropy;
     type Flag = core::sync::atomic::AtomicBool;

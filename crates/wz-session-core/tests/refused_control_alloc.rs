@@ -14,6 +14,8 @@
 //! Only the allocations of the calling thread are counted.
 #![cfg(all(feature = "alloc", feature = "storage-profile"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
