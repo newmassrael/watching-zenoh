@@ -473,11 +473,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is `None`, from the oldest. A new face's sends are held until its own list is written, and
     /// what goes to its node may reach an older face's at once, which carries it on by the lists it
     /// holds: written before the new face's, no older face's list comes after what the new one is
-    /// sent. Each is tried once, so a link with no room, or a place another send holds, holds no
-    /// face back.
+    /// sent. Each link is asked for room once, so one with none holds no face back. A place another
+    /// send holds is waited for, as that send waits for no room while it holds it
+    /// (`Self::write_leg_on`); passed over, the list would come after what the same send tells the
+    /// new face next. A place the program keeps across its own calls (`transmit-hold`) is tried.
     #[cfg(not(wz_told_at_once))]
     #[inline(never)]
     pub(super) fn tell_older_lists(&self, than: Option<usize>) {
+        #[cfg(all(wz_plans, wz_transmit_hold))]
+        let wait = self.transmit_holder.load(Ordering::Acquire) == 0;
+        #[cfg(all(wz_plans, not(wz_transmit_hold)))]
+        let wait = true;
         let mut after = None;
         loop {
             let owed = self
@@ -488,7 +494,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             after = Some(id);
             #[cfg(wz_plans)]
-            self.write_told_of(at, false, None);
+            self.write_told_of(at, wait, None);
             #[cfg(not(wz_plans))]
             self.write_told_at(at);
         }

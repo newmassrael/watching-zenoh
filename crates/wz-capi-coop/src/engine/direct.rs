@@ -15693,6 +15693,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its input is read, so nothing it answers overtakes what they declare.
         #[cfg(not(wz_told_at_once))]
         if debts.told() {
+            // The list a face is owed goes after the older faces', whoever writes it.
+            #[cfg(all(wz_plans, feature = "gossip"))]
+            if self
+                .live()
+                .is_some_and(|live| super::gossip::owes_list_at(&live.0, face.words.row))
+            {
+                self.tell_older_lists(Some(face.words.row));
+            }
             #[cfg(wz_plans)]
             self.write_told_of(face.words.row, false, None);
             #[cfg(not(wz_plans))]
@@ -15994,7 +16002,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// declarations, under the take the plan was decided in (`Self::finish_plan`), as
     /// `Self::write_told_of` writes one under a take of its own: the places are tried alone, since
     /// another thread may wait for the session's lock inside one. The faces whose place another
-    /// send holds, which are written once the take is let go of.
+    /// send holds, and those owed a topology list, which are written once the take is let go of.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_told_decided(
@@ -16009,6 +16017,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let whole = slot.plan().whole();
         for at in owing.places() {
+            // A list is written in the order of the faces (`Self::tell_older_lists`), which a place
+            // another send holds may stop here.
+            #[cfg(feature = "gossip")]
+            if super::gossip::owes_list_at(core, at) {
+                waits.set(at);
+                continue;
+            }
             let Some(face) = self.direct.get(at) else {
                 continue;
             };
@@ -17785,6 +17800,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = self.note_owing(core);
         }
         drop(held);
+        #[cfg(feature = "gossip")]
+        if !waits.is_empty() {
+            self.tell_older_lists(None);
+        }
         for at in waits.places() {
             self.write_told_of(at, true, Some(&slot));
         }
@@ -19722,15 +19741,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.first_row().words.owes.ask_end();
     }
 
-    /// Write what the faces are owed as an operation's decision does (`Self::write_told_decided`),
-    /// and answer how many links hold their other sends back once each face's place was let go of
+    /// Write each face what it is owed, its list too, under one take of the session with its place
+    /// tried, and answer how many links hold their other sends back once each face's place was let go of
     /// and before the faces are noted again (`Self::note_owing`): what a put that takes a place and
     /// nothing of the session, a prepared one, finds there.
     #[cfg(all(test, feature = "gossip", feature = "push", wz_plans))]
-    pub(crate) fn held_behind_a_decided_write(&self) -> Option<usize> {
-        let Planning { slot, mut held, .. } = self.begin_plan()?;
-        let core = &mut held.0 .0;
-        let _ = self.write_told_decided(core, &slot);
+    pub(crate) fn held_behind_a_write_of_all_owed(&self) -> Option<usize> {
+        let mut live = self.live()?;
+        let core = &mut live.0;
+        for at in core.owing_faces().places() {
+            let _ = self.direct.get(at)?.try_lend_actions(|actions| {
+                let _ = core.tell_owed(at, None, &super::replay::Reach::Lent(actions), None);
+            });
+        }
         let holds = self
             .direct
             .iter()

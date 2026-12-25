@@ -859,13 +859,13 @@ fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {
         let _c = told.joined(&sim);
         sim.turns_until("M to hold C", || told.m.faces_up() == 2);
         assert_eq!(
-            told.m.held_behind_a_decided_write(),
+            told.m.held_behind_a_write_of_all_owed(),
             Some(1),
             "seed {seed:#x}: A's link alone"
         );
         super::sim::room_again(told.a_end);
         assert_eq!(
-            told.m.held_behind_a_decided_write(),
+            told.m.held_behind_a_write_of_all_owed(),
             Some(0),
             "seed {seed:#x}: the list went"
         );
