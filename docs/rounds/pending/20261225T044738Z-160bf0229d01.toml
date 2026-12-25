@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three test files of zenoh-pico's C ABI waited on the host's clock and sockets: two peers that dial each other, the refusals of a closed session, and round trips under a ping's timeout. The first two are read in the simulated world now, each side told what happened and no time passed for.
+
+The round trips were searched by the model checker in tests no leg ran. They run now, and each counts what reached each side, once: a ping or an answer delivered twice is a red. Their first run found the read task's own send taking a link's place without the session's send lock; that defect was mended apart from this item, and these tests are red without the mend.
+
+A write a callback makes while its session closes is refused as on a closed session, in every order the checker finds.
+'''
+changes = '''
+- wz-capi-pico tests/it: mutual_dial and session_check run in the world; two crossed dials are one more test; ping_pong_examples is gone, its facts in the eight round trips of model_sessions
+- wz-capi-pico tests/model_sessions.rs: a peer's round trip and one over pools of two are added, each side's count held to one; a write made in a close is a search
+- scripts/run-ci.sh: the legs C1mc round trips and close refuses writes, with their rows in nondefault-tests-gate.sh
+- scripts/lib/nondefault_test_legs.toml: the single-threaded leg of session_check and handlers names the features the world needs, and the datagram dialler's read runs in it
+'''
+verification = '''
+- after main 7c6412f307f was merged: the eight round trips and the write in a close, 9 passed; before the mend of the send lock was in, the batched round trip aborted on the same commits
+- session_check without multi-thread 8 passed, mutual_dial 5 passed
+- mutations, each seen red: the sample's callback called twice, a closed session told by its links alone, a batch door that reads the transport off the links up, the admission of two links and the tie rank of two dials undone
+- clippy of wz-capi-pico, all targets and warnings denied, in the form of the model legs with object-pool: exit 0; the host test rule: 1 passed; the static and ported gates a lane may run: exit 0
+- not run: the whole suites and the other forms the change reaches; no size, since only tests changed
+'''
+carry = '''
+- the census of the three C ABI crates names 63 test modules that touch the host's clock, sockets, threads or processes, 66 before this; the listener's backlog, the two teardowns and the session groups over sockets are next, then the tests whose subject is the order of threads.
+'''
