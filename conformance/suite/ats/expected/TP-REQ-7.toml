@@ -24,8 +24,8 @@ sources = [
 libraries = ["wz-zenoh-c"]
 text = '''
 wz's library writes the key expressions of its declarations whole, which says the same as an id it
-declared before them, so there is no id of its own to ask with, for an
-Interest in them either.
+declared before them, and does so for an Interest in them too, so there is no id of its own to ask
+with.
 '''
 sources = [
     '`commons/zenoh-protocol/src/core/wire_expr.rs` @ `pub const EMPTY_EXPR_ID: ExprId = 0;`',

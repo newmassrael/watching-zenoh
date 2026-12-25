@@ -13,8 +13,8 @@ wz-zenoh-c = "fail"
 libraries = ["wz-zenoh", "wz-zenoh-c"]
 text = '''
 A session of wz's that listens becomes a node as its first client comes. The node takes the
-session's subscribers for told to that client, though the session tells them to one that asks alone,
-and undeclares one there under an id the client was never given. This is being mended.
+session's subscribers for told to that client, though the session tells them only to a client that
+asks, and undeclares one there under an id the client was never given. This is being mended.
 '''
 sources = [
     '`zenoh/src/net/routing/hat/client/pubsub.rs` @ `if let Some(id) = self.face_hat_mut(&mut dst_face).local_subs.remove(&res) {`',
