@@ -809,13 +809,8 @@ fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
 #[cfg(feature = "declare-subscriber")]
 fn assert_gone_index(tables: &Tables, when: &str) {
     for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
-        let marked: std::vec::Vec<usize> = tables
-            .told
-            .column(table)
-            .iter()
-            .enumerate()
-            .filter(|(_, told)| told.went != 0)
-            .map(|(place, _)| place)
+        let marked: std::vec::Vec<usize> = (0..table.place_words() * 64)
+            .filter(|place| told_of(tables, table, *place).is_some_and(|told| told.went != 0))
             .collect();
         let indexed: std::vec::Vec<usize> = tables.told.gone.places_of(table).collect();
         assert_eq!(indexed, marked, "{when}: {table:?}");
@@ -827,8 +822,9 @@ fn assert_gone_index(tables: &Tables, when: &str) {
 /// taken by the last, dropped by a forget and paid by the close; and they are owed in the order the
 /// rows went across the tables, not in the tables' order. The CONTROL is the filter's Interest end
 /// owed first, the first made. Turned red by `went` not marking the gone set (no retraction is
-/// owed), by `take_gone` or `drop_entity_gone` leaving a paid place in it, or by `first_gone`
-/// reading the set in the tables' order (the key's retraction first).
+/// owed), by `take_gone` leaving a paid place in it, by `first_gone`
+/// reading the set in the tables' order (the key's retraction first), or by the close leaving a row
+/// it let go of named as told (the slot's next row keeps it for good).
 #[cfg(feature = "declare-subscriber")]
 #[test]
 fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
@@ -878,6 +874,21 @@ fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
         "the close lets go of the slot its debt kept"
     );
     assert_eq!(owed_to(&tables, 0), None, "nothing is owed past the close");
+    // The next rows to take the slots are told to no face, though the ones before them were.
+    let next = ["demo/g/n", "demo/g/m"].map(|key| subscribe(&mut tables, key));
+    assert!(
+        next.iter()
+            .any(|next| next.handle.place() == stays.handle.place()),
+        "CONTROL: the slot let go of is taken again"
+    );
+    for next in &next {
+        let _ = tables.undeclare_subscriber(next.handle);
+    }
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        0,
+        "a row told to no face keeps no slot"
+    );
 }
 
 /// A set of rows names each table's places apart though its words follow one another: the last
@@ -931,6 +942,8 @@ fn a_row_set_reads_each_tables_places_apart_across_their_words() {
     assert!(set
         .places()
         .all(|named| named != (ToldTable::Entities, last_entity)));
+    assert!(set.has(ToldTable::Filters, last_filter) && set.has(ToldTable::Keyexprs, last_key));
+    assert!(!set.has(ToldTable::Entities, last_entity) && !set.has(ToldTable::Filters, 1));
 }
 
 /// A row that takes the slot of one that went is told to no face, whatever its slot's last row
@@ -1507,6 +1520,56 @@ fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
     assert_eq!(tell_all(&mut tables, 0), [gone]);
 }
 
+/// What the tables keep over every row they tell is the sets of the rows and of the faces alone: each
+/// row's own told set lies in its slot, so no bound of a table adds a byte between the state's heads.
+/// The CONTROL is the slots', which do keep one a row. Turned red by a column of the rows kept in
+/// `ToldRows`.
+#[test]
+fn the_state_of_the_rows_told_keeps_no_byte_a_row() {
+    use core::mem::size_of;
+    const FACE_WORDS: usize = 3;
+    // The rows told and gone, the faces owing and up, the span of the rows marked, and two counts.
+    let most = 2 * size_of::<RowPlaces>()
+        + 2 * size_of::<FaceBits<FACE_WORDS>>()
+        + size_of::<Range<usize>>()
+        + 2 * size_of::<u64>();
+    assert!(size_of::<ToldRows<u32, FACE_WORDS>>() <= most);
+    assert!(
+        size_of::<ToldFilter<FACE_WORDS>>() >= size_of::<FaceBits<FACE_WORDS>>(),
+        "CONTROL"
+    );
+}
+
+/// The id a key expression's retraction names is the one its slot's head keeps past the row's going,
+/// and no second copy lies with the told set: the retraction owed names it once the row left every
+/// lookup, a slot not made has none, and the set is no longer than its faces and its marks. The
+/// CONTROL is the declaration's own id, and the next one's, which differs. Turned red by a head that
+/// is written over as its row goes, or by an id kept in the slot's told part again.
+#[test]
+fn a_key_retraction_names_the_id_its_slots_head_keeps() {
+    use core::mem::size_of;
+    let mut tables = faces_up();
+    let first = tables.declare_keyexpr("demo/first").expect("a row");
+    let second = tables.declare_keyexpr("demo/second").expect("a row");
+    assert_ne!(first.id, second.id, "CONTROL");
+    let row = DeclaredRow::of(second.handle);
+    let (_, place, _) = told_slot(row).expect("a told row");
+    tables.tell_faces(row, {
+        let mut faces = FaceBits::<1>::NONE;
+        faces.set(0);
+        faces
+    });
+    assert_eq!(tables.retract_keyexpr(second.handle), Some(second.id));
+    assert!(tables.keyexpr(second.handle).is_none(), "the row went");
+    assert_eq!(ToldSlots::keyexpr_id(&tables, place), Some(second.id));
+    let gone = tables.owed_retraction(row).expect("its retraction is owed");
+    assert_eq!(gone.id, EntityId::from(second.id));
+    assert_eq!(gone.table, DeclaredTable::Keyexprs);
+    let past = ToldTable::Keyexprs.place_words() * 64;
+    assert_eq!(ToldSlots::keyexpr_id(&tables, past), None, "no slot");
+    assert!(size_of::<Told<3>>() < size_of::<ToldFilter<3>>());
+}
+
 /// Tables that owe no retraction answer none, and so do they again once the one owed was taken:
 /// the set of rows gone is read empty, and a retraction owed to one face is not another's. The
 /// CONTROL is the retraction owed to the face told its declaration. Turned red by `first_gone`
@@ -1517,16 +1580,20 @@ fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
 fn no_retraction_is_owed_by_tables_whose_rows_gone_were_all_taken() {
     let mut tables = faces_up();
     assert!(tables.told.gone.is_empty());
-    assert_eq!(tables.told.first_gone(0), None);
+    assert_eq!(tables.told.first_gone(&tables, 0), None);
     let sub = subscribe(&mut tables, "demo/gone/a");
     tell_all(&mut tables, 0);
     let gone = retract(&mut tables, &sub);
     assert!(!tables.told.gone.is_empty());
-    assert!(tables.told.first_gone(0).is_some(), "CONTROL");
-    assert_eq!(tables.told.first_gone(1), None, "face 1 was never told it");
+    assert!(tables.told.first_gone(&tables, 0).is_some(), "CONTROL");
+    assert_eq!(
+        tables.told.first_gone(&tables, 1),
+        None,
+        "face 1 was never told it"
+    );
     assert_eq!(tell_all(&mut tables, 0), [gone]);
     assert!(tables.told.gone.is_empty(), "the retraction was taken");
-    assert_eq!(tables.told.first_gone(0), None);
+    assert_eq!(tables.told.first_gone(&tables, 0), None);
 }
 
 /// Each write of a told set answers whether the row is told to a face as `told` then reads, and
@@ -1540,39 +1607,49 @@ fn a_told_sets_write_answers_whether_the_row_is_told_to_a_face() {
     let sub = subscribe(&mut tables, "demo/held");
     let handle = sub.handle.erase();
     let (table, place, generation) = (ToldTable::Entities, handle.place(), handle.generation());
-    let told = &mut tables.told;
-    let named = |rows: &RowPlaces| rows.places().any(|at| at == (table, place));
-    assert!(told.tell(table, place, generation, 0), "CONTROL");
-    assert!(told.told(table, place, generation).has(0));
-    assert!(named(told.named()));
-    assert!(told.tell(table, place, generation, 1));
-    assert!(
-        told.untell(table, place, generation, 0),
-        "face 1 holds it still"
-    );
-    assert!(named(told.named()));
-    assert!(
-        !told.untell(table, place, generation, 1),
-        "no face holds it"
-    );
-    assert!(told.told(table, place, generation).is_empty());
-    assert!(!named(told.named()));
-    assert!(!told.tell_faces(table, place, generation, FaceBits::NONE));
-    assert!(!named(told.named()));
+    let named = |tables: &Tables| {
+        let mut places = tables.told.named().places();
+        places.any(|at| at == (table, place))
+    };
+    let told = |tables: &Tables, generation| tables.told.told(tables, table, place, generation);
+    let tell = |tables: &mut Tables, generation, at| {
+        let (told, mut rows) = tables.told_parts();
+        told.tell(&mut rows, table, place, generation, at)
+    };
+    let untell = |tables: &mut Tables, at| {
+        let (told, mut rows) = tables.told_parts();
+        told.untell(&mut rows, table, place, generation, at)
+    };
+    let tell_faces = |tables: &mut Tables, faces| {
+        let (told, mut rows) = tables.told_parts();
+        told.tell_faces(&mut rows, table, place, generation, faces)
+    };
+    assert!(tell(&mut tables, generation, 0), "CONTROL");
+    assert!(told(&tables, generation).has(0));
+    assert!(named(&tables));
+    assert!(tell(&mut tables, generation, 1));
+    assert!(untell(&mut tables, 0), "face 1 holds it still");
+    assert!(named(&tables));
+    assert!(!untell(&mut tables, 1), "no face holds it");
+    assert!(told(&tables, generation).is_empty());
+    assert!(!named(&tables));
+    assert!(!tell_faces(&mut tables, FaceBits::NONE));
+    assert!(!named(&tables));
     let mut faces = FaceBits::<1>::NONE;
     faces.set(2);
-    assert!(told.tell_faces(table, place, generation, faces));
-    assert!(named(told.named()));
+    assert!(tell_faces(&mut tables, faces));
+    assert!(named(&tables));
     let next = generation.wrapping_add(1);
-    assert!(told.tell(table, place, next, 3));
-    let now = told.told(table, place, next);
+    assert!(tell(&mut tables, next, 3));
+    let now = told(&tables, next);
     assert!(
         now.has(3) && !now.has(2),
         "the old generation's faces are gone"
     );
-    assert!(told.told(table, place, generation).is_empty());
-    told.untell_all(table, place, next);
-    assert!(!named(told.named()));
+    assert!(told(&tables, generation).is_empty());
+    let (state, mut rows) = tables.told_parts();
+    state.untell_all(&mut rows, table, place, next);
+    assert!(!named(&tables));
 }
 
 /// A told set written for the next row of its slot while the retraction of the row before it is
@@ -1584,8 +1661,9 @@ fn a_set_written_for_a_slots_next_row_lets_go_of_the_retraction_before() {
     use std::rc::Rc;
     let key = Rc::new(());
     let mut told = ToldRows::<Rc<()>, 1>::default();
-    let went = |told: &mut ToldRows<Rc<()>, 1>, table, generation| {
-        assert!(told.tell(table, 1, generation, 0));
+    let mut slots = OneSlotEach::default();
+    let went = |told: &mut ToldRows<Rc<()>, 1>, slots: &mut OneSlotEach, table, generation| {
+        assert!(told.tell(slots, table, 1, generation, 0));
         let debt = Debt {
             table: DeclaredTable::Subscribers,
             id: 7,
@@ -1596,22 +1674,75 @@ fn a_set_written_for_a_slots_next_row_lets_go_of_the_retraction_before() {
                 key: key.clone(),
             }),
         };
-        assert!(told.went(table, 1, generation, debt, Quota::Table).is_ok());
+        let owed = told.went(slots, table, 1, generation, debt, Quota::Table);
+        assert!(owed.is_ok());
         assert!(told.retracts());
     };
     for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
-        went(&mut told, table, 1);
+        went(&mut told, &mut slots, table, 1);
         let held = if table == ToldTable::Entities { 2 } else { 1 };
         assert_eq!(Rc::strong_count(&key), held, "CONTROL: {table:?}");
-        assert!(told.tell(table, 1, 2, 3));
+        assert!(told.tell(&mut slots, table, 1, 2, 3));
         assert_eq!(Rc::strong_count(&key), 1, "{table:?}: let go of");
-        assert!(told.gone(table, 1, 1).is_none() && told.gone(table, 1, 2).is_none());
+        assert!(told.gone(&slots, table, 1, 1).is_none());
+        assert!(told.gone(&slots, table, 1, 2).is_none());
         assert!(!told.retracts(), "{table:?}: no mark is left");
-        assert!(told.told(table, 1, 2).has(3) && !told.told(table, 1, 2).has(0));
+        let now = told.told(&slots, table, 1, 2);
+        assert!(now.has(3) && !now.has(0));
     }
-    went(&mut told, ToldTable::Entities, 2);
-    drop(told);
+    went(&mut told, &mut slots, ToldTable::Entities, 2);
+    drop(slots);
     assert_eq!(Rc::strong_count(&key), 1, "the tables end");
+}
+
+/// The told part of the slot at place 1 of each table, for a test of the state over no tables: the
+/// key expression's declaration has the id 7.
+struct OneSlotEach {
+    entity: ToldEntity<std::rc::Rc<()>, 1>,
+    keyexpr: Told<1>,
+    filter: ToldFilter<1>,
+}
+
+impl Default for OneSlotEach {
+    fn default() -> Self {
+        Self {
+            entity: SlotHead::fresh(),
+            keyexpr: SlotHead::fresh(),
+            filter: SlotHead::fresh(),
+        }
+    }
+}
+
+impl ToldSlots<ToldEntity<std::rc::Rc<()>, 1>, Told<1>, ToldFilter<1>> for OneSlotEach {
+    fn entity(&self, place: usize) -> Option<&ToldEntity<std::rc::Rc<()>, 1>> {
+        (place == 1).then_some(&self.entity)
+    }
+
+    fn keyexpr(&self, place: usize) -> Option<&Told<1>> {
+        (place == 1).then_some(&self.keyexpr)
+    }
+
+    fn keyexpr_id(&self, place: usize) -> Option<ExprId> {
+        (place == 1).then_some(7)
+    }
+
+    fn filter(&self, place: usize) -> Option<&ToldFilter<1>> {
+        (place == 1).then_some(&self.filter)
+    }
+}
+
+impl ToldSlotsMut<ToldEntity<std::rc::Rc<()>, 1>, Told<1>, ToldFilter<1>> for OneSlotEach {
+    fn entity_mut(&mut self, place: usize) -> Option<&mut ToldEntity<std::rc::Rc<()>, 1>> {
+        (place == 1).then_some(&mut self.entity)
+    }
+
+    fn keyexpr_mut(&mut self, place: usize) -> Option<&mut Told<1>> {
+        (place == 1).then_some(&mut self.keyexpr)
+    }
+
+    fn filter_mut(&mut self, place: usize) -> Option<&mut ToldFilter<1>> {
+        (place == 1).then_some(&mut self.filter)
+    }
 }
 
 /// A row whose retraction is owed already keeps that one and its slot when it is said to go

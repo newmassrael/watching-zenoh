@@ -3073,6 +3073,100 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
     }
 }
 
+/// What a slot keeps past its row for a test: a part wider than the row, which a drop of the cell
+/// counts.
+struct TestTail {
+    words: [u64; 3],
+    held: Option<std::rc::Rc<()>>,
+}
+
+impl SlotHead for TestTail {
+    fn fresh() -> Self {
+        Self {
+            words: [5; 3],
+            held: None,
+        }
+    }
+}
+
+/// A view of a table whose slots keep a part past their rows finds each row at its place, though it
+/// names no type of that part, and the part keeps its bytes through every row its slot holds: made
+/// with the slot, changed by the table by the slot's place, read after the row went and with the next
+/// row in, one a slot, none of a slot not made, and dropped with the table. The CONTROL is the rows'
+/// own values, of slots past the first. Turned red by a view that reads the rows at the bytes of a
+/// cell it can name (`RowLayout::cell_bytes`), by a part made again as its slot is taken again, or by
+/// one written over the row before it.
+fn a_part_past_the_row_is_the_slots<P: Storage>()
+where
+    P::SlotColumns<RowCell<(), u8, TestTail>, 4>:
+        SlotColumns<RowCell<(), u8, TestTail>, Lend = (), Layout = P::Layout>,
+{
+    let mut map = SlotMap::<Test, u8, 4, P, (), TestTail>::new();
+    assert!(map.tail_in(Default::default(), 0).is_none(), "no slot made");
+    let made: std::vec::Vec<_> = [10_u8, 20, 30]
+        .into_iter()
+        .map(|value| {
+            map.lend_for_insert(Default::default())
+                .insert(value)
+                .expect("a slot")
+        })
+        .collect();
+    let counted = std::rc::Rc::new(());
+    for (at, handle) in made.iter().enumerate() {
+        let tail = map
+            .tail_mut_in(Default::default(), handle.place())
+            .expect("a slot made");
+        assert_eq!(tail.words, [5; 3], "made with the slot");
+        tail.words = [at as u64; 3];
+        tail.held = Some(counted.clone());
+    }
+    assert!(map.tail_in(Default::default(), 3).is_none(), "not made");
+    let rows = |map: &SlotMap<Test, u8, 4, P, (), TestTail>| -> std::vec::Vec<u8> {
+        map.lend_ref(Default::default())
+            .iter()
+            .map(|(_, row)| *row)
+            .collect()
+    };
+    assert_eq!(rows(&map), [10, 20, 30], "CONTROL");
+    for (handle, value) in made.iter().zip([10_u8, 20, 30]) {
+        let row = map.lend_ref(Default::default()).get(*handle).expect("live");
+        assert_eq!(*row, value);
+        let over = map.lend_ref(Default::default()).row_over(row);
+        assert_eq!(over.map(|(found, _)| found), Some(*handle));
+    }
+    assert!(matches!(
+        map.lend(Default::default()).remove(made[1]),
+        Some(Removal::Taken(20))
+    ));
+    let kept = |map: &SlotMap<Test, u8, 4, P, (), TestTail>, at: usize| {
+        map.tail_in(Default::default(), at).map(|tail| tail.words)
+    };
+    assert_eq!(kept(&map, made[1].place()), Some([1; 3]), "its row went");
+    let again = map
+        .lend_for_insert(Default::default())
+        .insert(40)
+        .expect("the slot");
+    assert_eq!(again.place(), made[1].place(), "the same slot");
+    assert_eq!(kept(&map, again.place()), Some([1; 3]), "its next row");
+    assert_eq!(rows(&map), [10, 40, 30]);
+    assert_eq!(std::rc::Rc::strong_count(&counted), 4);
+    drop(map);
+    assert_eq!(std::rc::Rc::strong_count(&counted), 1, "dropped with it");
+}
+
+/// [`a_part_past_the_row_is_the_slots`], of a table whose rows follow one another.
+#[test]
+fn a_part_past_the_row_is_the_slots_of_a_flat_table() {
+    a_part_past_the_row_is_the_slots::<Static>();
+}
+
+/// [`a_part_past_the_row_is_the_slots`], of a table whose rows lie in pages.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_part_past_the_row_is_the_slots_of_a_paged_table() {
+    a_part_past_the_row_is_the_slots::<crate::bounded::Heap>();
+}
+
 /// What a slot keeps beside its row for a test ([`SlotHead`]): a word a holder of the slot's
 /// address changes, and a part the table writes as it puts each row.
 struct TestHead {
