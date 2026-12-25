@@ -1541,10 +1541,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             (DeclKind::Queryable, DeclareVariant::CodecZenohDeclQueryable(decl)) => (
                 decl.id,
                 &decl.keyexpr.body,
-                crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
-                    decl.extensions.as_option(),
-                ))
-                .complete,
+                decl.extensions.as_option().is_some() && states_complete(decl),
             ),
             (DeclKind::Subscriber, DeclareVariant::CodecZenohUndeclSubscriber(undecl)) => {
                 return self.apply_undeclared(kind, peer, keys, undecl.id, reads);
@@ -1805,6 +1802,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         );
         learnt | moved
     }
+}
+
+/// Whether `decl`, a queryable's declaration that carries a chain, says it answers the whole of its
+/// key: `false` where the chain states nothing of it, as where there is no chain.
+// Out of line: the walk of the chain ends before the declaration is bound, whose calls its place
+// would stand under for every kind.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[inline(never)]
+fn states_complete(decl: &wz_codecs::decl_queryable::DeclQueryableView<'_>) -> bool {
+    crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
+        decl.extensions.as_option(),
+    ))
+    .complete
 }
 
 /// What the session reads of a peer's declarations, which a dispatch reads each row it moves
