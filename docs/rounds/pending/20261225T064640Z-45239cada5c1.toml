@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a landing is asked to compile after it was a package's default build and the legs of the table, so the largest feature set of a crate, which Layer C1bf alone builds on a hosted run, was compiled hours after the landing that broke it. Three lanes met such a break by hand on 2026-12-25.
+'''
+changes = '''
+- The configurations Layer C1bf clippies a member in are forms: its declared sets or every feature, and a shipped library alone, dealt by the reader the form coverage gate already keeps of that lane's plan.
+- A changed package is always asked for its own, beside its default build; the other forms fill what those leave unanswered.
+- A form that builds the library alone answers no condition of a test, and one that reaches a crate reading a Zephyr stand-in is given it.
+- A member whose manifest does not state its sets is asked for every feature.
+'''
+verification = '''
+- leg_forms.py --selftest passes with arms for each kind of configuration, the test a library form leaves open, an unread manifest and the crates that read a stand-in; form_coverage_gate.py --selftest passes and its plan of the tree is byte for byte what it was.
+- Every form of the tree is 1203 where it was 1105. Ten landings ask for 124 forms where they asked for 101, 54 of them of Layer C1bf; the largest two went from 30 to 18 and from 29 to 44. Their derivation takes the seconds and the memory it took.
+- Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify; the door's own check of the commit on main ends 0.
+'''
+carry = '''
+- The shapes a manifest declares a consumer builds it in are linked builds and are still Layer C1bf's alone.
+'''
