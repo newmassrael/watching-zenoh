@@ -1006,13 +1006,14 @@ fn long_flows(packets: usize) -> Vec<(&'static str, Vec<u8>)> {
 }
 
 /// A tap at its row ceiling holds what it held, however long it runs, whichever door asks and
-/// whatever the traffic makes it keep beside the rows. The most held over a span is compared
-/// and not two moments, because the buffers turn over a chunk at a time; and the packets are
-/// doubled twice, because what follows the capture adds twice as much the second time and
-/// what fills a buffer does not.
+/// whatever the traffic makes it keep beside the rows. The most held since the half is
+/// compared and not two moments, because the buffers turn over a chunk at a time and the
+/// tables give up what no row held needs when they have doubled; and the packets are doubled
+/// twice, because what follows the capture adds twice as much the second time and what fills
+/// a buffer does not.
 #[test]
 fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
-    let spans = [FIRST, 2 * FIRST, 4 * FIRST].map(|end| end - FIRST / 2..end + 1);
+    let spans = [FIRST, 2 * FIRST, 4 * FIRST].map(|end| end / 2..end + 1);
     let mut grew = Vec::new();
     for (flow, file) in &long_flows(4 * FIRST) {
         for at in 0..=DOORS.len() {

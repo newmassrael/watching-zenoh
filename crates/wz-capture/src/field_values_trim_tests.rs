@@ -293,7 +293,7 @@ fn keys(doc: &str) -> Vec<&str> {
 #[test]
 fn an_id_declared_again_and_again_names_the_key_of_each_row_held_and_no_more_is_kept() {
     const NAMES: [&str; 3] = ["demo/a", "demo/b", "demo/c"];
-    let text = declarations();
+    let text = declarations().replace("\ndemo/pose=", "\ndemo/*=");
     let mut tap = Tap::new();
     // The key each row was sent under, none for a declaration.
     let mut sent: Vec<Option<&str>> = Vec::new();
