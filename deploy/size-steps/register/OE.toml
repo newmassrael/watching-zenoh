@@ -1,8 +1,7 @@
 title = "the open driven by the engine's step: one start, one wait, one dial"
 design = "docs/size/steps/open-engine-driven.md"
 section = "8"
-status = "branch"
-branch = "open-returning-1225"
+status = "not-started"
 families = ["open-close", "links"]
 cases = ["*"]
 owner = "one-owner"
