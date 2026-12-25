@@ -259,11 +259,6 @@ impl StringArrayState {
         Ok(copy)
     }
 
-    /// An array of no strings, or `NoRoom` when the pools have no block for it.
-    pub(crate) fn empty() -> Result<HeldArray, NoRoom> {
-        HeldArray::with_room(0)
-    }
-
     /// An array over `views`, strings another object owns, which it reads in place and never
     /// pushes to.
     ///
@@ -342,9 +337,11 @@ impl z_owned_string_array_t {
         }
     }
 
-    /// The owned array `array`, or the null one where it was refused: the one answer a call with
-    /// no result has.
+    /// The owned array `array`, or the null one where it was refused, the one answer a call with
+    /// no result has, and where it holds no string: an array of none is the null one, as
+    /// zenoh-pico's is, so a program's check answers the same of both.
     pub(crate) fn or_null(array: Result<HeldArray, NoRoom>) -> Self {
+        let array = array.ok().filter(|array| array.len() != 0);
         Self {
             handle: array.map_or(core::ptr::null_mut(), |array| {
                 ManuallyDrop::new(array).handle()
@@ -497,10 +494,9 @@ pub unsafe extern "C" fn z_string_array_take(
 
 /// Build an EMPTY owned string array (pico `z_string_array_new`).
 ///
-/// R311y559 — a symbol the census found missing. An owned array is a live
-/// handle over zero items, not a null one: `z_internal_string_array_check`
-/// reports it PRESENT, which is what makes the push family below usable on a
-/// freshly constructed array.
+/// It is the null array, as zenoh-pico's is (`vendor/zenoh-pico/src/api/api.c` @
+/// `void z_string_array_new(z_owned_string_array_t *a) { a->_val = _z_string_array_null(); }`):
+/// it takes no block, and `z_internal_string_array_check` answers false of it until its first push.
 ///
 /// # Safety
 /// `array` must be null or valid and writable.
@@ -509,7 +505,7 @@ pub unsafe extern "C" fn z_string_array_new(array: *mut z_owned_string_array_t) 
     if array.is_null() {
         return;
     }
-    *array = z_owned_string_array_t::or_null(StringArrayState::empty());
+    *array = z_owned_string_array_t::null_value();
 }
 
 /// Append a COPY of `value` (pico `z_string_array_push_by_copy`), returning the
@@ -560,6 +556,8 @@ pub unsafe extern "C" fn z_string_array_push_by_alias(
 /// The shared body of the two push exports — see
 /// [`z_string_array_push_by_alias`] for why one body serves both.
 ///
+/// The null array holds no string and takes its block with its first.
+///
 /// Pushes IN PLACE: an entry holds its view in a block of its own, so every pointer
 /// `z_string_array_get` has handed out reads its own string after any push. A push that widens the
 /// array moves its head, so the array the program holds is written its handle again. A lent array's
@@ -572,23 +570,31 @@ unsafe fn string_array_push(
     array: *mut z_loaned_string_array_t,
     value: *const z_loaned_string_t,
 ) -> usize {
-    let Some(state) = string_array_state(array) else {
+    if array.is_null() {
         return 0;
-    };
+    }
+    let len = z_string_array_len(array);
     let bytes = value
         .as_ref()
         .and_then(|view| crate::abi::view_bytes(view._start, view._len));
-    let (Some(bytes), false, Some(handle)) =
-        (bytes, state.is_lent(), NonNull::new((*array).handle))
-    else {
-        return state.len();
+    let Some(bytes) = bytes else {
+        return len;
     };
-    // SAFETY: an array that lends no strings is a `HeldArray`, whose share its handle keeps.
-    let mut held = ManuallyDrop::new(HeldArray::of_handle(handle));
+    let held = match NonNull::new((*array).handle) {
+        Some(_) if string_array_state(array).is_some_and(StringArrayState::is_lent) => return len,
+        // SAFETY: an array that lends no strings is a `HeldArray`, whose share its handle keeps,
+        // written back below.
+        Some(handle) => Ok(HeldArray::of_handle(handle)),
+        None => HeldArray::with_room(HeldArray::FIRST),
+    };
+    let Ok(mut held) = held else {
+        return len;
+    };
     // Pools with no block for the copy add nothing, and the count is answered as it was.
     let _ = held.push(bytes);
-    (*array).handle = held.handle();
-    held.len()
+    let len = held.len();
+    (*array).handle = z_owned_string_array_t::or_null(Ok(held)).handle;
+    len
 }
 
 /// Deep-copy a string array (pico `z_string_array_clone`).
@@ -604,8 +610,12 @@ pub unsafe extern "C" fn z_string_array_clone(
         return crate::result::Z_ERR_NULL;
     }
     *dst = z_owned_string_array_t::null_value();
-    let Some(state) = string_array_state(src) else {
+    if src.is_null() {
         return crate::result::Z_ERR_NULL;
+    }
+    let Some(state) = string_array_state(src) else {
+        // The null array holds no string, and its copy is it.
+        return crate::result::Z_OK;
     };
     let copy = match state.copied() {
         Ok(copy) => copy,
@@ -1006,6 +1016,49 @@ mod tests {
             assert!(!z_internal_string_array_check(&copy));
             let state = string_array_state(z_string_array_loan(&arr)).expect("an array");
             assert_eq!(entries(state), [b"first".to_vec()]);
+            z_string_array_drop(z_string_array_move(&mut arr));
+        }
+    }
+
+    /// An array of no strings is the null one, which the check answers false of, and takes no block:
+    /// it is made, copied and read with every block refused. Its first push takes its block, and a
+    /// refused one leaves it null. Turned red by a new array that is a handle over no strings, and
+    /// by a push or a copy that refuses the null one.
+    #[test]
+    fn an_array_of_no_strings_is_the_null_one() {
+        let value = z_loaned_string_t {
+            _start: b"first".as_ptr(),
+            _len: 5,
+        };
+        // SAFETY: every pointer is a live value of its type this test owns, and the array is
+        // dropped once.
+        unsafe {
+            let mut arr = z_owned_string_array_t::null_value();
+            let mut copy = z_owned_string_array_t::null_value();
+            blocks_refused(|| {
+                z_string_array_new(&mut arr);
+                assert_eq!(z_string_array_len(z_string_array_loan(&arr)), 0);
+                assert!(!z_internal_string_array_check(&arr));
+                let copied = z_string_array_clone(&mut copy, z_string_array_loan(&arr));
+                assert_eq!(copied, crate::result::Z_OK);
+                assert!(!z_internal_string_array_check(&copy));
+                let pushed = z_string_array_push_by_copy(z_string_array_loan_mut(&mut arr), &value);
+                assert_eq!(pushed, 0);
+                assert!(
+                    !z_internal_string_array_check(&arr),
+                    "a refused push leaves it null"
+                );
+            });
+            let loaned = z_string_array_loan_mut(&mut arr);
+            assert_eq!(z_string_array_push_by_copy(loaned, core::ptr::null()), 0);
+            assert_eq!(z_string_array_push_by_copy(loaned, &value), 1);
+            assert!(z_internal_string_array_check(&arr));
+            let state = string_array_state(z_string_array_loan(&arr)).expect("an array");
+            assert_eq!(entries(state), [b"first".to_vec()]);
+            assert_eq!(
+                z_string_array_push_by_copy(core::ptr::null_mut(), &value),
+                0
+            );
             z_string_array_drop(z_string_array_move(&mut arr));
         }
     }
