@@ -2271,7 +2271,7 @@ mod tests {
             std::assert_eq!(parse_listen_locator(text), Ok(Locator::udp(at)), "{text}");
         }
         // A key past what the link reads is the build's rule's to answer.
-        for text in [
+        let past: &[&str] = &[
             #[cfg(not(feature = "link-socket-place"))]
             "tcp/127.0.0.1:7447#iface=lo",
             #[cfg(not(feature = "link-socket-place"))]
@@ -2281,7 +2281,8 @@ mod tests {
             #[cfg(not(feature = "link-socket-place"))]
             "udp/127.0.0.1:7447#bind=127.0.0.1:0",
             "udp/127.0.0.1:7447#iface=lo;join=239.1.1.1",
-        ] {
+        ];
+        for text in past {
             std::assert_eq!(
                 read_dial_address(text).map(|_| ()),
                 past_what_it_reads(()),

@@ -70,14 +70,15 @@ fn a_client_reaches_a_peer_over_udp_through_a_named_device() {
 fn the_sockets_of_a_link_are_placed_as_their_endpoints_state() {
     use wz_host_test_support::socket_place::{of_datagram_port, of_dial_to, of_listener};
 
-    for scheme in [
+    let schemes: &[&str] = &[
         "tcp",
         #[cfg(feature = "link-udp")]
         "udp",
-    ] {
+    ];
+    for scheme in schemes {
         let peer = listening(&format!("{scheme}/127.0.0.1:0#iface=lo;dscp=0x28"), &[]);
         let port = port_of(&peer);
-        let held = match scheme {
+        let held = match *scheme {
             "tcp" => of_listener(port),
             _ => of_datagram_port(port),
         };
