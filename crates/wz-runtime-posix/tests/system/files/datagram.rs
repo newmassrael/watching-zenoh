@@ -225,22 +225,22 @@ fn a_datagram_socket_is_placed_as_its_endpoint_states() {
         );
     }
 
-    // A connection protocol's socket, on either family.
+    // A connection protocol's socket, on either family, of the scheme every build here reads.
     let listened = |at, endpoint: &'static str| {
         let place = SocketPlace::listened(endpoint, <host::UdpSocket as DatagramSocket>::resolve);
         placed_socket::<host::UdpSocket>(&(), at, &place.expect("a place"))
     };
-    let socket = listened(LOOPBACK, "quic/127.0.0.1:0#iface=lo;dscp=0x28").expect("placed");
+    let socket = listened(LOOPBACK, "udp/127.0.0.1:0#iface=lo;dscp=0x28").expect("placed");
     let held = of(raw(socket.input_wait()));
     assert_eq!((held.device.as_str(), held.class), ("lo", 0x28));
-    let socket = listened(LOOPBACK_V6, "quic/[::1]:0#dscp=0x28").expect("placed");
+    let socket = listened(LOOPBACK_V6, "udp/[::1]:0#dscp=0x28").expect("placed");
     let class = option(
         raw(socket.input_wait()),
         sys::IPPROTO_IPV6,
         sys::IPV6_TCLASS,
     );
     assert_eq!(class, 0x28, "the IPv6 option");
-    assert!(listened(LOOPBACK, "quic/127.0.0.1:0#iface=wz-no-such-if0").is_err());
+    assert!(listened(LOOPBACK, "udp/127.0.0.1:0#iface=wz-no-such-if0").is_err());
 }
 
 /// A dialled socket is connected to its peer: it is handed the peer's datagram and not a

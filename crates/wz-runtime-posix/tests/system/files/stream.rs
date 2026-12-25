@@ -668,20 +668,33 @@ fn a_dial_and_a_port_are_placed_as_the_endpoint_states() {
         host::TcpDial::DEFAULT.dial_for(to, DialPeer::of(&format!("tcp/{to}{config}")))
     };
 
-    let near = dial("#bind=127.0.0.2:0;dscp=0x50").expect("a dial from an address of its own");
+    // The ends of a dial begun are the kernel's once it is made.
+    let made = |config: &str| {
+        let mut near = dial(config).unwrap_or_else(|refused| panic!("{config}: {refused:?}"));
+        until("a dial being made", || {
+            near.connected().expect("no refusal").then_some(())
+        });
+        near
+    };
+
+    let near = made("#bind=127.0.0.2:0;dscp=0x50");
     let (local, _) = ip_ends(&near);
     assert_eq!(local.ip(), Ipv4Addr::new(127, 0, 0, 2));
     assert_eq!(of(raw(near.input_wait())), placed("", 0x50, local));
     let far = accepted(&port);
     assert_eq!(of(raw(far.input_wait())).class, 0x28, "the port's");
 
-    let near = dial("#iface=lo").expect("a dial through a device");
+    let near = made("#iface=lo");
     assert_eq!(
         of(raw(near.input_wait())),
         placed("lo", 0, ip_ends(&near).0)
     );
-    let near = dial("").expect("CONTROL: a dial of an endpoint that states no place");
-    assert_eq!(of(raw(near.input_wait())), placed("", 0, ip_ends(&near).0));
+    let near = made("");
+    assert_eq!(
+        of(raw(near.input_wait())),
+        placed("", 0, ip_ends(&near).0),
+        "CONTROL"
+    );
 
     for refused in [
         "#iface=lo;bind=127.0.0.2:0",
