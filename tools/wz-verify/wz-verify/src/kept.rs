@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use wz_corpus::cargo_answers;
 use wz_corpus::records::Records;
-use wz_corpus::{ObjectId, Read};
+use wz_corpus::{Corpus, ObjectId, Read};
 
-use crate::gate::{declared_reads, held_main, Context, Gate, Report};
+use crate::gate::{declared_reads, held_main, Context, Gate, Reads, Report};
 
 /// The reports' own directory in the planner's store.
 const NAME: &str = "gate-reports";
@@ -142,15 +142,21 @@ fn key(cx: &Context, sources: &str, gate: &dyn Gate, argv: &[String]) -> Option<
         said.push_str(&cargo_answers::state("metadata", root, root).ok()?);
     }
     if !reads.paths.is_empty() {
-        let corpus = cx.corpus().ok()?;
-        for (path, entry) in corpus.entries() {
-            if reads.covers(&Read::Path(path.clone())) {
-                let id = corpus.oid(path).ok()??;
-                said.push_str(&format!("{} {id} {path}\n", entry.mode()));
-            }
-        }
+        said.push_str(&content(cx.corpus().ok()?, &reads)?);
     }
     Some(ObjectId::of_blob(said.as_bytes()).to_string())
+}
+
+/// What `corpus` holds at the paths `reads` declares, by git's names; None where it cannot be read.
+pub fn content(corpus: &Corpus, reads: &Reads) -> Option<String> {
+    let mut said = String::new();
+    for (path, entry) in corpus.entries() {
+        if reads.covers(&Read::Path(path.clone())) {
+            let id = corpus.oid(path).ok()??;
+            said.push_str(&format!("{} {id} {path}\n", entry.mode()));
+        }
+    }
+    Some(said)
 }
 
 #[cfg(test)]

@@ -4390,7 +4390,9 @@ layer_c0_test_discipline() {
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
     # What compares the counts of a landing with main's tip (scripts/lib/held_counts.py, gate 1o of the push
-    # hook): the comparison, the rows that allow a rise and their filing, on fixture trees.
+    # hook): how a count is kept (scripts/lib/tree_counts.py), the comparison, the rows that allow a rise and
+    # their filing, on fixture trees.
+    _runci_leg tree_counts.selftest -- python3 scripts/lib/tree_counts.py --selftest
     _runci_leg held_counts.selftest -- python3 scripts/lib/held_counts.py --selftest
     _runci_leg held_counts --after held_counts.selftest -- python3 scripts/lib/held_counts.py --check
     # Each value wz declares has a basis beside it or a row of the owed table, which only shrinks

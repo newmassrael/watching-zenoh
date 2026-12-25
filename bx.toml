@@ -1796,6 +1796,7 @@ run = "python3 -I scripts/lib/held_counts.py --file-pending"
 inputs = [
     "deploy/counts/**",
     "scripts/lib/held_counts.py",
+    "scripts/lib/tree_counts.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",

@@ -148,6 +148,14 @@ pub const SELFTEST_READS: Reads = Reads {
     outside: &[],
 };
 
+/// What the count of the holders in repay reads (`Gate::count_reads`): the register alone.
+const COUNT_READS: Reads = Reads {
+    graph: false,
+    paths: &[REGISTER],
+    env: &[],
+    outside: &[],
+};
+
 /// The register, relative to the root.
 pub const REGISTER: &str = "deploy/fact_owners.json";
 
@@ -495,6 +503,30 @@ impl Scope<'_> {
     }
 }
 
+/// What the register's file holds.
+fn register_root(corpus: &Corpus) -> Result<&Value, String> {
+    corpus
+        .json(REGISTER)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no register at {REGISTER}"))
+}
+
+/// The groups the register `root` lists in repay, each with where it says its holders go.
+fn repay_of(root: &Value) -> Result<Vec<(Repay, String)>, String> {
+    list_of(root, "repay")?
+        .iter()
+        .map(|entry| {
+            let module = text_of(entry, "module", "a repay group")?.to_string();
+            let repay = Repay {
+                fact: text_of(entry, "fact", &module)?.to_string(),
+                sites: texts_of(entry, "sites", &module)?,
+                module: module.clone(),
+            };
+            Ok((repay, text_of(entry, "to", &module)?.to_string()))
+        })
+        .collect()
+}
+
 /// The register read from the tree; every finding about its own shape and its sentences, and of
 /// each primitive whose file `scope` reads.
 fn read_register(
@@ -502,10 +534,7 @@ fn read_register(
     scope: Scope,
     findings: &mut Vec<String>,
 ) -> Result<Register, String> {
-    let root = corpus
-        .json(REGISTER)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no register at {REGISTER}"))?;
+    let root = register_root(corpus)?;
     let mut register = Register::default();
     let mut seen_crates = BTreeSet::new();
     for entry in list_of(root, "layers")? {
@@ -593,22 +622,15 @@ fn read_register(
         }
         register.facts.push(Fact { id, owner, modules });
     }
-    for entry in list_of(root, "repay")? {
-        let module = text_of(entry, "module", "a repay group")?.to_string();
-        let fact = text_of(entry, "fact", &module)?.to_string();
-        let to = text_of(entry, "to", &module)?.to_string();
-        let sites = texts_of(entry, "sites", &module)?;
+    for (repay, to) in repay_of(root)? {
+        let module = &repay.module;
         if let Some(found) = destination_finding(corpus, &to) {
             findings.push(format!("repay: {module}: {found}"));
         }
-        if sites.is_empty() {
+        if repay.sites.is_empty() {
             findings.push(format!("repay: {module} lists no site"));
         }
-        register.repay.push(Repay {
-            module,
-            fact,
-            sites,
-        });
+        register.repay.push(repay);
     }
     for entry in list_of(root, "paid")? {
         let key = entry
@@ -1107,7 +1129,7 @@ fn grade_in(corpus: &Corpus, scope: Scope) -> Result<Graded, String> {
     Ok(Graded {
         findings,
         owned,
-        waiting: waiting(&register).len(),
+        waiting: waiting(&register.repay).len(),
         crates: register.layers.len(),
         holders,
         entities,
@@ -2047,13 +2069,12 @@ fn standings(corpus: &Corpus, graded: &Graded) -> (BTreeSet<String>, BTreeSet<St
         .filter(|holder| kept_by_its_layer(&register, holder))
         .map(Holder::key)
         .collect();
-    (owned, waiting(&register))
+    (owned, waiting(&register.repay))
 }
 
-/// The keys of the holders `register` lists in repay.
-fn waiting(register: &Register) -> BTreeSet<String> {
-    register
-        .repay
+/// The keys of the holders listed in `repay`.
+fn waiting(repay: &[Repay]) -> BTreeSet<String> {
+    repay
         .iter()
         .flat_map(|group| {
             group
@@ -2064,12 +2085,13 @@ fn waiting(register: &Register) -> BTreeSet<String> {
         .collect()
 }
 
-/// The holders the register of `corpus` lists in repay, as the count a landing does not raise.
+/// The holders the register of `corpus` lists in repay, as the count a landing does not raise. What the
+/// register says of the rest of the tree is the check's to judge.
 fn repay_tallies(corpus: &Corpus) -> Result<Tallies, String> {
-    let none = BTreeSet::new();
-    let register = read_register(corpus, Scope::Files(&none), &mut Vec::new())?;
+    let groups = repay_of(register_root(corpus)?)?;
+    let repay: Vec<Repay> = groups.into_iter().map(|(repay, _)| repay).collect();
     let tally = Tally {
-        held: waiting(&register).into_iter().map(|key| (key, 1)).collect(),
+        held: waiting(&repay).into_iter().map(|key| (key, 1)).collect(),
         repair: "move the holder to the layer that owns its fact, and list it nowhere".to_string(),
     };
     Ok(Tallies::from([("waiting in repay".to_string(), tally)]))
@@ -2167,6 +2189,10 @@ impl Gate for FactOwnerGate {
         } else {
             found_in(tree, Scope::Crates(&crates))
         })
+    }
+
+    fn count_reads(&self) -> Option<Reads> {
+        Some(COUNT_READS)
     }
 
     fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
