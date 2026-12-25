@@ -84,21 +84,6 @@ session over a datagram link.
 '''
 
 [[unasked]]
-requirement = "B-BATCH-3"
-text = "one or more transport messages back to back"
-because = "unwritten"
-why = "Every batch the cases send holds one transport message."
-
-[[unasked]]
-requirement = "B-BATCH-3"
-text = '''
-or to the first byte that does not begin a network message, where the next transport message
-begins
-'''
-because = "unwritten"
-why = "No case sends a batch in which a transport message follows a Frame."
-
-[[unasked]]
 requirement = "B-BATCH-4"
 because = "unwritten"
 why = "No case opens a session that agrees on compression."
@@ -174,17 +159,6 @@ because = "unwritten"
 why = "No case agrees on what these extensions carry on."
 
 [[unasked]]
-requirement = "B-OPEN-6"
-text = '''
-The initial sequence number an Open states fits the frame sequence number resolution the Init
-exchange agreed on, and it is
-'''
-because = "unwritten"
-why = '''
-It is asked of what the implementation takes: no case reads the number its own Open states.
-'''
-
-[[unasked]]
 requirement = "B-CLOSE-2"
 text = "unsupported 0x01"
 because = "unwritten"
@@ -238,15 +212,6 @@ because = "unwritten"
 why = "No case sends or reads a transport OAM."
 
 [[unasked]]
-requirement = "B-FRAME-1"
-text = "clear, the best-effort channel"
-because = "unwritten"
-why = '''
-Every Frame the cases send is of the reliable channel, and none reads which one the
-implementation chose.
-'''
-
-[[unasked]]
 requirement = "B-FRAME-2"
 because = "unwritten"
 why = '''
@@ -255,19 +220,26 @@ No case agrees on channels of priorities, so none sends or reads the extension.
 
 [[unasked]]
 requirement = "B-SN-1"
+text = "and one priority"
 because = "unwritten"
-why = "No case reads the sequence numbers the implementation sends."
+why = "No case agrees on channels of priorities."
 
 [[unasked]]
-requirement = "B-SN-2"
-text = '''
-and is less than half of how many sequence numbers the agreed resolution has (B-SN-1), modulo
-that many
-'''
+requirement = "B-SN-1"
+text = "2^14 - 1 for 16 bits"
 because = "unwritten"
 why = '''
-The cases send the same number again and the one after the largest: none sends one that is half
-of them on, or more.
+The case at the resolution an implementation states has it take the largest number, and no
+library here states 16 bits. What it sends itself is followed to the largest of 8 bits alone.
+'''
+
+[[unasked]]
+requirement = "B-SN-1"
+text = "2^28 - 1 for 32 bits and 2^63 - 1 for 64 bits"
+because = "unobservable"
+why = '''
+It is asked of what the implementation takes. It chooses the first number of what it sends
+itself, and a run does not hold the Frames from there to the largest.
 '''
 
 [[unasked]]

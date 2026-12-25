@@ -332,6 +332,9 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                 ),
             )
             .expect("the engine has queryables in this build");
+        sim.turns_until("the listener to hear of the queryable", || {
+            listener.peers_answering("lab/q/x") == 1
+        });
         let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
         let ended = Arc::new(Mutex::new(0usize));
         struct End(Arc<Mutex<usize>>);
@@ -402,7 +405,23 @@ mod shared_get_allocations {
                 "CONTROL: the link names the key by the dictionary's prefix and the rest"
             );
             let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
-            let _client = dialler(&sim, &listener, &endpoint);
+            let client = dialler(&sim, &listener, &endpoint);
+            client
+                .declare_entity_on_wire(
+                    "lab/q/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(client.holder(), |_query, _out| {}),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            sim.turns_until("the listener to hear of the queryable", || {
+                listener.peers_answering("lab/q/x") == 1
+            });
             let context = core::ptr::from_ref(&SHARED_GET_ENDS)
                 .cast_mut()
                 .cast::<core::ffi::c_void>();

@@ -277,6 +277,17 @@ pub struct Moved {
     pub added: BTreeSet<String>,
 }
 
+#[cfg(test)]
+impl Moved {
+    /// A change that moves `paths`, all of which a parent holds.
+    pub fn of(paths: &[&str]) -> Moved {
+        Moved {
+            paths: paths.iter().map(ToString::to_string).collect(),
+            added: BTreeSet::new(),
+        }
+    }
+}
+
 /// One finding of [`Gate::change`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
@@ -284,6 +295,21 @@ pub struct Found {
     /// calls): a parent that has a finding of this key has this finding.
     pub key: String,
     pub text: String,
+}
+
+impl Found {
+    /// The finding whose text is `<file>:<line>: ...`, its key without the line; the key of any
+    /// other text is the text.
+    pub fn at_line(text: String) -> Found {
+        let mut parts = text.splitn(3, ':');
+        let key = match (parts.next(), parts.next(), parts.next()) {
+            (Some(file), Some(line), Some(rest)) if line.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("{file}:{rest}")
+            }
+            _ => text.clone(),
+        };
+        Found { key, text }
+    }
 }
 
 /// One count of [`Gate::counts`].
