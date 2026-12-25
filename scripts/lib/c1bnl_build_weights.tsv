@@ -1405,7 +1405,6 @@ zenoh:api::config::tests:::393d45d5 56 zenoh:5e184710
 zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 62 zenoh:fe07958a
 zenoh:api::loader:::8fa37c02 54 zenoh:26e0c2f4
 zenoh:api::plugins:::5b69e0e8 70 zenoh:893ee6d6
-zenoh:api::receive_watch:::d3b899f3 55 zenoh:a9230d61
 zenoh:api::session::advanced_host:::949961f5 69 zenoh:6693ceaf
 zenoh:api::session::coop_engine:::72f83dc3 57 zenoh:926661e9
 zenoh:api::session::coop_engine:::c7d90385 61 zenoh:0139c797

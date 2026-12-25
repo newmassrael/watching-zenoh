@@ -11708,15 +11708,6 @@
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
 
-# The watch that keeps the receive runtime reading beside a callback that blocks, which the
-# cooperative engine's sessions start and a build that also names `engine-tokio` does not compile:
-# its judging of the workers and what the callbacks say to it. The filter is the module, so a test
-# added there is run.
-"zenoh:api::receive_watch:::d3b899f3" = "zenoh|hook|api::receive_watch::|"
-"zenoh:api::receive_watch:::d3b899f3 -default" = ""
-"zenoh:api::receive_watch:::d3b899f3 engine-coop" = ""
-"zenoh:api::receive_watch:::d3b899f3 transport_tcp" = ""
-
 # What a session lends `zenoh-ext` (`advanced-host`, wz's own addition, which `WZ_EXTENSION` in
 # `feature_public_surface_census.py` holds to this table): a closed session refused, a peer and
 # a node lending their engine, the clock stamping as the configuration says, and the readings of

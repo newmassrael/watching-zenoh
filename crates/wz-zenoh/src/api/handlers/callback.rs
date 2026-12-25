@@ -110,7 +110,7 @@ impl<T> Callback<T> {
     /// Call the inner callback.
     #[inline]
     pub fn call(&self, arg: T) {
-        #[cfg(all(unix, feature = "engine-coop", not(feature = "engine-tokio")))]
+        #[cfg(all(unix, feature = "engine-coop"))]
         crate::api::receive_watch::called();
         self.callable.call(arg)
     }
@@ -119,7 +119,7 @@ impl<T> Callback<T> {
     where
         T: CallbackParameter,
     {
-        #[cfg(all(unix, feature = "engine-coop", not(feature = "engine-tokio")))]
+        #[cfg(all(unix, feature = "engine-coop"))]
         crate::api::receive_watch::called();
         self.callable.call_with_message(msg)
     }

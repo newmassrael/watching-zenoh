@@ -81,7 +81,7 @@ pub(crate) mod sample;
 pub(crate) mod key_expr;
 // The watch of the receive runtime, whose workers call the callbacks of the cooperative engine's
 // sessions on a POSIX host.
-#[cfg(all(unix, feature = "engine-coop", not(feature = "engine-tokio")))]
+#[cfg(all(unix, feature = "engine-coop"))]
 pub(crate) mod receive_watch;
 pub(crate) mod scouting;
 #[cfg(feature = "shared-memory")]
