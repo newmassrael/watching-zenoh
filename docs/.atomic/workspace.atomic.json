@@ -5133,6 +5133,47 @@
         "A send the test system could not carry is still logged as sent, and a send before the dial still ends in the case's verdict; the next change of the conformance cases takes both.",
         "listen_names::a_host_resolved_later_is_dialled_by_the_opens_retry fails in the features wz-capi-c builds the engine with: its retry lasts 1 ms, and that build holds the handshake of the last dial to the retry's end."
       ]
+    },
+    "Round 7524": {
+      "decision_summary": "Every python tool reads the table of memory budgets, each for its own rows, and every unit was keyed by the whole table, so a landing that changed one tool's budget asked again for 3,253 units. A unit whose scripts read the table only through the module that holds a tool to its budget, and whose own build reads no source that names it, is now keyed by the rows of the tools it runs and imports.",
+      "changes_bullets": [
+        "scripts/lib/lane_digest.py: the table is listed with the rows of the unit's tools (tool-rows) in place of its blob; a part asks its own build and not the lane's; an analysis carried to another commit is taken only where those rows are the same there"
+      ],
+      "verification_bullets": [
+        "lane_digest.py --select over a change of one unrelated row: 3,253 units with every part keyed by the blob, 458 at 4741c705249",
+        "lane_digest selftest 574 cases; taking out the check of a carried analysis, of a carried part, of a script that reads the table by itself, of a leg's build or of a crate's build turned a case red, each alone",
+        "land_preflight.py --tip at 4741c705249 onto 6f0bd337c4b ended 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "about a hundred lanes that run whole are keyed by every file under scripts/, so a landing that changes one script asks 328 units again; the cause is not confirmed"
+      ]
+    },
+    "Round 7525": {
+      "decision_summary": "The door asks the selftest of each gate whose inputs an item moves, and waits for the longest. In 10 of the 16 doors of 2026-12-25 whose arms took more than 50 seconds, that was the selftest of pico_windows_package.py: any manifest of the workspace, bx.toml and the profiles call it.\n\nIt resolves many builds from one tree, and each resolve read the same declaration and registers again: one profiled run asked for 718 TOML readings of 16 different texts. It also judged the same headers once an arm and once a naming, and numbered each header it copied from a fresh reading of the registers.\n\nEach is now read once a run. What a caller gets is a copy of its own, so none can change what another reads, and the file is still opened each time, so the record of what a build read still names it. No check was dropped or shortened.",
+      "changes_bullets": [
+        "wz_config.read_decl_toml keeps the reading of a text and hands each caller a copy; workspace_dependencies answers a crate once a process",
+        "shipped_names keeps the words found in a text, and looks for the package's own words only where a core name was found",
+        "pico_windows_package.stage_headers numbers all the headers of one staging from one reading of the registers"
+      ],
+      "verification_bullets": [
+        "pico_windows_package.py --selftest, whole run: 75.4 s before with 49.7 s of its own CPU; 41.4 s after at a load of 64, and 37.5 s in this item's door",
+        "CPU was read once more before the change to shipped_names was made: 23.8 s",
+        "Profiled: 177.0 s before, 56.5 s after; 718 TOML readings asked, 16 made",
+        "wz_config.py --selftest is not faster by it: 55.8 s, a third of it reading the Kconfig files",
+        "pico_windows_package.py, shipped_names.py and wz_config.py --selftest exit 0, with new cases for the one reading, each caller's own copy, a refusal said twice and the one numbering",
+        "land_preflight.py --tip exits 0 in 51.9 s with every gate judged",
+        "Not run: Layer C0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The selftest still reads the Kconfig files once a resolve, 78 times; wz_config's own reads them 215 times",
+        "gate scopes took 23.2 s in this item's door; what it asks is not narrowed here"
+      ]
     }
   },
   "inventory_entries": {
