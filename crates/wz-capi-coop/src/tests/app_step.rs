@@ -657,7 +657,7 @@ fn what_a_stack_receives_in_a_lent_place_is_heard_in_order() {
 /// the program takes bytes again the same steps read every query. Turned red by a report that asks
 /// the link's queue apart from whether the link is read (`DirectFace::tell_facts`, `stopped`), and
 /// by a step that reads nothing of a stopped link telling the link holds nothing once it is let go
-/// (`ReadFacts::after_step`).
+/// (`face_read`'s walk of `ThroughInput::Serve`, whose end answers `Walked::Held`).
 #[cfg(all(feature = "query", wz_owes_answers))]
 #[test]
 fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {

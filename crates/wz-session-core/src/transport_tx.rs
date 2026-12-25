@@ -2838,7 +2838,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _sender = (!R::SENDS_END_IN_CALL)
                 .then(|| SenderInside::mark(self.tx.conduits.sender_flag(priority)));
             #[cfg(feature = "transport-batching")]
-            let in_window = window_joins(self.tx.conduits.windows(), rides.is_held());
+            let in_window = window_joins(self.tx.conduits.windows(), rides);
             // A build without batching opens no window and holds no reply.
             #[cfg(not(feature = "transport-batching"))]
             let in_window = false;
@@ -3032,16 +3032,18 @@ impl GroupTxLimits {
 }
 
 /// The conduit a network message rides: its priority, whether its reliable channel, and how it rides
-/// the frame. Three bytes, passed in a register.
+/// the frame. Three bytes, passed in a register. The channel and the ride come first, in the order
+/// they are handed on in ([`PushOn`]), so a sender takes the two on as one word.
 #[cfg(wz_data_send)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct Conduit {
-    /// The priority the message is sent at, before its transport maps it to a conduit it runs.
-    pub priority: Priority,
     /// Whether it rides the reliable channel.
     pub reliable: bool,
     /// How it rides its conduit's frame.
     pub rides: crate::send_place::Rides,
+    /// The priority the message is sent at, before its transport maps it to a conduit it runs.
+    pub priority: Priority,
 }
 
 #[cfg(wz_data_send)]
@@ -4185,12 +4187,21 @@ pub(crate) const REPLIES_LOST: u64 = 1 << 3;
 const WINDOW_DRAINING: u64 = 1 << 4;
 
 /// Whether a message joins its conduit's open frame under `windows` (one read of the word):
-/// inside the caller's or the link's window, or, for a `reply`, inside the hold of the replies.
-/// Gated as the emit chokepoint that reads it.
+/// inside the caller's or the link's window, or, for a reply, as `rides` says, inside the hold of
+/// the replies. Gated as the emit chokepoint that reads it.
 #[cfg(all(feature = "transport-batching", wz_data_send))]
-fn window_joins(windows: u64, reply: bool) -> bool {
-    windows & (WINDOW_CALLER | WINDOW_LINK) != 0 || (reply && windows & WINDOW_REPLIES != 0)
+fn window_joins(windows: u64, rides: crate::send_place::Rides) -> bool {
+    windows & (WINDOW_CALLER | WINDOW_LINK) != 0
+        || (rides.is_held() && windows & WINDOW_REPLIES != 0)
 }
+
+// What a message's conduit and the push on it have in common lies at the same bytes of both.
+#[cfg(wz_data_send)]
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(Conduit, reliable) == offset_of!(PushOn, class));
+    assert!(offset_of!(Conduit, rides) == offset_of!(PushOn, rides));
+};
 
 /// Open (`open`) or close the window `bit` of `word`, leaving the others as they are: whether
 /// this call changed it, so of two that open it at once one is told it did. Out of line, as
@@ -5263,11 +5274,12 @@ pub(crate) enum ConduitTake {
 
 /// The conduit a message is pushed on and how it joins it ([`TxRoute::push`]): its priority, its
 /// channel, how it rides the conduit's frame (`rides`), and whether its sender holds the room of its
-/// frames (`reserved`).
+/// frames (`reserved`). The channel and the ride lie as they do in the message's [`Conduit`]; what a
+/// build of one conduit does not read, the priority, comes behind what every build does.
 #[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub(crate) struct PushOn {
-    pub(crate) priority: Priority,
     /// The channel: the frame's R flag and the budget it is cut by.
     pub(crate) class: FrameClass,
     pub(crate) rides: crate::send_place::Rides,
@@ -5276,6 +5288,7 @@ pub(crate) struct PushOn {
     /// whose frame its sender drains first.
     #[cfg(not(feature = "transport-qos"))]
     pub(crate) express: bool,
+    pub(crate) priority: Priority,
     /// The message is a control message, whatever conduit it rides
     /// ([`crate::send_place::PlaceMessage`]).
     #[cfg(feature = "link-loss-detail")]
@@ -5492,24 +5505,36 @@ mod window_word_tests {
 #[cfg(all(test, feature = "transport-batching", wz_data_send))]
 mod window_join_tests {
     use super::{window_joins, WINDOW_CALLER, WINDOW_DRAINING, WINDOW_LINK, WINDOW_REPLIES};
+    use crate::send_place::Rides;
 
     /// Every message joins the caller's and the link's window; the hold of the replies is joined
     /// by a reply alone; with nothing open nothing joins. Turned red by a hold that a message which
     /// is not a reply joins, or a window a message does not join.
     #[test]
     fn a_message_joins_the_windows_it_belongs_to() {
+        let others = [
+            Rides::Alone,
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            Rides::Pair,
+        ];
+        let reply = Rides::HeldReply;
         for open in [WINDOW_CALLER, WINDOW_LINK] {
-            assert!(window_joins(open, false), "any message joins {open}");
-            assert!(window_joins(open, true), "a reply joins {open}");
+            for rides in others {
+                assert!(window_joins(open, rides), "{rides:?} joins {open}");
+            }
+            assert!(window_joins(open, reply), "a reply joins {open}");
         }
-        assert!(window_joins(WINDOW_REPLIES, true), "a reply joins the hold");
         assert!(
-            !window_joins(WINDOW_REPLIES, false),
-            "what is not a reply does not"
+            window_joins(WINDOW_REPLIES, reply),
+            "a reply joins the hold"
         );
-        assert!(!window_joins(0, true), "nothing open, nothing joined");
+        for rides in others {
+            assert!(!window_joins(WINDOW_REPLIES, rides), "{rides:?} does not");
+            assert!(!window_joins(0, rides), "nothing open, nothing joined");
+        }
+        assert!(!window_joins(0, reply), "nothing open, nothing joined");
         assert!(
-            !window_joins(WINDOW_DRAINING, true),
+            !window_joins(WINDOW_DRAINING, reply),
             "a drain is no window to join"
         );
     }
