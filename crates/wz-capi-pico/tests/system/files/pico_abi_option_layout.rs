@@ -41,15 +41,6 @@
 //! build, absent mbedtls headers, or absent C compiler all panic with the
 //! provisioning hint, matching `zenoh_pico_shared_library`'s contract.
 
-#![cfg(all(
-    feature = "query",
-    feature = "queryable",
-    feature = "liveliness",
-    feature = "unstable-api",
-    feature = "connectivity",
-    feature = "multi-thread"
-))]
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -532,12 +523,14 @@ fn wz_layout(ty: &str) -> Layout {
 }
 
 #[test]
-#[ignore = "compiles a probe against the CMake-built reference headers; run by run-ci Layer E"]
+#[ignore = "compiles a probe against the CMake-built reference headers; run by run-ci Layer Epico"]
 fn pico_option_structs_match_the_reference_header_layout() {
-    let work = std::env::temp_dir().join("wz-pico-option-layout");
+    let _program = crate::programs::admit();
+    // Named by the process, so two runs on one host compile no probe into each other's.
+    let work = std::env::temp_dir().join(format!("wz-pico-option-layout-{}", std::process::id()));
     std::fs::create_dir_all(&work).expect("scratch dir");
-
     let measured = measure_reference(&work);
+    std::fs::remove_dir_all(&work).expect("the scratch dir is let go of");
 
     // CALIBRATION FIRST: the probe must have observed the UNSTABLE-ON layout,
     // i.e. it really did read the reference build's config rather than some

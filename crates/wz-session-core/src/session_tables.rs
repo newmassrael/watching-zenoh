@@ -2955,13 +2955,12 @@ impl PlainWay {
 }
 
 /// A plain put of a write filter's way as its plan holds it ([`WriteFilterRow::planned_put`]):
-/// the filter's key named by the head's declaration alone, the head and the facts it is sent from.
-/// Made by the row alone, from a plan it checked, so no holder pairs a key with a head of its own.
+/// the filter's key named by the declaration of the way's head alone, and the facts it is sent from.
+/// Made by the row alone, from a plan it checked.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[derive(Clone, Copy, Debug)]
 pub struct PlannedPut<'r> {
     key: crate::named_key::NamedKey<'r>,
-    head: crate::lent_push::PutHead,
     params: crate::publish_options::PlainPutParams,
 }
 
@@ -2971,11 +2970,6 @@ impl<'r> PlannedPut<'r> {
     /// sender gave ([`WriteFilterRow::planned_put`]).
     pub fn key(&self) -> crate::named_key::NamedKey<'r> {
         self.key
-    }
-
-    /// The Put's head.
-    pub fn head(&self) -> crate::lent_push::PutHead {
-        self.head
     }
 
     /// The facts the Put is sent from.
@@ -3204,7 +3198,6 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         let head = self.plain.get()?.head?;
         Some(PlannedPut {
             key: crate::named_key::NamedKey::by_head(key, &head)?,
-            head,
             params: self.words.facts.levels().plain_params()?,
         })
     }
