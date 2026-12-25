@@ -1085,6 +1085,22 @@ mod searches {
         (listener, client)
     }
 
+    /// Read `engine` until `done`, fewer than [`READS`] of the reads awake: one whose wait spent its
+    /// bound gives the turn to the other threads, as the world's sleep moves its clock alone.
+    fn reads_until(sim: &Sim, engine: &IpEngine, what: &str, done: impl Fn() -> bool) {
+        let mut awake = 0;
+        while !done() {
+            let from_us = sim.clock().now_us();
+            let _ = wz_capi_port::SessionDrive::read(engine, false);
+            if sim.clock().now_us() == from_us {
+                awake += 1;
+                assert!(awake < READS, "{what}");
+            } else {
+                wz_host_sync::yield_now();
+            }
+        }
+    }
+
     /// The read takes the Interest, waits on nothing for the place, and is woken to answer by the
     /// let go of the thread that holds it, whenever that comes: before the read looks at the face,
     /// between its step and its wait's look, or while it sleeps in the wait. The world's clock
@@ -1240,18 +1256,9 @@ mod searches {
                     },
                 );
                 let_go.unpark();
-                let mut awake = 0;
-                while engine.told_owes(1) {
-                    let from_us = sim.clock().now_us();
-                    let _ = wz_capi_port::SessionDrive::read(engine, false);
-                    if sim.clock().now_us() == from_us {
-                        awake += 1;
-                        assert!(awake < READS, "a read that owes sleeps");
-                    } else {
-                        // The world's sleep moves its clock alone: the other sends run now.
-                        wz_host_sync::yield_now();
-                    }
-                }
+                reads_until(sim, engine, "a read that owes sleeps", || {
+                    !engine.told_owes(1)
+                });
                 if rested.load(Ordering::SeqCst) > 0 {
                     assert_eq!(
                         sim.clock().now_us(),
@@ -1401,12 +1408,9 @@ mod searches {
                 InterestKinds::SUBSCRIBERS,
             );
             a_declaration_beside(sim, &listener, &peer, |engine| {
-                let mut reads = 0;
-                while !peer.seen(|s| s.interest_finals.contains(&FILTER_INTEREST)) {
-                    assert!(reads < READS, "the answer heard by the peer");
-                    let _ = wz_capi_port::SessionDrive::read(engine, false);
-                    reads += 1;
-                }
+                reads_until(sim, engine, "the answer heard by the peer", || {
+                    peer.seen(|s| s.interest_finals.contains(&FILTER_INTEREST))
+                });
             });
         });
     }
@@ -1423,12 +1427,10 @@ mod searches {
             sim.advance_ms(2_000);
             a_declaration_beside(sim, &listener, &peer, |engine| {
                 let sent = || engine.takes.keep_alives.load(Ordering::SeqCst);
-                let (before, mut reads) = (sent(), 0);
-                while sent() == before {
-                    assert!(reads < READS, "the KeepAlive sent by the read");
-                    let _ = wz_capi_port::SessionDrive::read(engine, false);
-                    reads += 1;
-                }
+                let before = sent();
+                reads_until(sim, engine, "the KeepAlive sent by the read", || {
+                    sent() > before
+                });
             });
         });
     }
