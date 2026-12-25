@@ -778,11 +778,11 @@ mod tests {
         let mut rx = UnicastRx::new(router);
         let mut ended = None;
         let mut events = 0usize;
-        rx.sweep(TIMEOUT_MS - 1, &mut |_event: IterationEvent<'_, '_>| {
+        rx.sweep(TIMEOUT_MS, &mut |_event: IterationEvent<'_, '_>| {
             events += 1
         });
-        assert_eq!(events, 0, "not yet due");
-        rx.sweep(TIMEOUT_MS, &mut |event: IterationEvent<'_, '_>| {
+        assert_eq!(events, 0, "its window may not have passed whole yet");
+        rx.sweep(TIMEOUT_MS + 1, &mut |event: IterationEvent<'_, '_>| {
             if let IterationEvent::ReassemblyTimeout(count) = event {
                 ended = Some(count);
             }
@@ -829,12 +829,12 @@ mod tests {
             UnicastRx::new(router)
         };
         let mut named = Timeouts(0);
-        begun().sweep(TIMEOUT_MS, &mut named);
+        begun().sweep(TIMEOUT_MS + 1, &mut named);
         assert_eq!(named.0, 1, "the named sink is told of the chain that ended");
         let mut behind = Timeouts(0);
         {
             let object: &mut dyn EventSink = &mut behind;
-            begun().sweep(TIMEOUT_MS, object);
+            begun().sweep(TIMEOUT_MS + 1, object);
         }
         assert_eq!(behind.0, 1, "and so is one behind a trait object");
     }
@@ -867,13 +867,13 @@ mod tests {
         let mut rx = UnicastRx::new(lend.clone());
         let mut events = 0usize;
         lend.lend_for(&mut router, || {
-            rx.sweep(TIMEOUT_MS, &mut |_event: IterationEvent<'_, '_>| {
+            rx.sweep(TIMEOUT_MS + 1, &mut |_event: IterationEvent<'_, '_>| {
                 events += 1
             });
         });
         assert_eq!(events, 0, "the link's receive sweeps nothing");
         assert_eq!(router.active_chains(), 1);
-        assert_eq!(router.sweep(TIMEOUT_MS), 1);
+        assert_eq!(router.sweep(TIMEOUT_MS + 1), 1);
         assert_eq!(router.active_chains(), 0);
     }
 
