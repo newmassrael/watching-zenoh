@@ -153,14 +153,17 @@ typedef uint8_t zext_e2e_has_t;
  * own monotonic clock when the program gives none.
  *
  * THE POLL is the program's to call on its own cadence, which is how a
- * single-threaded program and a program that steps its sessions drive it; a
+ * program of one thread and a program that steps its sessions drive it; a
  * build with tasks can have the library poll on a task of its own.
  *
  * THREADS. One supervisor may be called from several threads, each function
  * under its lock. The time base and the closure run inside that lock on the
- * thread that polls, so neither may call a function of its own supervisor. In
- * the single-threaded arm a call of a session's functions on another thread
- * meanwhile is a second call at once (session.h). */
+ * thread that polls, so neither may call a function of its own supervisor.
+ * @arm(single-threaded)
+ * In the single-threaded arm a call of a session's functions on another thread
+ * meanwhile is a second call at once (session.h).
+ * @arm-end
+ */
 
 /* One row of the program's table, owned by the supervisor while it lives. Its
  * size is fixed with this header, as an array of rows the program allocates
@@ -289,8 +292,8 @@ zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_);
  * dropped; the callback then runs on that task. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped supervisor; Z_EINVAL for a period of 0 or a task already
  * running; ZEXT_ERR_GENERIC when the host gave no thread. Stopping waits for the
- * task, and is refused with ZEXT_ERR_GENERIC from the task itself. Declared in the
- * multi-threaded arm only, as the tasks of the drop-in are. */
+ * task, and is refused with ZEXT_ERR_GENERIC from the task itself. Declared
+ * under Z_FEATURE_MULTI_THREAD only, as the tasks of the drop-in are. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_stream_supervisor_start_task(const zext_loaned_stream_supervisor_t *this_,
@@ -353,8 +356,12 @@ ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
  * OWNERSHIP AND THREADS. As for the segment sender: owned from *_new until
  * *_drop, which leaves the null state; the functions take the loan; a refusal
  * string is the program's to drop. One handle may be called from several
- * threads. In the single-threaded arm a call of a session's functions on
- * another thread meanwhile is a second call at once (session.h). */
+ * threads.
+ * @arm(single-threaded)
+ * In the single-threaded arm a call of a session's functions on another thread
+ * meanwhile is a second call at once (session.h).
+ * @arm-end
+ */
 
 typedef struct zext_owned_e2e_sender_t {
   void *_handle;
