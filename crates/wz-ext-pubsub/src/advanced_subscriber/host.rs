@@ -2124,11 +2124,14 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         }
         // SAFETY: as above.
         Entry::GetRoom { last: false } => unsafe { pay_history(shared) },
+        // No row came in the time a get of the owed history would have had: it ends as one no
+        // publisher answered, each of the two counts it is taken up with given back.
         Entry::GetRoom { last: true } => {
             // SAFETY: as above.
-            let run = unsafe { decide(shared, State::owed_history_given_up) };
-            // SAFETY: as above.
-            unsafe { hand_run(shared, run, None) };
+            if unsafe { decide(shared, State::takes_owed_history) } {
+                finish_get(shared, Finish::History);
+                finish_get(shared, Finish::History);
+            }
         }
         Entry::Tick(job @ (Job::Periodic | Job::Source(_))) => {
             let mut from = 0;

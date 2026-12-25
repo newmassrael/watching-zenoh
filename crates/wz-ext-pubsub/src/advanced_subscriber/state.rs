@@ -2700,17 +2700,6 @@ impl State {
         self.owe_history();
         self.global_pending_queries -= 1;
     }
-
-    /// No row came for the owed history in the time a get of it would have had: it ends as one no
-    /// publisher answered. One that waits for another get of every history is asked at that end.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn owed_history_given_up(&mut self) -> Run {
-        if self.takes_owed_history() {
-            self.global_pending_queries = 1;
-            return self.history_ended();
-        }
-        Run::NONE
-    }
 }
 
 #[cfg(test)]
