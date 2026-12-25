@@ -6541,6 +6541,28 @@
       "carry_forward_bullets": [
         "wz-runtime-posix --all-features does not compile for x86_64-pc-windows-msvc: ten unused items of windows/completion.rs, windows_marks.rs and windows_packets.rs, which are gated by alloc and used by the heap profile alone"
       ]
+    },
+    "Round 7588": {
+      "decision_summary": "The walk of a configuration document does nothing beside its text that the text does not ask for: a byte it matched is consumed without a test of where a character ends, a blank between two tokens takes no call, a value's name is passed over a word at a time, and a set of policies ends its walk at the last it states. What is read, its order, its refusals and their places are as they were.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/json5_lex.rs: a matched byte is consumed as the character it is; blanks are passed over where they are met, and the call is made for a comment.",
+        "crates/wz-session-core/src/policy_binding.rs: the names of a policy's values are passed over by words up to the NUL.",
+        "crates/wz-session-core/src/policy_document.rs: a set of policies keeps the place past the last it states, and the walk of a set of limits is one loop.",
+        "docs/size/steps/reloc-free.md, section 7.3.6, and the step's register row: the design and the sizes measured."
+      ],
+      "verification_bullets": [
+        "cargo test --lib: wz-session-core, json5 67 passed and policy_ 154 passed; wz-capi-pico in its rich multi-threaded form, config, 108 passed.",
+        "cargo clippy --all-targets -D warnings: wz-session-core by default, wz-capi-pico in that form, wz-capi-coop in the features of its engine leg: clean.",
+        "size-verdict.sh over the four images against the merge base ca25261a06: flash and static RAM +0 in each; no body of the step is in one.",
+        "land_preflight.py --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions the step takes off an open are estimated at 1,200 and not measured.",
+        "The rest of the design stands to be built: the open's reads of the stated values, the row an entry is written to, and the document's frame."
+      ]
     }
   },
   "inventory_entries": {
