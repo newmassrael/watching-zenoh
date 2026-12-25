@@ -1301,8 +1301,8 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "request-target",
         "WZ_POLICY_REQUEST_TARGET",
-        &["omit", "carry"],
-        "omit",
+        &["carry", "omit"],
+        "carry",
     ),
     (
         "consolidation-numbering",
@@ -1622,8 +1622,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh", "query"),
     ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh-c", "answer-err"),
     ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh", "answer-err"),
-    ("WZ_POLICY_REQUEST_TARGET", "zenoh-c", "carry"),
-    ("WZ_POLICY_REQUEST_TARGET", "zenoh", "carry"),
     (
         "WZ_POLICY_CONSOLIDATION_NUMBERING",
         "zenoh-c",
