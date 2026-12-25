@@ -38,7 +38,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use crate::id_order::{halve, order_of};
+use crate::id_order::{halve, IdOrder};
 use crate::policy::{SessionPolicy, SnapshotField};
 
 /// What holds one value of a policy or a limit. Each scope lies inside the one before it, except
@@ -731,10 +731,11 @@ impl ValueNames {
         };
         let mut place = 0usize;
         while let [0, after @ ..] = rest {
-            if let Some([] | [0, ..]) = strip_name(after, id) {
+            let (left, is_all) = past_shared(after, id);
+            if is_all && matches!(left, [] | [0, ..]) {
                 return Some(place);
             }
-            rest = past_name(after);
+            rest = past_name(left);
             place = place.saturating_add(1);
         }
         None
@@ -785,15 +786,24 @@ impl Iterator for ValueNameIter {
 
 /// `text` past `name` where it starts with it; `None` where it does not or `name` holds a NUL.
 const fn strip_name<'t>(text: &'t [u8], name: &[u8]) -> Option<&'t [u8]> {
+    match past_shared(text, name) {
+        (left, true) => Some(left),
+        _ => None,
+    }
+}
+
+/// `text` past the bytes it shares with the start of `name`, none of them a NUL, and whether they
+/// are the whole of `name`.
+const fn past_shared<'t>(text: &'t [u8], name: &[u8]) -> (&'t [u8], bool) {
     let (mut text, mut name) = (text, name);
     loop {
         match (text, name) {
-            (_, []) => return Some(text),
+            (_, []) => return (text, true),
             ([byte, text_rest @ ..], [want, name_rest @ ..]) if *byte == *want && *want != 0 => {
                 text = text_rest;
                 name = name_rest;
             }
-            _ => return None,
+            _ => return (text, false),
         }
     }
 }
@@ -1160,8 +1170,8 @@ impl PolicyEntry {
         }
     }
 
-    /// The places of `table`'s rows in the order of their ids ([`order_of`]).
-    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> [u8; N] {
+    /// The places of `table`'s rows in the order of their ids.
+    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> IdOrder<N> {
         let mut ids: [&[u8]; N] = [&[]; N];
         let mut room: &mut [&[u8]] = &mut ids;
         let mut rest: &[Self] = table;
@@ -1170,23 +1180,16 @@ impl PolicyEntry {
             room = after;
             rest = tail;
         }
-        order_of(&ids)
+        IdOrder::of(&ids)
     }
 
-    /// The place in `table` of the policy whose id's bytes are `id`, found by the `order`
-    /// [`Self::order_by_id`] made of it: the one search of a table by an id at run time. An id's
-    /// bytes are read only where the length its row holds is the one asked for.
+    /// The place in `table` of the policy whose id's bytes are `id`, among `alike`, the places of
+    /// the rows whose id is as long ([`IdOrder::of_length`]): the one search of a table by an id at
+    /// run time.
     // One body for every reader, rather than the walk copied into each.
     #[inline(never)]
-    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &[u8]) -> Option<usize> {
-        halve(order, |place| {
-            let entry = table.get(place)?;
-            Some(
-                usize::from(entry.id_len)
-                    .cmp(&id.len())
-                    .then_with(|| entry.id_bytes().cmp(id)),
-            )
-        })
+    pub(crate) fn place_by(alike: &[u8], table: &[Self], id: &[u8]) -> Option<usize> {
+        halve(alike, |place| Some(table.get(place)?.id_bytes().cmp(id)))
     }
 
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
@@ -1741,7 +1744,8 @@ mod tests {
     fn every_row_reads_its_names_back_by_place_and_by_id() {
         let table = &crate::policy::POLICIES;
         let order = PolicyEntry::order_by_id(table);
-        let place_in = |id: &str| PolicyEntry::place_by(&order, table, id.as_bytes());
+        let place_in =
+            |id: &str| PolicyEntry::place_by(order.of_length(id.len()), table, id.as_bytes());
         assert_eq!(place_in(""), None);
         for (row, entry) in table.iter().enumerate() {
             let (id, values) = (entry.id(), entry.values());
