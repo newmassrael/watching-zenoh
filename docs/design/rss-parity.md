@@ -703,7 +703,7 @@ What the resident set counts is how many pages the open's writes fall on.
 
 ### 10.2 Reading
 
-`crates/wz-capi-pico/tests/region_pages.rs`, `a_listening_sessions_resident_pages_measured`, run
+`crates/wz-capi-pico/tests/system/files/region_pages.rs`, `a_listening_sessions_resident_pages_measured`, run
 with `--ignored --nocapture` in the form of the package library's Linux twin (its features with
 `object-pool,session-memory`, the limits `WZ_LIMIT_PICO_FRAG_MAX_BYTES=300000`,
 `WZ_LIMIT_MAX_PENDING_QUERIES=10000`, `WZ_LIMIT_HELD_SAMPLES=800`,

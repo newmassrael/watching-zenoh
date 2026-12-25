@@ -356,6 +356,16 @@ fn main() {
     if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_COMMIT_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
+    // Whether the queue of a program's link may lie apart from its row: on a target whose system
+    // gives pages, a memory of which gives each link past a session's first its queue as it takes
+    // its row (`ArenaMemory::link_queues`). Elsewhere the block holds every queue, past the rows.
+    println!("cargo:rustc-check-cfg=cfg(wz_queues_parted)");
+    if set("CARGO_FEATURE_APP_TRANSPORT")
+        && !matches!(policy, TablePolicy::OnUse)
+        && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS"))
+    {
+        println!("cargo:rustc-cfg=wz_queues_parted");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
     match link_supply(&policy) {
@@ -838,13 +848,16 @@ fn main() {
         }
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // periodic jobs, the queries waited for, the lists published and the plans. Their rows lie
-    // apart from the fields the open writes where the session's block is the system's pages and an
-    // arena is reserved in it, which leaves them no page of a session that uses none.
+    // answers owed, the periodic jobs, the queries waited for, the lists published and the plans.
+    // Their rows lie apart from the fields the open writes where the session's block is the system's
+    // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
-    let engine_tables =
-        plans || pushes_apart || set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_REPLAY_CACHE");
+    let engine_tables = plans
+        || pushes_apart
+        || owes_answers
+        || set("CARGO_FEATURE_TICKER")
+        || set("CARGO_FEATURE_REPLAY_CACHE");
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
         if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_HOST_PAGES") {

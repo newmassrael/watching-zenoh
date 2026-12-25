@@ -128,7 +128,7 @@ fn schema_of<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
 /// source's, which lies there already.
 fn stamp_id<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
     let (_, zid) = sample.timestamp?;
-    if sample.source_info.is_some_and(|by| by.zid_prefix() == zid) {
+    if sample.source_info.is_some_and(|by| by.zid == zid) {
         return None;
     }
     Some(zid.get(..ZID_BYTES).unwrap_or(zid))
@@ -267,7 +267,7 @@ impl Record {
         }
         if let Some(source) = sample.source_info {
             shape |= SOURCE;
-            room.lay(source.clone())?;
+            room.lay(source.to_info())?;
         }
         if let Some((time, _)) = sample.timestamp {
             shape |= STAMPED;
@@ -354,7 +354,7 @@ impl Record {
                 qos: has(QOS).then(|| QosLevel::from_raw((shape >> QOS_AT) as u8)),
                 attachment: has(ATTACHMENT).then_some(attachment),
                 timestamp,
-                source_info,
+                source_info: source_info.map(SourceInfo::view),
                 encoding: has(ENCODING).then(|| (encoding, has(SCHEMA).then_some(schema))),
                 ..SampleRef::new(
                     core::str::from_utf8_unchecked(key),
@@ -701,7 +701,7 @@ pub(crate) fn sample_of<'a>(
     SampleRef {
         encoding: body.encoding.map(|of| (of.packed_id, of.schema)),
         attachment: body.attachment,
-        source_info,
+        source_info: source_info.map(SourceInfo::view),
         timestamp: timestamp.map(|stamp| (stamp.time, stamp.zid_prefix())),
         ..SampleRef::new(keyexpr, body.payload, body.kind, Reliability::Reliable)
     }

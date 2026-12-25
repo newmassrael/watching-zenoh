@@ -13,7 +13,7 @@ use wz_session_core::byte_run::RunRef;
 use wz_session_core::publish_options::KeptBody;
 use wz_session_core::publish_options::{KeptOwn, WriteBody, WriteOwn};
 #[cfg(wz_prepared_puts)]
-use wz_session_core::session_actions::{HeadPut, KeptPut};
+use wz_session_core::session_actions::{HeadPut, KeptKey, KeptPut};
 #[cfg(any(wz_prepared_group_puts, wz_promises))]
 use wz_session_core::session_tables::Presence;
 
@@ -593,7 +593,8 @@ fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink, B>(
     debug_assert!(sent.is_some(), "a link hands back a head it kept");
     let (failed, fate) = match sent {
         Some(Ok(Probed::NoRoom)) => (None, LegFate::NoRoom),
-        Some(sent) => leg_sent(actions, sent.map(|_| ())),
+        Some(Ok(_)) => (None, LegFate::Took),
+        Some(Err(error)) => leg_sent(actions, Err(error)),
         None => (None, LegFate::TookNothing),
     };
     LegSent {
@@ -1286,7 +1287,8 @@ impl LinkLeg<'_> {
         let (key, parts) = self.push_on(actions);
         let (failed, fate) = match actions.send_put(key, parts, send, push_ask(how)) {
             Some(Ok(Probed::NoRoom)) => (None, LegFate::NoRoom),
-            Some(sent) => leg_sent(actions, sent.map(|_| ())),
+            Some(Ok(_)) => (None, LegFate::Took),
+            Some(Err(error)) => leg_sent(actions, Err(error)),
             None => {
                 let wz_session_core::session_actions::SendAs {
                     reliable,
@@ -2418,13 +2420,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         kept: &Kept,
         way: Option<PlainPutParams>,
     ) -> Option<(
-        NamedKey<'k>,
+        KeptKey<'k>,
         lent_push::KeptHead,
         wz_session_core::session_actions::SendAs,
     )> {
-        // SAFETY: the caller's contract.
-        let named = unsafe { kept.named() }?;
         let head = kept.head()?;
+        // SAFETY: the caller's contract.
+        let named = KeptKey::of(|| unsafe { kept.named() })?;
         Some(match way {
             None => (named, head, kept.send()),
             Some(way) => (named, head.riding(way.qos), way.send()),

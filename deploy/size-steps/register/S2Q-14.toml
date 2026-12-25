@@ -1,0 +1,26 @@
+title = "the Query a walk leaves lies in its face's row, and its arrival is written once"
+design = "docs/size/steps/session2-stack.md"
+section = "9.10"
+status = "branch"
+branch = "s2-askroom2-1225"
+change = "I840f2e8d496db0bc558301321026e2d65524b254"
+families = ["query", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Takes 224 B off the frame every record's callback stands on, and pays the bytes S2Q-13 left owed.
+# Frames in pdef: walk_read 440 to 232 B, hand_asked 680 to 584, pin_and_call 136 to 88. A face's row
+# holds 224 B more of heap, at its end, written by the link's first Query. The figures below are the
+# reading of the branch over main 80bf85885ad (nostd +56, pdef +64, api +144) less S2Q-13's over
+# c1f7a59a090 (+72, +480, +544): a difference over two mains. Static RAM 0 in each.
+measured = ["nostd=-16", "pdef=-416", "api=-400"]
+estimate = [-420, 20]
+deletes = [
+    "the ask's room in the frame of a face's walk",
+    "the second find of a query's row as it arrives",
+    "the open mark of an Arrival, and its drop where it ended",
+    "the Request refused kept in Arriving, and Session::answer_refused",
+]
+adds = [
+    "AskRoom, one a face's row",
+]
+after = ["S2Q-13"]

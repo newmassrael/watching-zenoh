@@ -1,0 +1,17 @@
+title = "a put that failed on no link is answered before any failure is asked after"
+design = "docs/design/put-link-choice.md"
+section = "12.7"
+status = "branch"
+branch = "rxs-k5-1225"
+change = "I2fa60c8d17b4e93c5a01f7d6e8b2943c70d51ea4"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# LC-K3 MEASURED at bdadc5c814e: sixteen deletes with a report with threads 57,241, back under 57,547; sixteen bare
+# puts in one thread 20,746 against 20,358. LC-K4 MEASURED at 450dcbcadcd: the same puts 20,458 in one thread and
+# 21,349 with threads (26,831), the deletes 56,821, one put 2,868 to 2,785 and 3,177 to 3,124. So 100 are left for
+# this step, 6 a put. Not measured yet.
+# Images of 450dcbcadcd over main c1f7a59a090, every step of the branch under it: nostd +2,244, pdef +4,192, api
+# +4,144, ship +4,588, RAM 0.
+deletes = ["the comparisons of a sent put's answer with each link failure in SendWait::answer", "a kept put's key named, its text and its declaration judged again, in a build whose links read no key of it", "the fate of a sent leg read again from its answer in send_kept_on and in the take's send_as"]
+after = ["LC-K4"]

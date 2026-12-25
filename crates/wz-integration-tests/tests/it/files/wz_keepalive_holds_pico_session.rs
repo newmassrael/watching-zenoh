@@ -5,7 +5,7 @@
 //!
 //! ## Why this test exists
 //!
-//! `transport-keepalive` had a dozen host-side tests (`session_keepalive_tx.rs`,
+//! `transport-keepalive` had a dozen host-side tests (the session core's `bundle_tests`,
 //! `session_fsm_lease_deadline.rs`, ...) and ZERO cross-impl proof, while its
 //! codec sibling `codec-keep-alive` was proven against pico by
 //! `layer3_keep_alive.rs`'s byte-parity. That is the sibling-asymmetry shape:

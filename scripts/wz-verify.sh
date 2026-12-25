@@ -89,6 +89,8 @@
 # fleet run, the action. A placed binary that does not run here (a C library older than the one it
 # was linked against) is refused by name and never kept; nothing falls back to a build here, which
 # is the cost WZ_TOOL_BUILD=local takes on knowingly. A checkout with no store builds here.
+# With `none` nothing is built or asked of the fleet: where no binary answers the call, it says so
+# and ends in 2, which is no judgment.
 #
 # A run bx placed takes the binary bx laid in its copy at products/wz-verify, where the run's action
 # names that product among its inputs (`[actions.file-round]`): the landing makes it once, beside its
@@ -427,7 +429,60 @@ passes_as_of() {
     return 1
 }
 
-# The store's key, its writers and its pruning, on a repository made for it: no build, no gate.
+# Each package is spelled at its cargo call: scripts/lib/lane_digest.py reads what a call builds off
+# its words, and a package named through a variable leaves every lane that runs a gate reading the
+# whole tree (opaque), which a presubmit lane may not. The manifest is relative for the same reason: the
+# sources are built where the call stands, in the checkout or in the copy of build_sources.
+build_here() { # <target directory>
+    local target="$1"
+    case "$package" in
+    wz-verify)
+        cargo build --release --locked -q -p wz-verify --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
+        ;;
+    wz-home-path)
+        cargo build --release --locked -q -p wz-home-path --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
+        ;;
+    *)
+        echo "wz-verify.sh: no package $package to build" >&2
+        return 2
+        ;;
+    esac
+}
+# Where $from is built, apart from the checkout's own builds. Cargo names a package by its place under
+# its workspace, so a copy's library has the name of the checkout's, and judges a library built by the
+# times of the files it was built from. In one directory, a `cargo test --release` of the checkout found
+# the copy's library, whose files had not moved since, and tested the sources of another commit.
+made_in() {
+    printf '%s\n' "$target/of-sources"
+}
+# A copy built in the checkout's own directory, as this script did, is taken away: cargo then builds again
+# what was built from it.
+drop_shared() {
+    [[ ! -e "$target/sources" ]] || rm -rf -- "$target/sources"
+}
+# Build $from. It is copied to one place of the directory it is built in, so cargo builds again only what
+# differs from the build before it, and copied under that directory's lock: cargo judges a source
+# by its time, and one written before another caller's build ended would read as built.
+build_sources() {
+    local into at
+    into="$(made_in)"
+    at="$into/sources"
+    mkdir -p -- "$into"
+    if command -v flock >/dev/null 2>&1; then
+        exec 7>"$into/sources.lock"
+        flock 7
+    fi
+    rm -rf -- "$at" && cp -R -- "$from" "$at" || return 1
+    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$into" 7>&-)
+}
+# The same, with the binary left at <to> while the lock is held: another caller's build may take its
+# place in the target directory once it is not.
+build_to() {
+    build_sources && cp -- "$(made_in)/release/$package" "$1"
+}
+
+# The store's key, its writers and its pruning, and where cargo is told to build, on a repository made for
+# it: no build, no gate.
 # shellcheck disable=SC2329  # `expect` and `alone` call the function whose name they are given
 store_selftest() {
     local fixture failed=0 a b c d e p q names whole other
@@ -530,6 +585,19 @@ store_selftest() {
     expect "a copy with no git says the digest its checkout says, and what is built there is no source" \
         test "$plain $(sources_digest "$tree")" = "$sources $sources"
     rm -rf -- "$tree/tools/wz-verify/target"
+
+    # This script itself, in the fixture's checkout, asked a gate that allows no build.
+    local unbuilt rc=0
+    ln -s -- "$root/scripts" "$tree/scripts"
+    unbuilt="$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" || rc=$?
+    # Red when it builds the binary it lacks, or passes a gate nothing asked.
+    expect "a call that allows no build judges nothing where no binary is kept: $unbuilt" \
+        test "$rc ${unbuilt##*so }" = "2 \`a_gate\` was not asked"
+    printf '#!/bin/sh\n[ "$1" != sources ] || { echo %s; exit; }\necho "ran $3"\n' "$plain" >"$fixture/kept"
+    sources="$plain" keep_entry "$fixture/kept" "$(store_entry "$plain")"
+    expect "CONTROL: and is answered where one is" \
+        test "$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" = "ran a_gate"
+    rm -f -- "$tree/scripts"
 
     local store="$fixture/store" i now
     # What a slow writer has written so far is read off the store: its file holds the first half.
@@ -690,6 +758,33 @@ store_selftest() {
     # Red when pruning takes an entry a call has just found, or the count keeps one it has not.
     expect "past the count only what was used within the hour stays: $names" \
         test "$names" = "5 8.lock another-file "
+    # Where cargo is told to build, by a cargo that says it and leaves a binary there.
+    local target="$fixture/target" package=wz-verify sources=made of
+    cargo() {
+        local words="$*" into
+        into="${words##*--target-dir }"
+        printf '%s\n' "$into" >>"$fixture/built-in"
+        mkdir -p -- "$into/release" && printf 'of %s\n' "$PWD" >"$into/release/$package"
+    }
+    mkdir -p "$target/sources"
+    from="$tree"
+    for package in wz-verify wz-home-path; do
+        : >"$fixture/built-in"
+        (cd "$tree" && build_here "$target")
+        build_to "$fixture/copied"
+        of="$(paste -sd' ' "$fixture/built-in")"
+        # Red when a copy is built where a `cargo test --release` of the checkout builds.
+        expect "a copy's $package is built apart from the checkout's" \
+            test "$of" = "$target $target/of-sources"
+        # Red when what is taken is not what the copy's build left.
+        expect "and is the copy's" test "$(cat "$fixture/copied")" = "of $target/of-sources/sources"
+        expect "beside a checkout's that stays its own" test "$(cat "$target/release/$package")" = "of $tree"
+    done
+    drop_shared
+    # Red when what an earlier copy left in the checkout's directory still passes for the checkout's.
+    expect "a copy built in the checkout's directory is taken away" test ! -e "$target/sources"
+    expect "and nothing beside it" test -e "$target/release/wz-verify"
+    unset -f cargo
     rm -rf -- "$fixture"
     drop_made
     echo "wz-verify.sh selftest: $failed failure(s)"
@@ -715,6 +810,7 @@ if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
         target+="/$package"
         shift
     fi
+    drop_shared
     # The action's run reads nothing outside its copy: bx keeps what it makes by its own key.
     from="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-sources.XXXXXX")"
     made+=("$from")
@@ -764,44 +860,13 @@ fi
 
 cd "$root"
 binary="$target/release/$package"
-# Each package is spelled at its cargo call: scripts/lib/lane_digest.py reads what a call builds off
-# its words, and a package named through a variable leaves every lane that runs a gate reading the
-# whole tree (opaque), which a presubmit lane may not.
-build_here() {
-    local root="$1"
-    case "$package" in
-    wz-verify)
-        cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
-        ;;
-    wz-home-path)
-        cargo build --release --locked -q -p wz-home-path --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
-        ;;
-    *)
-        echo "wz-verify.sh: no package $package to build" >&2
-        return 2
-        ;;
-    esac
-}
-# Build $from. It is copied to one place beside the target directory, so cargo builds again only what
-# differs from the build before it, and copied under the target directory's lock: cargo judges a source
-# by its time, and one written before another caller's build ended would read as built.
-build_sources() {
-    local at="$target/sources"
-    mkdir -p -- "$target"
-    if command -v flock >/dev/null 2>&1; then
-        exec 7>"$target/sources.lock"
-        flock 7
-    fi
-    rm -rf -- "$at" && cp -R -- "$from" "$at" || return 1
-    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$at" 7>&-)
-}
 bx_bin() {
     command -v bx || { [[ -x "${HOME:-}/.local/bin/bx" ]] && printf '%s\n' "$HOME/.local/bin/bx"; }
 }
 # How a missing entry is made (the header): bx or local, printed.
 tool_build() {
     case "${WZ_TOOL_BUILD:-}" in
-    bx | local) printf '%s\n' "$WZ_TOOL_BUILD" ;;
+    bx | local | none) printf '%s\n' "$WZ_TOOL_BUILD" ;;
     "")
         if [[ -z "${BX_RUN_SLICE:-}" && -z "${BX_ACTION:-}" ]] && bx_bin >/dev/null; then
             echo bx
@@ -810,15 +875,10 @@ tool_build() {
         fi
         ;;
     *)
-        echo "wz-verify.sh: WZ_TOOL_BUILD is bx or local, not '$WZ_TOOL_BUILD'" >&2
+        echo "wz-verify.sh: WZ_TOOL_BUILD is bx, local or none, not '$WZ_TOOL_BUILD'" >&2
         return 2
         ;;
     esac
-}
-# The same, with the binary left at <to> while the lock is held: another caller's build may take its
-# place in the target directory once it is not.
-build_to() {
-    build_sources && cp -- "$target/release/$package" "$1"
 }
 ask_bx() {
     local bx="$1" at="$2"
@@ -849,9 +909,8 @@ place_by_bx() {
     return 1
 }
 if [[ "$mode" == product ]]; then
-    build_sources
     mkdir -p -- "$(dirname -- "$product_out")"
-    cp -- "$binary" "$product_out"
+    build_to "$product_out"
     exit 0
 fi
 # Marked as used before it is looked for, so no pruning takes it between the look and the start.
@@ -860,8 +919,13 @@ if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$
     ! of_sources "$entry" && passes_as_of "$WZ_VERIFY_AS_OF" "$@"; then
     exit 0
 fi
+if [[ "${WZ_TOOL_BUILD:-}" == none ]] && ! laid_binary && { [[ -z "$entry" ]] || ! of_sources "$entry"; }; then
+    echo "wz-verify.sh: no binary of this checkout's tools/wz-verify is kept and WZ_TOOL_BUILD=none makes none," \
+        "so \`$*\` was not asked" >&2
+    exit 2
+fi
 if [[ -z "$entry" ]]; then
-    laid_binary || build_here "$root"
+    laid_binary || build_here "$target"
 elif ! of_sources "$entry"; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.

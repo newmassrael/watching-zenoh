@@ -62,6 +62,10 @@ thread-attributes = ["wz-host-sync/thread-attributes"]
 # `os::Deadline`). An image's kernel keeps no clock its threads' waits read, so an image's build
 # has no deadline to state (`Deadline::KEPT`).
 thread-deadlines = ["thread-attributes", "wz-host-sync/thread-deadlines"]
+# A build of one thread (`wz-host-sync`'s `one-thread`): every call of the library comes from one
+# thread at a time, so a host's lock is a flag (src/sync.rs, `Lock`) but where the program's own
+# threads reach (`ThreadsLock`). An image's lock is its critical section either way.
+one-thread = ["wz-host-sync/one-thread"]
 # The tracing span current where a session's work crosses onto another thread or task rides across
 # with it (`caller_span`), as upstream's `tracing-instrument` makes its runtime's spawns carry it.
 # Both engines cross through the same carrier, so the facade crate `zenoh` turns it on here with
@@ -101,3 +105,7 @@ wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 
 [lints]
 workspace = true
+
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+one-thread = "upstream: zenoh-pico's single-threaded build guards nothing it shares, each of its mutex calls being nothing there (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `static inline z_result_t _z_transport_tx_mutex_lock(`)"

@@ -25,7 +25,7 @@ use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::{addr_of_mut, NonNull};
 
-use crate::bounded::PlacedRows;
+use crate::bounded::{PlacedRows, ZeroOption};
 use crate::session_zid::SessionZid;
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::WhatAmI;
@@ -35,7 +35,7 @@ use crate::WhatAmI;
 /// joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaceKind {
-    /// The dial role's face, at the first place.
+    /// The dial role's face, at the first place of a session that dials.
     Dial,
     /// A face whose link the session took from one of its listeners.
     Taken,
@@ -53,7 +53,7 @@ pub enum FaceKind {
 pub struct FaceUp {
     /// Why the last endpoint the life tried came to no link, the endpoint named by its row: what
     /// the session ends with when the life ends it, handed out once by the look that ends it.
-    pub refusal: Option<TransportRefusal>,
+    pub refusal: ZeroOption<TransportRefusal>,
     /// The names of the ends of the face's link its rows name, the face's table of texts: taken
     /// from what the link said as it came up, and kept with the place, so a departure untold is
     /// told with the names its row names.
@@ -64,6 +64,16 @@ pub struct FaceUp {
     ))]
     pub names: crate::face::EndNames,
 }
+
+crate::zero_empty!(FaceUp {
+    refusal,
+    #[cfg(all(
+        feature = "face-departures",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    names,
+});
 
 impl FaceUp {
     /// Keep why `endpoint` came to no link, `why`, in place of what was kept before: the last
@@ -80,7 +90,8 @@ impl FaceUp {
                 why.cause()
             );
         }
-        self.refusal = Some(TransportRefusal::unreachable(endpoint, why));
+        self.refusal
+            .put(TransportRefusal::unreachable(endpoint, why));
     }
 }
 
@@ -286,10 +297,11 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         self.kinds.get(at).copied().flatten()
     }
 
-    /// The first place past the dial role's that no face holds, where the next face taken beside
-    /// it goes: `None` where every place is held, and in a table of the dial role's place alone.
+    /// The first place no face holds, where the next face taken goes: `None` where every place is
+    /// held. The dial role's face holds the first of a session that dials from its open on, so no
+    /// other face is given it there.
     pub fn first_free_place(&self) -> Option<usize> {
-        (1..self.places()).find(|&at| self.kind(at).is_none())
+        (0..self.places()).find(|&at| self.kind(at).is_none())
     }
 
     /// Take the free place `at` for a face of `kind`, its value written there by `make`, handed
@@ -431,6 +443,24 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
             store: &self.store,
             next: 0,
             _values: PhantomData,
+        }
+    }
+
+    /// `read` each value of a held place, in place order, with its place: [`Self::held_places`]
+    /// whole, its step in the caller's own loop and no call made for it.
+    #[inline(always)]
+    pub fn each_held<'a>(&'a self, mut read: impl FnMut(usize, &'a Pl))
+    where
+        Pl: 'a,
+    {
+        for (at, kind) in self.kinds.iter().enumerate() {
+            if kind.is_none() {
+                continue;
+            }
+            if let Some(place) = self.store.made(at) {
+                // SAFETY: a held place holds a whole value (`Self::take`), borrowed as the table is.
+                read(at, unsafe { &*place.as_ptr() });
+            }
         }
     }
 

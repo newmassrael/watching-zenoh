@@ -154,6 +154,13 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
         }
     }
 
+    /// Whether the set names more than one place (`get_legs::several`). A set that stands for every
+    /// face answers by those it names, as it is narrowed to none.
+    #[inline(always)]
+    pub fn names_several(&self) -> bool {
+        crate::get_legs::several(self.held())
+    }
+
     /// Narrow the places the set names to those `asks` keeps, or where `first` to the first of
     /// them alone, whether one was chosen so (`get_legs::narrowed`). A set that stands for every
     /// face keeps every one and chooses none.
