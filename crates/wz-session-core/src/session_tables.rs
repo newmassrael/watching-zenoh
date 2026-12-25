@@ -3217,8 +3217,9 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             return false;
         }
         // A plan is of a write of the payload alone, which an entity whose writes carry more makes
-        // none of.
-        let plans = self.plain.get().is_some_and(|way| !way.bodied);
+        // none of, and one sent from it goes to every face, which a write addressed to one node
+        // does not.
+        let plans = self.node().is_none() && self.plain.get().is_some_and(|way| !way.bodied);
         let id = match named.wire() {
             crate::wire_key::WireKey::Id(id) if plans => Some(id),
             _ => None,
@@ -7566,7 +7567,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The verdict of write filter `row` as the session reads itself by `judging` and its peers by
     /// `peers`: whether it holds a write back, by the reach its row keeps and by each half of a
     /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
-    /// wants what its key carries. A filter no peer's declarations judge holds nothing back, nor
+    /// wants what its key carries, which none is asked of a filter addressed to one node. A filter no peer's declarations judge holds nothing back, nor
     /// does one addressed to no node while a filter of the session was left unasked.
     pub fn judge_filter(
         &self,
@@ -7584,6 +7585,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         crate::filter_verdicts::RowVerdict {
             holds_back: answer.is_some_and(|answer| !answer.by_row),
             wanted_here: judging.own_subscribers
+                && row.node().is_none()
                 && crate::pubsub::LocalSubscribers::has_local_matching(self, row.key()),
             shut_own: answer.is_some_and(|answer| !answer.own),
             shut_peers: answer.is_some_and(|answer| !answer.peers),
@@ -7764,8 +7766,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A way stated again is planned again.
         #[cfg(feature = "codec-push")]
         row.planned.set(None);
-        // A write addressed to one node is never sent the plain way, which writes to every face.
-        let plain = plain.filter(|_| row.node().is_none());
         if let Some(levels) = plain {
             row.words.facts.keep_levels(levels);
         }

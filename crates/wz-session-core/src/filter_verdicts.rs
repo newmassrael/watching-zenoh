@@ -43,9 +43,6 @@ const GENERATION: u32 = 0xFFFF_0000;
 const PUBLISHED: u32 = 1;
 /// The row's filter holds what it filters back.
 const HOLDS_BACK: u32 = 1 << 1;
-/// Every write of the row's entity is addressed to one node, which the plain way, written to every
-/// face, never reaches alone.
-const NODE: u32 = 1 << 2;
 /// The row keeps no plain way: a write that brings nothing of its own is sent the general way.
 const NO_WAY: u32 = 1 << 3;
 /// The row's plain way admits the session's own subscribers.
@@ -64,7 +61,8 @@ const SHUT_PEERS: u32 = 1 << 7;
 pub struct RowVerdict {
     /// The filter holds what it filters back on this session, by the reach its row keeps.
     pub holds_back: bool,
-    /// One of the session's own subscribers wants what the row's key carries.
+    /// One of the session's own subscribers wants what the row's key carries, and the row is
+    /// addressed to no node, whose writes none of them is handed.
     pub wanted_here: bool,
     /// By the session's own entities, the filter holds a write back: what a write that states its
     /// own reach is judged by beside [`Self::shut_peers`], whatever reach the row keeps.
@@ -316,9 +314,6 @@ impl FilterVerdicts {
             if verdict.shut_peers {
                 word |= SHUT_PEERS;
             }
-            if row.node().is_some() {
-                word |= NODE;
-            }
             word
         });
     }
@@ -339,9 +334,8 @@ impl FilterVerdicts {
     }
 
     /// How a put through the write filter `filter` that `brings` what it says goes, as last
-    /// written: held back, not plain on this session (a plain put of a row addressed to one node,
-    /// a bare put of a row that keeps no way, a plain put a subscriber of the session wants), or
-    /// as it came. `None` where nothing was written for that row.
+    /// written: held back, not plain on this session (a bare put of a row that keeps no way, a
+    /// plain put a subscriber of the session wants), or as it came. `None` where nothing was written for that row.
     ///
     /// A put that states where it may go is held back by that reach, whatever reach the row keeps
     /// (the word's two halves, [`RowVerdict::shut_own`] and [`RowVerdict::shut_peers`]): its
@@ -364,11 +358,10 @@ impl FilterVerdicts {
             PutBrings::Nothing if word & NO_WAY != 0 => return Some(PutWay::NotPlain),
             PutBrings::Nothing => word & WAY_LOCAL != 0,
         };
-        let plain = word & NODE == 0 && !(local && word & WANTED_HERE != 0);
-        Some(if plain {
-            PutWay::Goes
-        } else {
+        Some(if local && word & WANTED_HERE != 0 {
             PutWay::NotPlain
+        } else {
+            PutWay::Goes
         })
     }
 }

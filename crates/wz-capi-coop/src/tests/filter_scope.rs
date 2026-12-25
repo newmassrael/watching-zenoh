@@ -375,6 +375,71 @@ fn under_link_a_put_is_kept_until_what_its_faces_declared_moves() {
     });
 }
 
+/// A bare put of a publisher declared for one node goes to that node's face alone and is kept for
+/// it, whatever the other node subscribes to, under a scope that asks the peers for each write and
+/// one that does not; the CONTROL is the publisher of [`on_two_nodes`], for every node. A put
+/// kept before the node retracts its subscriber is not sent after. Turned red by a plain way that an
+/// addressed row does not keep (`SessionTables::declare`), or a put kept for more faces than its
+/// node's (`Reach::of_row`).
+#[cfg(feature = "publish-target")]
+#[test]
+fn a_put_of_a_publisher_for_one_node_is_kept_for_that_nodes_face() {
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+    use wz_session_core::session_tables::Plane;
+    use wz_session_core::session_zid::SessionZid;
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            let sim = Sim::new(seed);
+            let peers = (WhatAmI::Peer, WhatAmI::Peer);
+            let (nodes, engine, every) = on_two_nodes(&sim, peers, scope, true);
+            nodes[1].send(Command::DeclareSubscriber(3, KEY));
+            sim.rest(&engine);
+            let ask = RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                word: super::levels_to(Locality::Remote).to_bits(),
+                timeout_ms: 0,
+                node: SessionZid::new(&[SECOND_ROUTER_ZID]),
+                aggregate: false,
+                asks: Asking::Always,
+                schema: None,
+                plain: true,
+            };
+            let one = engine
+                .declare_row(KEY, super::filter_key(None), EntityLinks::ANY, ask)
+                .expect("a session with ids left declares")
+                .0
+                .row_id();
+            sim.rest(&engine);
+            assert!(!engine.write_filter_active(one), "its node subscribed");
+            let bare = |filter| {
+                let put = engine.put_bare(filter, b"x");
+                assert!(
+                    matches!(put, FilteredPut::Sent(Ok(_))),
+                    "{scope:?}: {put:?}"
+                );
+            };
+            for (filter, reached) in [(one, [0, 2]), (every, [2, 2])] {
+                sim.rest(&engine);
+                let before = pushes_of(&nodes);
+                bare(filter);
+                bare(filter);
+                assert_eq!(
+                    sent_since(&sim, &engine, &nodes, before),
+                    reached,
+                    "{scope:?}: (first, second) puts"
+                );
+                kept_for(&engine, filter, true);
+            }
+            nodes[1].send(Command::PushThenUndeclareSubscriber(3, "demo/other", b"v"));
+            sim.rest(&engine);
+            kept_for(&engine, one, false);
+            assert!(engine.write_filter_active(one), "its node wants nothing");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// Under `link` which faces a put is sent to follows the key a peer's subscriber was declared on,
 /// not the id that named it: an id alone subscribes to nothing, a subscriber declared by it opens
 /// the peer's face to the next put, the id bound to another key, or to the put's, moves nothing,
