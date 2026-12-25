@@ -156,6 +156,13 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     // could name itself.
     type IterationWork = ();
 
+    // The settings of a link's session are read as its halves are held; a slot's bundle, which has
+    // no other owner, keeps its own.
+    #[cfg(not(feature = "session-slot"))]
+    type Settings = <K::Halves as crate::link_cells::HalvesForm>::Settings;
+    #[cfg(feature = "session-slot")]
+    type Settings = wz_session_core::session_settings::OwnSettings;
+
     // Each peer's gates are its row's (`PeerRow`) or, for a pump that keeps no row, the pump's:
     // the kernel keeps none, so no link's gates are kept twice.
     type KernelPeer = ();

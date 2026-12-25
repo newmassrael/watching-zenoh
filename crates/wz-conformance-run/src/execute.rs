@@ -288,9 +288,10 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
         Fault::Unopened(unopened) => Some(opening(&unopened.what)),
         Fault::Untapped { port, .. } => Some(At::Tap(port.clone())),
         Fault::Ended { port, .. } if is_upper(port) => stopped.then_some(At::UpperTester),
-        Fault::Ended { how, .. } => match how {
+        Fault::Ended { port, how } => match how {
             Ended::Closed(_) => None,
             Ended::Overlong { .. } => Some(At::Suite),
+            Ended::Unread(_) => Some(At::Link(port.clone())),
         },
         Fault::Unsent { port, why } => match why {
             // A test case sends on a link the implementation dials once something has arrived on
@@ -303,8 +304,11 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
             | Unsent::Refused(
                 WriteRefused::FirstWriteEmpty
                 | WriteRefused::SecondWriteEmpty { .. }
-                | WriteRefused::Overlong { .. },
+                | WriteRefused::Overlong { .. }
+                | WriteRefused::Datagram,
             ) => Some(At::Suite),
+            // Nobody but the host is asked for a datagram to a group.
+            Unsent::Refused(WriteRefused::Ungrouped(_)) => Some(At::Link(port.clone())),
             Unsent::BeforeDial
             | Unsent::AfterClose
             | Unsent::AfterFailure
@@ -463,23 +467,36 @@ mod tests {
             port: port.to_string(),
             how,
         };
-        let refused = || {
-            let error = io::Error::from(io::ErrorKind::BrokenPipe);
-            Unsent::Refused(WriteRefused::Io(HostError::from(error)))
-        };
-        let closed = Ended::Closed(Closed::Reset);
+        let host = || HostError::from(io::Error::from(io::ErrorKind::BrokenPipe));
+        let refused = || Unsent::Refused(WriteRefused::Io(host()));
+        let closed = || Ended::Closed(Closed::Reset);
         for (fault, stopped, expected) in [
             (on("link", refused()), true, None),
             (on("link", Unsent::BeforeDial), true, Some(At::Suite)),
             (on("ut", Unsent::BeforeDial), false, Some(At::UpperTester)),
             (on("link", Unsent::AfterClose), true, None),
-            (ended("link", closed), true, None),
+            (ended("link", closed()), true, None),
             (on("ut", refused()), false, Some(At::UpperTester)),
             (on("ut", Unsent::AfterClose), false, Some(At::UpperTester)),
-            (ended("ut", closed), true, Some(At::UpperTester)),
-            (ended("ut", closed), false, None),
+            (ended("ut", closed()), true, Some(At::UpperTester)),
+            (ended("ut", closed()), false, None),
             (on("ac", Unsent::Unknown("X".into())), true, Some(At::Suite)),
             (on("x", Unsent::NotHeld), true, Some(At::Suite)),
+            (
+                ended("link", Ended::Unread(host())),
+                true,
+                Some(At::Link("link".into())),
+            ),
+            (
+                on("link", Unsent::Refused(WriteRefused::Ungrouped(host()))),
+                true,
+                Some(At::Link("link".into())),
+            ),
+            (
+                on("link", Unsent::Refused(WriteRefused::Datagram)),
+                true,
+                Some(At::Suite),
+            ),
             (
                 on("link", Unsent::Refused(WriteRefused::FirstWriteEmpty)),
                 true,

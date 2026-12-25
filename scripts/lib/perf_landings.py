@@ -119,7 +119,7 @@ newest landing against main before it; `--since` reads from the landing that bro
 measured in `$WZ_PERF_BASE_WT` (made once: `bx-wt new perf-base`), moved to it under a lock, with
 `bx --command`. A sampled board's command goes to a measurement machine alone (`only_on` in bx.toml), of the
 platform its command runs on; `$WZ_PERF_HOST` chooses among the Linux ones and `$WZ_PERF_WINDOWS_HOST` among the
-Windows ones (HOST_VARIABLES, with its reason in `$BX_HOST_REASON`), and with neither bx places the run on any.
+Windows ones (HOST_VARIABLES; bx asks for a reason with either), and with neither bx places the run on any.
 
 Exit status: 0 read, or nothing to read; 1 (--count-unit) a cell rose and no row says why; 2 the checkout or the
 register cannot be used; 3 a board's newest landing, or a cell of the counts, could not be measured.

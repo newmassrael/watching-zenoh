@@ -184,6 +184,7 @@ critical-section = { version = "1", features = ["std"] }
 # host affordance) so the host e2e observes the self-loopback round trip.
 # Dev-only: the production lib + the deploy bin never pull the harness.
 wz-link-lwip = { path = "../wz-link-lwip", features = ["test-support"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

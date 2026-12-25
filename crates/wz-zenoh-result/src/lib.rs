@@ -29,6 +29,9 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 use alloc::boxed::Box;

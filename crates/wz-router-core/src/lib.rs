@@ -20,6 +20,9 @@
 
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(any(
     feature = "routing-peer",
     feature = "routing-regions",

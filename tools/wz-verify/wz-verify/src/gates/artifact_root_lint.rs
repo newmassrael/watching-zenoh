@@ -215,8 +215,12 @@ fn path_keys_in(rel: &str, text: &str) -> Vec<String> {
 /// The files the lint reads, in the corpus's order.
 fn population(corpus: &Corpus) -> Vec<String> {
     corpus
-        .entries()
-        .iter()
+        .entries_in(&[
+            "scripts/**",
+            "crates/**/*.sh",
+            "crates/**/*.py",
+            "crates/**/*.rs",
+        ])
         .filter(|(rel, entry)| {
             entry.is_blob()
                 && (rel.starts_with("scripts/") || rel.starts_with("crates/"))

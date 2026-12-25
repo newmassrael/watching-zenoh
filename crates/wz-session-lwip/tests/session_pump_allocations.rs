@@ -59,6 +59,8 @@
 // free of the heap; boxing it would allocate.
 #![allow(clippy::result_large_err)]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

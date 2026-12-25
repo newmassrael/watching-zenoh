@@ -115,8 +115,8 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 /// with nothing sent; `quiet` otherwise, as zenoh ends a failed link
 /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`). A build
 /// without `lease-expiry-close` has no Close to write and raises `quiet` always.
-fn failing_event(
-    params: &crate::session_init_params::SessionInitParams,
+fn failing_event<P: core::borrow::Borrow<crate::policy::SessionPolicy>, M>(
+    params: &crate::session_init_params::SessionInitParams<P, M>,
     writable: bool,
     quiet: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) -> crate::session_fsm_unicast::SessionFsmUnicastEvent {

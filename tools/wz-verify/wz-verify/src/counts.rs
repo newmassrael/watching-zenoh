@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 use wz_corpus::readings::Readings;
 use wz_corpus::records::Records;
-use wz_corpus::{Corpus, ObjectId, Read, SourceFile, Tracer};
+use wz_corpus::{Corpus, ObjectId, SourceFile, Tracer};
 
 use crate::change::read;
 use crate::gate::{Gate, Report};
@@ -208,7 +208,7 @@ fn counted(
             report.err(format!("gate {name} read {read} outside its READS"));
             report.code = 1;
         }
-        whole &= matches!(read, Read::Path(_) | Read::Listing(_));
+        whole &= read.place().is_some();
     }
     let tallies = match tallies {
         Ok(tallies) => tallies,

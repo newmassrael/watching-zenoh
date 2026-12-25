@@ -7,6 +7,8 @@
 
 #![cfg(all(feature = "queryable", feature = "runtime-plan"))]
 
+use wz_test_panics as _;
+
 use wz_host_test_support::fed_input::CountingAlloc;
 
 #[path = "support/coop_read.rs"]

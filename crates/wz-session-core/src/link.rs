@@ -2769,7 +2769,10 @@ impl LinkSubject {
 /// A trait of its own because the fixed-memory profile has no pointer to share behind: its
 /// bundle holds its kernel and its link as its own fields, so it does not implement this, and a
 /// constructor that would ask it to share does not compile for it.
-pub trait ShareValues: SessionRuntime {
+///
+/// Its kernels own the settings of their session, as such a kernel may outlive every other part of
+/// it.
+pub trait ShareValues: SessionRuntime<Settings: crate::session_settings::SettingsOwned> {
     /// Wrap `value` in the profile's [`Shared`](SessionRuntime::Shared) pointer, or
     /// [`HeapRefused`] with `value` let go of when the heap has no room for the pointer's cell.
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused>;
@@ -2966,6 +2969,11 @@ pub trait SessionRuntime: Runtime + Sized {
     /// because the kernel's one interaction with the value is CREATING an empty
     /// one; everything else is the owning profile's business.
     type IterationWork: Default;
+
+    /// How a link's kernel holds the policies and the limits of its session
+    /// ([`crate::session_settings`]): the values of its own where a link may outlive the rest of its
+    /// session, the session's one place where each link lies in its session's memory.
+    type Settings: crate::session_settings::SettingsHold;
 
     /// What the session's kernel keeps of its peer where nothing else of the runtime's does
     /// ([`crate::peer_row::KernelPeer`]): a runtime whose peers' rows keep each peer's gates

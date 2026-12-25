@@ -18,6 +18,8 @@
 
 #![cfg(feature = "event-ring")]
 
+use wz_test_panics as _;
+
 use wz_capi_pico::event_log::{
     zext_event_advance, zext_event_emit, zext_event_get_dropped, zext_event_read, zext_event_t,
     ZEXT_EVENT_EMPTY, ZEXT_EVENT_LOST, ZEXT_EVENT_RECORD,

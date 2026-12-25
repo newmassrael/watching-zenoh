@@ -1122,6 +1122,7 @@
 # Where the session's ports are reached, read off the host (`host-locators`).
 "wz-capi-coop:advertised:::7142bed0" = "wz-capi-coop|hook|advertised::|"
 "wz-capi-coop:advertised:::7142bed0 host-locators" = ""
+"wz-capi-coop:advertised:::7142bed0 router" = ""
 
 # A session's declaration aggregation in a node's build (`router`): the aggregation's tests
 # with what a routing node's router hosts of an aggregate and hands the subscribers on it.
@@ -3783,6 +3784,12 @@
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f gossip" = ""
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f router" = ""
 
+# A node's port bound after its open (`listen-in-background`), named in the lists it sends since.
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open|"
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 gossip" = ""
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 listen-in-background" = ""
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 router" = ""
+
 # A node that holds the dictionary (`shared-key-ids`) reads a peer's put named by its ids, on a
 # face it took and on one it dialled, and one without the dictionary routes none of them; a node
 # under `shared` routes puts, gets and their replies (`query`, `queryable`) and tokens
@@ -5578,10 +5585,9 @@
 "wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 task-attributes" = ""
 "wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 time-base" = ""
 
-# A session's close tells the peer of each of its links with a Close where its session states
-# `close-tells-peers` on, and not where it states off, read off what the closing session's transport
-# hands its program, between sessions of the simulated world of `it` (`files::close_tells_peers::`);
-# the legs of `it` with the policy door and without the capability hold its refusal of on.
+# A session's close tells the peer of each of its links with a Close unless its session states
+# `close-tells-peers` off, read off what the closing session's transport hands its program, between
+# sessions of the simulated world of `it` (`files::close_tells_peers::`).
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5" = "wz-capi-pico|hook|files::close_tells_peers::|"
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 app-transport" = ""
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 close-tells-peers" = ""
@@ -7999,13 +8005,13 @@
 # A vsock locator is its own kind, its widest text written whole (`vsock`).
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole|"
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35 vsock" = ""
-
-# A build that places no socket (`link-socket-place` off) reads nothing of an endpoint's place.
-"wz-runtime-coop:socket_place::tests:::1ed0b3c0" = "wz-runtime-coop|hook|socket_place::tests::|"
-"wz-runtime-coop:socket_place::tests:::1ed0b3c0 quic" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d" = "wz-runtime-coop|hook|socket_place::tests::|"
 "wz-runtime-coop:socket_place::tests:::2356639d link-socket-place" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d quic" = ""
+
+# A build that places no socket (`link-socket-place` off) reads nothing of an endpoint's place.
+"wz-runtime-coop:socket_place::unplaced_tests:::1ed0b3c0" = "wz-runtime-coop|hook|socket_place::unplaced_tests::|"
+"wz-runtime-coop:socket_place::unplaced_tests:::1ed0b3c0 quic" = ""
 
 # The high-water mark of the task table on the slot profile (`pool-monitor`): the most cells held
 # at once, which a build without the feature reports as unknown. The slot profile's row above,

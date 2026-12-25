@@ -4,6 +4,8 @@
 //! The tests of this crate that run a test case and reach nothing of the host, as one executable. A
 //! test of a file is `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 #[path = "../case/mod.rs"]
 mod case;
 mod files;

@@ -45,5 +45,8 @@ path = "src/lib.rs"
 # The `SpiTransfer` and `EthernetMac` seams. No other wz crate: see the header.
 wz-runtime-core = { path = "../wz-runtime-core" }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

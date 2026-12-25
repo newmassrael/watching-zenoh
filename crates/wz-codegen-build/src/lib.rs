@@ -27,6 +27,9 @@
 //! The strip transforms are byte-identical to the per-build-script logic
 //! they replace, so regenerated emits are unchanged.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
