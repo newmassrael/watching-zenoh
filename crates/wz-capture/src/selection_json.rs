@@ -787,10 +787,6 @@ impl OrderedFold for SelectionFold {
         ids
     }
 
-    fn key_ids(&self) -> Option<&crate::agg::KeyexprSpaces> {
-        self.planes.as_ref()?.payloads.key_ids()
-    }
-
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             judged: _,
@@ -1277,12 +1273,7 @@ impl SelectionMemories {
             selector: String::from(selector),
             declarations: declarations.map(String::from),
         };
-        self.slots.touch(&key, |newest| SelectionMemory {
-            fold: newest.map_or_else(Default::default, |newest| {
-                crate::ordered_fold::Resumable::following(&newest.fold)
-            }),
-            ..SelectionMemory::default()
-        })
+        self.slots.touch(&key, SelectionMemory::default)
     }
 
     /// How many selectors have a memory now.

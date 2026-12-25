@@ -140,6 +140,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+#: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
+#: each held to the other, so a change of either is judged before it lands.
+ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/*",
+                         "deploy/wz-config.toml", "vendor/zenoh-pico")}
 REFERENCE = "deploy/capi-pico-differential/reference.json"
 FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
@@ -653,9 +657,12 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
 def tree_reader(root: pathlib.Path) -> Reader:
     def read(path: str) -> str | None:
         target = root / path
-        # A path that leaves the tree reads nothing, whatever place the tree has.
+        # A path that leaves the tree reads nothing, whatever place the tree has. zenoh-pico's place in a
+        # checkout made beside a clone is a link to the clone's (git_tree.link_submodules), so a path of it
+        # is held to where that leads.
+        within = root / PICO_PIN if path.startswith(PICO_ROOT) else root
         try:
-            target.resolve().relative_to(root.resolve())
+            target.resolve().relative_to(within.resolve())
         except ValueError:
             return None
         if not target.is_file():
@@ -2509,6 +2516,19 @@ def selftest() -> int:
         failures.append(f"the tree's reference and tables do not load: {found[0]}")
     else:
         read = tree_reader(ROOT)
+        with tempfile.TemporaryDirectory(prefix="pico-differential-") as tmp:
+            beside = pathlib.Path(tmp) / "tree"
+            (beside / PICO_PIN).parent.mkdir(parents=True)
+            (pathlib.Path(tmp) / "held").mkdir()
+            for at in ("held/api.h", "outside"):
+                (pathlib.Path(tmp) / at).write_text("a text", encoding="utf-8")
+            (beside / PICO_PIN).symlink_to(pathlib.Path(tmp) / "held", target_is_directory=True)
+            there = tree_reader(beside)
+            if there(PICO_ROOT + "api.h") != "a text":
+                failures.append("a file of zenoh-pico was not read where its place is a link to another checkout's")
+            for gone in ("../outside", PICO_ROOT + "../outside"):
+                if there(gone) is not None:
+                    failures.append(f"the path {gone}, which leaves the tree, was read")
         _, moved = load(ROOT, lambda _root: "0" * 40)
         if not any("draw it again at the pin" in line for line in moved):
             failures.append("a reference drawn at another pin than the tree's did not turn the check red")

@@ -38,8 +38,9 @@ pub(crate) fn result_of(held: Result<(), TransmitHoldRefused>) -> ZResult {
 /// calling thread, waiting at most `timeout_ms` in all for one another send holds (0: one try
 /// of each); with `hold` false, let go of it, from the thread that took it. A link that comes up
 /// after the take is not held. While it holds, the thread makes no send of its own on the session
-/// (a blocking put, a declaration): such a send would wait for the hold it keeps. A close of the
-/// session from the holding thread lets go of the hold first.
+/// (a blocking put, a declaration): such a send would wait for the hold it keeps; a read or a step
+/// it makes of the session reads nothing. A close of the session from the holding thread lets go of
+/// the hold first.
 ///
 /// `Z_OK`; `Z_ERR_GENERIC` when a link's admission was not taken in time, none then held;
 /// `Z_EINVAL` for a take while a hold is held, a let go with none held, or a let go from

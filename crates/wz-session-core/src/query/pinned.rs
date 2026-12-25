@@ -491,7 +491,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Absent;
         type FilterPresence = crate::session_tables::Absent;
         type GetPresence = crate::session_tables::Absent;
-        type Told<K> = crate::session_tables::told::Untold<K>;
+        type Told = crate::session_tables::told::Untold;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
         type Published<Row> = crate::session_tables::Unpublished;
     }
@@ -520,7 +520,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Absent;
         type FilterPresence = crate::session_tables::Absent;
         type GetPresence = crate::session_tables::Absent;
-        type Told<K> = crate::session_tables::told::Untold<K>;
+        type Told = crate::session_tables::told::Untold;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
         type Published<Row> = crate::session_tables::Unpublished;
     }

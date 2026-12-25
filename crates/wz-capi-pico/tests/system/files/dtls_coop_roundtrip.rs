@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The `dtls/` link on the cooperative engine, reached through the exported `z_*` symbols as a C
+//! program would reach it: a session listens on `dtls/<address>` with a pre-shared key its
+//! endpoint states, a second dials it with the same key, and what each puts reaches the other over
+//! the DTLS session. A dial of another key opens no session, and an endpoint that states no key is
+//! refused at the open with pico's invalid-value code. A `tls/` endpoint whose transport is `dtls`
+//! is that `dtls/` link, beside a `tls/` link of a key in the same session.
+//!
+//! RED reproduction: with the `dtls/` links left out of the session's links, a
+//! `dtls/` endpoint is the host stack's `Unsupported` and the listener's `z_open` fails.
+
+use wz_capi_pico::{ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY};
+use wz_host_test_support::kept_port::KeptPort;
+use wz_host_test_support::socket_place::{datagram_port_at, own_address};
+
+use crate::links::program_time::ProgramTime;
+use crate::links::session::{a_put_reaches, config, value, while_time_passes, Opened, Subscriber};
+
+/// The key both ends of the sessions that meet prove, as hex: 16 bytes.
+const KEY: &str = "000102030405060708090a0b0c0d0e0f";
+
+/// Another key of the same length.
+const OTHER_KEY: &str = "f0e0d0c0b0a090807060504030201000";
+
+/// The open of a session of the config `keys` on `time`.
+fn open(time: &ProgramTime, keys: &[(u8, &str)]) -> Result<Opened, ZResult> {
+    let entries: Vec<_> = keys.iter().map(|&(key, at)| (key, value(at))).collect();
+    Opened::asked(config(time, &entries))
+}
+
+/// The session of an open that must open, and is `what`.
+fn opened(open: Result<Opened, ZResult>, what: &str) -> Opened {
+    open.unwrap_or_else(|code| panic!("{what} does not open: {code}"))
+}
+
+/// `dtls/<at>` with the key `key` named `wz-node`.
+fn keyed(at: &str, key: &str) -> String {
+    format!("dtls/{at}#psk={key};psk_identity=wz-node")
+}
+
+/// A session listening on a `dtls/` port the kernel chose, with [`KEY`], and where it listens.
+fn listening(time: &ProgramTime) -> (Opened, String) {
+    let address = own_address();
+    let listen = keyed(&format!("{address}:0"), KEY);
+    let session = opened(
+        open(time, &[(Z_CONFIG_LISTEN_KEY, &listen)]),
+        "the dtls/ listener",
+    );
+    (session, format!("{address}:{}", datagram_port_at(address)))
+}
+
+#[test]
+fn a_dial_of_the_listeners_key_opens_a_session_that_carries_a_put_each_way() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (listener, at) = listening(&time);
+    let listener_hears = Subscriber::of(&listener, c"demo/from/client");
+    let client = opened(
+        open(&time, &[(Z_CONFIG_CONNECT_KEY, &keyed(&at, KEY))]),
+        "the dial over dtls/",
+    );
+    let client_hears = Subscriber::of(&client, c"demo/from/listener");
+    a_put_reaches(&client, c"demo/from/client", &[&listener_hears]);
+    a_put_reaches(&listener, c"demo/from/listener", &[&client_hears]);
+}
+
+/// A record sealed by another key says nothing to its reader, so the dial ends when its budget
+/// does. Turned red by a listener that takes a dial whatever key it proves.
+#[test]
+fn a_dial_of_another_key_does_not_open() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (_listener, at) = listening(&time);
+    let dial = |key| open(&time, &[(Z_CONFIG_CONNECT_KEY, &keyed(&at, key))]);
+    let refused = while_time_passes(&time, || dial(OTHER_KEY));
+    assert!(refused.is_err(), "a dial of another key opened");
+    opened(dial(KEY), "CONTROL: the dial of the listener's key");
+}
+
+/// One session listens on a `tls/` endpoint of a key whose link is a stream and dials a `tls/`
+/// endpoint of a key whose transport is `dtls`: each opens its own link, a second session's
+/// stream dial reaches the first and the first's datagram dial reaches a `dtls/` listener, and a
+/// put of the first is heard over each. Turned red by a transport read from the session rather
+/// than the endpoint, or a `tls/` endpoint of the `dtls` transport dialled as a stream, which
+/// the `dtls/` listener never answers.
+#[test]
+fn a_session_opens_a_stream_and_a_datagram_tls_endpoint_each_on_its_own_link() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let port = KeptPort::take();
+    let (datagrams, datagrams_at) = listening(&time);
+    let over_datagrams = Subscriber::of(&datagrams, c"demo/over/datagrams");
+
+    let stream_at = format!(
+        "tls/127.0.0.1:{}#psk={KEY};psk_identity=wz-node",
+        port.port()
+    );
+    let both = opened(
+        open(
+            &time,
+            &[
+                (Z_CONFIG_MODE_KEY, "peer"),
+                (Z_CONFIG_LISTEN_KEY, &format!("{stream_at};transport=tls")),
+                (
+                    Z_CONFIG_CONNECT_KEY,
+                    &format!("tls/{datagrams_at}#psk={KEY};psk_identity=wz-node;transport=dtls"),
+                ),
+            ],
+        ),
+        "the session of both endpoints",
+    );
+    let stream = opened(
+        open(&time, &[(Z_CONFIG_CONNECT_KEY, &stream_at)]),
+        "the stream dial",
+    );
+    let over_stream = Subscriber::of(&stream, c"demo/over/stream");
+    a_put_reaches(&both, c"demo/over/datagrams", &[&over_datagrams]);
+    a_put_reaches(&both, c"demo/over/stream", &[&over_stream]);
+}
+
+/// A `dtls/` endpoint that states no key, or half of one, is refused at the open, a dial and a
+/// listen alike, before any socket is bound.
+#[test]
+fn a_dtls_endpoint_of_no_key_refuses_the_open() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let address = own_address();
+    for role in [Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY] {
+        for endpoint in [
+            format!("dtls/{address}:0"),
+            format!("dtls/{address}:0#psk={KEY}"),
+            format!("dtls/{address}:0#psk_identity=wz-node"),
+        ] {
+            assert_eq!(
+                open(&time, &[(role, &endpoint)]).err(),
+                Some(wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE),
+                "{role}: {endpoint}"
+            );
+        }
+    }
+}
