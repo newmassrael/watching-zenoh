@@ -10,7 +10,7 @@ part = "network"
 
 [[purpose]]
 id = "TP-PUSH-1"
-requirements = ["B-PUSH-1", "B-NET-2", "B-KE-2"]
+requirements = ["B-PUSH-1", "B-NET-2", "B-KE-2", "B-NET-1", "B-ENC-3", "B-BODY-1", "B-PUT-1"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
@@ -64,7 +64,7 @@ then = "The UT indicates the sample on c/d, and none on a/b."
 
 [[purpose]]
 id = "TP-REQ-1"
-requirements = ["B-RESP-3", "B-RESP-1", "B-RESP-2", "B-REQ-1"]
+requirements = ["B-RESP-3", "B-RESP-1", "B-RESP-2", "B-REQ-1", "B-NET-1", "B-QUERY-1", "B-REPLY-1"]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERYABLE"
 primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
@@ -74,7 +74,7 @@ then = "The LT reads one Response of request id 5, then one ResponseFinal of req
 
 [[purpose]]
 id = "TP-REQ-2"
-requirements = ["B-REQ-1", "B-REQ-3"]
+requirements = ["B-REQ-1", "B-REQ-3", "B-REPLY-1"]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERY"
 primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
@@ -114,7 +114,7 @@ then = "The UT indicates one reply, an error with the bytes of the Err, then the
 
 [[purpose]]
 id = "TP-INT-1"
-requirements = ["B-INT-2", "B-INT-1", "B-DECL-6"]
+requirements = ["B-INT-2", "B-INT-1", "B-DECL-6", "B-NET-1"]
 configuration = "CF-UC-LT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
 with = "The UT has opened a peer session that listens, declared subscribers on a/b and c/d, and the LT has established a session with it."
@@ -132,7 +132,7 @@ then = "The UT indicates the samples on a/c, a/b/c and a/b/b/c, and none on a/b/
 
 [[purpose]]
 id = "TP-ROUTE-1"
-requirements = ["B-ROUTE-1"]
+requirements = ["B-ROUTE-1", "B-KE-3"]
 configuration = "CF-ROUTER-TWO"
 primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt1 has declared a subscriber on a/*, and lt2 one on b/*."
@@ -141,7 +141,7 @@ then = "lt2 reads the Push on b/x and not the one on a/x; lt1 reads the one on a
 
 [[purpose]]
 id = "TP-ROUTE-2"
-requirements = ["B-ROUTE-2", "B-RESP-3"]
+requirements = ["B-ROUTE-2", "B-RESP-3", "B-REQ-2"]
 configuration = "CF-ROUTER-TWO"
 primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt2 has declared a queryable on q/*, complete."
