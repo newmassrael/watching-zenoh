@@ -1035,6 +1035,10 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."leg_run.py"]
+mem_mb = 512
+where = "local"
+
 [tool."leg_tree.py"]
 mem_mb = 64
 where = "local"

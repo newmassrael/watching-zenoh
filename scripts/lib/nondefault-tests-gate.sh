@@ -731,7 +731,7 @@ if [[ "${1:-}" == "--plan" ]]; then
     plan_records="$(mktemp)" || exit 1
     trap 'rm -f -- "$plan_records"' EXIT
     emit_leg_records "$plan_records" 1 || exit 1
-    python3 "$here/nondefault_legs.py" plan --records "$plan_records" \
+    python3 "$here/leg_run.py" plan --records "$plan_records" \
         --shards "${WZ_LEGS_SHARDS:-1}" --weights "$here/c1bnl_leg_weights.tsv" \
         --build-weights "$here/c1bnl_build_weights.tsv"
     exit $?
@@ -1356,7 +1356,7 @@ if [[ $want_all -eq 1 && -n "${WZ_LEGS_PART:-}" ]]; then
     legs_plan+=(--only-part "$WZ_LEGS_PART")
     echo "  legs: the part $WZ_LEGS_PART alone"
 fi
-shard_list="$(python3 "$here/nondefault_legs.py" shard "${legs_plan[@]}")" || {
+shard_list="$(python3 "$here/leg_run.py" shard "${legs_plan[@]}")" || {
     echo "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard" \
          "$legs_shard of $legs_shards" >&2
     exit 1
@@ -1446,7 +1446,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     source "$here/host-tier.sh"
     times+=(--timed-tier "$(wz_host_tier)")
 fi
-python3 "$here/nondefault_legs.py" run "${legs_plan[@]}" --repo "$repo" \
+python3 "$here/leg_run.py" run "${legs_plan[@]}" --repo "$repo" \
     --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
     --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${times[@]}" || rc=1
 

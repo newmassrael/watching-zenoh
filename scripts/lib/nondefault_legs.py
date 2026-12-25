@@ -45,7 +45,7 @@ that did would run again after each landing that files one. `--check` (`check_ta
 row of a leg that is gone. It holds no new leg to a row: the time of a leg is known once the leg has
 run, which is after the commit that adds it has landed.
 
-## The run (`run`)
+## The run (`leg_run.py run`)
 
 A shard process takes a TARGET SLOT, one directory per cargo that may build beside another on one
 checkout: slot 0 is the gate's target (a hosted runner, one shard per machine, keeps the cache it
@@ -114,7 +114,7 @@ prints the forms as the units of bx.toml's `[checks.land-forms]`, whose plan is 
 units it is handed, printed back). `leg_forms.py` says what is asked, what answers it and where a
 landing's forms are compiled.
 
-## What `plan` refuses
+## What `leg_run.py plan` refuses
 
 Its own plan, when a leg is in no key or in two, when a leg disagrees with its key on what cargo
 builds, or when a key's targets miss a leg's target: each would run a leg on a build that is not
@@ -150,7 +150,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402  (a sibling: cargo's JSON messages, read one way)
 import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test units)
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
-import leg_forms  # noqa: E402  (a sibling: the forms of the table a change asks for)
 import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
@@ -1289,6 +1288,9 @@ def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: P
 
 
 def selftest() -> int:
+    # What this module's own imports loaded, before a case below loads the mode `forms`.
+    loaded = {"leg_forms", "lane_digest", "runci_plan"} & set(sys.modules)
+
     def rec(idx, key, pkg, feats, filt="", env="", skips="", scope="hook"):
         return "\t".join((str(idx), key, scope, pkg, env, feats, filt, skips, f"label {key}"))
 
@@ -1659,6 +1661,24 @@ def selftest() -> int:
         os.environ.pop(REACH_ENV, None)
         if held is not None:
             os.environ[REACH_ENV] = held
+    # Red if this module loads the planner of every lane at its import: each leg's key would hold what
+    # that reads. And if leg_run.py answers a mode that is not its own, or loses one of the three.
+    assert loaded == set(), loaded
+    import leg_run  # noqa: PLC0415 -- the program that answers `legs_mode`, for its selftest alone
+
+    given = ("--records", "r", "--weights", "w", "--build-weights", "b", "--shard", "3")
+    for mode in ("plan", "shard", "run"):
+        more = ("--repo", ".", "--target", "t", "--slots", "s") if mode == "run" else ()
+        read = leg_run.arguments().parse_args([mode, *given, *more])
+        assert (read.mode, read.shard, read.shards) == (mode, 3, 1), read
+    assert [is_shard(*x) for x in ((0, 1), (3, 4), (3, 1), (1, 1), (-1, 2), (0, 0))] == [
+        True, True, False, False, False, False]
+    for words in ([], ["forms"], ["parts", "--table", "x"], ["shard", *given[2:]]):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                raise AssertionError(leg_run.arguments().parse_args(words))
+            except SystemExit as err:
+                assert err.code == 2, words
     # The mode `forms` hands what it was given to the one that answers (`leg_forms.main`, which
     # refuses neither a range nor a file, and both).
     asked: list[tuple] = []
@@ -1784,6 +1804,8 @@ def forms_mode(args: argparse.Namespace, ask: Callable[..., int]) -> int:
 def form_units_mode(words: list[str]) -> int:
     """The plan of bx.toml's `[checks.land-forms]`: the units its caller hands it, one JSON line each
     (`leg_forms.plan_units`)."""
+    import leg_forms  # noqa: PLC0415 -- the planner of every lane, which no run of a leg loads
+
     try:
         units = leg_forms.plan_units(words)
     except ValueError as err:
@@ -1794,12 +1816,8 @@ def form_units_mode(words: list[str]) -> int:
     return 0
 
 
-def arguments() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--selftest", action="store_true")
-    parser.add_argument("--check", action="store_true",
-                        help="hold the weight tables to the table of legs (`check_tables`)")
-    sub = parser.add_subparsers(dest="mode")
+def run_arguments(sub) -> None:
+    """The modes `legs_mode` answers, on the subparsers `sub` (`leg_run.py`)."""
     for mode in ("plan", "shard", "run"):
         p = sub.add_parser(mode)
         p.add_argument("--records", type=Path, required=True)
@@ -1818,6 +1836,14 @@ def arguments() -> argparse.ArgumentParser:
                            help="write each build's and each passed leg's time line here too")
             p.add_argument("--timed-tier", metavar="TIER", default=None,
                            help="say each passed leg's time as measured on this tier of host, for the times record")
+
+
+def arguments() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--check", action="store_true",
+                        help="hold the weight tables to the table of legs (`check_tables`)")
+    sub = parser.add_subparsers(dest="mode")
     lister = sub.add_parser("parts", help="print the parts of a lane that runs a table of legs, one a leg")
     lister.add_argument("--table", type=Path, required=True)
     refresh = sub.add_parser("weights-from-log")
@@ -1857,6 +1883,7 @@ def main(argv: list[str]) -> int:
     if args.mode is None:
         parser.error("give --selftest or a mode")
     if args.mode == "forms":
+        import leg_forms  # noqa: PLC0415 -- as `form_units_mode`
         import tool_memory
 
         rc = forms_mode(args, leg_forms.main)
@@ -1874,9 +1901,17 @@ def main(argv: list[str]) -> int:
             return 1
         print("\n".join(names))
         return 0
-    if args.mode == "weights-from-log":
-        return refresh(args.logs, args.weights, args.build_weights)
-    if args.shards < 1 or not 0 <= args.shard < args.shards:
+    return refresh(args.logs, args.weights, args.build_weights)
+
+
+def is_shard(shard: int, shards: int) -> bool:
+    """Whether `shard` is one of a positive count of `shards`."""
+    return 0 <= shard < shards
+
+
+def legs_mode(args: argparse.Namespace) -> int:
+    """The mode `plan`, `shard` or `run` of `run_arguments`."""
+    if not is_shard(args.shard, args.shards):
         print("nondefault-tests: FAIL -- the shard is not one of a positive count", file=sys.stderr)
         return 2
     notes: list[str] = []
