@@ -98,8 +98,8 @@ fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
 }
 
 /// The kind `declare` declares, and how many of it the rows of face `face` refused so far: what
-/// [`tell_refused`] is handed after the declaration was dispatched. None in a build that writes no
-/// log, for a Declare that is no declaration of a row, and for a face the table no longer holds.
+/// [`tell_refused`] is handed after the declaration was dispatched. None for a Declare that is no
+/// declaration of a row, and for a face the table no longer holds.
 #[inline(always)]
 pub(super) fn refusals<
     L: CoopLinks + 'static,
@@ -110,9 +110,6 @@ pub(super) fn refusals<
     face: HeldFace,
     declare: LentDeclare<'_, '_, '_>,
 ) -> Option<(DeclKind, u32)> {
-    if !DroppedLog::WRITES {
-        return None;
-    }
     let kind = DeclKind::named_by(&declare.view().body)?;
     let place = core
         .faces

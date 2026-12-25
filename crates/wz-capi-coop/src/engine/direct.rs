@@ -2367,7 +2367,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
     ) {
         self.begin_declare();
-        let refused = super::dropped::refusals(core, self.records.face, declare);
+        // Asked here and not in the callee, so a build that writes no log makes neither call.
+        const TELLS: bool = wz_session_core::dropped::DroppedLog::WRITES;
+        let refused = if TELLS {
+            super::dropped::refusals(core, self.records.face, declare)
+        } else {
+            None
+        };
         self.engine.dispatch_declare(
             core,
             &self.records,
@@ -2375,14 +2381,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness")]
             token,
         );
-        super::dropped::tell_refused(
-            core,
-            self.records.face,
-            #[cfg(wz_group_senders)]
-            self.sender(),
-            declare,
-            refused,
-        );
+        if TELLS {
+            super::dropped::tell_refused(
+                core,
+                self.records.face,
+                #[cfg(wz_group_senders)]
+                self.sender(),
+                declare,
+                refused,
+            );
+        }
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
