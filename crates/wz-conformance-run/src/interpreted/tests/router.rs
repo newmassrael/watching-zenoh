@@ -13,7 +13,8 @@ const OWN_REQUEST: u8 = 9;
 /// What one client declared, and the id of the Request it waits on.
 #[derive(Default)]
 struct Face {
-    subscribed: Option<String>,
+    /// The id and the key expression of each subscriber.
+    subscribed: Vec<(u8, String)>,
     queryable: Option<String>,
     request: u8,
 }
@@ -25,9 +26,9 @@ pub(super) struct Router {
 }
 
 /// Whether `key` is below the `x` of a declared `x/*`.
-fn below(declared: &Option<String>, key: &str) -> bool {
-    let declared = declared.as_deref().and_then(|of| of.strip_suffix('*'));
-    declared.is_some_and(|before| key.starts_with(before))
+fn below(declared: &str, key: &str) -> bool {
+    let before = declared.strip_suffix('*');
+    before.is_some_and(|before| key.starts_with(before))
 }
 
 /// The key expression written whole at the start of `octets`, and what follows it.
@@ -113,7 +114,8 @@ impl Router {
             PUSH => {
                 let (key, body) = whole(&message[1..]);
                 let body = self.body(body);
-                let matches = below(&self.faces[to].subscribed, &key);
+                let mut subscribed = self.faces[to].subscribed.iter();
+                let matches = subscribed.any(|(_, of)| below(of, &key));
                 if fault != Fault::SendsNothing && (matches || fault == Fault::RoutesUnmatched) {
                     self.sends(to, now, &[0x1d], &key, &body);
                 }
@@ -125,7 +127,9 @@ impl Router {
                 let (key, rest) = whole(&message[2..]);
                 assert_eq!(rest, [0x34, 1, 0x03], "a Query to all");
                 self.faces[from].request = message[1];
-                if below(&self.faces[to].queryable, &key) && fault != Fault::SendsNothing {
+                let queryable = self.faces[to].queryable.as_deref();
+                let matches = queryable.is_some_and(|of| below(of, &key));
+                if matches && fault != Fault::SendsNothing {
                     self.sends(to, now, &[0x1c, OWN_REQUEST], &key, &[0x03]);
                 }
                 if fault == Fault::EndsFirst {
@@ -159,14 +163,33 @@ impl Router {
         }
     }
 
-    /// Takes the declaration of a subscriber, or of a complete queryable, of the face `from`.
+    /// Takes the declaration of a subscriber, or of a complete queryable, of the face `from`, or the
+    /// undeclaration of a subscriber.
     fn takes_declaration(&mut self, from: usize, declaration: &[u8]) {
         const SUBSCRIBER: u8 = 0x22;
         const QUERYABLE: u8 = 0xa4;
-        let (key, rest) = whole(&declaration[2..]);
+        const UNDECLARED: u8 = 0x03;
+        const UNDECLARED_WITH_KEY: u8 = 0x83;
+        let (id, subscribed) = (declaration[1], &mut self.faces[from].subscribed);
         match declaration[0] {
-            SUBSCRIBER => self.faces[from].subscribed = Some(key),
+            UNDECLARED | UNDECLARED_WITH_KEY if self.writer.fault == Fault::KeepsUndeclared => {}
+            UNDECLARED if self.writer.fault == Fault::NeedsUndeclaredKey => {}
+            UNDECLARED => subscribed.retain(|(of, _)| *of != id),
+            UNDECLARED_WITH_KEY => {
+                // The flag N, no scope and the text.
+                let [0x5f, length, 0x01, 0, key @ ..] = &declaration[2..] else {
+                    panic!("{declaration:?} has no wire expression written whole");
+                };
+                assert_eq!(usize::from(*length), key.len() + 2);
+                subscribed.retain(|(of, held)| *of != id || held.as_bytes() != key);
+            }
+            SUBSCRIBER => {
+                let (key, rest) = whole(&declaration[2..]);
+                assert_eq!(rest, []);
+                subscribed.push((id, key));
+            }
             QUERYABLE => {
+                let (key, rest) = whole(&declaration[2..]);
                 assert_eq!(rest, [0x21, 1], "complete");
                 self.faces[from].queryable = Some(key);
             }
