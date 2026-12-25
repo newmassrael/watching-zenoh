@@ -83,10 +83,10 @@ run's call is begun in a list the read holds in place of the session.
 Kept is a Put or a Del that says nothing but its key, its QoS, its time, its encoding, its source, its attachment
 and its payload, on a key its peer names, that reached exactly one subscriber. What tells a repeat is the bytes
 up to its body's header alone. Its body is its own to say, so a publisher that changes its encoding, nodes that
-take turns on one key, and a put after a deletion all repeat one kept Push. The body's header, and an encoding
-right behind it, are kept beside those bytes as the last record said them, and compared with them in one go: only
-where they differ are they read again, and the next is compared with the new ones. The time, the source, the
-attachment and the payload are read of each record. One with any other extension is read whole, as is one whose
+take turns on one key, and a put after a deletion all repeat one kept Push, and nothing of a body is kept. The first
+record of a run has its body read whole; each one behind it is compared, in the frame, with the record before it up
+to the end of the header and an encoding right behind it, and only where they differ are those two read again. The
+time, the source, the attachment and the payload are read of each record. One with any other extension is read whole, as is one whose
 source the read of a whole Push may refuse. A link that keeps none asks nothing of a record; nothing is kept while an interceptor, a sample's judge or the
 node's clock has a say in each sample. What a Push kept stands on, and what forgets it:
 

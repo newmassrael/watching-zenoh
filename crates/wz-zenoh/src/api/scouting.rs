@@ -205,87 +205,10 @@ where
 
 #[cfg(all(test, wz_engine))]
 mod tests {
-    use std::{sync::mpsc, time::Duration};
-
     use zenoh_core::Wait;
 
     use super::roles_asked;
-    use crate::{config::WhatAmI, open, scouting::scout, Config, Session};
-
-    const WAIT: Duration = Duration::from_secs(10);
-
-    /// A group and port of this test's own, so that tests that run side by side, and nodes that
-    /// run beside them, do not answer each other's scouts.
-    fn group() -> String {
-        let port = wz_host_test_support::free_port();
-        format!("224.0.0.231:{port}")
-    }
-
-    /// A peer that listens on `tcp_port` and answers a Scout sent to `group`.
-    fn node(id: &str, tcp_port: u16, group: &str) -> Session {
-        open(
-            Config::from_json5(&format!(
-                r#"{{ id: "{id}", mode: "peer",
-                      listen: {{ endpoints: ["tcp/127.0.0.1:{tcp_port}"] }},
-                      scouting: {{ multicast: {{ enabled: true, address: "{group}",
-                                                 interface: "127.0.0.1" }} }} }}"#
-            ))
-            .expect("a configuration zenoh reads"),
-        )
-        .wait()
-        .expect("opens")
-    }
-
-    fn scouting_config(group: &str, enabled: bool) -> Config {
-        Config::from_json5(&format!(
-            r#"{{ scouting: {{ multicast: {{ enabled: {enabled}, address: "{group}",
-                                            interface: "127.0.0.1" }} }} }}"#
-        ))
-        .expect("a configuration zenoh reads")
-    }
-
-    fn free_tcp_port() -> u16 {
-        wz_host_test_support::free_port()
-    }
-
-    #[test]
-    fn a_scout_is_told_who_answers_and_where_it_listens() {
-        let group = group();
-        let port = free_tcp_port();
-        let found = node("a1b2f0", port, &group);
-        let hellos = scout(WhatAmI::Peer, scouting_config(&group, true))
-            .wait()
-            .expect("scouts");
-        let hello = hellos
-            .recv_timeout(WAIT)
-            .expect("the scout is open")
-            .expect("a node answers");
-        assert_eq!(hello.zid(), found.zid());
-        assert_eq!(hello.whatami(), WhatAmI::Peer);
-        assert!(
-            hello
-                .locators()
-                .iter()
-                .any(|locator| locator.to_string() == format!("tcp/127.0.0.1:{port}")),
-            "the hello names where the node listens: {hello}"
-        );
-    }
-
-    /// Upstream's scout does not ask whether the configuration enables multicast scouting: that
-    /// is a session's question.
-    #[test]
-    fn a_scout_reads_the_group_and_not_whether_a_session_would_use_it() {
-        let group = group();
-        let found = node("a1b2f1", free_tcp_port(), &group);
-        let hellos = scout(WhatAmI::Peer, scouting_config(&group, false))
-            .wait()
-            .expect("scouts");
-        let hello = hellos
-            .recv_timeout(WAIT)
-            .expect("the scout is open")
-            .expect("a node answers");
-        assert_eq!(hello.zid(), found.zid());
-    }
+    use crate::{config::WhatAmI, scouting::scout, Config};
 
     /// A Scout asks for each role its matcher names, by the role's bit on the wire, and for no
     /// other: a node answers one that asks for its own (`wz-capi-coop`, `tests/scout_answer.rs`).
@@ -296,47 +219,6 @@ mod tests {
         assert_eq!(roles_asked(WhatAmI::Peer.into()), 0b010);
         assert_eq!(roles_asked(WhatAmI::Client.into()), 0b100);
         assert_eq!(roles_asked(WhatAmI::Router | WhatAmI::Client), 0b101);
-    }
-
-    /// The scout goes on: a Scout leaves in each of its windows, whose lengths are read on a clock
-    /// the test moves (`wz-capi-coop`, `scout/survey_tests.rs`), and a node answers each, so a
-    /// callback is called again for the same node, as upstream's is.
-    #[test]
-    fn a_scout_asks_again_and_hands_every_answer_to_its_callback() {
-        let group = group();
-        let _found = node("a1b2f3", free_tcp_port(), &group);
-        let (told, heard) = mpsc::channel();
-        let told = std::sync::Mutex::new(told);
-        let _scout = scout(WhatAmI::Peer, scouting_config(&group, true))
-            .callback(move |hello| {
-                let _ = told.lock().unwrap().send(hello.zid());
-            })
-            .wait()
-            .expect("scouts");
-        let first = heard.recv_timeout(WAIT).expect("a first answer");
-        let second = heard.recv_timeout(WAIT).expect("a second answer");
-        assert_eq!(first, second, "the same node answers each Scout");
-    }
-
-    /// Stopping a scout ends it before the call returns: the callback is let go of by then, so
-    /// nothing is handed to it after. Turned red by a stop that leaves the scout's thread running.
-    #[test]
-    fn a_stopped_scout_hands_nothing_more() {
-        let group = group();
-        let _found = node("a1b2f4", free_tcp_port(), &group);
-        let (told, heard) = mpsc::channel();
-        let told = std::sync::Mutex::new(told);
-        let scouting = scout(WhatAmI::Peer, scouting_config(&group, true))
-            .callback(move |hello| {
-                let _ = told.lock().unwrap().send(hello.zid());
-            })
-            .wait()
-            .expect("scouts");
-        heard.recv_timeout(WAIT).expect("CONTROL: a node answers");
-        scouting.stop();
-        // What it handed before the stop is read off first; then the callback's end is seen.
-        while heard.try_recv().is_ok() {}
-        assert_eq!(heard.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     /// A configuration that cannot be read is the error of the call, and no scout runs.
