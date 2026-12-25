@@ -222,6 +222,10 @@
 # `multicast-send-hold` joins with its OFF_AXIS row: its sites are in `pub mod stream_link`,
 # `pub mod udp_link` and `pub mod erased_socket`, nested.
 "axis_reachable wz-runtime-coop multicast-send-hold" = ""
+
+# `placed-reads` joins with its OFF_AXIS row: its sites are in `pub mod stream_link` and
+# `pub mod erased_socket`, nested.
+"axis_reachable wz-runtime-coop placed-reads" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
 
@@ -1254,6 +1258,11 @@
 # for (`stream_link::paced`), selected by `wz-capi-coop`'s feature of the same name; its sites are
 # fields, functions of the crate and a test's macro call, none an item a consumer names.
 "off_axis wz-runtime-coop multicast-send-hold" = ""
+
+# `placed-reads` joins: input a stream holds in a place of its own (`stream_link::HeldInput`, with
+# the two functions of `StreamSocket` and of `ErasedSocket` that hold it and let it go), selected by
+# `app-link-lend`, whose program lends the place; no consumer names it.
+"off_axis wz-runtime-coop placed-reads" = ""
 "off_axis wz-runtime-coop queryable" = ""
 
 # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,

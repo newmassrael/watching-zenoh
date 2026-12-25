@@ -1029,7 +1029,6 @@ pub const SENDS_PLAIN_PUTS: bool = cfg!(feature = "codec-push");
 /// How a publication is sent (`session_actions::SessionLinkActions::send_plain_put_qos` and its
 /// twins): on the reliable or the best-effort channel of `priority`'s conduit, and flushed at once
 /// when `express`, past the batching window.
-#[cfg(feature = "codec-push")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendAs {
     /// The reliable channel, or the best-effort one.
@@ -1101,19 +1100,47 @@ impl<'a> WriteBody<'a> {
 
 /// What one write of a declared entity brings of its own, which its entity's plan does not keep: the
 /// one value a door hands down to what writes the Push, so that a thing a write may bring is added
-/// here and read by the one writer.
+/// here and read by the one writer. `Body` is what says its body: the fields, or for a write asked
+/// of its entity's plan alone their bytes too ([`KeptOwn`]).
 #[derive(Debug, Clone, Copy)]
-pub struct WriteOwn<'a> {
+pub struct WriteOwn<'a, Body = &'a WriteBody<'a>> {
     /// The levels it rides by, over its entity's.
     pub levels: crate::qos::OwnLevels,
     /// What follows its key beside its payload, `None` for a put of its payload alone.
-    pub body: Option<&'a WriteBody<'a>>,
+    pub body: Option<Body>,
     /// What it asks of the faces it goes to, `None` for one that goes to every face its entity's
     /// writes go to and asks of none what became of it.
     pub asks: Option<&'a WriteAsks<'a>>,
 }
 
-impl WriteOwn<'_> {
+/// [`WriteOwn`] of a write asked of its entity's plan (`SessionApi::publish_kept_own`).
+pub type KeptOwn<'a> = WriteOwn<'a, KeptBody<'a>>;
+
+/// The body of a write sent from its entity's plan, which writes it after the head it keeps.
+#[derive(Debug, Clone, Copy)]
+pub enum KeptBody<'a> {
+    /// Its kind and its fields, laid out as the write is sent.
+    Said(&'a WriteBody<'a>),
+    /// A Put's, laid already, all of it before the payload's length
+    /// ([`crate::lent_push::lay_put_fields`]): what an entity sends every put with, which it
+    /// writes as it is given it and each put copies. Only where links read none of a write's
+    /// fields as they send it ([`crate::lent_push::SENDS_LAID_BODIES`]).
+    Laid(&'a [u8]),
+}
+
+impl<'a> WriteOwn<'a> {
+    /// The same write, asked of its entity's plan.
+    #[inline(always)]
+    pub fn kept(self) -> KeptOwn<'a> {
+        KeptOwn {
+            levels: self.levels,
+            body: self.body.map(KeptBody::Said),
+            asks: self.asks,
+        }
+    }
+}
+
+impl<Body> WriteOwn<'_, Body> {
     /// A put of its payload alone, which rides by its entity's levels.
     pub const NONE: Self = Self {
         levels: crate::qos::OwnLevels::NONE,
@@ -1229,12 +1256,8 @@ pub struct PlainPutParams {
     pub destination: Locality,
     /// The QoS byte it carries, when it carries one.
     pub qos: Option<QosLevel>,
-    /// The frame's reliability flag.
-    pub reliable: bool,
-    /// Whether it drains the open batch after it is sent.
-    pub express: bool,
-    /// The priority conduit it rides.
-    pub priority: Priority,
+    /// How it is sent.
+    pub send: SendAs,
 }
 
 impl PlainPutParams {
@@ -1250,28 +1273,20 @@ impl PlainPutParams {
             Some(Self {
                 destination,
                 qos: wire,
-                reliable,
-                express: wire.is_some_and(|wire| wire.is_express()),
-                // The conduit is read off the byte the Put states even where the build composes
-                // no QoS byte onto the wire, as `PublishOptions::priority_band` reads it.
-                priority: qos.map_or(Priority::DEFAULT, |qos| qos.priority()),
+                send: SendAs {
+                    reliable,
+                    express: wire.is_some_and(|wire| wire.is_express()),
+                    // The conduit is read off the byte the Put states even where the build
+                    // composes no QoS byte onto the wire, as `PublishOptions::priority_band`
+                    // reads it.
+                    priority: qos.map_or(Priority::DEFAULT, |qos| qos.priority()),
+                },
             })
         }
         #[cfg(not(feature = "codec-push"))]
         {
             let _ = (destination, reliable, qos);
             None
-        }
-    }
-
-    /// How the Put is sent.
-    #[cfg(feature = "codec-push")]
-    #[inline(always)]
-    pub fn send(&self) -> SendAs {
-        SendAs {
-            reliable: self.reliable,
-            express: self.express,
-            priority: self.priority,
         }
     }
 
@@ -1282,12 +1297,12 @@ impl PlainPutParams {
     /// byte the wire leaves out, as the options it was read off kept it.
     pub fn options(&self) -> PublishOptions<'static> {
         let qos = self.qos.or_else(|| {
-            (self.priority != Priority::DEFAULT)
-                .then(|| QosLevel::DEFAULT.with_priority(self.priority))
+            (self.send.priority != Priority::DEFAULT)
+                .then(|| QosLevel::DEFAULT.with_priority(self.send.priority))
         });
         PublishOptions {
             allowed_destination: self.destination,
-            reliability: Reliability::from_reliable_bool(self.reliable),
+            reliability: Reliability::from_reliable_bool(self.send.reliable),
             qos,
             ..PublishOptions::put()
         }
@@ -1305,9 +1320,13 @@ impl QosLevels {
     pub fn of_plain(params: &PlainPutParams) -> Self {
         Self {
             congestion_control: params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-            priority: params.qos.map_or(params.priority, |qos| qos.priority()),
-            is_express: params.qos.map_or(params.express, |qos| qos.is_express()),
-            reliability: Reliability::from_reliable_bool(params.reliable),
+            priority: params
+                .qos
+                .map_or(params.send.priority, |qos| qos.priority()),
+            is_express: params
+                .qos
+                .map_or(params.send.express, |qos| qos.is_express()),
+            reliability: Reliability::from_reliable_bool(params.send.reliable),
             destination: params.destination,
         }
     }
@@ -1640,9 +1659,11 @@ mod plain_put_tests {
         let bare = PlainPutParams {
             destination: Locality::Any,
             qos: None,
-            reliable: true,
-            express: true,
-            priority: Priority::from_wire(1),
+            send: SendAs {
+                reliable: true,
+                express: true,
+                priority: Priority::from_wire(1),
+            },
         };
         assert_eq!(
             QosLevels::of_plain(&bare),
@@ -2364,7 +2385,7 @@ mod plain_put_tests {
     /// answering a part.
     #[test]
     fn a_write_that_asks_of_its_faces_is_not_its_payload_alone() {
-        assert!(WriteOwn::NONE.is_none());
+        assert!(<WriteOwn>::NONE.is_none());
         #[cfg(feature = "publish-statements")]
         {
             let levels = crate::qos::OwnLevels::of(Some(QosLevels {
@@ -2374,10 +2395,10 @@ mod plain_put_tests {
                 reliability: Reliability::Reliable,
                 destination: Locality::Any,
             }));
-            assert!(!WriteOwn::riding(levels).is_none(), "levels");
-            assert!(WriteOwn::riding(levels).asks.is_none());
+            assert!(!<WriteOwn>::riding(levels).is_none(), "levels");
+            assert!(<WriteOwn>::riding(levels).asks.is_none());
         }
-        let own = WriteOwn {
+        let own: WriteOwn<'_> = WriteOwn {
             asks: Some(&WriteAsks::NONE),
             ..WriteOwn::NONE
         };

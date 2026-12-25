@@ -405,7 +405,7 @@ mod tests {
         });
         let marks = crate::face_marks::MarkRun::new(1, <TestLocks as RouterEngine>::wake_new);
         let face = FaceRuntime::<_, TestLocks>::new(
-            super::super::face_table::FacePlace {
+            super::super::face_table::FaceRowRef {
                 id: FaceId(0),
                 row: crate::rows::Rows::<()>::new().next_place(),
             },

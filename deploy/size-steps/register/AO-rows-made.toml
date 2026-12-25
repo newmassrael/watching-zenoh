@@ -1,0 +1,16 @@
+title = "a walk of the face rows ends at the last one made, and a row's read half is written where it lies"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.19"
+status = "branch"
+branch = "ao-image-hot-1225"
+change = "I63529bcec0d768e373898ae8825179c06b8f618c"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# The first step of AO-one-place. Every walk of the rows read the made mark of each row the table
+# admits, a page each: 997 of a listener of 1,000 faces were mapped to the system's page of zeros, no
+# memory of the process and a fault each, and none is now (release, the print of section 8.18). With
+# it a row's read half is written and let go of in place, so 24 B a frame left in it are not brought.
+estimate = [-256, 256]
+deletes = ["the walk of rows never made (`BlockRows::rows` to the table's count)", "`LinkRx::new`, `LockForm::init_at` and `take_link`, which moved a row's halves by value"]
+after = ["AO-dial-place"]

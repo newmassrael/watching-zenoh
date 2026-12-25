@@ -30,7 +30,7 @@ use tokio::sync::Notify;
 use wz_host_sync::Parker;
 use wz_host_sync::{atomic as gate_word, Condvar, Mutex as GateMutex, ThreadRole};
 use wz_open_plan::configured_zid::ZID_LENGTH;
-use wz_open_plan::secret_text::EndpointTexts;
+use wz_open_plan::secret_text::SecretEndpoints;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
 #[cfg(feature = "node-scouting")]
 use wz_runtime_tokio::accept_loop::DialIntent;
@@ -1978,7 +1978,7 @@ async fn drive_client(
         .await
         .map_err(|e| {
             log_open_failure(
-                &format!("connect to {:?}", EndpointTexts::from(endpoints.to_vec())),
+                &format!("connect to {:?}", SecretEndpoints::from(endpoints.to_vec())),
                 &e,
             );
             e.last.unwrap_or(OpenError::LinkFailed)

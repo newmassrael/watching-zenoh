@@ -770,7 +770,7 @@ answer is thrown away, as the link has no more.
 
 So the take tells its link to read on while its bound allows, and asks the sink where a unit
 behind the first is lent. One the sink does not read on to is kept by the link
-(`SessionDatagramLink::keep`), as the link kept it unread before. Nothing runs between the two
+(`AfterUnit::Keep`), as the link kept it unread before. Nothing runs between the two
 places the question was asked, so its answer is the same.
 
 Measured from 3829e14bbf6 to 68f59a231db: 19 instructions fewer a message, `take_input` 15 and

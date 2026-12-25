@@ -10274,9 +10274,7 @@ mod serial_caller_failfast_tests {
     /// THE DEVICE DELIBERATELY DOES NOT EXIST, and that is the discriminator
     /// rather than a shortcut: the claim under test is that the BIND is admitted,
     /// and a serial bind records the endpoint while opening NOTHING (the accept
-    /// opens the device — the same property
-    /// `serial_listen_binds_without_opening_the_device_and_addresses_by_tty`
-    /// pins). Handing this test a real pty would make it depend on the accept
+    /// opens the device). Handing this test a real pty would make it depend on the accept
     /// succeeding, which is a different claim.
     ///
     /// ⚠ The accept that follows the bind therefore FAILS (`NotFound`), and that

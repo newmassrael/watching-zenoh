@@ -4397,8 +4397,7 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
         KIND_OFF_WIRE,
         "expands to `--link-config unixpipe#file_mask=<n>`. The mode every FIFO of \
          a unixpipe link is created with, visible as the permission bits of the \
-         nodes on disk, which the_file_mask_reaches_every_fifo_the_link_creates \
-         reads; no field in commons/zenoh-protocol carries a file mode.",
+         nodes on disk; no field in commons/zenoh-protocol carries a file mode.",
     ),
     (
         "namespace",

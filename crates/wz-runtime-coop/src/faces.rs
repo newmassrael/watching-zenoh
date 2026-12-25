@@ -1048,6 +1048,23 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.leave(NEXT_TELL);
     }
 
+    /// Whether another holder has the place now, a tell then left with it
+    /// ([`Self::tell_reader_or_next`]): what a read asks once it knows it leaves something owed,
+    /// so it waits for that holder ([`ReadFacts::waits_for_place`]) and not for room its link may
+    /// have. A place found free is let go of with nothing told: what is owed waits for room, and
+    /// a wait that finds some brings the read back to a free place.
+    #[must_use = "a read that owes waits for the holder only where its facts say so"]
+    pub fn tell_reader_if_held(&self) -> bool {
+        const { assert!(Self::TELLS) };
+        match self.place.leave(NEXT_TELL) {
+            Some(free) => {
+                self.let_go(free);
+                false
+            }
+            None => true,
+        }
+    }
+
     /// Tell the facts what the read's step of `link`, begun at `mark`, left owed on it
     /// ([`SiteFacts::read_wrote`]), and have `told`, what the read tells of the link next, wait
     /// for the holder of the link's send half where another has it. That holder holds this place
@@ -1067,6 +1084,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if self.facts.read_wrote(mark, link) || !Self::TELLS {
             return;
         }
+        core::hint::cold_path();
         told.waits_for_place = true;
         self.leave(NEXT_TELL);
     }
@@ -1768,6 +1786,7 @@ impl SiteFacts {
     #[inline]
     pub fn take_sorted(&self) {
         if self.sorted.load(Ordering::Relaxed) == SORT_TOLD {
+            core::hint::cold_path();
             let _ = self.sorted.compare_exchange(
                 SORT_TOLD,
                 SORT_NONE,
@@ -1909,15 +1928,13 @@ impl SiteFacts {
     }
 
     /// Whether the row, turned by the holder of the face's read with no look at its link's life,
-    /// leaves its link waited on for its input alone, as [`Self::look_row`] reads it: whether the
-    /// link is established then, and `None` where it owes a step or waits on more. What the wait
-    /// names is told by that holder alone, as it places a link or lets one go, so the entry the
-    /// row had before the turn is its entry still.
+    /// leaves its link as [`ReadFacts::STANDING`] says and waited on for its input alone, as
+    /// [`Self::look_row`] reads it. What the wait names is told by that holder alone, as it places
+    /// a link or lets one go, so the entry the row had before the turn is its entry still.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    pub fn turned_to_rest(&self) -> Option<bool> {
-        let word = self.read.load(Ordering::Acquire);
-        (self.rests_at(word) && !cfg!(wz_link_steps)).then_some(word & READ_ESTABLISHED != 0)
+    pub fn stands_at_rest(&self) -> bool {
+        self.tells_standing() && self.rests_at(READ_ESTABLISHED) && !cfg!(wz_link_steps)
     }
 
     /// Whether the link is waited on for its input alone, the read's word being `word`: nothing
@@ -6734,6 +6751,7 @@ mod tests {
     ) -> UnicastLink {
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 10_000,
+            open_counts: wz_session_core::link_life::OpenCounts::APART,
             redial_ms: core::num::NonZeroU64::new(5),
             dial_look_ms: DIAL_LOOK_MS,
             accept_timeout_ms: 1,
@@ -10789,6 +10807,29 @@ mod tests {
         assert_eq!(wakes(), 2, "a tell made once is not made again");
     }
 
+    /// A read that owes something asks whether a holder has the place: one found held keeps a tell,
+    /// which wakes the reader as the holder lets go, and one found free is left free with nobody
+    /// woken, so the read that waits for its link's room is not brought back at once. Turned red by
+    /// a tell carried out where the place is free, a free place kept held, or a held one answered
+    /// as free (`FaceSite::tell_reader_if_held`).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_read_that_owes_leaves_a_tell_only_with_a_holder() {
+        let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+        let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        let wakes = || told.0.load(Ordering::SeqCst);
+        assert!(site.hold(read_parts(&told)).is_none());
+        assert!(!site.tell_reader_if_held(), "a free place has no holder");
+        assert_eq!(wakes(), 0, "nobody woken for a free place");
+        {
+            let send = site.hold_send().expect("the place is free still");
+            assert!(site.tell_reader_if_held(), "a send holds the place");
+            assert_eq!(wakes(), 0, "nothing told while the holder holds the place");
+            drop(send);
+        }
+        assert_eq!(wakes(), 1, "the reader woken as the holder let go");
+    }
+
     /// Parts of a link whose reader `told` counts, held together.
     #[cfg(any(unix, windows))]
     fn read_parts(told: &alloc::sync::Arc<WakeTally>) -> ReadParts {
@@ -11320,15 +11361,16 @@ mod tests {
         }
     }
 
-    /// Every word a read can tell reads back as it was told, and a row turned to rest is one a look
-    /// finds waited on for its input alone, its link established as told. CONTROL: both kinds are
-    /// met. Turned red by a fact left out of the word (`ReadFacts::word`) or out of what keeps a row
-    /// from its rest (`READ_UNREST`).
+    /// Every word a read can tell reads back as it was told, a look finds the row at rest unless a
+    /// fact owes it more than its input, and of all of them one row stands at rest: the one of
+    /// `ReadFacts::STANDING`. Turned red by a fact left out of the word (`ReadFacts::word`) or out of
+    /// what keeps a row from its rest (`READ_UNREST`), and by a rest told of a link that is not
+    /// established or has a Close.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
-    fn a_row_turned_to_rest_is_one_a_look_finds_so() {
+    fn a_row_that_stands_at_rest_is_one_a_look_finds_so() {
         let facts = SiteFacts::new();
-        let mut rested = [0; 2];
+        let mut stood = 0;
         for bits in 0..128_u8 {
             for close_word in [0, 1, READ_CLOSE_MASK] {
                 let set = |at: u8| bits & (1 << at) != 0;
@@ -11346,39 +11388,40 @@ mod tests {
                 assert_eq!(facts.read(), told);
                 let look = facts.look_row();
                 assert_eq!(look.established, told.established, "{told:?}");
-                let rests = facts.turned_to_rest();
+                let owes = set(1) || set(2) || set(3) || set(4) || set(6) || cfg!(wz_link_steps);
+                assert_eq!(look.told.is_none(), owes, "{told:?}");
+                let stands = facts.stands_at_rest();
                 assert_eq!(
-                    rests,
-                    look.told.map(|_| told.established),
+                    stands,
+                    told == ReadFacts::STANDING && !cfg!(wz_link_steps),
+                    "{told:?}"
+                );
+                assert!(
+                    !stands || look.told.is_some(),
                     "{told:?}: as a look reads it"
                 );
-                let owes = set(1) || set(2) || set(3) || set(4) || set(6) || cfg!(wz_link_steps);
-                assert_eq!(rests.is_none(), owes, "{told:?}");
-                rested[usize::from(owes)] += 1;
+                stood += usize::from(stands);
             }
         }
-        assert!(
-            rested[1] > 0 && (rested[0] > 0 || cfg!(wz_link_steps)),
-            "CONTROL: {rested:?}"
-        );
-        facts.tell(ReadFacts::default());
+        assert_eq!(stood, usize::from(!cfg!(wz_link_steps)));
+        facts.tell(ReadFacts::STANDING);
         #[cfg(wz_link_owes)]
         {
             let mark = facts.write_mark();
             let _ = facts.wrote(mark, true);
-            assert_eq!(facts.turned_to_rest(), None, "a write is owed");
+            assert!(!facts.stands_at_rest(), "a write is owed");
             let _ = facts.wrote(facts.write_mark(), false);
         }
         #[cfg(feature = "udp-listen")]
         {
             facts.hear_sorted();
             facts.tell_sorted();
-            assert_eq!(facts.turned_to_rest(), None, "input was sorted for it");
+            assert!(!facts.stands_at_rest(), "input was sorted for it");
             facts.take_sorted();
         }
         assert_eq!(
-            facts.turned_to_rest().is_none(),
-            cfg!(wz_link_steps),
+            facts.stands_at_rest(),
+            !cfg!(wz_link_steps),
             "and it rests again"
         );
     }

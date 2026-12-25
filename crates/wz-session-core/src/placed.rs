@@ -246,6 +246,20 @@ impl<'r, D> ValuePlace<'r, D> {
         ValueWritten::at(self.0.write(value))
     }
 
+    /// The place of the part of the value `part` addresses, to write before the rest of it: a part
+    /// whose making may refuse the whole. What is written there is its owner's
+    /// ([`ValueWritten`]) until it is kept, just before the rest is written round it
+    /// ([`Self::write_with`]); whole, it goes with the value.
+    ///
+    /// # Safety
+    /// `part` answers the address of a field of the value it is given, and reads nothing.
+    #[inline(always)]
+    pub unsafe fn part<P>(&mut self, part: impl FnOnce(*mut D) -> *mut P) -> ValuePlace<'_, P> {
+        // SAFETY: a field of the place lent here, as the caller answers, aligned for its type and
+        // reached by nothing else while the borrow of the whole stands; it may hold nothing.
+        ValuePlace(unsafe { &mut *part(self.0.as_mut_ptr()).cast::<core::mem::MaybeUninit<P>>() })
+    }
+
     /// The value `write` writes at the place part by part (`write_fields!`), where a value of it
     /// would lie in the frame of its making and be moved here from there.
     ///
@@ -610,6 +624,28 @@ mod tests {
         assert_eq!(dropped.get(), 0, "CONTROL: held");
         drop(written);
         assert_eq!(dropped.get(), 1);
+    }
+
+    /// A part written before the rest of its value is dropped alone by a refusal, and once with the
+    /// whole after the rest is written round it. Turned red by a part no owner drops, or by one
+    /// written elsewhere than in the value.
+    #[test]
+    fn a_part_written_first_is_its_owners_until_the_value_is_whole() {
+        let dropped = Cell::new(0);
+        let mut place = core::mem::MaybeUninit::<(Counted<'_>, u32)>::uninit();
+        let mut whole = ValuePlace::new(&mut place);
+        // SAFETY: the address of the value's first field.
+        let part = unsafe { whole.part(|at| core::ptr::addr_of_mut!((*at).0)) };
+        drop(part.write(Counted(&dropped, 1)));
+        assert_eq!(dropped.get(), 1, "a refusal drops the part");
+        // SAFETY: as above.
+        let part = unsafe { whole.part(|at| core::ptr::addr_of_mut!((*at).0)) };
+        part.write(Counted(&dropped, 2)).keep();
+        // SAFETY: the first field is written above and the second here.
+        let written = unsafe { whole.write_with(|at| core::ptr::addr_of_mut!((*at).1).write(3)) };
+        assert_eq!((written.0 .1, written.1, dropped.get()), (2, 3, 1));
+        drop(written);
+        assert_eq!(dropped.get(), 2);
     }
 
     /// A value written in its place in a larger one is read through the larger one's own pointer

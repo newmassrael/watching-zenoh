@@ -446,11 +446,12 @@ impl WriteFilter {
     }
 
     /// The bytes the filter's record on `engine` keeps for this ABI ([`Self::keep_room`]); `None`
-    /// as [`Self::key_loan`] answers none, and where none was asked for.
+    /// as [`Self::facts`] answers none, and where none was asked for.
+    // Read off the row's facts with no hold of the session: every write of a publisher whose record
+    // says something of what it sends reads it.
     #[cfg(wz_publisher_record)]
     pub(crate) fn room(&self, engine: &EngineHold) -> Option<core::ptr::NonNull<[u8]>> {
-        row_read();
-        engine.filter_room(self.id())
+        self.facts(engine)?.room()
     }
 
     /// Reserve `count` of the session's matching listeners for this filter's entity
