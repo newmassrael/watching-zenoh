@@ -95,10 +95,6 @@ macro_rules! sample_cases {
             use super::*;
             use $z::{
                 handlers::CallbackParameter,
-                internal::traits::{
-                    EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait,
-                    TimestampBuilderTrait, TimestampInstrumentationBuilderTrait,
-                },
                 key_expr::KeyExpr,
                 qos::{CongestionControl, Priority, Reliability},
                 sample::{

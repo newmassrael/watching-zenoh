@@ -26,48 +26,15 @@
 //! No difference from upstream was seen.
 
 use std::{
-    cell::Cell,
     fmt::Debug,
-    panic::{catch_unwind, set_hook, take_hook, AssertUnwindSafe},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc, Arc, Mutex, Once,
+        mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 
 use futures::{future::FusedFuture, StreamExt};
-
-thread_local! {
-    static QUIET: Cell<bool> = const { Cell::new(false) };
-}
-
-/// What a call that may panic made, as text, without the report of the panic. The hook is set once
-/// and speaks for every thread but the one inside a call.
-fn caught(f: impl FnOnce() -> String) -> String {
-    static HOOK: Once = Once::new();
-    HOOK.call_once(|| {
-        let previous = take_hook();
-        set_hook(Box::new(move |info| {
-            if !QUIET.with(Cell::get) {
-                previous(info)
-            }
-        }));
-    });
-    QUIET.with(|q| q.set(true));
-    let r = catch_unwind(AssertUnwindSafe(f));
-    QUIET.with(|q| q.set(false));
-    match r {
-        Ok(v) => v,
-        Err(p) => format!(
-            "PANIC {}",
-            p.downcast_ref::<String>()
-                .cloned()
-                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_default()
-        ),
-    }
-}
 
 /// An error as text without the places of the crates that made it.
 fn plain(s: &str) -> String {

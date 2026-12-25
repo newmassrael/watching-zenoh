@@ -246,9 +246,6 @@ mod observer {
         /// Every setting of a put and a delete, published as the other tests' subjects publish
         /// them: 13 publications that a subscriber of `demo/**` takes.
         pub fn publish_all(&self) -> usize {
-            use up_zenoh::internal::traits::{
-                EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
-            };
             let session = &self.session;
             let mut sent = 0;
             let mut sent_one = |result: up_zenoh::Result<()>| {
@@ -445,9 +442,6 @@ mod observer {
 
     /// An upstream node that dials the node of `port` and answers the queries it is asked.
     pub fn answerer(id: &str, port: u16) -> Result<Answerer, String> {
-        use up_zenoh::internal::traits::{
-            EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
-        };
         let session = open(id, "peer", None, Some(port))?;
         let saw = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let record = saw.clone();
@@ -506,6 +500,9 @@ mod observer {
                             .wait()
                             .expect("replies");
                     }
+                    // The priority and the congestion control of a reply, which upstream keeps and
+                    // reads no more: a reply leaves by its query's.
+                    #[allow(deprecated)]
                     "demo/g/forms/**" => {
                         query
                             .reply("demo/g/forms/a", "pa")
@@ -928,7 +925,6 @@ mod observer {
 
         /// A put on `key` whose messages are instrumented at `points` (`S`, `R`, `E`).
         pub fn put(&self, key: &str, points: &str) {
-            use up_zenoh::internal::traits::TimestampInstrumentationBuilderTrait;
             self.session
                 .put(key, "v")
                 .timestamp_instrumentation(Self::instrumentation(points))
@@ -945,7 +941,6 @@ mod observer {
         /// A get on `key` whose messages are instrumented at `points`: the key and the stack of
         /// each reply, or of each error, once the get is over.
         pub fn get(&self, key: &str, points: &str) -> Vec<String> {
-            use up_zenoh::internal::traits::TimestampInstrumentationBuilderTrait;
             let replies = self
                 .session
                 .get(key)
@@ -968,7 +963,6 @@ mod observer {
 
         /// A delete of `key` whose messages are instrumented at `points`.
         pub fn delete(&self, key: &str, points: &str) {
-            use up_zenoh::internal::traits::TimestampInstrumentationBuilderTrait;
             self.session
                 .delete(key)
                 .timestamp_instrumentation(Self::instrumentation(points))
@@ -1114,9 +1108,6 @@ macro_rules! session_cases {
             /// session, a payload larger than a batch, and the destinations that deliver nothing.
             /// `timestamping` turns on the node's clock, so that the publications carry its stamps.
             pub fn publications(timestamping: bool) -> Vec<String> {
-                use $z::internal::traits::{
-                    EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
-                };
                 let mut out = vec![];
                 let port = free_port();
                 let subject = $z::open(config(&format!(
@@ -1264,7 +1255,6 @@ macro_rules! session_cases {
             /// is, what undeclaring it does, and what a closed session leaves of it. Everything a
             /// publisher writes is for the observer's subscription, which says what arrived.
             pub fn publishers() -> Vec<String> {
-                use $z::internal::traits::{EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait};
                 let mut out = vec![];
                 let port = free_port();
                 let subject = $z::open(config(&format!(
@@ -1397,9 +1387,6 @@ macro_rules! session_cases {
             /// queryable saw of each query, how each reply it made came out, and what the asker
             /// received of them.
             pub fn queryables() -> Vec<String> {
-                use $z::internal::traits::{
-                    EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
-                };
                 let port = free_port();
                 let subject = $z::open(config(&format!(
                     r#"{{ id: "5a0012", mode: "peer",
@@ -1553,7 +1540,6 @@ macro_rules! session_cases {
             /// each get received, and what the queryable saw of each query.
             pub fn gets() -> Vec<String> {
                 use $z::{
-                    internal::traits::{EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait},
                     query::{ConsolidationMode, QueryTarget, ReplyKeyExpr},
                 };
                 let port = free_port();
@@ -1653,7 +1639,6 @@ macro_rules! session_cases {
             /// the queryable saw of each query.
             pub fn queriers() -> Vec<String> {
                 use $z::{
-                    internal::traits::{EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait},
                     query::{ConsolidationMode, QueryTarget, ReplyKeyExpr},
                 };
                 let port = free_port();
@@ -2177,8 +2162,6 @@ macro_rules! session_cases {
             pub fn instrumentations() -> Vec<String> {
                 use std::sync::{Arc, Mutex};
 
-                use $z::internal::traits::TimestampInstrumentationBuilderTrait;
-
                 let mut out = vec![];
                 for (label, subject_text, upstream_text) in
                     [("clock", None, None), ("callback", Some("subject"), Some("upstream"))]
@@ -2251,8 +2234,6 @@ macro_rules! session_cases {
             /// reply that is an error.
             pub fn instrumented_queries() -> Vec<String> {
                 use std::sync::{Arc, Mutex};
-
-                use $z::internal::traits::TimestampInstrumentationBuilderTrait;
 
                 let mut out = vec![];
                 for (label, subject_text, upstream_text) in
@@ -2341,7 +2322,6 @@ macro_rules! session_cases {
                 };
 
                 use $z::{
-                    internal::traits::TimestampInstrumentationBuilderTrait,
                     query::ConsolidationMode,
                     timestamp_stack::{InstrumentationTimestamp, InterceptionPoint},
                 };
