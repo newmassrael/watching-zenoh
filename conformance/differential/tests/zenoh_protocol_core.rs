@@ -23,6 +23,7 @@
 //!   them, and its `to_str` then reaches an `unreachable!()`;
 //! * `Parameters` sorted by key are not in a defined order for equal keys in a long list (an
 //!   unstable sort); wz's is stable. Not shown on upstream, whose order is merely unspecified.
+//!
 //! And one that cannot be shown by running it: `CowStr` made from a `String` with spare capacity
 //! and then added to is undefined behaviour in upstream (a boxed string whose recorded capacity is
 //! not the allocation's), so upstream is only given strings without spare capacity and wz both.

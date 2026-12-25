@@ -1031,6 +1031,52 @@ fn a_put_the_reader_makes_goes_behind_the_list_it_writes() {
     });
 }
 
+/// A put M's own reader makes that finds A's link held behind a list another thread writes before the
+/// reader looks for it goes out behind that list: the link has the room the put was held back from,
+/// though no list is left to write. Turned red by a send of the reader refused where it wrote no
+/// list itself (`Session::passes_until_room`): A never hears the answer.
+#[cfg(all(wz_send_waits, not(wz_told_at_once)))]
+#[test]
+fn a_put_the_reader_makes_goes_behind_the_list_another_thread_writes() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        let session = crate::EngineHold::downgrade(told.m.holder());
+        let a_end = told.a_end;
+        told.m
+            .declare_entity_on_wire(
+                "demo/gossip/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let m = session.upgrade().expect("the session reading the sample");
+                        super::sim::room_again(a_end);
+                        let writer = session;
+                        m.takes.found_no_room.set(Box::new(move || {
+                            let m = writer.upgrade().expect("the session reading the sample");
+                            put(&m, b"beside");
+                        }));
+                        put(&m, b"answered");
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        told.fill(&sim);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        put(&told._a, b"up");
+        sim.turns_to_rest();
+        let heard = told.heard.lock().clone();
+        let at = |text: &[u8]| heard.iter().position(|one| one == text);
+        let beside = at(b"beside").expect("CONTROL: the list was written before the answer looked");
+        let answered = at(b"answered").expect("A hears the answer");
+        assert!(beside < answered, "seed {seed:#x}: {heard:?}");
+    });
+}
+
 /// A router made while a face is owed a list holds back no send of the router's behind it: the
 /// session's gossip speaks no more, so the list it owed A is no one's to write. Turned red by a
 /// list left owed as the router is made (`Replays::quiet_replays`), or by a link left held for one

@@ -300,6 +300,7 @@ import argparse
 import json
 import os
 import pathlib
+import pickle
 import re
 import shutil
 import subprocess
@@ -497,7 +498,25 @@ def _inline_line(rest: str, number: int) -> object:
     return value
 
 
+#: How many texts `read_decl_toml` keeps the reading of: more than a run over one tree asks again and
+#: again (the declaration, the registers and their pending records), and few enough that one over
+#: many commits holds little.
+TOML_TEXTS_KEPT = 64
+
+
+@functools.lru_cache(maxsize=TOML_TEXTS_KEPT)
+def _toml_read(text: str) -> bytes:
+    """`_read_toml` of `text`, as bytes a caller's copy is made from."""
+    return pickle.dumps(_read_toml(text), pickle.HIGHEST_PROTOCOL)
+
+
 def read_decl_toml(text: str) -> dict:
+    """The TOML of `text` (`_read_toml`), a copy of the caller's own: one text is read once a process
+    however many ask, since one run resolves many builds from one declaration."""
+    return pickle.loads(_toml_read(text))
+
+
+def _read_toml(text: str) -> dict:
     """The declaration file's TOML, read without `tomllib`.
 
     `tomllib` is stdlib from python 3.11 and the hosted floor is 3.10, so importing it died in
@@ -667,10 +686,17 @@ class DeclarationRefused(ValueError):
 UNJUDGED_ENV = "WZ_DECL_JUDGED_ELSEWHERE"
 
 
+@functools.lru_cache(maxsize=4)
+def _decl_kept(text: str) -> bytes:
+    """`read_decl_toml(text)`, kept: resolving one build loads the declaration three times, and a gate
+    resolves a build an arm. As bytes, so each load is a reading of its own to change."""
+    return pickle.dumps(read_decl_toml(text), pickle.HIGHEST_PROTOCOL)
+
+
 def load_decl(path: pathlib.Path = DECL, *, validate: bool | None = None) -> dict:
     """The declaration at `path`, validated (`decl_of`), or with `validate` false read as it
     stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set."""
-    data = read_decl_toml(path.read_text(encoding="utf-8"))
+    data = pickle.loads(_decl_kept(path.read_text(encoding="utf-8")))
     if validate is None:
         validate = not os.environ.get(UNJUDGED_ENV)
     return decl_of(data) if validate else decl_shape(data)
@@ -4935,17 +4961,18 @@ def host_graph() -> tuple[dict[str, set[str]], dict[str, str]]:
     return graph, roots
 
 
+@functools.cache
 def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[str]]]:
     """The workspace crates the manifest of `crate` (a directory of `crates/`) depends on in its
-    build graph (`build_dependencies`). Cargo is asked, as for the features (`workspace_packages`):
-    an entry that spans lines is one the manifests are full of, and a reader of single lines left
-    each of them out without a word."""
+    build graph (`build_dependencies`), one answer a process that no caller changes. Cargo is asked, as
+    for the features (`workspace_packages`): an entry that spans lines is one the manifests are full of,
+    and a reader of single lines left each of them out without a word."""
     crates = (ROOT / "crates").resolve()
     manifest = crates / crate / "Cargo.toml"
-    for package in workspace_packages():
-        if pathlib.Path(package["manifest_path"]).resolve() == manifest:
-            return build_dependencies(package, crates)
-    raise KeyError(f"{manifest} is not a package of the crates workspace")
+    package = _packages_by_manifest().get(manifest)
+    if package is None:
+        raise KeyError(f"{manifest} is not a package of the crates workspace")
+    return build_dependencies(package, crates)
 
 
 def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
@@ -9840,12 +9867,15 @@ def dependency_dir(dep: dict) -> pathlib.Path:
 
 
 @functools.cache
+def _packages_by_manifest() -> dict[pathlib.Path, dict]:
+    """`workspace_packages`, each by its manifest's path."""
+    return {pathlib.Path(p["manifest_path"]).resolve(): p for p in workspace_packages()}
+
+
+@functools.cache
 def workspace_features() -> dict:
     """Every workspace package's `[features]` table, keyed by manifest path (`workspace_packages`)."""
-    return {
-        pathlib.Path(p["manifest_path"]).resolve(): p["features"]
-        for p in workspace_packages()
-    }
+    return {manifest: p["features"] for manifest, p in _packages_by_manifest().items()}
 
 
 def manifest_features(path: pathlib.Path) -> dict:
@@ -13072,6 +13102,15 @@ def cmd_selftest() -> int:
     # The limits and their derivations.
     sample = read_decl_toml(SAMPLE)
     expect("a sample declaration validates", validate_decl(sample) == [])
+    other_reading = read_decl_toml(SAMPLE)
+    other_reading["limit"][0]["help"] = "changed"
+    other_reading["limit"].append({})
+    read_before = _toml_read.cache_info().misses
+    expect("a text asked for again is not read again, and each caller's reading is its own to change",
+           read_decl_toml(SAMPLE) == sample != other_reading
+           and _toml_read.cache_info().misses == read_before)
+    expect("a text the reader refuses is refused each time it is asked for",
+           _refuses_toml("a = 1\na = 2") and _refuses_toml("a = 1\na = 2"))
     sdecl = {"limits": sample["limit"]}
     expect("a ''' help keeps its lines and drops the newline after the opener",
            sample["limit"][0]["help"] == "A table.\n")
@@ -13805,6 +13844,10 @@ Close early.
     with tempfile.TemporaryDirectory(prefix="wz-config-selftest-") as tmp:
         noted_path = pathlib.Path(tmp) / "wz-config.toml"
         noted_path.write_text(picooff, encoding="utf-8")
+        # Red if what one caller changes in the declaration it loaded is there for the next.
+        loaded = load_decl(noted_path, validate=False)
+        loaded["policies"].clear()
+        loaded_again = load_decl(noted_path, validate=False)["policies"]
         try:
             load_decl(noted_path)
             judged_by_default = "held"
@@ -13822,6 +13865,7 @@ Close early.
             del os.environ[UNJUDGED_ENV]
             if held_unjudged is not None:
                 os.environ[UNJUDGED_ENV] = held_unjudged
+    expect("a declaration loaded again is what the file says, whatever its last caller did to it", loaded_again != [])
     expect("a process another reader judges the declaration for reads it as it stands, unless asked",
            (judged_by_default, judged_when_asked) == ("refused", "refused") and "wire-mode" in read_there)
     expect("a note whose original runs the value its `original_default` states validates",

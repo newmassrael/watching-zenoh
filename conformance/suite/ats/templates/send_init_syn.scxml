@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  A batch of the InitSyn of a client, with the resolutions byte `resolution`, the batch size
+  A batch of the InitSyn of the client `zid`, with the resolutions byte `resolution`, the batch size
   `batch_size` and the patch 1 (B-INIT-1, B-INIT-2, B-INIT-4).
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
@@ -13,6 +13,7 @@
        sce:type="record:StreamBatch">
   <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
   <datamodel>
+    <data id="zid" sce:type="bytes[16]" sce:direction="in"/>
     <data id="resolution" sce:type="uint8" sce:direction="in"/>
     <data id="batch_size" sce:type="uint16" sce:direction="in"/>
   </datamodel>
@@ -26,7 +27,7 @@
               <sce:record-match field="identity">
                 <sce:specific field="info_role" value="2"/>
                 <sce:specific field="info_reserved" value="0"/>
-                <sce:specific field="zid" value="a1b2c3d4e5f60718"/>
+                <sce:specific field="zid" param="zid"/>
               </sce:record-match>
               <sce:record-match field="sizes">
                 <sce:specific field="resolution" param="resolution"/>
