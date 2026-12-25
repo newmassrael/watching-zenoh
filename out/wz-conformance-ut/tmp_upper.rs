@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 05243a750f98d323b378775d1079bf14e245d81e363a386c4ce414979d3d34a8
+// source-hash: 54a2e975d74b59cdc9bfaa24b3fc353558e32bec40b473661e98529fb30687e8
 // source: tmp_upper.scxml
 // SCE-MAP: tmp_upper.scxml:11 :: _forge_body
 
@@ -213,6 +213,7 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
     let mut held_n_query: Option<bool> = None;
     let mut held_n_queryable: Option<bool> = None;
     let mut held_n_token: Option<bool> = None;
+    let mut held_n_interest: Option<bool> = None;
     let mut held_t_version: Option<u64> = None;
     let mut held_t_fsn_res: Option<u64> = None;
     let mut held_t_rid_res: Option<u64> = None;
@@ -328,6 +329,13 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
                 }
                 held_n_token = Some(cbor::read_bool(c)?);
             }
+            "N_INTEREST" => {
+                // A key given twice is not one map entry.
+                if held_n_interest.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_n_interest = Some(cbor::read_bool(c)?);
+            }
             "T_VERSION" => {
                 // A key given twice is not one map entry.
                 if held_t_version.is_some() {
@@ -403,6 +411,7 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
         n_query: held_n_query,
         n_queryable: held_n_queryable,
         n_token: held_n_token,
+        n_interest: held_n_interest,
         t_version: held_t_version,
         t_fsn_res: held_t_fsn_res,
         t_rid_res: held_t_rid_res,
@@ -461,6 +470,9 @@ fn encode_record_tmp_pics<S: SceSink + ?Sized>(w: &mut S, record: &tmp_pics::Tmp
         count += 1;
     }
     if record.n_token.is_some() {
+        count += 1;
+    }
+    if record.n_interest.is_some() {
         count += 1;
     }
     if record.t_version.is_some() {
@@ -527,6 +539,10 @@ fn encode_record_tmp_pics<S: SceSink + ?Sized>(w: &mut S, record: &tmp_pics::Tmp
     if let Some(value) = &record.t_version {
         cbor::write_text(w, "T_VERSION")?;
         cbor::write_uint(w, *value)?;
+    }
+    if let Some(value) = &record.n_interest {
+        cbor::write_text(w, "N_INTEREST")?;
+        cbor::write_bool(w, *value)?;
     }
     if let Some(value) = &record.t_acceptor {
         cbor::write_text(w, "T_ACCEPTOR")?;
