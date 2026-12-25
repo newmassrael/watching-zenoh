@@ -16228,11 +16228,48 @@ mod room_ask {
         );
         actions.set_room_ask(RoomAsk::Spent);
         assert_eq!(put(), Some(Err(SendWireError::Expired)), "its expiry");
+        let droppable = self::put(&actions, 1);
+        assert_eq!(droppable, Some(Ok(())), "a put that may be dropped is");
         assert!(link.sent().is_empty(), "nothing left");
+        assert!(!actions.congestion_close_ordered(), "nor closed anything");
         actions.set_room_ask(RoomAsk::Tries);
         actions.hold_sends(false);
         assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
         assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A block-first put on a session that holds its sends goes to the runtime's hand-off as on any
+    /// other, and what the hand-off pushes meets the hold itself: nothing leaves. Turned red by a
+    /// hold that answers a block-first put as one that may not wait, or that lets its push pass.
+    #[cfg(all(
+        feature = "codec-linkstate",
+        feature = "pubsub-qos",
+        feature = "transport-fragmentation",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_block_first_put_on_a_session_that_holds_its_sends_is_handed_off() {
+        use super::locks;
+        let first = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::BlockFirst,
+            false,
+        );
+        let link = RoomLink::new(true);
+        let actions = session_expiring(&link, true);
+        let jobs = Arc::new(locks::Mutex::new(Vec::new()));
+        let handed = Arc::clone(&jobs);
+        actions.install_block_first_handoff(alloc::boxed::Box::new(move |job| {
+            locks::take(&handed).push(job);
+        }));
+        for held in [true, false] {
+            actions.hold_sends(held);
+            let put = actions.send_plain_put_qos(key(), b"v", Some(first), SEND);
+            assert_eq!(put, Some(Ok(())), "held {held}");
+            let job = locks::take(&jobs).pop();
+            actions.run_block_first_job(job.expect("the put was handed off"));
+            assert_eq!(link.sent().len(), usize::from(!held), "held {held}");
+        }
     }
 
     /// A chain that left in part before the sends were held goes on to its end, as its peer reads
@@ -20534,6 +20571,37 @@ mod retraction_naming {
             assert_eq!(lost_of(false, window, pair()), 0, "written");
             assert_eq!(lost_of(true, window, None), 1, "CONTROL: one message");
             assert_eq!(lost_of(true, window, pair()), 2, "in a window: {window}");
+        }
+    }
+
+    /// A pair sent on a session that holds its sends, whose wait closes the session, is two messages
+    /// lost, as one its link had no room for is. The CONTROL is the entity's message alone. Turned
+    /// red by a held pair counted as one message (`SessionLinkActions::answer_held_back`).
+    #[cfg(all(
+        wz_key_beside,
+        feature = "link-loss-count",
+        feature = "codec-linkstate"
+    ))]
+    #[test]
+    fn a_pair_a_session_holds_back_is_two_messages_lost() {
+        let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
+        for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
+            // An expiry that keeps the session tells the sender instead, and loses nothing.
+            let mut params = params();
+            params.tx_queue.expiry_keeps_session = false;
+            let link = Arc::new(KeptLink::default());
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = Actions::new_generic(sink, params, StillClock).expect("room");
+            actions.enter_established();
+            let before = actions.link_messages_lost_at(0).expect("one link");
+            let from = taken(&link);
+            actions.hold_sends(true);
+            let kind = DeclaredKind::Token;
+            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            assert_eq!(sent, Ok(()), "answered as sent");
+            assert_eq!(taken(&link), from, "and on no wire");
+            let now = actions.link_messages_lost_at(0).expect("one link");
+            assert_eq!(now - before, lost, "lost");
         }
     }
 
