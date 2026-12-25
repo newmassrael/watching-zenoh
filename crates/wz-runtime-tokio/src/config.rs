@@ -4265,7 +4265,7 @@ mod tests {
     /// — a `set` is visible to the very next read, and the read is what an admin
     /// host does per request. This pins the config half of the live gate; the
     /// behavioural half (a revoke denying the next GET on an already-declared
-    /// queryable) is `declare_adminspace_live_permit_source_flips_the_gate_at_runtime`.
+    /// queryable) is `a_node_reads_its_read_permission_at_each_get_of_one_session`.
     ///
     /// The assertions go through `admin_read_permit` / `admin_write_permit` rather
     /// than the struct fields, because those resolvers are where "the gate compiled
