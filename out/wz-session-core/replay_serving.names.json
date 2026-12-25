@@ -1,0 +1,17 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "replay_serving",
+  "source_hash": "f268143318099f42a73d636a1224065de1c2b521172828ce223bdd33cc430a4b",
+  "states": [
+    "Idle",
+    "Serving",
+    "Releasing"
+  ],
+  "events": [
+    "answer.begun",
+    "answer.ended",
+    "released",
+    ""
+  ]
+}

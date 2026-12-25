@@ -1,0 +1,19 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "session_fsm_multicast",
+  "source_hash": "eb9dc81862e0fbb3a34d52029786d55232949e9b6b3db3a9fcd103d403105ca3",
+  "states": [
+    "Idle",
+    "LinkOpening",
+    "Running",
+    "Stopped"
+  ],
+  "events": [
+    "link.lost",
+    "link.ready",
+    "multicast.create",
+    "multicast.stop",
+    ""
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "transfer_peer",
+  "source_hash": "5a107e143fb507e6e9e72e7dc992f1367c9620f926742dcd8307576debf9dd10",
+  "states": [
+    "Offering",
+    "Waiting",
+    "Deferred",
+    "Accepted",
+    "Releasing",
+    "Released",
+    "Sent",
+    "Unconfirmed",
+    "Refused",
+    "Unanswered",
+    "Aborted",
+    "Gone",
+    "Cancelled",
+    "Stalled"
+  ],
+  "events": [
+    "answer.accepted",
+    "answer.busy",
+    "answer.late",
+    "answer.never",
+    "end.confirmed",
+    "end.late",
+    "end.never",
+    "message.cancelled",
+    "peer.aborted",
+    "peer.gone",
+    "peer.refused",
+    "peer.stalled",
+    "release.due",
+    "release.none",
+    "retry.due",
+    "transfer.moving",
+    "transfer.next",
+    ""
+  ]
+}

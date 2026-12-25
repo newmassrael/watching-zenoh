@@ -1,0 +1,21 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "replay_round",
+  "source_hash": "763835ec476ae6fddd269ecc23adcd05ec50366af95bbf0b202520396bc208c6",
+  "states": [
+    "Idle",
+    "Asking",
+    "Answering",
+    "Abandoned",
+    "Live"
+  ],
+  "events": [
+    "deadline.passed",
+    "hold.full",
+    "publisher.appeared",
+    "queries.done",
+    "reply.arrived",
+    ""
+  ]
+}

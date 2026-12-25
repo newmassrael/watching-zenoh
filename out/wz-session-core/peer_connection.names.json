@@ -1,0 +1,36 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "peer_connection",
+  "source_hash": "6fbe8787e7870b0a8ad681ff0446e32174928d24beb8e5df4931ba3e93567714",
+  "states": [
+    "Idle",
+    "Passive",
+    "PassiveUp",
+    "Resolving",
+    "Connecting",
+    "Established",
+    "Backoff",
+    "Refused",
+    "NoLocator",
+    "NoSlot",
+    "IdentityMismatch",
+    "AuthorityRefused"
+  ],
+  "events": [
+    "dial.established",
+    "dial.failed",
+    "dial.mismatch",
+    "dial.no_slot",
+    "inbound.established",
+    "manual.refused",
+    "manual.start",
+    "manual.start_passive",
+    "manual.stop",
+    "resolve.empty",
+    "resolve.found",
+    "retry.due",
+    "session.lost",
+    ""
+  ]
+}

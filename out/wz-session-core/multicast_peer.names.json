@@ -1,0 +1,19 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "multicast_peer",
+  "source_hash": "50992cc517afaee9490ff45bb097cd7103d855d9735039fce29b44e73ee9fe3a",
+  "states": [
+    "Free",
+    "Discovered",
+    "Active",
+    "Expired"
+  ],
+  "events": [
+    "peer.activated",
+    "peer.discovered",
+    "peer.lost",
+    "peer.recycle",
+    ""
+  ]
+}

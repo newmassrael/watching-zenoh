@@ -1,0 +1,21 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "supervision",
+  "source_hash": "a7ca1f3d3e82060f379413499acc6313584e98d09269439864c324ac92bf40d5",
+  "states": [
+    "Disarmed",
+    "Armed",
+    "Expiring",
+    "Expired"
+  ],
+  "events": [
+    "deadline.expired",
+    "hook.done",
+    "supervision.feed",
+    "supervision.rearm",
+    "supervision.start",
+    "supervision.stop",
+    ""
+  ]
+}

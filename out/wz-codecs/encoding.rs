@@ -661,9 +661,10 @@ impl<'f, H: EncodingHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0>
     }
 }
 
-/// How the scan of a chain of `Encoding` in a body on the build's hot path reads
-/// its entries: each by its form held in place, where the walk of its lists reads each
-/// by its entry point (docs/adr/0140). No list names it as its type.
+/// How a chain of `Encoding` whose loop a body on the build's hot path holds in
+/// place reads its entries (docs/adr/0140; docs/adr/0225, D7): each by its form held
+/// in place, where the walk of its lists, which every other scan reads by, reads each
+/// by its entry point. No list names it as its type.
 #[allow(dead_code)]
 pub(super) struct EncodingHeldWalk;
 

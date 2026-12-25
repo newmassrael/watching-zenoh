@@ -1,0 +1,27 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "app_link",
+  "source_hash": "7047ce0564f94c116a40c21316052b79af4b00dc8f41f0c2a5263dfb21b31306",
+  "states": [
+    "Opening",
+    "Open",
+    "Blocked",
+    "Closing",
+    "Closed",
+    "Withdrawing",
+    "Refused"
+  ],
+  "events": [
+    "close.done",
+    "link.accepted",
+    "link.closed",
+    "link.connected",
+    "link.writable",
+    "send.blocked",
+    "send.closed",
+    "send.failed",
+    "session.close",
+    ""
+  ]
+}

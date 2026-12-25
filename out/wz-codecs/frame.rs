@@ -505,6 +505,15 @@ impl FrameWire {
         _n += src.payload().len();
         _n
     }
+
+    /// Whether the frame [`Self::encode_form`] writes for `src` ends with a
+    /// read to the end of the frame, which a codec that holds the value
+    /// before another read refuses (docs/adr/0102, amendment of
+    /// 2026-12-22).
+    #[allow(unused_variables)]
+    pub fn reads_to_end<S: FrameForm + ?Sized>(src: &S) -> bool {
+        true
+    }
 }
 
 impl<S: FrameForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for FrameWire {
@@ -674,9 +683,10 @@ impl<'f, H: FrameHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> fo
     }
 }
 
-/// How the scan of a chain of `Frame` in a body on the build's hot path reads
-/// its entries: each by its form held in place, where the walk of its lists reads each
-/// by its entry point (docs/adr/0140). No list names it as its type.
+/// How a chain of `Frame` whose loop a body on the build's hot path holds in
+/// place reads its entries (docs/adr/0140; docs/adr/0225, D7): each by its form held
+/// in place, where the walk of its lists, which every other scan reads by, reads each
+/// by its entry point. No list names it as its type.
 #[allow(dead_code)]
 pub(super) struct FrameHeldWalk;
 

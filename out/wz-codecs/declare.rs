@@ -1692,7 +1692,7 @@ impl<'a> DeclareView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, DECLARE_EXTENSIONS_SITE_RULE, &mut _keep);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
@@ -1730,7 +1730,14 @@ impl<'a> DeclareView<'a> {
                     DeclSubscriberView::read_into_with(cursor, _b, _hook);
                 }
             }
-            3u8 => _out.body = DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView::read_with(cursor, _hook)),
+            3u8 => {
+                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclSubscriber(_)) {
+                    _out.body = DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView::default());
+                }
+                if let DeclareViewVariant::CodecZenohUndeclSubscriber(_b) = &mut _out.body {
+                    UndeclSubscriberView::read_into_with(cursor, _b, _hook);
+                }
+            }
             4u8 => {
                 if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclQueryable(_)) {
                     _out.body = DeclareViewVariant::CodecZenohDeclQueryable(DeclQueryableView::default());
@@ -1739,7 +1746,14 @@ impl<'a> DeclareView<'a> {
                     DeclQueryableView::read_into_with(cursor, _b, _hook);
                 }
             }
-            5u8 => _out.body = DeclareViewVariant::CodecZenohUndeclQueryable(UndeclQueryableView::read_with(cursor, _hook)),
+            5u8 => {
+                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclQueryable(_)) {
+                    _out.body = DeclareViewVariant::CodecZenohUndeclQueryable(UndeclQueryableView::default());
+                }
+                if let DeclareViewVariant::CodecZenohUndeclQueryable(_b) = &mut _out.body {
+                    UndeclQueryableView::read_into_with(cursor, _b, _hook);
+                }
+            }
             6u8 => {
                 if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclToken(_)) {
                     _out.body = DeclareViewVariant::CodecZenohDeclToken(DeclTokenView::default());
@@ -1748,7 +1762,14 @@ impl<'a> DeclareView<'a> {
                     DeclTokenView::read_into_with(cursor, _b, _hook);
                 }
             }
-            7u8 => _out.body = DeclareViewVariant::CodecZenohUndeclToken(UndeclTokenView::read_with(cursor, _hook)),
+            7u8 => {
+                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclToken(_)) {
+                    _out.body = DeclareViewVariant::CodecZenohUndeclToken(UndeclTokenView::default());
+                }
+                if let DeclareViewVariant::CodecZenohUndeclToken(_b) = &mut _out.body {
+                    UndeclTokenView::read_into_with(cursor, _b, _hook);
+                }
+            }
             26u8 => _out.body = DeclareViewVariant::CodecZenohDeclFinal(DeclFinalView::read_with(cursor, _hook)),
             other => _out.body = DeclareViewVariant::Default {
                 tag: DeclareUnknownTag(other),
