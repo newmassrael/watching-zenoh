@@ -1725,8 +1725,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         copied.write_text("import sys\nprint('queue_forms was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
                           encoding="utf-8")
         rc, said, _, _ = land(own, "--status")
-        expect("land.sh: what is known of main's forms is said, and of the queue's by their judge's own copy", rc == 0
-               and "queue_forms was asked --show" in said
+        expect("land.sh: what is known of main's forms and the queue's is said in one place", rc == 0 and "queue_forms was asked" not in said
                and (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--show"], (rc, said))
         (tools / "red").touch()
         rc, said, _, _ = land(own, "--wait", "id9")

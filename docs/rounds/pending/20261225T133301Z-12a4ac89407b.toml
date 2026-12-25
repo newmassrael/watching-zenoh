@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The status of the landing queue was 1,093 lines and took 90 seconds: a line or more for each red unit of main, and one for each item the queue had held for days. It is now one table with a line for each cause, so a cause of nineteen units is read once and an answer older than a repair does not stand among main's reds.
+'''
+changes = '''
+- postsubmit_forms.py --show groups the reds by the first error's place, or by the words of one that names none. A line says how many units, the commit last answered and its age, the item the red came in with, the landing that changed the file since, and the command that asks one unit again.
+- An answer whose file a landing has changed since stands in a second table below.
+- What the judge of the queue's tip knows of main is in the same table. Of its items the open ones that are red or were not judged are said; queue_forms.py --show is gone.
+- land.sh --status leaves out bx's line for each red unit and cuts its long lines.
+'''
+verification = '''
+- The 135 red units of the status text kept on 2026-12-25, given to the new table with that day's turns, make 22 lines in 13 to 16 seconds.
+- Selftests pass: postsubmit_forms.py 185 cases, queue_forms.py 40, land_preflight.py. The landing preflight of the tip alone refuses nothing.
+- land.sh --status itself was not run against the queue.
+'''
+carry = '''
+- A red whose run kept no reason is one line of its lane, 46 units of one lane and 8 of another, until each is asked again.
+'''
