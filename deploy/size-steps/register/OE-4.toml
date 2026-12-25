@@ -10,7 +10,10 @@ owner = "one-owner"
 # The switch is link-activation at-first-run, off by default: a build whose domain of the policy is
 # its default alone holds none of it. It is the promise open/start is to be compared on, and wins no
 # cell by itself: not run yet.
+# Measured with the switch off, at 856dc53626 against its merge base 7fab145102, static RAM 0: what
+# the images lose is the two bodies that opened held links beside the open's own turn.
 estimate = [0, 400]
+measured = ["nostd=+0", "api=-64", "pdef=-240"]
 deletes = [
     "Session::open_links_seated, the open's turn of ports, groups and dial apart from a step's",
     "open_held_links and open_held_links_to_start, and CoopDrive's door to them",
