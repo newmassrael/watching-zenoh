@@ -147,8 +147,8 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
 
 /// A get's callback runs while its session holds the datagram the reply came in, for a reply and for
 /// the get's end alike, and a read it makes reads nothing: each reply is handed once, in order, and
-/// each end after its reply. Turned red by a take that gives its unit back before it handed what
-/// the unit left (`LinkSession::take_input_now`), and by a read of a callback that takes input.
+/// each end after its reply. Turned red by a take that gives a unit back that left a record
+/// (`LinkSession::take_input_now`), and by a read of a callback that takes input.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_get_is_called_for_while_its_datagram_is_held() {
@@ -294,8 +294,8 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 
 /// A query's callback runs while its session holds the datagram the query came in, as a sample's
 /// does, and a read it makes reads nothing: every query of the peer is handed once, in order, by
-/// the read that was under way, and answered. Turned red by a take that gives its unit back before
-/// it handed the query the unit left (`LinkSession::take_input_now`), by a walk that goes on past a
+/// the read that was under way, and answered. Turned red by a take that gives a unit back that left
+/// a query (`LinkSession::take_input_now`), by a walk that goes on past a
 /// query it left (what the walk of its frame answers), and by a read of a callback that takes
 /// input.
 #[cfg(all(feature = "push", feature = "queryable"))]
