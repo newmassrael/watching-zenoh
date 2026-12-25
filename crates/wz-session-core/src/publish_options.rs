@@ -39,7 +39,9 @@ use crate::qos::Priority;
 // A hint is the owned encoding the setters of a build with `pubsub-encoding` take.
 #[cfg(feature = "pubsub-encoding")]
 use crate::sample::EncodingHint;
-use crate::sample::{EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, TimestampHint};
+use crate::sample::{
+    EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, SourceRef, TimestampHint,
+};
 use crate::send_wire_error::SendWireError;
 #[cfg(feature = "publish-statements")]
 use crate::session_zid::SessionZid;
@@ -888,7 +890,7 @@ impl<'a> PublishOptions<'a> {
             encoding: gated_encoding(self.encoding.as_ref().map(PublishEncoding::view))
                 .filter(|_| put)
                 .map(|encoding| (encoding.packed_id, encoding.schema)),
-            source_info: gated_source_info_lent(self.source_info.as_ref()),
+            source_info: gated_source_info_lent(self.source_info.as_ref().map(SourceInfo::view)),
             attachment: gated_attachment(self.attachment),
             qos: gated_qos(self.qos),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1027,7 +1029,6 @@ pub const SENDS_PLAIN_PUTS: bool = cfg!(feature = "codec-push");
 /// How a publication is sent (`session_actions::SessionLinkActions::send_plain_put_qos` and its
 /// twins): on the reliable or the best-effort channel of `priority`'s conduit, and flushed at once
 /// when `express`, past the batching window.
-#[cfg(feature = "codec-push")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendAs {
     /// The reliable channel, or the best-effort one.
@@ -1038,6 +1039,216 @@ pub struct SendAs {
     pub priority: Priority,
 }
 
+/// What a write of a declared entity brings of its own where all of it follows the key: its kind and
+/// the fields of its body. None of it says where the write goes or how it rides, which are the
+/// entity's, so a write that brings this alone is sent the way one that brings nothing is.
+#[derive(Debug, Clone)]
+pub struct WriteBody<'a> {
+    /// A Put or a Del.
+    pub kind: SampleKind,
+    /// As [`PublishOptions::timestamp`].
+    pub timestamp: Option<TimestampHint>,
+    /// As [`PublishOptions::encoding`]; a Del's is not written.
+    pub encoding: Option<EncodingRef<'a>>,
+    /// As [`PublishOptions::source_info`].
+    pub source_info: Option<SourceInfo>,
+    /// As [`PublishOptions::attachment`].
+    pub attachment: Option<&'a [u8]>,
+}
+
+impl<'a> WriteBody<'a> {
+    /// The metadata of the write sent with `qos`, its entity's: every field through the gate
+    /// [`PublishOptions::push_metadata`] reads it through, and no timestamp stack, which lies
+    /// before the body.
+    pub fn metadata(&self, qos: Option<QosLevel>) -> PushMetadata<'_> {
+        PushMetadata {
+            timestamp: gated_timestamp(self.timestamp.as_ref()),
+            encoding: gated_encoding(self.encoding),
+            source_info: gated_source_info(self.source_info.clone()),
+            attachment: gated_attachment(self.attachment),
+            qos,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+        }
+    }
+
+    /// A write of `kind` that brings nothing beside.
+    pub const fn of_kind(kind: SampleKind) -> Self {
+        Self {
+            kind,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        }
+    }
+
+    /// The same write stated in `opts`, for a holder that sends it the general way: its kind, and
+    /// each field it brings that they hold none of.
+    pub fn lay_under(self, opts: &mut PublishOptions<'a>) {
+        opts.kind = self.kind;
+        opts.timestamp = opts.timestamp.take().or(self.timestamp);
+        if opts.encoding.is_none() {
+            opts.encoding = self.encoding.map(PublishEncoding::Lent);
+        }
+        if opts.source_info.is_none() {
+            opts.source_info = self.source_info;
+        }
+        opts.attachment = opts.attachment.or(self.attachment);
+    }
+}
+
+/// What one write of a declared entity brings of its own, which its entity's plan does not keep: the
+/// one value a door hands down to what writes the Push, so that a thing a write may bring is added
+/// here and read by the one writer. `Body` is what says its body: the fields, or for a write asked
+/// of its entity's plan alone their bytes too ([`KeptOwn`]).
+#[derive(Debug, Clone, Copy)]
+pub struct WriteOwn<'a, Body = &'a WriteBody<'a>> {
+    /// The levels it rides by, over its entity's.
+    pub levels: crate::qos::OwnLevels,
+    /// What follows its key beside its payload, `None` for a put of its payload alone.
+    pub body: Option<Body>,
+    /// What it asks of the faces it goes to, `None` for one that goes to every face its entity's
+    /// writes go to and asks of none what became of it.
+    pub asks: Option<&'a WriteAsks<'a>>,
+}
+
+/// [`WriteOwn`] of a write asked of its entity's plan (`SessionApi::publish_kept_own`).
+pub type KeptOwn<'a> = WriteOwn<'a, KeptBody<'a>>;
+
+/// The body of a write sent from its entity's plan, which writes it after the head it keeps.
+#[derive(Debug, Clone, Copy)]
+pub enum KeptBody<'a> {
+    /// Its kind and its fields, laid out as the write is sent.
+    Said(&'a WriteBody<'a>),
+    /// A Put's, laid already, all of it before the payload's length
+    /// ([`crate::lent_push::lay_put_fields`]): what an entity sends every put with, which it
+    /// writes as it is given it and each put copies. Only where links read none of a write's
+    /// fields as they send it ([`crate::lent_push::SENDS_LAID_BODIES`]).
+    Laid(&'a [u8]),
+}
+
+impl<'a> WriteOwn<'a> {
+    /// The same write, asked of its entity's plan.
+    #[inline(always)]
+    pub fn kept(self) -> KeptOwn<'a> {
+        KeptOwn {
+            levels: self.levels,
+            body: self.body.map(KeptBody::Said),
+            asks: self.asks,
+        }
+    }
+}
+
+impl<Body> WriteOwn<'_, Body> {
+    /// A put of its payload alone, which rides by its entity's levels.
+    pub const NONE: Self = Self {
+        levels: crate::qos::OwnLevels::NONE,
+        body: None,
+        asks: None,
+    };
+
+    /// A put of its payload alone that rides by `levels`.
+    pub const fn riding(levels: crate::qos::OwnLevels) -> Self {
+        Self {
+            levels,
+            ..Self::NONE
+        }
+    }
+
+    /// Whether the write is a put of its payload alone that rides by its entity's levels and asks
+    /// nothing of the faces it goes to.
+    pub fn is_none(&self) -> bool {
+        self.body.is_none() && self.levels.get().is_none() && self.asks.is_none()
+    }
+}
+
+/// What one write of a declared entity asks of the faces it goes to: which of them it names by
+/// their nodes, and what became of it on each. Lent by [`WriteOwn::asks`], so a write that asks
+/// nothing hands down one empty word for all of it.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteAsks<'a> {
+    #[cfg(feature = "link-report")]
+    link_report: Option<crate::link_report::ReportRef<'a>>,
+    #[cfg(feature = "publish-targets")]
+    nodes: Option<TargetNodes<'a>>,
+    _lent: core::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> WriteAsks<'a> {
+    /// Nothing asked.
+    pub const NONE: Self = Self {
+        #[cfg(feature = "link-report")]
+        link_report: None,
+        #[cfg(feature = "publish-targets")]
+        nodes: None,
+        _lent: core::marker::PhantomData,
+    };
+
+    /// These asks and `report` told what became of the write on each link, as
+    /// [`PublishOptions::link_report`] is.
+    #[cfg(feature = "link-report")]
+    #[must_use]
+    pub const fn with_link_report(
+        mut self,
+        report: Option<crate::link_report::ReportRef<'a>>,
+    ) -> Self {
+        self.link_report = report;
+        self
+    }
+
+    /// These asks of a write sent to `nodes`, as [`PublishOptions::target_nodes`] is. A write of an
+    /// entity addressed to one node names none: its door refuses it.
+    #[cfg(feature = "publish-targets")]
+    #[must_use]
+    pub const fn with_nodes(mut self, nodes: Option<TargetNodes<'a>>) -> Self {
+        self.nodes = nodes;
+        self
+    }
+
+    /// The report the write is told in, `None` for one that asks none.
+    #[cfg(feature = "link-report")]
+    pub const fn link_report(&self) -> Option<crate::link_report::ReportRef<'a>> {
+        self.link_report
+    }
+
+    /// The nodes the write names, `None` for one that goes wherever its entity's writes go.
+    #[cfg(feature = "publish-targets")]
+    pub const fn nodes(&self) -> Option<TargetNodes<'a>> {
+        self.nodes
+    }
+
+    /// Whether the write asks what became of it on each link: never in a build without
+    /// `link-report`.
+    pub const fn states_link_report(&self) -> bool {
+        #[cfg(feature = "link-report")]
+        {
+            self.link_report.is_some()
+        }
+        #[cfg(not(feature = "link-report"))]
+        {
+            false
+        }
+    }
+
+    /// Whether the write names the nodes it goes to, and whether they are a set sent to all of its
+    /// nodes or to none: `None` for one that names none, as in every build without
+    /// `publish-targets`.
+    pub const fn names_nodes(&self) -> Option<bool> {
+        #[cfg(feature = "publish-targets")]
+        {
+            match self.nodes {
+                Some(nodes) => Some(nodes.all_or_none()),
+                None => None,
+            }
+        }
+        #[cfg(not(feature = "publish-targets"))]
+        {
+            None
+        }
+    }
+}
+
 /// The facts a plain Put is sent from ([`PublishOptions::plain_put_params`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlainPutParams {
@@ -1045,12 +1256,8 @@ pub struct PlainPutParams {
     pub destination: Locality,
     /// The QoS byte it carries, when it carries one.
     pub qos: Option<QosLevel>,
-    /// The frame's reliability flag.
-    pub reliable: bool,
-    /// Whether it drains the open batch after it is sent.
-    pub express: bool,
-    /// The priority conduit it rides.
-    pub priority: Priority,
+    /// How it is sent.
+    pub send: SendAs,
 }
 
 impl PlainPutParams {
@@ -1066,28 +1273,20 @@ impl PlainPutParams {
             Some(Self {
                 destination,
                 qos: wire,
-                reliable,
-                express: wire.is_some_and(|wire| wire.is_express()),
-                // The conduit is read off the byte the Put states even where the build composes
-                // no QoS byte onto the wire, as `PublishOptions::priority_band` reads it.
-                priority: qos.map_or(Priority::DEFAULT, |qos| qos.priority()),
+                send: SendAs {
+                    reliable,
+                    express: wire.is_some_and(|wire| wire.is_express()),
+                    // The conduit is read off the byte the Put states even where the build
+                    // composes no QoS byte onto the wire, as `PublishOptions::priority_band`
+                    // reads it.
+                    priority: qos.map_or(Priority::DEFAULT, |qos| qos.priority()),
+                },
             })
         }
         #[cfg(not(feature = "codec-push"))]
         {
             let _ = (destination, reliable, qos);
             None
-        }
-    }
-
-    /// How the Put is sent.
-    #[cfg(feature = "codec-push")]
-    #[inline(always)]
-    pub fn send(&self) -> SendAs {
-        SendAs {
-            reliable: self.reliable,
-            express: self.express,
-            priority: self.priority,
         }
     }
 
@@ -1098,12 +1297,12 @@ impl PlainPutParams {
     /// byte the wire leaves out, as the options it was read off kept it.
     pub fn options(&self) -> PublishOptions<'static> {
         let qos = self.qos.or_else(|| {
-            (self.priority != Priority::DEFAULT)
-                .then(|| QosLevel::DEFAULT.with_priority(self.priority))
+            (self.send.priority != Priority::DEFAULT)
+                .then(|| QosLevel::DEFAULT.with_priority(self.send.priority))
         });
         PublishOptions {
             allowed_destination: self.destination,
-            reliability: Reliability::from_reliable_bool(self.reliable),
+            reliability: Reliability::from_reliable_bool(self.send.reliable),
             qos,
             ..PublishOptions::put()
         }
@@ -1121,9 +1320,13 @@ impl QosLevels {
     pub fn of_plain(params: &PlainPutParams) -> Self {
         Self {
             congestion_control: params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-            priority: params.qos.map_or(params.priority, |qos| qos.priority()),
-            is_express: params.qos.map_or(params.express, |qos| qos.is_express()),
-            reliability: Reliability::from_reliable_bool(params.reliable),
+            priority: params
+                .qos
+                .map_or(params.send.priority, |qos| qos.priority()),
+            is_express: params
+                .qos
+                .map_or(params.send.express, |qos| qos.is_express()),
+            reliability: Reliability::from_reliable_bool(params.send.reliable),
             destination: params.destination,
         }
     }
@@ -1403,7 +1606,7 @@ macro_rules! metadata_gated {
 metadata_gated!(gated_timestamp, "pubsub-timestamp", &TimestampHint);
 metadata_gated!(gated_encoding, "pubsub-encoding", EncodingRef<'_>);
 metadata_gated!(gated_source_info, "pubsub-source-info", SourceInfo);
-metadata_gated!(gated_source_info_lent, "pubsub-source-info", &SourceInfo);
+metadata_gated!(gated_source_info_lent, "pubsub-source-info", SourceRef<'_>);
 metadata_gated!(gated_attachment, "pubsub-attachment", &[u8]);
 metadata_gated!(gated_qos, "pubsub-qos", QosLevel);
 
@@ -1456,9 +1659,11 @@ mod plain_put_tests {
         let bare = PlainPutParams {
             destination: Locality::Any,
             qos: None,
-            reliable: true,
-            express: true,
-            priority: Priority::from_wire(1),
+            send: SendAs {
+                reliable: true,
+                express: true,
+                priority: Priority::from_wire(1),
+            },
         };
         assert_eq!(
             QosLevels::of_plain(&bare),
@@ -2172,6 +2377,76 @@ mod plain_put_tests {
         assert!(!kept.states_link_report(), "a kept copy holds none");
         let (owned, _) = stated.into_owned_parts();
         assert!(!owned.states_link_report(), "an owned copy holds none");
+    }
+
+    /// A write of a declared entity is its payload alone only where it brings no levels, no body and
+    /// asks nothing: asks lent are read as asks, whatever they say, and an empty one says nothing.
+    /// Turned red by a `WriteOwn::is_none` that passes over one of its parts, or by `WriteAsks::NONE`
+    /// answering a part.
+    #[test]
+    fn a_write_that_asks_of_its_faces_is_not_its_payload_alone() {
+        assert!(<WriteOwn>::NONE.is_none());
+        #[cfg(feature = "publish-statements")]
+        {
+            let levels = crate::qos::OwnLevels::of(Some(QosLevels {
+                congestion_control: crate::qos::CongestionControl::Block,
+                priority: Priority::from_wire(2),
+                is_express: false,
+                reliability: Reliability::Reliable,
+                destination: Locality::Any,
+            }));
+            assert!(!<WriteOwn>::riding(levels).is_none(), "levels");
+            assert!(<WriteOwn>::riding(levels).asks.is_none());
+        }
+        let own: WriteOwn<'_> = WriteOwn {
+            asks: Some(&WriteAsks::NONE),
+            ..WriteOwn::NONE
+        };
+        assert!(!own.is_none(), "asks");
+        assert!(!WriteAsks::NONE.states_link_report());
+        assert_eq!(WriteAsks::NONE.names_nodes(), None);
+    }
+
+    /// What a write asks is read back as it was laid on: a set of nodes is told from a list, an
+    /// empty list is a list, and each part is laid beside the other. Turned red by a `names_nodes`
+    /// that answers a list as a set, or by one part laid over the other.
+    #[cfg(feature = "publish-targets")]
+    #[test]
+    fn what_a_write_asks_reads_back_as_it_was_laid_on() {
+        let two = [[1; crate::peer_target::MAX_PEER_ID_BYTES], [2; _]];
+        let set = TargetNodes::new(&two).expect("a set of nodes");
+        let asks = WriteAsks::NONE.with_nodes(Some(set));
+        assert_eq!((asks.names_nodes(), asks.nodes()), (Some(true), Some(set)));
+        assert_eq!(asks.with_nodes(None).names_nodes(), None);
+        #[cfg(feature = "publish-reached-targets")]
+        for ids in [&two[..], &[][..]] {
+            let list = TargetNodes::reached(ids).expect("a list of nodes");
+            let asks = WriteAsks::NONE.with_nodes(Some(list));
+            assert_eq!(
+                (asks.names_nodes(), asks.nodes()),
+                (Some(false), Some(list))
+            );
+        }
+        #[cfg(feature = "link-report")]
+        {
+            struct Unread;
+            impl crate::link_report::LinkReport for Unread {
+                fn note(
+                    &self,
+                    _: Option<crate::link_restriction::LinkSlot>,
+                    _: Option<&crate::session_zid::SessionZid>,
+                    _: crate::link_report::LinkOutcome,
+                ) -> Option<usize> {
+                    None
+                }
+                fn settle(&self, _: usize, _: crate::link_report::LinkOutcome) {}
+            }
+            let report = crate::link_report::ReportRef::of(&Unread);
+            let both = asks.with_link_report(Some(report));
+            assert!(both.states_link_report() && both.link_report().is_some());
+            assert_eq!(both.nodes(), Some(set), "beside the nodes");
+            assert!(!asks.states_link_report());
+        }
     }
 
     /// A build without sets of nodes holds none: no publish is addressed to one. Turned red by an

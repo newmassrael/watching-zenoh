@@ -15,6 +15,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
 use super::{client_config, config_zid};
+use crate::engine::BetweenLetGoes;
 use crate::CoopConfig;
 
 /// Where the listener takes its peers.
@@ -108,6 +109,40 @@ fn each_end_of_a_link_says_which_side_opened_it() {
             "seed {seed:#x}: one link"
         );
     });
+}
+
+/// A count of the session's links is let go of as the read it is: the session is free after it, its
+/// key arena marked let go, and what the last writing let-go left stands. Turned red by a
+/// `CoreGuard::let_go_read` that keeps the lock or the arena's mark (the second count waits, or the
+/// hold after it fails its take).
+#[test]
+fn a_count_of_the_links_lets_the_session_go_and_writes_nothing() {
+    use wz_capi_port::SessionApi;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |_| {});
+        let client = dialling(&sim, 0xc1, |_| {});
+        sim.turns_until("both ends to read their link synced", || {
+            synced(&listener) && synced(&client)
+        });
+        for (side, up) in [(&listener, (0, 1)), (&client, (1, 0))] {
+            let first = SessionApi::session_link_counts(&**side);
+            assert_eq!((first.dialled, first.accepted), up, "seed {seed:#x}");
+            assert_eq!(SessionApi::session_link_counts(&**side), first);
+            assert_eq!(side.let_goes_written(BetweenLetGoes::Nothing), 0);
+        }
+    });
+}
+
+/// A hold let go of as a read that asked the next let-go to publish is caught. Turned red by the
+/// check of what such a hold moved missing (`CoreGuard::let_go_read`).
+#[test]
+#[should_panic(expected = "let go of as a read moved")]
+fn a_read_that_asks_for_a_publish_is_caught() {
+    let sim = Sim::new(0x5eed_1e71);
+    let listener = listening(&sim, |_| {});
+    listener.republish_in_a_read();
 }
 
 /// The listener counts each link that came up and went, once a client's link goes and again when
@@ -247,7 +282,7 @@ fn two_peers_read_their_link_synced_only_once_the_remotes_final_arrived() {
 /// synced once the peer's Final arrived, which the router read: the end of the peer's initial
 /// declarations is read where it is held. CONTROL: the router is made before any link, and holds
 /// the one that comes. Turned red by a sync read off the session's record of a face the router
-/// holds (`Session::face_link_facts_at`).
+/// holds (`Session::face_link_facts_at`, `Session::count_routed`).
 #[cfg(feature = "router")]
 #[test]
 fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
@@ -267,6 +302,12 @@ fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
         sim.turns_until(
             &format!("seed {seed:#x}: the listener to read the link synced"),
             || synced(&listener),
+        );
+        let counts = wz_capi_port::SessionApi::session_link_counts(&*listener);
+        assert_eq!(
+            (counts.accepted, counts.accepted_synced, counts.dialled),
+            (1, 1, 0),
+            "seed {seed:#x}: the session counts it so too"
         );
         #[cfg(feature = "link-loss-detail")]
         assert_eq!(

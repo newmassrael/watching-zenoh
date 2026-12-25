@@ -67,8 +67,8 @@ use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::option_fields::field_at;
 use crate::pubsub::{SendFacts, SendParts};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED,
+    Z_OK,
 };
 use crate::session::{z_loaned_session_t, EngineHandle};
 
@@ -400,7 +400,10 @@ impl QueryMarshal {
             }),
             // R311y559 — carried through the SAME projection the sample plane uses, so a
             // `(zid, eid, sn)` read off a query and one read off a sample cannot render differently.
-            source_info: view.source_info.map(crate::pubsub::source_info_of),
+            source_info: view
+                .source_info
+                .map(wz_session_core::sample::SourceInfo::view)
+                .map(crate::pubsub::source_info_of),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             loaned_payload: z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
@@ -1461,23 +1464,17 @@ pub unsafe extern "C" fn z_declare_background_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *const z_queryable_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &BACKGROUND_QUERYABLE,
-        QUERYABLE_MOVES,
-        zs,
-        core::ptr::null_mut(),
-        keyexpr,
-        callback.cast(),
-        options.cast(),
-    )
+    z_declare_queryable(zs, core::ptr::null_mut(), keyexpr, callback, options)
 }
 
-/// The queryable door's row.
+/// The queryable door's row. A null block asks for the background form, as zenoh-pico reads it
+/// (`vendor/zenoh-pico/src/api/api.c` @ `if (queryable != NULL) {`): no handle undeclares it, and
+/// the row keeps the closure until the session's close lets it go.
 pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(QUERYABLE_FACTS),
-    background: false,
+    needs_block: false,
 };
 
 /// A history cache's queryable declared through the queryable door (a replay publisher's): the
@@ -1519,7 +1516,7 @@ pub(crate) static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::Decl
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(HISTORY_QUERYABLE_FACTS),
-    background: false,
+    needs_block: true,
 };
 
 /// Declare a history cache's queryable (a replay publisher's) as `z_declare_queryable` declares
@@ -1548,15 +1545,6 @@ pub(crate) unsafe fn declare_history_queryable(
         options.cast(),
     )
 }
-
-/// The background queryable door's row.
-pub(crate) static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
-    takes_closure: true,
-    out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
-    // No handle will undeclare it: the row keeps the closure until the session's close lets it go.
-    declare: crate::door::Declare::Entity(QUERYABLE_FACTS),
-    background: true,
-};
 
 crate::abi::retire_doors! {
     /// Undeclare a queryable (pico `z_undeclare_queryable`): its drop, which retracts it (undeclared
@@ -1668,8 +1656,7 @@ pub unsafe extern "C" fn z_query_reply_err(
 /// over the reply's `kind`: what the door was moved is consumed first, its payload and what its
 /// options moved in, read with the options' stamps and express bit through the door's row of
 /// [`SendFacts`] ([`SendParts::of`]), so every refusal after has spent them (pico's "z_move
-/// consumes on all paths"); a Put or an Err with no payload, and one of more than one piece with
-/// no room for its join, are refused. Then the query the reply answers, refused on a
+/// consumes on all paths"); a payload of more than one piece with no room for its join is refused. Then the query the reply answers, refused on a
 /// closed session, the key a sample names judged against the query's, and the
 /// reply written once as the answer the engine reads ([`door_answer`]) and handed to the
 /// query's responder. An Err names no key (`keyexpr` is not read) and goes out under the
@@ -1697,8 +1684,8 @@ unsafe fn send_reply(
         // for the join the reply is refused, every moved argument consumed all the same.
         let payload = match &payload {
             Ok(Some(payload)) => payload.flat().unwrap_or_default(),
-            Ok(None) if kind == ReplyKind::Del => &[][..],
-            Ok(None) => return Z_ERR_NULL,
+            // A reply of no payload is one of no bytes, as zenoh-pico's is.
+            Ok(None) => &[][..],
             Err(no_room) => return no_room.code(),
         };
         let attachment = if kind == ReplyKind::Put {
@@ -1710,7 +1697,7 @@ unsafe fn send_reply(
             None
         };
         let Some(marshal) = query_marshal(query) else {
-            return Z_EINVAL;
+            return crate::abi::vacant_code(query, Z_EINVAL);
         };
         // pico refuses a reply on a closed session before reading anything else; what the door was
         // moved is consumed all the same, so none of it leaks.
@@ -1718,15 +1705,16 @@ unsafe fn send_reply(
             return Z_ERR_SESSION_CLOSED;
         }
         // Whether the key is one the query accepts is the session's responder's to say, in the
-        // dialect the pico ABI opens its sessions in ([`reply_code`]). pico dereferences the key
-        // unconditionally, so a null one is a caller bug that crashes pico; it is refused here
-        // rather than replaced by the query's own key, which would hide the bug.
+        // dialect the pico ABI opens its sessions in ([`reply_code`]). A null key is refused (cell
+        // `z_query_reply 2 null`) and not replaced by the query's own, which would hide the
+        // caller's bug. A key of no text is one no query accepts (cell
+        // `z_query_reply 2 loan-of-gravestone`).
         let key = if kind == ReplyKind::Err {
             None
         } else {
             match keyexpr_str(keyexpr) {
                 Some(key) => Some(key),
-                None => return Z_ERR_NULL,
+                None => return crate::abi::vacant_code(keyexpr, Z_ERR_KEYEXPR_NOT_MATCH),
             }
         };
         let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
@@ -2073,7 +2061,7 @@ pub(crate) mod tests {
             let mut chain =
                 crate::bytes::ChainWriter::of(crate::bytes::ByteBuf::copy_of(b"ab").expect("room"));
             chain
-                .append(&crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
+                .append(crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
                 .expect("room");
             let mut owned = crate::abi::z_owned_bytes_t::null_value();
             // SAFETY: `owned` is a live, writable struct.
@@ -2315,7 +2303,7 @@ pub(crate) mod tests {
                     crate::bytes::z_bytes_move(&mut payload),
                     &put
                 ),
-                Z_EINVAL
+                crate::result::Z_ERR_NULL
             );
             assert_eq!(last(), row(&REPLY_SEND), "z_query_reply reads by its row");
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
@@ -2326,7 +2314,7 @@ pub(crate) mod tests {
             del.attachment = crate::bytes::z_bytes_move(&mut attachment);
             assert_eq!(
                 z_query_reply_del(core::ptr::null(), core::ptr::null(), &del),
-                Z_EINVAL
+                crate::result::Z_ERR_NULL
             );
             assert_eq!(
                 last(),
@@ -2350,7 +2338,7 @@ pub(crate) mod tests {
                     crate::bytes::z_bytes_move(&mut payload),
                     &err
                 ),
-                Z_EINVAL
+                crate::result::Z_ERR_NULL
             );
             assert_eq!(
                 last(),
@@ -3021,7 +3009,7 @@ pub(crate) mod tests {
     )]
     #[cfg(feature = "link-tcp")]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
-        use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+        use crate::result::{Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
@@ -3054,7 +3042,7 @@ pub(crate) mod tests {
         };
         let mut held = fill_the_queryable_rows(&session, &canon);
         assert!(!held.is_empty(), "CONTROL: the session has queryable rows");
-        assert_eq!(declare(core::ptr::null()), Z_EINVAL);
+        assert_eq!(declare(core::ptr::null()), Z_ERR_NULL);
         assert_eq!(
             declare(core::ptr::from_ref(&canon)),
             Z_ERR_SYSTEM_OUT_OF_MEMORY
@@ -3080,7 +3068,7 @@ pub(crate) mod tests {
     )]
     #[cfg(feature = "link-tcp")]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
-        use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+        use crate::result::{Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
@@ -3117,7 +3105,7 @@ pub(crate) mod tests {
             "CONTROL: no closure dropped yet"
         );
         let mut queryable = z_owned_queryable_t::null_value();
-        assert_eq!(declare(core::ptr::null(), &mut queryable), Z_EINVAL);
+        assert_eq!(declare(core::ptr::null(), &mut queryable), Z_ERR_NULL);
         assert_eq!(
             DROPS.load(Ordering::Relaxed),
             1,

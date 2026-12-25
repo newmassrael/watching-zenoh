@@ -355,8 +355,7 @@ unsafe fn write_into(writer: *mut c_void, bytes: &[u8]) -> ZResult {
 }
 
 /// Append a moved payload (pico `z_bytes_writer_append`), consuming it: its pieces are moved in
-/// after the writer's, each a share of its block, and no byte is copied
-/// (`ChainWriter::append`), so three payloads appended are three slices a program walks with
+/// after the writer's and no byte is copied (`ChainWriter::append`), so three payloads appended are three slices a program walks with
 /// `z_bytes_get_slice_iterator`, as pico's list of slices is.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_writer_append(
@@ -365,26 +364,19 @@ pub unsafe extern "C" fn z_bytes_writer_append(
 ) -> ZResult {
     guarded(|| {
         // Consume the moved payload FIRST, so an invalid writer still frees it
-        // (pico's move is unconditional once the call is made). A payload a delivered sample
-        // lent is read where its marshal holds it, which this call outlives: its bytes are
-        // copied once, into a piece of the writer's, and never into a clone first.
-        let mut taken = z_owned_bytes_t::null_value();
-        crate::bytes::z_bytes_take(&mut taken, bytes);
-        let payload = crate::bytes::bytes_ref(crate::bytes::z_bytes_loan(&taken));
-        let code = match (writer_mut(writer as *mut c_void), payload) {
-            // APPEND, not write: pico moves the source payload in as its
-            // own slice(s), and `z_bytes.c` walks the result expecting to
-            // see them back.
-            (Some(buf), Some(payload)) => {
-                match buf.take_with(payload.len(), |buf| buf.append(payload)) {
-                    Ok(()) => Z_OK,
-                    Err(no_room) => no_room.code(),
-                }
-            }
-            _ => Z_ERR_NULL,
+        // (pico's move is unconditional once the call is made).
+        let payload = crate::bytes::take_moved_whole(bytes);
+        let (Some(buf), Some(payload)) = (writer_mut(writer as *mut c_void), payload) else {
+            return Z_ERR_NULL;
         };
-        crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut taken));
-        code
+        // APPEND, not write: pico moves the source payload in as its own slice(s), and
+        // `z_bytes.c` walks the result expecting to see them back.
+        let appended =
+            payload.and_then(|payload| buf.take_with(payload.len(), |buf| buf.append(payload)));
+        match appended {
+            Ok(()) => Z_OK,
+            Err(no_room) => no_room.code(),
+        }
     })
 }
 
@@ -1302,7 +1294,7 @@ mod tests {
             let mut writer = ChainWriter::new();
             for part in parts {
                 writer
-                    .append(&ByteBuf::copy_of(part).expect("room"))
+                    .append(ByteBuf::copy_of(part).expect("room"))
                     .expect("room");
             }
             let buf = writer.finish();

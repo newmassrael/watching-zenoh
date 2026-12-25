@@ -40,7 +40,7 @@ use crate::session_drive::{
     BodyPlace, KeepDial, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SessionLinks, UnixpipeLocator, WaitOn,
 };
-use crate::stream_link::{StreamEnds, StreamFlow, StreamSocket, Taken};
+use crate::stream_link::{StreamEnds, StreamFlow, StreamSocket, Taken, OPEN_WAIT_US};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The mode a link's FIFOs are created with when neither its locator nor the links'
@@ -56,10 +56,6 @@ pub const UNIXPIPE_DEFAULT_FILE_MASK: u32 = 0o600;
 /// The longest a listener waits for the dialer of an invitation to confirm it, in microseconds:
 /// wz's tokio listener's bound, the default of zenoh's `transport/unicast/accept_timeout`.
 pub const HANDSHAKE_TIMEOUT_US: u64 = 10_000_000;
-
-/// The longest a dial that must be waited out waits, in microseconds: the connect timeout of a
-/// zenoh-pico session, which a waiting serial dial is held to as well.
-const OPEN_WAIT_US: u64 = 10_000_000;
 
 /// How many suffixes a dial draws before it gives up finding a free pair
 /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `const LINUX_PIPE_DEDICATE_TRIES: usize = 100;`).
@@ -187,7 +183,11 @@ impl<F: Fifo> StreamSocket for PipeStream<F> {
         self.write.wait_writable(timeout_us)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, F::Error> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, F::Error> {
         self.read.try_read(buf)
     }
 

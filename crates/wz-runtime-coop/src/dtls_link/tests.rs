@@ -90,11 +90,19 @@ impl DatagramSocket for Session {
     #[cfg(feature = "fragment-pacing")]
     const HOLDS: bool = true;
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         let Some((from, datagram)) = self.inbound.borrow_mut().pop_front() else {
             return Ok(None);
         };
@@ -125,6 +133,22 @@ impl DatagramSocket for Session {
                 Ok(false)
             }
         }
+    }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 

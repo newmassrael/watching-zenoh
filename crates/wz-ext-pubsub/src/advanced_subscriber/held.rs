@@ -354,7 +354,7 @@ mod tests {
         let view = SampleRef {
             attachment: Some(b"att"),
             timestamp: Some((0x1234_5678_9ABC_DEF0, &zid[..])),
-            source_info: Some(&source),
+            source_info: Some(source.view()),
             encoding: Some((5, Some(b"schema"))),
             qos: Some(QosLevel::from_raw(3)),
             ..SampleRef::new(&key, &payload, SampleKind::Put, Reliability::BestEffort)

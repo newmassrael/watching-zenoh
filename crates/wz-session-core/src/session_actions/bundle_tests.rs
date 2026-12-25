@@ -335,6 +335,59 @@ impl TimeSource for StillClock {
     }
 }
 
+/// A clock, in microseconds, that only the test that made it moves.
+#[cfg(any(
+    all(
+        feature = "paced-window",
+        feature = "codec-push",
+        target_has_atomic = "ptr"
+    ),
+    all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    )
+))]
+struct HandClock(Arc<AtomicU64>);
+
+#[cfg(any(
+    all(
+        feature = "paced-window",
+        feature = "codec-push",
+        target_has_atomic = "ptr"
+    ),
+    all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    )
+))]
+impl TimeSource for HandClock {
+    fn now_monotonic_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst) / 1000
+    }
+
+    fn now_monotonic_us(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
+        core::future::ready(())
+    }
+
+    fn timeout<F>(
+        &self,
+        _ms: u64,
+        fut: F,
+    ) -> impl Future<Output = Result<F::Output, TimeoutElapsed>> + Send + '_
+    where
+        F: Future + Send + 'static,
+        F::Output: Send,
+    {
+        NeverExpires(Box::pin(fut))
+    }
+}
+
 /// A link that takes every write and counts what the session asked of it.
 #[derive(Default)]
 struct CountingLink {
@@ -813,9 +866,19 @@ fn bundle_with_handshake_cookie(value: crate::policy::HandshakeCookie) -> Option
 /// `None` where the build's domain leaves it out.
 #[cfg(feature = "codec-open-body")]
 fn bundle_with_link_lease(value: crate::policy::LinkLease) -> Option<Bundle> {
+    bundle_keeping_alive(value, params().keep_alive)
+}
+
+/// [`bundle_with_link_lease`] whose session divides its lease as `keep_alive` says.
+#[cfg(feature = "codec-open-body")]
+fn bundle_keeping_alive(
+    value: crate::policy::LinkLease,
+    keep_alive: KeepAliveConf,
+) -> Option<Bundle> {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let mut params = params();
+    params.keep_alive = keep_alive;
     params.policy.select_link_lease(value).ok()?;
     let actions =
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
@@ -3570,7 +3633,7 @@ mod egress_gate {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_asked_of_the_gate() {
-        use crate::session_actions::{KeptPut, Probed, PushAsk, PushParts};
+        use crate::session_actions::{HeadPut, KeptKey, KeptPut, Probed, PushAsk, PushParts};
         let (actions, link) = established_bundle();
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
@@ -3587,10 +3650,13 @@ mod egress_gate {
             };
             let kept = parts.kept_head(key).expect("the key's own head");
             let before = written(&link);
+            let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
+            let put = HeadPut::of(kept, crate::byte_run::RunRef::of(b"v"));
             assert_eq!(
-                KeptPut::lend(key, kept, crate::byte_run::RunRef::of(b"v"), SEND, |put| {
-                    actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
-                }),
+                actions.send_kept(
+                    &KeptPut::of(kept_key, &put, &None, SEND, ()),
+                    PushAsk::Send(EgressAsk::Admission)
+                ),
                 Some(Ok(Probed::Sent)),
                 "{text}"
             );
@@ -5177,10 +5243,11 @@ mod lent_frame_refusal {
         }
     }
 
-    /// A head is kept only where the one judgement of a Push's form writes the Push from it: a
-    /// plain Put whose head names its key by the declaration alone and carries its QoS byte. A
-    /// Del, a Put that carries more than its QoS, a head of another declaration, a head of
-    /// another QoS where the build carries one, and no head are kept none. Turned red by a kept head that skips any of the
+    /// A head is kept only where the one judgement of a Push's form writes the Push from it: one
+    /// whose head names its key by the declaration alone and carries its QoS byte, a Del and a Put
+    /// with fields in its body among them where the build writes those from their parts. A head of
+    /// another declaration, a head of another QoS where the build carries one, a Push that starts a
+    /// timestamp stack, which lies before the body, and no head are kept none. Turned red by a kept head that skips any of the
     /// form's tests (`PushParts::form`).
     #[cfg(feature = "storage-profile")]
     #[test]
@@ -5198,6 +5265,11 @@ mod lent_frame_refusal {
             attachment: Some(b"a"),
             ..Default::default()
         };
+        #[cfg(feature = "pubsub-ts-stack")]
+        let stacked = crate::metadata::PushMetadata {
+            ts_stack: Some(crate::ts_stack::TsStack::new(1)),
+            ..Default::default()
+        };
         let own = PutHead::new(7, QosLevel::DEFAULT);
         let parts = |kind, meta, head| super::super::PushParts {
             kind,
@@ -5209,9 +5281,23 @@ mod lent_frame_refusal {
             parts(SampleKind::Put, &plain, own).kept_head(key).is_some(),
             "CONTROL: a plain Put of its own head"
         );
+        for (name, kind, meta) in [
+            ("a Del", SampleKind::Del, &plain),
+            ("an attachment", SampleKind::Put, &attached),
+        ] {
+            assert_eq!(
+                parts(kind, meta, own).kept_head(key).is_some(),
+                cfg!(feature = "transport-tx-lend"),
+                "{name}"
+            );
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        assert_eq!(
+            parts(SampleKind::Put, &stacked, own).kept_head(key),
+            None,
+            "a timestamp stack"
+        );
         for (name, kind, meta, head) in [
-            ("a Del", SampleKind::Del, &plain, own),
-            ("an attachment", SampleKind::Put, &attached, own),
             (
                 "another declaration",
                 SampleKind::Put,
@@ -5240,11 +5326,11 @@ mod lent_frame_refusal {
     /// byte, for a key's id of each length it is written in and for a payload of none, of one byte
     /// and past what a length of one byte counts; its parts' writer runs only for a Put its head's
     /// word does not lay. Turned red by a kept put whose message rides, sizes or writes otherwise
-    /// than the one send of its parts (`KeptPut::lend`), or one that writes the parts.
+    /// than the one send of its parts (`KeptPut::of`), or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
-        use crate::session_actions::{EgressAsk, KeptPut, PushAsk};
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, PushAsk};
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
         let long = [0x5a_u8; 200];
         let ids = [1, 0x7f, 0x80, crate::wire_id::ExprId::MAX];
@@ -5287,12 +5373,14 @@ mod lent_frame_refusal {
             let plain =
                 one_frame(&|actions| actions.send_plain_put_qos(key, value, Some(qos), send));
             let before = runs();
+            let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
+            let put = HeadPut::of(kept, parts.value);
+            let put = KeptPut::of(kept_key, &put, &None, send, ());
             assert_eq!(
                 one_frame(&|actions| {
-                    KeptPut::lend(key, kept, parts.value, send, |put| {
-                        actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
-                    })
-                    .map(|sent| sent.map(|_| ()))
+                    actions
+                        .send_kept(&put, PushAsk::Send(EgressAsk::Admission))
+                        .map(|sent| sent.map(|_| ()))
                 }),
                 plain,
                 "qos {raw:#04x}, id {id}, {} bytes",
@@ -5311,13 +5399,157 @@ mod lent_frame_refusal {
         }
     }
 
+    /// A write that brings a body, sent from the head its link kept, leaves as the frame its parts
+    /// make with no head: a stamp, an encoding, an attachment, a payload in two pieces, a Del, and
+    /// all of them at once, with a QoS byte that rides and the one that does not. The CONTROL is
+    /// that each frame differs from the bare Put's. Turned red by a kept write that leaves a field
+    /// out, sizes the message without its body, or sends the bare Put (`KeptPut::of`).
+    #[cfg(all(feature = "storage-profile", feature = "transport-tx-lend"))]
+    #[test]
+    fn a_kept_write_with_a_body_is_the_frame_its_parts_make() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        use crate::publish_options::WriteBody;
+        use crate::sample::{EncodingRef, SampleKind, TimestampHint};
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, PushAsk};
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let none = WriteBody {
+            kind: SampleKind::Put,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        };
+        let stamped = WriteBody {
+            timestamp: TimestampHint::new(42, &[7; 16]),
+            ..none.clone()
+        };
+        let encoded = WriteBody {
+            encoding: Some(EncodingRef {
+                packed_id: 6,
+                schema: Some(b"x"),
+            }),
+            ..none.clone()
+        };
+        let attached = WriteBody {
+            attachment: Some(b"attached"),
+            ..none.clone()
+        };
+        let all = WriteBody {
+            timestamp: stamped.timestamp.clone(),
+            encoding: encoded.encoding,
+            ..attached.clone()
+        };
+        let del = WriteBody {
+            kind: SampleKind::Del,
+            timestamp: stamped.timestamp.clone(),
+            ..none.clone()
+        };
+        let pieces = Pieces(&[b"cd", b"ef"]);
+        let rest = Rest::walked(&pieces);
+        let (one, two) = (
+            RunRef::of(b"v"),
+            RunRef::along(b"ab", &rest).expect("a put's run lends its rest"),
+        );
+        for qos in [
+            crate::sample::QosLevel::DEFAULT,
+            crate::sample::QosLevel::from_raw(0x1a),
+        ] {
+            let bare = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+            for (name, body, value, rides) in [
+                (
+                    "a stamp",
+                    Some(&stamped),
+                    one,
+                    cfg!(feature = "pubsub-timestamp"),
+                ),
+                (
+                    "an encoding",
+                    Some(&encoded),
+                    one,
+                    cfg!(feature = "pubsub-encoding"),
+                ),
+                (
+                    "an attachment",
+                    Some(&attached),
+                    one,
+                    cfg!(feature = "pubsub-attachment"),
+                ),
+                ("two pieces", None, two, true),
+                ("a Del", Some(&del), one, true),
+                ("all of them", Some(&all), two, true),
+            ] {
+                let meta = body.unwrap_or(&none).metadata(Some(qos));
+                let parts = super::super::PushParts {
+                    kind: body.map_or(SampleKind::Put, |body| body.kind),
+                    value,
+                    meta: &meta,
+                    head: crate::lent_push::PutHead::new(7, qos),
+                };
+                let Some(kept) = parts.kept_head(key) else {
+                    // A build that carries no QoS writes every head at the default one.
+                    if cfg!(feature = "pubsub-qos") {
+                        panic!("{name}: a head is kept");
+                    }
+                    continue;
+                };
+                let want = one_frame(&|actions| {
+                    actions.send_push_qos(
+                        key,
+                        super::super::PushParts {
+                            head: None,
+                            ..parts
+                        },
+                        send,
+                        EgressAsk::Admission,
+                    )
+                });
+                let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
+                let put = HeadPut::of(kept, value);
+                let whole = put.saying(body.map(crate::publish_options::KeptBody::Said));
+                let put = KeptPut::of(kept_key, &put, &whole, send, ());
+                let got = one_frame(&|actions| {
+                    actions
+                        .send_kept(&put, PushAsk::Send(EgressAsk::Admission))
+                        .map(|sent| sent.map(|_| ()))
+                });
+                assert_eq!(got, want, "{name}, qos {:#04x}", qos.raw);
+                assert_eq!(got != bare, rides, "CONTROL: {name}");
+            }
+        }
+    }
+
+    /// A kept Put's key is asked for where a link judges the Put or counts it, and there a put with
+    /// none is a take's to send; elsewhere nothing asks. Turned red by a build whose links read no
+    /// key naming one, or by one whose links do sending a put that has none.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_kept_puts_key_is_asked_only_where_a_link_reads_it() {
+        let asked = core::cell::Cell::new(false);
+        let key = crate::session_actions::KeptKey::of(|| {
+            asked.set(true);
+            None
+        });
+        let reads = cfg!(any(wz_egress_gate, feature = "transport-stats"));
+        assert_eq!((asked.get(), key.is_none()), (reads, reads));
+    }
+
     /// One kept Put sent on two links leaves on each as the frame its parts make: the message lent
     /// is every link's, and a send of it changes nothing of it. Turned red by a send that takes a
     /// fact of the message for its own link alone (`SessionLinkActions::send_kept`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_sent_on_every_link_as_it_was_made() {
-        use crate::session_actions::{EgressAsk, KeptPut, PushAsk};
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, PushAsk};
         let send = super::super::SendAs {
             reliable: true,
             express: false,
@@ -5339,17 +5571,18 @@ mod lent_frame_refusal {
         };
         let kept = parts.kept_head(key).expect("the key's own head");
         let plain = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
-        KeptPut::lend(key, kept, parts.value, send, |put| {
-            for link in ["the first link", "the second link"] {
-                assert_eq!(
-                    one_frame(&|actions| actions
-                        .send_kept(put, PushAsk::Send(EgressAsk::Admission))
-                        .map(|sent| sent.map(|_| ()))),
-                    plain,
-                    "{link}"
-                );
-            }
-        });
+        let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
+        let put = HeadPut::of(kept, parts.value);
+        let put = KeptPut::of(kept_key, &put, &None, send, ());
+        for link in ["the first link", "the second link"] {
+            assert_eq!(
+                one_frame(&|actions| actions
+                    .send_kept(&put, PushAsk::Send(EgressAsk::Admission))
+                    .map(|sent| sent.map(|_| ()))),
+                plain,
+                "{link}"
+            );
+        }
     }
 
     /// Puts written from their publisher's head, into the frame they open and into the frame a
@@ -5542,8 +5775,9 @@ mod lent_frame_refusal {
         );
     }
 
-    /// A Del handed its publisher's head is written as a Del from its parts, not as the Put the
-    /// head begins. Turned red by a send that takes the head for a Push that is no plain Put. The
+    /// A Del handed its publisher's head is the Del its parts make, not the Put the head begins:
+    /// written after the envelope the head keeps where the build writes a publication from its
+    /// parts. Turned red by a send that writes the head's Put header for a Push that is a Del. The
     /// network counters leave a publication to the owned send, which this link does not take.
     #[cfg(not(feature = "transport-stats"))]
     #[test]
@@ -5569,7 +5803,22 @@ mod lent_frame_refusal {
             head: Some(head),
         };
         let del = push(crate::sample::SampleKind::Del);
-        assert!(!del.takes_head(key), "a Del is no plain Put");
+        assert_eq!(del.takes_head(key), cfg!(feature = "transport-tx-lend"));
+        assert_eq!(
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                super::super::PushParts { head: None, ..del },
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                del,
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
+            "the Del its parts make"
+        );
         assert!(push(crate::sample::SampleKind::Put).takes_head(key));
         assert_ne!(
             one_frame(&|actions| actions.send_push_qos(
@@ -6030,9 +6279,10 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A spent fragment budget refuses a chain on a queue that credits its fragments, before any
-    /// of it leaves, and binds nothing on one that does not, whose chain leaves whole. Turned red
-    /// by `admit_chain` or the walk drawing a credit whatever the queue says (the second chain
-    /// refused), or by neither drawing one (the first chain leaves).
+    /// of it leaves and with no sequence number taken, which its peer would read as a hole, and
+    /// binds nothing on one that does not, whose chain leaves whole. Turned red by `admit_chain` or
+    /// the walk drawing a credit whatever the queue says (the second chain refused), by neither
+    /// drawing one (the first chain leaves), or by a refused chain that keeps the number it drew.
     #[cfg(feature = "tx-fragment-credit")]
     #[test]
     fn a_spent_budget_binds_only_a_queue_that_credits_its_fragments() {
@@ -6045,6 +6295,14 @@ mod chain_cut_without_a_stop_fragment {
             Some(Err(SendWireError::FragmentTxBudgetExhausted))
         );
         assert_eq!(crediting.held(), 0, "nothing of the chain left");
+        actions.set_fragment_tx_budget(usize::MAX);
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        // The second byte of a frame is its SN while it is below 128.
+        assert_eq!(
+            crediting.sent.lock().expect("the sends")[0][1],
+            0,
+            "the refused chain took no sequence number"
+        );
 
         let plain = CuttingLink::new(usize::MAX, usize::MAX);
         let actions = session_crediting(&plain, false);
@@ -6257,12 +6515,9 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// A Request rejoined from its fragments is lent apart from the walk of its message, as a
-    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink is handed the
-    /// query with no walk of records under the hand and the put, the CONTROL, within the walk of
-    /// its `Frame`. Turned red by a rejoined message walked with
-    /// its Request handed in the walk, by a Request lent twice or not at all, and by a lend that
-    /// loses the `Frame` after the chain.
+    /// A Request rejoined from its fragments is lent once, and the `Frame` after its chain is walked
+    /// after it: a sink is handed the query, then the put. Turned red by a Request lent twice or not
+    /// at all, and by a lend that loses the `Frame` after the chain.
     #[cfg(all(
         feature = "session-unicast",
         feature = "reassembly",
@@ -6275,7 +6530,7 @@ mod chain_cut_without_a_stop_fragment {
         feature = "query-attachment"
     ))]
     #[test]
-    fn a_rejoined_request_is_lent_apart_from_the_walk_of_its_message() {
+    fn a_rejoined_request_is_lent_once_before_the_frame_behind_it() {
         use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent, RecordKind};
         use crate::face_rejoin::FaceRejoin;
         use crate::network_message::NetworkMessage;
@@ -6283,28 +6538,17 @@ mod chain_cut_without_a_stop_fragment {
 
         const CAP: usize = 1 << 13;
 
-        /// A host that notes each record it is handed with whether a walk of records was under the
-        /// hand.
+        /// A host that notes each record it is handed.
+        #[derive(Default)]
         struct Rejoined {
-            walking: bool,
-            handed: Vec<(RecordKind, bool)>,
+            handed: Vec<RecordKind>,
         }
 
         impl EventSink for Rejoined {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
             fn record(&mut self, record: InPlaceRecord<'_, '_>) {
-                self.handed.push((record.kind(), self.walking));
-            }
-
-            fn walk_lent(
-                &mut self,
-                walk: &mut crate::driver_loop::LentWalk<'_>,
-            ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-                self.walking = true;
-                let walked = crate::driver_loop::walk_lent_payload(walk, self);
-                self.walking = false;
-                walked
+                self.handed.push(record.kind());
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -6341,10 +6585,7 @@ mod chain_cut_without_a_stop_fragment {
                 crate::chain_staging::OwnStaging::over(&cells, 2),
             );
             let mut reader = crate::drive::DatagramReader::new();
-            let mut host = Rejoined {
-                walking: false,
-                handed: Vec::new(),
-            };
+            let mut host = Rejoined::default();
             for unit in &sent {
                 crate::drive::dispatch_datagram_in(
                     crate::drive::LentDatagram::bytes(unit),
@@ -6360,8 +6601,8 @@ mod chain_cut_without_a_stop_fragment {
         };
         assert_eq!(
             read(),
-            [(RecordKind::Request, false), (RecordKind::Push, true)],
-            "the query lent apart from the walk, once, then the put"
+            [RecordKind::Request, RecordKind::Push],
+            "the query, once, then the put"
         );
     }
 
@@ -7106,6 +7347,8 @@ mod drain_at_close {
             .expect("the heap has room");
             assert!(actions.set_qos_offer(true), "a conduit for each priority");
             actions.enter_established();
+            // A drain is made only where a conduit may hold a frame open.
+            actions.batch_start().expect("a build that batches");
             let waiting = {
                 let actions = Arc::clone(&actions);
                 spawn_fn(move || {
@@ -7130,6 +7373,55 @@ mod drain_at_close {
                 "the express message left where it was answered as sent"
             );
         });
+    }
+
+    /// The drain of an express message walks the conduits only where one may hold a frame open:
+    /// in a window of any kind, while one just closed is drained, and behind a batch its link had
+    /// no room to begin. The mark a walk of the Control conduit lowers tells a walk. Turned red by
+    /// a drain that walks with nothing open, or that skips the walk in any of those.
+    #[test]
+    fn an_express_drain_walks_the_conduits_only_where_one_may_be_open() {
+        use crate::transport_tx::{WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES};
+
+        /// A link nothing is sent on.
+        struct UnusedLink;
+
+        impl BoxedLinkDriver for UnusedLink {
+            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+                panic!("a drain of conduits with nothing open sends nothing")
+            }
+
+            fn open_blocking(&self) {}
+
+            fn close(&self, _: crate::link::CloseWait) {}
+        }
+
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(UnusedLink);
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        assert!(actions.set_qos_offer(true), "a conduit for each priority");
+        actions.enter_established();
+        let conduits = &actions.tx.conduits;
+        let walks = || {
+            conduits.leave_control_open();
+            assert_eq!(actions.flush_express(Priority::DataHigh), Ok(()));
+            !conduits.control_left_open()
+        };
+        assert!(!walks(), "nothing is open");
+        for window in [WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES] {
+            conduits.set_window(window, true);
+            assert!(walks(), "window {window}");
+            let mut draining = false;
+            conduits.close_and_drain(window, || draining = walks());
+            assert!(draining, "the drain of window {window}");
+            assert!(!walks(), "window {window} closed and drained");
+        }
+        #[cfg(wz_link_keeps)]
+        {
+            conduits.keeps_batch();
+            assert!(walks(), "a batch its link had no room to begin");
+        }
     }
 }
 
@@ -9253,19 +9545,25 @@ mod facts_lock {
     /// A dialled link whose keepalive divides the adopted lease paces it by the smaller of its own
     /// lease and the one its peer advertised under either `link-lease` rule, so a peer holding it
     /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
-    /// The CONTROL is the lease the link holds its peer for under `peers`: the longer one.
+    /// One that divides its own lease paces by that alone, whatever its peer advertised. The
+    /// CONTROL is the lease the link holds its peer for under `peers`: the longer one.
     /// Turned red by a keepalive that divides the lease held for the peer
-    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone).
+    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone), or by one that
+    /// divides the other lease than its session says.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {
         use crate::policy::LinkLease;
-        let session = super::params();
-        let own = session.lease_ms;
+        use crate::session_init_params::KeepAliveConf;
+        let own = super::params().lease_ms;
         let mut read = 0;
+        let rules = [LinkLease::Peers, LinkLease::DiallerAdopts];
         for advertised in [own / 2, own * 2] {
-            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
+            for (value, keep_alive) in rules
+                .into_iter()
+                .flat_map(|value| [KeepAliveConf::PICO, KeepAliveConf::ZENOH].map(|k| (value, k)))
+            {
+                let Some((actions, _link)) = super::bundle_keeping_alive(value, keep_alive) else {
                     continue;
                 };
                 read += 1;
@@ -9277,10 +9575,15 @@ mod facts_lock {
                         "CONTROL: the peer held for its own"
                     );
                 }
+                let divided = if keep_alive == KeepAliveConf::PICO {
+                    advertised.min(own)
+                } else {
+                    own
+                };
                 assert_eq!(
                     actions.keepalive_interval_ms(),
-                    session.keep_alive.interval_ms(own, advertised.min(own)),
-                    "{value:?}: {advertised}"
+                    divided / u64::from(keep_alive.per_lease),
+                    "{value:?}: {advertised}, {keep_alive:?}"
                 );
             }
         }
@@ -11573,8 +11876,8 @@ mod link_stamps {
         );
     }
 
-    /// A link with a writer queue that has written nothing yet, and a carriage of its own for
-    /// best-effort frames, handed each frame as bytes (`wz_emits_bytes`).
+    /// A link with a writer queue, and a carriage of its own for best-effort frames, handed each
+    /// frame as bytes (`wz_emits_bytes`).
     #[cfg(all(
         feature = "transport-keepalive",
         feature = "link-wire-reports",
@@ -11582,8 +11885,11 @@ mod link_stamps {
     ))]
     #[derive(Default)]
     struct QueuedLink {
-        /// How many writes the session handed the link.
-        written: core::sync::atomic::AtomicUsize,
+        /// The writes the session handed the link: reliable, then best-effort.
+        written: [core::sync::atomic::AtomicUsize; 2],
+        /// How long ago its writer last finished a write, in milliseconds: empty while it wrote
+        /// nothing.
+        wrote_ms_ago: std::sync::OnceLock<u64>,
     }
 
     #[cfg(all(
@@ -11595,10 +11901,10 @@ mod link_stamps {
         fn send_blocking(
             &self,
             _bytes: &[u8],
-            _reliability: crate::reliability::Reliability,
+            reliability: crate::reliability::Reliability,
         ) -> crate::link::LinkSendOutcome {
-            self.written
-                .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+            let class = matches!(reliability, crate::reliability::Reliability::BestEffort);
+            self.written[usize::from(class)].fetch_add(1, core::sync::atomic::Ordering::SeqCst);
             crate::link::LinkSendOutcome::Sent
         }
 
@@ -11611,7 +11917,7 @@ mod link_stamps {
         }
 
         fn ms_since_wire_write(&self) -> Option<u64> {
-            None
+            self.wrote_ms_ago.get().copied()
         }
 
         fn carries_apart(&self, class: crate::reliability::Reliability) -> bool {
@@ -11622,7 +11928,8 @@ mod link_stamps {
     /// With `link-wire-reports`, a link that queues its writes is marked by a control frame alone,
     /// a frame of the class it carries apart marks nothing, and each carriage's keepalive falls due
     /// by its own writes: one judge at the end of the first tick sends one keepalive on the link
-    /// and one on its companion. Turned red by a build with the feature that marks the line for a
+    /// and one on its companion, and one at the end of the next, in which the link spoke, one on
+    /// its companion alone. Turned red by a build with the feature that marks the line for a
     /// queued data frame or for a frame carried apart, or that sends no companion keepalive.
     #[cfg(all(
         feature = "transport-keepalive",
@@ -11684,7 +11991,8 @@ mod link_stamps {
             Some(interval),
             "both lines fall due together"
         );
-        let before = link.written.load(Ordering::SeqCst);
+        let written = || link.written.each_ref().map(|n| n.swap(0, Ordering::SeqCst));
+        written();
         assert_eq!(
             crate::drive::judge_keepalive(
                 &*actions,
@@ -11695,9 +12003,66 @@ mod link_stamps {
             K::Emitted
         );
         assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            before + 2,
+            written(),
+            [1, 1],
             "one keepalive on the link and one on its companion"
+        );
+        actions.link.tx.transmitted.mark();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 2 * interval),
+            K::Emitted
+        );
+        assert_eq!(
+            written(),
+            [0, 1],
+            "a control frame on the link in the tick stands in for its keepalive, not its companion's"
+        );
+    }
+
+    /// The silence of a link that queues its writes counts from the last write its writer
+    /// finished, an elapsed time put on the session's clock: the keepalive falls due an interval
+    /// after that write, whatever tick it came in. CONTROL: before any write the due counts from
+    /// the tick. Turned red by a due that reads the tick alone, or that takes the link's elapsed
+    /// time for a time of the session's clock.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
+    #[test]
+    fn a_queued_links_silence_counts_from_the_write_it_last_finished() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let now_us = Arc::new(AtomicU64::new(1_000_000));
+        let link = Arc::new(QueuedLink::default());
+        let sink: Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            super::SessionLinkActions::<super::PlainRuntime, super::HandClock>::new_generic(
+                sink,
+                super::params(),
+                super::HandClock(Arc::clone(&now_us)),
+            )
+            .expect("the heap has room");
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 1_000),
+            K::Emitted,
+            "the opening tick ends at the establishment"
+        );
+        let interval = actions.keepalive_interval_ms();
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(1_000 + interval),
+            "CONTROL: nothing written yet"
+        );
+        now_us.store(1_500_000, Ordering::SeqCst);
+        link.wrote_ms_ago.set(200).expect("the link wrote nothing");
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(1_300 + interval),
+            "an interval after the write that ended at 1300"
         );
     }
 }
@@ -13207,9 +13572,9 @@ mod unicast_transport {
     /// the host is handed the Query from its place, and the next lend reads what follows, telling
     /// of no record twice and of no empty frame. The CONTROL is a datagram its link does not keep,
     /// whose Query is handed by its walk. Turned red by a walk that goes on past a Query left
-    /// (what `lend_request` answers, in `walk_lending_requests`), by one that goes on inside a `Frame`
-    /// it read to its end (`unit_walk::walk_units`, which would tell of an empty frame), and by a
-    /// Query left off a datagram that is not kept (`driver_loop::lend_request`).
+    /// (what `LentRecords::request_read` answers), by one that goes on inside a `Frame` it read to its
+    /// end (`unit_walk::walk_units`, which would tell of an empty frame), and by a Query left off a
+    /// datagram that is not kept (`LentRecords::request_read`).
     #[cfg(all(
         wz_asked_requests,
         feature = "rx-in-place",
@@ -13219,7 +13584,7 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_query_of_a_kept_datagram_is_left_and_the_walk_ends_there() {
-        use crate::driver_loop::{AskPlace, EventSink, InPlaceRecord};
+        use crate::driver_loop::{AskPlace, AskRoom, EventSink, InPlaceRecord};
         use alloc::vec::Vec;
 
         struct Later {
@@ -13292,10 +13657,11 @@ mod unicast_transport {
                     slot.write(())
                 })
                 .expect("built");
+            let mut room = AskRoom::new();
             let mut host = Later {
-                // SAFETY: `datagram` outlives the host and is written by nothing, and
-                // `hand_asked` hands what is left.
-                place: Some(unsafe { AskPlace::after_take() }),
+                // SAFETY: `datagram` outlives the host and is written by nothing, as `room` is by
+                // nothing but the place, and `hand_asked` hands what is left.
+                place: Some(unsafe { AskPlace::after_take(core::ptr::NonNull::from(&mut room)) }),
                 handed: Vec::new(),
                 events: 0,
                 lent: false,
@@ -14048,8 +14414,7 @@ mod group_tx_tests {
         conduit: Conduit {
             priority: Priority::DEFAULT,
             reliable: true,
-            #[cfg(feature = "transport-batching")]
-            held: false,
+            rides: crate::send_place::Rides::Alone,
         },
         qos: crate::sample::QosLevel::from_parts(
             Priority::DEFAULT,
@@ -14880,7 +15245,7 @@ mod group_tx_tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
-        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        use crate::transport_tx::{ConduitTake, PushOn, Pushed};
         use crate::tx_deadline::PushDeadline;
 
         let (group, link) = fillable_group(HeldDrop::WaitForRoom);
@@ -14896,7 +15261,8 @@ mod group_tx_tests {
                 ConduitTake::Once,
                 PushOn {
                     priority: Priority::DEFAULT,
-                    held: false,
+                    class: crate::transport_tx::FrameClass::Reliable,
+                    rides: crate::send_place::Rides::Alone,
                     reserved: false,
                     #[cfg(not(feature = "transport-qos"))]
                     express: false,
@@ -14905,11 +15271,8 @@ mod group_tx_tests {
                     #[cfg(feature = "transport-lowlatency")]
                     lean: false,
                 },
-                &mut FrameEmit {
-                    class: crate::transport_tx::FrameClass::Reliable,
-                    deadline: PushDeadline::new(true, &waits()),
-                    worst_case_payload: 2,
-                },
+                2,
+                &mut PushDeadline::new(true, &waits()),
                 crate::tx_buf::WireWriter::new(&probe_body),
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
@@ -15126,7 +15489,7 @@ mod offered_push {
 mod conduit_sender_mark {
     use super::*;
     use crate::qos::Priority;
-    use crate::transport_tx::{ConduitTake, FrameClass, FrameEmit, PushOn, Pushed};
+    use crate::transport_tx::{ConduitTake, FrameClass, PushOn, Pushed};
     use crate::tx_deadline::PushDeadline;
 
     /// A push of one message on the session's default conduit: whether the conduit read as held
@@ -15152,7 +15515,8 @@ mod conduit_sender_mark {
             ConduitTake::Wait,
             PushOn {
                 priority: Priority::DEFAULT,
-                held: false,
+                class: FrameClass::Reliable,
+                rides: crate::send_place::Rides::Alone,
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
@@ -15161,11 +15525,8 @@ mod conduit_sender_mark {
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
-            &mut FrameEmit {
-                class: FrameClass::Reliable,
-                deadline: PushDeadline::new(false, &params().tx_queue),
-                worst_case_payload: 2,
-            },
+            2,
+            &mut PushDeadline::new(false, &params().tx_queue),
             crate::tx_buf::WireWriter::new(&probe),
         );
         (
@@ -15399,6 +15760,56 @@ mod room_ask {
         assert_eq!(actions.room_ask(), RoomAsk::Spent);
     }
 
+    /// A blocking sender's wait for its link's room, asked ahead of its send
+    /// (`SessionLinkActions::wait_for_wire_room`), settles nothing: a link with none answers that
+    /// the wait was spent, and the send then made as one whose wait was spent settles the expiry,
+    /// which closes the session. Once that close is ordered the wait asks the link nothing. Neither
+    /// writes a byte. CONTROL: a link with room is sent to, and closes nothing. Turned red by a wait
+    /// that answers room on a full link, or by an expiry the wait settles as well.
+    #[cfg(feature = "declare-keyexpr")]
+    #[test]
+    fn a_wait_for_room_ahead_of_a_send_leaves_its_expiry_to_the_spent_send() {
+        let roomy = session(&RoomLink::new(true));
+        assert!(
+            roomy.wait_for_wire_room(Priority::DEFAULT),
+            "CONTROL: a link with room is sent to"
+        );
+        assert!(!roomy.congestion_close_ordered(), "CONTROL");
+
+        let link = RoomLink::new(false);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.tx_queue.expiry_keeps_session = false;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert!(
+            !actions.wait_for_wire_room(Priority::DEFAULT),
+            "the wait was spent"
+        );
+        assert!(
+            !actions.congestion_close_ordered(),
+            "the wait settles nothing"
+        );
+        actions.set_room_ask(RoomAsk::Spent);
+        actions
+            .send_declare_keyexpr(1, "home/k")
+            .expect("a session that closes tells its sender nothing");
+        assert!(
+            actions.congestion_close_ordered(),
+            "the send whose wait was spent settles the expiry"
+        );
+        let asked = link.asked();
+        assert!(!asked.is_empty(), "CONTROL: the link was asked for room");
+        assert!(
+            actions.wait_for_wire_room(Priority::DEFAULT),
+            "a send behind an ordered close answers for itself"
+        );
+        assert_eq!(link.asked(), asked, "and its wait asks the link nothing");
+        assert!(link.sent().is_empty(), "nothing was written");
+    }
+
     /// A session whose sends end in their call asks as one that waits, whatever way its owner
     /// names: a put its link has no room for waits its whole wait there and is answered as that
     /// wait's drop, and none is handed back to a sender that never comes back. Turned red by
@@ -15541,8 +15952,7 @@ mod room_ask {
             conduit: Conduit {
                 priority: Priority::DEFAULT,
                 reliable: true,
-                #[cfg(feature = "transport-batching")]
-                held: false,
+                rides: crate::send_place::Rides::Alone,
             },
             qos: crate::sample::QosLevel::from_parts(
                 Priority::DEFAULT,
@@ -15851,11 +16261,48 @@ mod room_ask {
         );
         actions.set_room_ask(RoomAsk::Spent);
         assert_eq!(put(), Some(Err(SendWireError::Expired)), "its expiry");
+        let droppable = self::put(&actions, 1);
+        assert_eq!(droppable, Some(Ok(())), "a put that may be dropped is");
         assert!(link.sent().is_empty(), "nothing left");
+        assert!(!actions.congestion_close_ordered(), "nor closed anything");
         actions.set_room_ask(RoomAsk::Tries);
         actions.hold_sends(false);
         assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
         assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A block-first put on a session that holds its sends goes to the runtime's hand-off as on any
+    /// other, and what the hand-off pushes meets the hold itself: nothing leaves. Turned red by a
+    /// hold that answers a block-first put as one that may not wait, or that lets its push pass.
+    #[cfg(all(
+        feature = "codec-linkstate",
+        feature = "pubsub-qos",
+        feature = "transport-fragmentation",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_block_first_put_on_a_session_that_holds_its_sends_is_handed_off() {
+        use super::locks;
+        let first = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::BlockFirst,
+            false,
+        );
+        let link = RoomLink::new(true);
+        let actions = session_expiring(&link, true);
+        let jobs = Arc::new(locks::Mutex::new(Vec::new()));
+        let handed = Arc::clone(&jobs);
+        actions.install_block_first_handoff(alloc::boxed::Box::new(move |job| {
+            locks::take(&handed).push(job);
+        }));
+        for held in [true, false] {
+            actions.hold_sends(held);
+            let put = actions.send_plain_put_qos(key(), b"v", Some(first), SEND);
+            assert_eq!(put, Some(Ok(())), "held {held}");
+            let job = locks::take(&jobs).pop();
+            actions.run_block_first_job(job.expect("the put was handed off"));
+            assert_eq!(link.sent().len(), usize::from(!held), "held {held}");
+        }
     }
 
     /// A chain that left in part before the sends were held goes on to its end, as its peer reads
@@ -18858,35 +19305,6 @@ mod linkstate_list_send {
 mod paced_window {
     use super::*;
 
-    /// A clock, in microseconds, that only the test that made it moves.
-    struct HandClock(Arc<AtomicU64>);
-
-    impl TimeSource for HandClock {
-        fn now_monotonic_ms(&self) -> u64 {
-            self.0.load(Ordering::SeqCst) / 1000
-        }
-
-        fn now_monotonic_us(&self) -> u64 {
-            self.0.load(Ordering::SeqCst)
-        }
-
-        fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
-            core::future::ready(())
-        }
-
-        fn timeout<F>(
-            &self,
-            _ms: u64,
-            fut: F,
-        ) -> impl Future<Output = Result<F::Output, TimeoutElapsed>> + Send + '_
-        where
-            F: Future + Send + 'static,
-            F::Output: Send,
-        {
-            NeverExpires(Box::pin(fut))
-        }
-    }
-
     /// An established session of `link` whose window batches, over a clock of its own, which comes
     /// back beside it; `state` is asked of the session before it is established.
     fn paced(
@@ -19614,24 +20032,25 @@ mod ring_lend {
         reliable: bool,
         value: &[u8],
     ) -> Option<crate::tx_deadline::PushOutcome> {
-        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        use crate::transport_tx::{ConduitTake, PushOn, Pushed};
         let pushed = group.route().push(
             ConduitTake::Wait,
             PushOn {
                 priority: Priority::DEFAULT,
-                held: false,
-                reserved: false,
-                #[cfg(not(feature = "transport-qos"))]
-                express: false,
-                #[cfg(feature = "transport-lowlatency")]
-                lean: false,
-            },
-            &mut FrameEmit {
                 class: crate::transport_tx::FrameClass::of(
                     crate::reliability::Reliability::from_reliable_bool(reliable),
                 ),
-                deadline: PushDeadline::new(false, &tx_queue()),
+                rides: crate::send_place::Rides::Alone,
+                reserved: false,
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
+                #[cfg(feature = "transport-lowlatency")]
+                lean: false,
             },
+            crate::transport_tx::SizeHint,
+            &mut PushDeadline::new(false, &tx_queue()),
             crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
                 Put { value }.write_wire(out)
             }),
@@ -19786,6 +20205,10 @@ mod retraction_naming {
     use crate::policy_binding::PolicyValue;
     use crate::qos::Priority;
     use crate::reliability::Reliability;
+    #[cfg(all(wz_key_beside, feature = "declare-interest"))]
+    use crate::session_actions::InterestAsk;
+    #[cfg(wz_key_beside)]
+    use crate::session_actions::KeyBeside;
     use crate::session_actions::{DeclaredKind, SessionLinkActions};
     use alloc::sync::Arc;
     use alloc::vec::Vec;
@@ -19809,6 +20232,9 @@ mod retraction_naming {
     struct KeptLink {
         slot: Mutex<Vec<u8>>,
         frames: Mutex<Vec<Vec<u8>>>,
+        /// Drops each frame written in its slot.
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+        drops: core::sync::atomic::AtomicBool,
     }
 
     impl BoxedLinkDriver for KeptLink {
@@ -19844,6 +20270,10 @@ mod retraction_naming {
             _reliability: Reliability,
             _priority: Priority,
         ) -> LinkSendOutcome {
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            if self.drops.load(core::sync::atomic::Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(crate::link::LinkDropCause::Oversize);
+            }
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.frames.lock().expect("the frames").push(written);
             LinkSendOutcome::Sent
@@ -19969,6 +20399,263 @@ mod retraction_naming {
                 }
             }
         }
+    }
+
+    /// The messages the frame `frame` carries, as its bytes.
+    #[cfg(wz_key_beside)]
+    fn payload(frame: &[u8]) -> Vec<u8> {
+        match crate::inbound::parse_inbound_consuming(frame) {
+            Ok((crate::inbound::InboundFrame::Frame { payload, .. }, _)) => payload.to_vec(),
+            _ => panic!("a frame of the session's: {frame:02x?}"),
+        }
+    }
+
+    /// One message a test makes on a session's actions, with a key expression's beside it.
+    #[cfg(wz_key_beside)]
+    type SendBeside<'a> = dyn Fn(&Actions, Option<KeyBeside<'_>>) + 'a;
+
+    /// The message of a key expression goes in the frame of the one made on it, the bytes of each
+    /// as they are where the two are sent apart: its declaration ahead of an entity's and of an
+    /// interest, its retraction behind the entity's and behind the interest's end. The CONTROL is
+    /// the session that sends them apart, in two frames. Turned red by a writer that lays the two
+    /// out in the other order, leaves one out, or writes either in another form
+    /// (`SessionLinkActions::dispatch_beside`).
+    #[cfg(wz_key_beside)]
+    #[test]
+    fn a_keys_message_goes_in_the_frame_of_the_one_made_on_it() {
+        const KEY: &str = "lab/six";
+        let id = crate::wire_key::MappedId::new(6).expect("not zero");
+        let named =
+            crate::named_key::NamedKey::under("lab/six/x", crate::named_key::Prefix::of(id, KEY))
+                .expect("a key under its declaration");
+        let judge = |what: &str, key: Option<KeyBeside<'_>>, send: &SendBeside<'_>| {
+            let key = key.expect("the build sends the two in one frame");
+            let session = || session(RetractionNaming::Declared).expect("in the build's domain");
+            let (paired, one) = session();
+            let from = taken(&one);
+            send(&paired, Some(key));
+            let one = one.frames.lock().expect("the frames")[from..].to_vec();
+            let (apart, two) = session();
+            let from = taken(&two);
+            match key {
+                KeyBeside::Declared { id, key, interest } => {
+                    assert_eq!(
+                        apart.send_declare_keyexpr_in(id.get(), key, interest),
+                        Ok(())
+                    );
+                    send(&apart, None);
+                }
+                KeyBeside::Retracted { id } => {
+                    send(&apart, None);
+                    assert_eq!(apart.send_undeclare_kexpr(id), Ok(()));
+                }
+            }
+            let two = two.frames.lock().expect("the frames")[from..].to_vec();
+            assert_eq!((one.len(), two.len()), (1, 2), "{what}: the frames");
+            assert_eq!(
+                payload(&one[0]),
+                [payload(&two[0]), payload(&two[1])].concat(),
+                "{what}"
+            );
+        };
+        let declared = || KeyBeside::declared(6, KEY, None);
+        let retracted = || KeyBeside::retracted(6);
+        for kind in KINDS {
+            judge("a declaration", declared(), &|actions, beside| {
+                let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+            judge("a retraction", retracted(), &|actions, beside| {
+                let sent = actions.send_undeclare_entity_beside(kind, 7, Some((6, "/x")), beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+        }
+        #[cfg(feature = "declare-interest")]
+        {
+            let ask = InterestAsk::tokens(true, true);
+            judge("an interest", declared(), &|actions, beside| {
+                let sent = actions.send_interest(7, ask, 6, Some("/x"), beside);
+                assert_eq!(sent, Ok(()));
+            });
+            judge("an interest's end", retracted(), &|actions, beside| {
+                let sent = actions.send_interest(7, InterestAsk::FINAL, 0, None, beside);
+                assert_eq!(sent, Ok(()));
+            });
+        }
+    }
+
+    /// A pair is kept together up to the frame's bytes less what the heads of the frame and of its
+    /// two messages take at their widest, so none is cut into fragments: a pair at that bound goes
+    /// in one frame, and the widest heads take no more than the bound leaves them. The CONTROL is
+    /// the pair one byte past it, sent apart. Turned red by a bound that counts the heads short
+    /// (`BESIDE_HEADS`).
+    #[cfg(wz_key_beside)]
+    #[test]
+    fn a_pair_kept_together_is_never_cut() {
+        // The bytes a 64-bit frame number takes past the one a session's first takes.
+        const NUMBER_GROWS: usize = 9;
+        let (actions, link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        let (budget, _) = actions.negotiated_tx_limits().expect("established");
+        let most = budget - super::super::BESIDE_HEADS;
+        assert!(actions.keeps_together(most));
+        assert!(!actions.keeps_together(most + 1), "CONTROL");
+        assert!(!actions.keeps_together(usize::MAX));
+
+        let id = crate::wire_id::ExprId::MAX;
+        let mapped = crate::wire_key::MappedId::new(id).expect("not zero");
+        let rest = "/x";
+        let key = "k".repeat(most - rest.len());
+        let whole = [key.as_str(), rest].concat();
+        let named =
+            crate::named_key::NamedKey::under(&whole, crate::named_key::Prefix::of(mapped, &key))
+                .expect("a key under its declaration");
+        let widest = Some(u64::MAX);
+        let heads = |what: &str, text: usize, send: &dyn Fn()| {
+            let from = taken(&link);
+            send();
+            let frames = link.frames.lock().expect("the frames")[from..].to_vec();
+            assert_eq!(frames.len(), 1, "{what}: one frame");
+            let _ = payload(&frames[0]);
+            let heads = frames[0].len() - text + NUMBER_GROWS;
+            assert!(
+                heads <= super::super::BESIDE_HEADS,
+                "{what}: heads of {heads}"
+            );
+        };
+        for kind in KINDS {
+            heads("a declaration", most, &|| {
+                let beside = KeyBeside::declared(id, &key, widest);
+                let sent = actions.send_declare_entity_in(
+                    kind,
+                    crate::wire_id::EntityId::MAX,
+                    named,
+                    true,
+                    widest,
+                    beside,
+                );
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+            heads("a retraction", rest.len(), &|| {
+                let beside = KeyBeside::retracted(id);
+                let sent =
+                    actions.send_undeclare_entity_beside(kind, u64::MAX, Some((id, rest)), beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+        }
+        #[cfg(feature = "declare-interest")]
+        heads("an interest", most, &|| {
+            let ask = InterestAsk::tokens(true, true);
+            let beside = KeyBeside::declared(id, &key, widest);
+            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside);
+            assert_eq!(sent, Ok(()));
+        });
+    }
+
+    /// A link that names keys by the shared dictionary, or each whole, is handed no pair: it may
+    /// keep the key expression's declaration off its wire, or name a longer key. The CONTROL is
+    /// the same link of the declared form. Turned red by a pair kept together on it
+    /// (`SessionLinkActions::keeps_together`).
+    #[cfg(all(wz_key_beside, feature = "shared-key-ids"))]
+    #[test]
+    fn a_link_that_names_keys_in_its_own_form_keeps_no_pair() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::LinkKeys;
+        let (actions, _link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        actions.install_link_keys(LinkKeys::new(None, KeyWireForm::Declared, 1));
+        assert!(actions.keeps_together(8), "CONTROL");
+        for form in [KeyWireForm::Shared, KeyWireForm::Literal] {
+            actions.install_link_keys(LinkKeys::new(None, form, 1));
+            assert!(!actions.keeps_together(8), "{form:?}");
+        }
+    }
+
+    /// A pair in a frame its link lost is two messages lost, sent alone or in the frame a batch
+    /// window holds open, and one written is none. The CONTROL is the entity's message alone,
+    /// which is one. Turned red by a pair counted as the one message its send is
+    /// (`SessionLinkActions::dispatch_beside`).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    #[test]
+    fn a_pair_whose_frame_is_lost_is_two_messages_lost() {
+        use core::sync::atomic::Ordering;
+        const KEY: &str = "lab/six";
+        let id = crate::wire_key::MappedId::new(6).expect("not zero");
+        let named = crate::named_key::NamedKey::under(KEY, crate::named_key::Prefix::of(id, KEY))
+            .expect("a key under its declaration");
+        let lost_of = |drops: bool, window: bool, beside: Option<KeyBeside<'_>>| {
+            let (actions, link) =
+                session(RetractionNaming::Declared).expect("in the build's domain");
+            let before = actions.link_messages_lost_at(0).expect("one link");
+            link.drops.store(drops, Ordering::SeqCst);
+            if window {
+                assert_eq!(actions.batch_start(), Ok(()));
+            }
+            let kind = DeclaredKind::Token;
+            // Answered as the link's loss is told its sender, which is not what is judged here.
+            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            if window {
+                let _ = actions.batch_flush();
+            }
+            actions.link_messages_lost_at(0).expect("one link") - before
+        };
+        let pair = || KeyBeside::declared(6, KEY, None);
+        for window in [false, cfg!(feature = "transport-batching")] {
+            assert_eq!(lost_of(false, window, pair()), 0, "written");
+            assert_eq!(lost_of(true, window, None), 1, "CONTROL: one message");
+            assert_eq!(lost_of(true, window, pair()), 2, "in a window: {window}");
+        }
+    }
+
+    /// A pair sent on a session that holds its sends, whose wait closes the session, is two messages
+    /// lost, as one its link had no room for is. The CONTROL is the entity's message alone. Turned
+    /// red by a held pair counted as one message (`SessionLinkActions::answer_held_back`).
+    #[cfg(all(
+        wz_key_beside,
+        feature = "link-loss-count",
+        feature = "codec-linkstate"
+    ))]
+    #[test]
+    fn a_pair_a_session_holds_back_is_two_messages_lost() {
+        let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
+        for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
+            // An expiry that keeps the session tells the sender instead, and loses nothing.
+            let mut params = params();
+            params.tx_queue.expiry_keeps_session = false;
+            let link = Arc::new(KeptLink::default());
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = Actions::new_generic(sink, params, StillClock).expect("room");
+            actions.enter_established();
+            let before = actions.link_messages_lost_at(0).expect("one link");
+            let from = taken(&link);
+            actions.hold_sends(true);
+            let kind = DeclaredKind::Token;
+            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            assert_eq!(sent, Ok(()), "answered as sent");
+            assert_eq!(taken(&link), from, "and on no wire");
+            let now = actions.link_messages_lost_at(0).expect("one link");
+            assert_eq!(now - before, lost, "lost");
+        }
+    }
+
+    /// The key expression beside an interest the link does not carry is told all the same, in a
+    /// frame of its own: the peer is named keys by it. The CONTROL is the interest alone, which
+    /// writes nothing. Turned red by a send that drops the declaration with the interest
+    /// (`SessionLinkActions::send_interest`).
+    #[cfg(all(wz_key_beside, feature = "declare-interest"))]
+    #[test]
+    fn a_key_beside_an_interest_not_carried_goes_alone() {
+        let (actions, link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        // A peer asks a client nothing.
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Client.to_wire()));
+        let from = taken(&link);
+        let ask = InterestAsk::tokens(true, true);
+        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), None), Ok(()));
+        assert_eq!(taken(&link), from, "CONTROL: the interest is not carried");
+        let beside = KeyBeside::declared(6, "lab/six", None);
+        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), beside), Ok(()));
+        assert_eq!(actions.send_declare_keyexpr(6, "lab/six"), Ok(()));
+        let frames = link.frames.lock().expect("the frames")[from..].to_vec();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(payload(&frames[0]), payload(&frames[1]), "the declaration");
     }
 
     /// A retraction the declaring API hands no key names none under every value. Under `none` a

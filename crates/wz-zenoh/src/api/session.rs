@@ -1265,6 +1265,11 @@ impl Engine {
         }
     }
 
+    /// The wall clock's time the session's own clock tells: none, as this engine's is the host's.
+    fn wall_time(&self) -> Option<uhlc::NTP64> {
+        None
+    }
+
     /// The locators the session's listeners got, without the loopback ones, as words.
     #[cfg(any(feature = "unstable", feature = "internal"))]
     fn listen_locators(&self) -> Vec<String> {
@@ -2206,6 +2211,10 @@ impl Engine {
         match *self {}
     }
 
+    fn wall_time(&self) -> Option<uhlc::NTP64> {
+        match *self {}
+    }
+
     #[cfg(feature = "internal")]
     fn node_hlc(&self) -> Option<NodeHlc> {
         match *self {}
@@ -2475,6 +2484,11 @@ impl Engine {
 
     fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
         self.coop().node_timestamp()
+    }
+
+    /// The wall clock's time the session's own clock tells (`SessionApi::wall_ntp64`).
+    fn wall_time(&self) -> Option<uhlc::NTP64> {
+        self.coop().wall_time()
     }
 
     /// The engine's node clock, lent while the engine stands ([`NodeHlc::over_coop`]); `None`
@@ -3037,12 +3051,10 @@ mod port_glue;
 pub(crate) mod advanced_host;
 #[cfg(wz_engine)]
 mod query_glue;
-// The recorder the span tests of either engine share: one subscriber for a test binary.
-#[cfg(all(test, wz_engine))]
+// The recorder of the tokio engine's span test, and of the system layer's
+// (`tests/system/files/spans.rs`): one subscriber for a test binary.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod span_witness;
-// How either engine stamps a session's publications and the data it receives.
-#[cfg(all(test, wz_engine))]
-mod publication_stamps;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
@@ -5613,11 +5625,14 @@ impl Session {
         match self.0.engine.node_timestamp() {
             Some(timestamp) => timestamp,
             None => {
-                // The node holds no clock: the time of the system, with the id of the session.
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .into();
+                // The node holds no clock: the time of the system, with the id of the session. A
+                // session of a simulated world has that world's in its place.
+                let now = self.0.engine.wall_time().unwrap_or_else(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .into()
+                });
                 Timestamp::new(now, self.zid().into())
             }
         }
@@ -8392,7 +8407,8 @@ mod tests {
     /// The dialler is then closed inside `closer`, and upstream's `close session` event, which
     /// the close emits on the thread the facade moves it to, is inside `closer` exactly when the
     /// feature is on.
-    // The tokio engine's faces; the cooperative engine's threads are `span_witness`'s.
+    // The tokio engine's faces; the cooperative engine's threads are
+    // `tests/system/files/spans.rs`'s.
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {

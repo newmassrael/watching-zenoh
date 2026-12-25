@@ -7,7 +7,7 @@
 #   bash scripts/postsubmit.sh             judge the tip of origin/main, unless it has a record
 #   bash scripts/postsubmit.sh --plan      print what a run would judge at the tip; run nothing
 #   bash scripts/postsubmit.sh --again     judge the tip again although it has a record
-#   bash scripts/postsubmit.sh --only <ids>  judge these units of the newest tip and no other
+#   bash scripts/postsubmit.sh --only <ids>  judge these units of the tip and no other
 #   --outcomes <file>                      with --only: write each unit's outcome there, as JSON
 #   --tip <ref>                            judge this commit instead of origin/main's tip
 #   --depth <n>                            landings walked back for a red lane's last pass (40)
@@ -25,17 +25,17 @@
 # judged once: its record says so to the next run, from any worktree of the clone.
 #
 # `--only <id>[,<id>...]` judges the units named, every part of a parted lane by the lane's id, at
-# the tip of origin/main it fetched, and no commit but that: it keeps their receipts, which a run
+# the tip of origin/main it fetched, or the commit --tip names: it keeps their receipts, which a run
 # of the whole tip then inherits, and writes neither the tip's record nor what the sheriff keeps
 # of one. The parts of one lane are verdicts of their own, so a red part leaves the others theirs.
 # bx writes the commit out itself (`bx --checks --at`), so this runs in any checkout, on a branch or
 # with work in it, and moves nothing: `scripts/lib/postsubmit_forms.py` runs it after each landing.
 #
-# A lane that fails at the tip is confirmed once at the same digest, as bx's landing queue
-# confirms a failure (`bx --checks --unit --confirm`, bx RFC 0083, 4.6): a pass then makes it
+# A lane that fails at the tip, and that no tip before confirmed red, is confirmed once at the same
+# digest, as bx's landing queue confirms a failure (`bx --checks --unit --confirm`, bx RFC 0083, 4.6): a pass then makes it
 # flaky, recorded with both runs' logs and machines and printed, and the tip exits 3; a second
 # fail on the machine of the first is said as red (same host) (`postsubmit.py`, "Flakes").
-# A lane red at the tip is then attributed: the landings since its last pass that moved its
+# A lane newly red at the tip is then attributed: the landings since its last pass that moved its
 # inputs are bisected, the lane alone run at each step, and the first landing that turns it red is
 # written as the files of the round that will repay it, with the `scripts/land.sh` line that
 # files them beside the fix (`postsubmit.py`, "Finding the culprit"). Nothing is reverted.
@@ -156,10 +156,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -n "$units_only" && "$tip_ref" != origin/main ]]; then
-    echo "postsubmit: --only judges the newest tip of main; it takes no --tip" >&2
-    exit 2
-fi
 if [[ -n "$outcomes" && -z "$units_only" ]]; then
     echo "postsubmit: --outcomes says the outcomes of the units --only names; a whole tip has a record" >&2
     exit 2

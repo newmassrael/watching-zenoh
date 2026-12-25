@@ -650,10 +650,10 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
 }
 
 /// A publish with options of a publisher whose plan its declare made is written from the plan's
-/// head when the options leave it a plain put: each counts as planned and reaches the router.
-/// CONTROL: the same publish made by no publisher (`publish_on_wire_all`), and one whose options
-/// carry an attachment, are written from their parts and still sent. Turned red by a publish that
-/// does not take its publisher's plan, or by one that takes it for a put that is not plain.
+/// head, whether the options leave it a plain put or bring an attachment, which is written after
+/// that head: each counts as planned and reaches the router. CONTROL: the same publish made by no
+/// publisher (`publish_on_wire_all`) is written from its parts and still sent. Turned red by a
+/// publish that does not take its publisher's plan, or by one with a body that does not.
 #[cfg(not(feature = "shared-key-ids"))]
 #[test]
 fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
@@ -706,6 +706,11 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
         assert!(engine
             .publish_on_wire_all("demo/y", &wire, b"v", &options)
             .is_ok());
+        assert_eq!(
+            planned(&engine),
+            before,
+            "CONTROL: no publisher's plan, no head"
+        );
         let attached = PublishOptions::put().with_attachment(b"a");
         assert!(matches!(
             engine.publish_filtered(
@@ -716,9 +721,9 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
             FilteredPut::Sent(Ok(_))
         ));
         assert_eq!(
-            planned(&engine),
-            before,
-            "CONTROL: no publisher's plan, and a put that is not plain, take no head"
+            planned(&engine) - before,
+            1,
+            "a publish with a body is written after its publisher's head"
         );
         sim.reads_until(&engine, "the router to receive every publish", || {
             router.seen(|s| s.pushes) == 4
@@ -824,7 +829,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         let put = || {
             let bare = FilteredWrite::Bare(
                 crate::tests::facts_of(levels),
-                wz_session_core::qos::OwnLevels::NONE,
+                wz_session_core::publish_options::WriteOwn::NONE,
             );
             engine.put_as_door(filter, b"v", bare)
         };
@@ -833,7 +838,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
             .is_some());
         assert_eq!(put(), FilteredPut::NotPlain, "CONTROL: withdrawn");
         assert!(engine
-            .change_write_filter(filter, |held| (held.state_plain(), None))
+            .change_write_filter(filter, |held| (held.state_plain(false), None))
             .is_some());
         assert_eq!(put(), FilteredPut::Sent(Ok(0)), "stated again");
         assert_eq!(
@@ -853,7 +858,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         }
         let whole = filter_on(&engine, "demo/y");
         assert!(engine
-            .change_write_filter(whole, |held| (held.state_plain(), None))
+            .change_write_filter(whole, |held| (held.state_plain(false), None))
             .is_some());
         assert!(!engine.plan_state(whole).0, "a key named whole keeps none");
     });
@@ -898,7 +903,10 @@ fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
                             session.publish_filtered(
                                 filter,
                                 b"v",
-                                FilteredWrite::Bare(&facts, wz_session_core::qos::OwnLevels::NONE),
+                                FilteredWrite::Bare(
+                                    &facts,
+                                    wz_session_core::publish_options::WriteOwn::NONE,
+                                ),
                             )
                         });
                         while session.takes.rides.load(Ordering::SeqCst) < judged {
@@ -945,7 +953,7 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
             engine.keep_write_filter_plain(filter, Some((levels_under(kept), wire.declared())));
             let put = |congestion| {
                 let facts = crate::tests::facts_of(levels_under(congestion));
-                engine.publish_kept(filter, b"v", facts, wz_session_core::qos::OwnLevels::NONE)
+                engine.publish_kept(filter, b"v", facts)
             };
             assert_eq!(put(kept), None, "no plan is kept yet");
             assert_eq!(
@@ -954,7 +962,7 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
                     b"v",
                     wz_capi_port::FilteredWrite::Bare(
                         crate::tests::facts_of(levels_under(kept)),
-                        wz_session_core::qos::OwnLevels::NONE
+                        wz_session_core::publish_options::WriteOwn::NONE
                     )
                 ),
                 FilteredPut::Sent(Ok(0)),
@@ -969,9 +977,10 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
 /// A put that states levels of its own rides by them on the plan its publisher's levels made: sent
 /// from it with nothing taken where one is kept, on the wire with its own QoS and on its own
 /// channel, the plan left as it was, so the bare put after it rides by the publisher's. The first
-/// put of a way plans it for the publisher too, whatever levels that put states. Turned red by a
-/// put that rides by its plan's levels (`Session::own_way`), or a plan kept by the levels of the
-/// put that made it (`Session::entity_way`).
+/// put of a way plans it for the publisher too, whatever levels that put states. One that brings an
+/// attachment beside its levels is sent from the plan the same. Turned red by a put that rides by
+/// its plan's levels (`Session::own_way`), or a plan kept by the levels of the put that made it
+/// (`Session::entity_way`).
 #[test]
 fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
     use wz_capi_port::FilteredWrite;
@@ -994,18 +1003,38 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
         let way_qos = params.qos.unwrap_or(QosLevel::DEFAULT);
         assert_ne!(own_qos, way_qos, "the premise");
         let facts = crate::tests::facts_of(of_way);
+        let attached = wz_session_core::publish_options::WriteBody {
+            kind: wz_session_core::sample::SampleKind::Put,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: Some(b"a"),
+        };
         // The first put of the way states levels of its own, or none.
         for (key, first) in [("demo/x", Some(own)), ("demo/y", None)] {
             let (_hold, filter) = way_sent_by(&sim, &engine, &router, key, params);
             let sent = router.seen(|s| s.push_qos.len());
             #[cfg(wz_prepared_puts)]
             let (taken, ready) = (takes(&engine), prepared(&engine));
-            for states in [first, None, Some(own), None] {
+            for (states, body) in [
+                (first, None),
+                (None, None),
+                (Some(own), None),
+                (None, None),
+                (Some(own), Some(&attached)),
+            ] {
                 assert_eq!(
                     engine.put_as_door(
                         filter,
                         b"v",
-                        FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::of(states))
+                        FilteredWrite::Bare(
+                            facts,
+                            wz_session_core::publish_options::WriteOwn {
+                                levels: wz_session_core::qos::OwnLevels::of(states),
+                                body,
+                                asks: None,
+                            }
+                        )
                     ),
                     FilteredPut::Sent(Ok(0)),
                     "{key}: {states:?}"
@@ -1014,16 +1043,16 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
             #[cfg(wz_prepared_puts)]
             assert_eq!(
                 (takes(&engine) - taken, prepared(&engine) - ready),
-                (1, 3),
+                (1, 4),
                 "{key}: the first alone takes the session"
             );
             sim.reads_until(&engine, "the router to receive the puts", || {
-                router.seen(|s| s.samples.len()) == sent + 4
+                router.seen(|s| s.samples.len()) == sent + 5
             });
             let first_qos = first.map_or(way_qos, |_| own_qos);
             assert_eq!(
                 router.seen(|s| s.push_qos[sent..].to_vec()),
-                [first_qos, way_qos, own_qos, way_qos],
+                [first_qos, way_qos, own_qos, way_qos, own_qos],
                 "{key}"
             );
             let first_rides = first.map_or(Reliability::Reliable, |_| Reliability::BestEffort);
@@ -1033,7 +1062,8 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
                     first_rides,
                     Reliability::Reliable,
                     Reliability::BestEffort,
-                    Reliability::Reliable
+                    Reliability::Reliable,
+                    Reliability::BestEffort
                 ],
                 "{key}"
             );
@@ -1072,6 +1102,62 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
             (true, true, Some(true)),
             "the plan stands after the puts"
         );
+    });
+}
+
+/// The session's own token, declared and undeclared, judges no write filter again and leaves the
+/// put kept for one: the next bare put is sent as prepared, though the token stands on the
+/// publisher's own key. The CONTROL is a queryable of the session, whose coming a verdict reads, so
+/// the verdicts are judged again and the put kept is forgotten. Turned red by a token counted among
+/// the rows a verdict reads (`ListenerKind::judges_writes`), or by its undeclaration moving the
+/// subscribers' epoch.
+#[cfg(all(wz_prepared_puts, feature = "liveliness", feature = "queryable"))]
+#[test]
+fn the_sessions_own_token_judges_no_write_again_and_keeps_the_put() {
+    use wz_capi_port::ListenerAsk;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        for _ in 0..3 {
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
+        }
+        assert!(engine.prepared_stands(filter), "CONTROL: the put is kept");
+        let judged = engine.verdict_writes();
+        let token = engine
+            .declare_entity_on_wire("demo/x", WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the engine has liveliness");
+        assert!(engine.prepared_stands(filter), "a token declared");
+        assert_eq!(engine.verdict_writes(), judged, "a token declared");
+        engine.undeclare_entity(token.id);
+        assert!(engine.prepared_stands(filter), "a token undeclared");
+        assert_eq!(engine.verdict_writes(), judged, "a token undeclared");
+        let ready = prepared(&engine);
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
+        assert_eq!(prepared(&engine) - ready, 1, "sent as prepared");
+        engine
+            .declare_entity_on_wire(
+                "other/q",
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(
+                        |_query: &wz_session_core::query_sink::QueryRef<'_>,
+                         _row: wz_capi_port::QueryRow,
+                         _queryable: wz_capi_port::QblId| {},
+                    ),
+                ),
+            )
+            .expect("a session with rows left declares");
+        assert!(
+            !engine.prepared_stands(filter),
+            "CONTROL: a queryable declared"
+        );
+        assert_eq!(engine.verdict_writes(), judged + 1, "CONTROL");
     });
 }
 
@@ -1347,14 +1433,7 @@ fn a_plan_is_read_at_the_puts_door_alone() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let kept = || {
-            engine.publish_kept(
-                filter,
-                b"v",
-                super::bare_facts(),
-                wz_session_core::qos::OwnLevels::NONE,
-            )
-        };
+        let kept = || engine.publish_kept(filter, b"v", super::bare_facts());
         let taken_bare = || engine.publish_filtered(filter, b"v", super::bare());
         let moved =
             |taken: usize, ready: usize| (takes(&engine) - taken, prepared(&engine) - ready);
@@ -1381,6 +1460,115 @@ fn a_plan_is_read_at_the_puts_door_alone() {
         );
         sim.reads_until(&engine, "the router to receive the three puts", || {
             router.seen(|s| s.pushes) == 3
+        });
+    });
+}
+
+/// A write that brings its body alone is planned and sent from its plan as a bare put is: the first
+/// of a publisher that sends nothing else, a stamped put, takes the session and keeps the plan, and
+/// each after it, a stamped put, a put of two pieces, a delete and a bare put, is sent from that
+/// plan with nothing taken, once. One its codec refuses is answered as refused from the plan too,
+/// and reaches the router never. Turned red by a plan made for bare puts alone
+/// (`Session::keep_plan`), by a body the plain way drops, or by a refusal answered as a send.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_write_that_brings_a_body_is_sent_from_its_plan() {
+    use wz_session_core::byte_run::{Rest, RunRef, RunWalk, WalkBytes};
+    use wz_session_core::publish_options::{WriteBody, WriteOwn};
+    use wz_session_core::sample::{SampleKind, TimestampHint};
+    struct Two;
+    impl RunWalk for Two {
+        fn len(&self) -> usize {
+            4
+        }
+        fn each(&self, mut f: WalkBytes<'_>) {
+            f.call(b"cd");
+            f.call(b"ef");
+        }
+    }
+    let of = |kind, zid: [u8; 16]| WriteBody {
+        kind,
+        timestamp: TimestampHint::new(7, &zid),
+        encoding: None,
+        source_info: None,
+        attachment: None,
+    };
+    let (put, del) = (of(SampleKind::Put, [1; 16]), of(SampleKind::Del, [1; 16]));
+    let unnamed = of(SampleKind::Put, [0; 16]);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let kept = |payload: RunRef<'_>, own: WriteOwn<'_>| {
+            engine.publish_kept_own(filter, &payload, super::bare_facts(), &own.kept())
+        };
+        assert_eq!(
+            kept(b"v".into(), super::brings(&put)),
+            None,
+            "no plan stands yet"
+        );
+        let taken = takes(&engine);
+        assert_eq!(
+            engine.publish_filtered(
+                filter,
+                b"v",
+                wz_capi_port::FilteredWrite::Bare(super::bare_facts(), super::brings(&put)),
+            ),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(takes(&engine) - taken, 1, "the first takes the session");
+
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        let rest = Rest::walked(&Two);
+        let two = RunRef::along(b"ab", &rest).expect("a put's run lends its rest");
+        assert_eq!(
+            kept(b"v".into(), super::brings(&put)),
+            Some(Ok(0)),
+            "a stamped put"
+        );
+        assert_eq!(kept(two, WriteOwn::NONE), Some(Ok(0)), "a put of pieces");
+        assert_eq!(
+            kept(RunRef::EMPTY, super::brings(&del)),
+            Some(Ok(0)),
+            "a delete"
+        );
+        assert_eq!(kept(b"v".into(), WriteOwn::NONE), Some(Ok(0)), "a bare put");
+        assert_eq!(takes(&engine), taken, "none takes the session");
+        assert_eq!(prepared(&engine) - ready, 4, "each is sent from the plan");
+        let refused = kept(b"v".into(), super::brings(&unnamed));
+        assert!(matches!(refused, Some(Err(_))), "{refused:?}");
+
+        assert_eq!(
+            kept(b"v".into(), WriteOwn::NONE),
+            Some(Ok(0)),
+            "a put after it"
+        );
+        assert!(engine
+            .change_write_filter(filter, |held| (held.state_plain(true), None))
+            .is_some());
+        let taking = |own| {
+            let bare = wz_capi_port::FilteredWrite::Bare(super::bare_facts(), own);
+            engine.publish_filtered(filter, b"v", bare)
+        };
+        assert_eq!(
+            taking(WriteOwn::NONE),
+            FilteredPut::NotPlain,
+            "a payload alone is not all such an entity sends"
+        );
+        assert_eq!(taking(super::brings(&put)), FilteredPut::Sent(Ok(0)));
+        assert_eq!(
+            engine.publish_kept(filter, b"v", super::bare_facts()),
+            None,
+            "nor is it sent from the plan"
+        );
+        assert_eq!(
+            kept(b"v".into(), super::brings(&put)),
+            Some(Ok(0)),
+            "CONTROL: which stands"
+        );
+        sim.reads_until(&engine, "the router to receive every write sent", || {
+            router.seen(|s| s.pushes) == 8
         });
     });
 }
@@ -2084,7 +2272,7 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
 /// puts: the first with the link whole (the CONTROL: sent, no reason); the second once the link's
 /// writer is lost (`Sim::lose_writes_to`), whose leg's own write in its call is dropped and
 /// closes the face's gate; the third, whose leg finds the link's sends closed. Turned red by a leg
-/// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
+/// settled as sent although its link ended within the call that sent it (`ReportedLegs::settle_on`
 /// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
 /// link took nothing of with its sends closed as any other, or by a put whose link ended within
 /// it answered other than the session's policy says (`leg_failure` on a writer gone).
@@ -2395,7 +2583,7 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
             .with_reliability(Reliability::BestEffort)
             .plain_put_params()
             .expect("a plain put");
-        assert!(!params.reliable, "the premise: a best-effort way");
+        assert!(!params.send.reliable, "the premise: a best-effort way");
         let (_hold, filter) = way_sent_by(&sim, &engine, &router, "demo/x", params);
 
         let before = plans(&engine);
@@ -2727,6 +2915,12 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             FilteredPut::Suppressed
         );
         assert_eq!(engine.held_back_puts(), 4, "each held-back put is counted");
+        assert!(engine.holds_back(filter), "asked before it is made");
+        assert_eq!(engine.held_back_puts(), 5, "and counted by the answer");
+        assert!(
+            !engine.may_be_kept(filter),
+            "no plan of a filter that holds"
+        );
         router.send(Command::DeclareSubscriber(1, "demo/**"));
         sim.reads_until(&engine, "the filter to open", || {
             !engine.write_filter_active(filter)
@@ -2735,7 +2929,8 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
-        assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
+        assert!(!engine.holds_back(filter), "a filter that is open");
+        assert_eq!(engine.held_back_puts(), 5, "a put that is sent is not");
     });
 }
 
@@ -2912,7 +3107,7 @@ mod searches {
                         b"v",
                         wz_capi_port::FilteredWrite::Bare(
                             facts,
-                            wz_session_core::qos::OwnLevels::NONE
+                            wz_session_core::publish_options::WriteOwn::NONE
                         )
                     ),
                     FilteredPut::Sent(Ok(0))

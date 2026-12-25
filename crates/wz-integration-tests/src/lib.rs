@@ -2226,12 +2226,22 @@ pub mod common {
     /// checked fresh: the library upstream's `tests/z_api_*_test.c` are built against in its own
     /// integration workflow, the control for a red of wz's build of the same arm.
     pub fn zenoh_pico_integration_library_dir() -> PathBuf {
+        zenoh_pico_arm_library_dir("target/zenoh-pico-build-integration")
+    }
+
+    /// The DEFAULT arm's `libzenohpico` directory (`target/zenoh-pico-build-default/lib`),
+    /// checked fresh: zenoh-pico as its own CMake configures it with no switch passed.
+    pub fn zenoh_pico_default_library_dir() -> PathBuf {
+        zenoh_pico_arm_library_dir("target/zenoh-pico-build-default")
+    }
+
+    fn zenoh_pico_arm_library_dir(root: &str) -> PathBuf {
         wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
-        let root = artifact("target/zenoh-pico-build-integration");
+        let root = artifact(root);
         let dir = root.join("lib");
         assert!(
             dir.is_dir(),
-            "zenoh-pico integration lib dir missing at {}, and the zenoh-pico fixture \
+            "zenoh-pico lib dir missing at {}, and the zenoh-pico fixture \
              (scripts/lib/fixtures.toml) makes it",
             dir.display()
         );
@@ -3919,6 +3929,8 @@ pub mod common {
         label: String,
         captures: Vec<File>,
         keep: Option<PathBuf>,
+        // Dropped after the child is reaped, which `Drop` does before any field goes.
+        _dialled: Option<wz_host_test_support::dial_back::Dialled>,
     }
 
     /// The directory `run-ci.sh` names for the lane it runs, kept and uploaded when the lane
@@ -3942,7 +3954,15 @@ pub mod common {
                 label: label.into(),
                 captures: Vec::new(),
                 keep: keep.map(|root| test_keep_dir(&root)),
+                _dialled: None,
             }
+        }
+
+        /// The guard also holds the socket its child dialled to say it is up
+        /// (`wz_host_test_support::dial_back`), until the child has ended.
+        pub fn dialling(mut self, dialled: wz_host_test_support::dial_back::Dialled) -> Self {
+            self._dialled = Some(dialled);
+            self
         }
 
         /// The guard also holds `capture`, a reader of a file the child writes its output to:
@@ -4871,8 +4891,8 @@ pub mod common {
         // is the very thing a leg varies between its proof and its calibration
         // twin, so a helper that refused the short one would forbid the
         // control. The relation belongs where both numbers sit together; see
-        // `UPSTREAM_DROP_FRAGMENT_BUDGET` in
-        // `tests/wz_chain_drop_zenohd_interop.rs`.
+        // `UPSTREAM_BUDGET` in
+        // `crates/wz-integration-tests/examples/record_stalled_chains.rs`.
         let stall = match &fault {
             RelayFault::StallAcceptorToDialerInsideAChain { hold } => Some(*hold),
             _ => None,
@@ -6178,13 +6198,10 @@ pub mod common {
     /// spawn variants delegate to (R311pn). `--no-multicast-scouting` +
     /// `--rest-http-port none` keep it to the configured unicast listeners.
     ///
-    /// Two-stage readiness (R311pi). First a TCP-accept probe on `accept_port`
-    /// ([`wait_for_tcp_accept`]): a captured-stderr log-wait would race zenohd's
-    /// block-buffered startup flush, so the connect is the listener-up signal.
-    /// But TCP-accept proves only that the KERNEL accepted the SYN — not that
-    /// zenohd's transport/routing tasks are scheduled and can complete a zenoh
-    /// handshake. Under load there is a cold-start window between "listener up"
-    /// and "handshake-ready" that a bare TCP-accept gate leaves open. So the
+    /// Two-stage readiness (R311pi). First every listener bound, of any link
+    /// (`spawn_zenohd_up`). That proves nothing of zenohd's transport/routing
+    /// tasks being scheduled to complete a zenoh handshake: under load there is a
+    /// cold-start window between "listener up" and "handshake-ready". So the
     /// second stage drives a real wz client to `Established` against
     /// `handshake_probe` ([`wait_for_zenohd_handshake_ready`]) before returning.
     ///
@@ -6199,7 +6216,6 @@ pub mod common {
     /// second-user trigger that lifted [`spawn_subscribed_zsub`] in R311y138.
     pub fn spawn_zenohd_listeners(
         listeners: &[String],
-        accept_port: u16,
         handshake_probe: &str,
         mk_probe_stderr: impl FnMut() -> File,
     ) -> ChildGuard {
@@ -6211,12 +6227,7 @@ pub mod common {
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
             .arg("none");
-        let (mut guard, _log) = spawn_zenohd_captured("zenohd (reference router)", &mut command);
-        if let Err(e) =
-            wait_for_tcp_accept_alive(guard.child_mut(), accept_port, ZENOHD_TCP_ACCEPT_BUDGET)
-        {
-            panic!("zenohd (reference router): {e}");
-        }
+        let (guard, _log) = spawn_zenohd_up("zenohd (reference router)", &mut command);
         // R311pi — close the TCP-accept-vs-handshake-ready gap with a real wz session.
         wait_for_zenohd_handshake_ready(handshake_probe, mk_probe_stderr);
         guard
@@ -6229,7 +6240,6 @@ pub mod common {
     pub fn spawn_zenohd(port: u16, mk_probe_stderr: impl FnMut() -> File) -> ChildGuard {
         spawn_zenohd_listeners(
             &[format!("tcp/127.0.0.1:{port}")],
-            port,
             &format!("127.0.0.1:{port}"),
             mk_probe_stderr,
         )
@@ -6762,6 +6772,19 @@ pub mod common {
         (ChildGuard::wrap(label, child).holding(held), reader)
     }
 
+    /// [`spawn_zenohd_captured`] for a router or a peer told its listeners, returned once every
+    /// one of them is bound: `command` is given one more peer to dial, and zenohd dials only then
+    /// (`wz_host_test_support::dial_back`). All it logged of its listeners is in the capture by
+    /// then, so a caller reads it once and waits for no line. The added `-e` replaces the peers a
+    /// `--config` file names, so a caller passes those as `-e` too.
+    fn spawn_zenohd_up(label: &str, command: &mut Command) -> (ChildGuard, File) {
+        let back = wz_host_test_support::dial_back::DialBack::open();
+        command.arg("-e").arg(back.locator());
+        let (mut guard, reader) = spawn_zenohd_captured(label, command);
+        let dialled = back.wait(label, guard.child_mut());
+        (guard.dialling(dialled), reader)
+    }
+
     pub fn spawn_zenohd_dialer_on_ephemeral_tcp(
         zenohd_bin: &std::path::Path,
         label: &'static str,
@@ -6860,35 +6883,16 @@ pub mod common {
         for cfg in extra_cfgs {
             command.arg("--cfg").arg(cfg);
         }
-        let (mut guard, mut reader) = spawn_zenohd_captured(label, &mut command);
-        // LIVENESS-AWARE: a zenohd that dies at startup (bad --config, unreadable
-        // trust anchor) reports its real ExitStatus here in milliseconds instead of
-        // costing the full budget and leaving the caller to guess the cause.
-        let ports = wait_for_capture_alive(
-            guard.child_mut(),
-            &mut reader,
-            ZENOHD_TCP_ACCEPT_BUDGET,
-            "announcing its bound tcp listener",
-            |captured| parse_announced_tcp_ports(captured, LISTEN_LINE, listeners),
-        )
-        .unwrap_or_else(|e| {
-            panic!(
-                "{label}: {e}\n\
-                 (if the process is alive and the capture looks empty, the announcement \
-                 was filtered out of zenohd's log — this helper pins RUST_LOG=z=debug for \
-                 exactly that reason, so a hit here means the line MOVED. R2230 is the \
-                 worked example: 1.10.0 did not reword it, it narrowed the OLD needle to \
-                 non-loopback locators, which these hermetic helpers never have. Read \
-                 `common::ZENOHD_LISTENER_LINE` before re-spelling anything)"
-            )
-        });
-        for &port in &ports {
-            if let Err(e) =
-                wait_for_tcp_accept_alive(guard.child_mut(), port, ZENOHD_TCP_ACCEPT_BUDGET)
-            {
-                panic!("{label}: {e}");
-            }
-        }
+        let (guard, mut reader) = spawn_zenohd_up(label, &mut command);
+        let captured = read_captured(&mut reader);
+        let ports =
+            parse_announced_tcp_ports(&captured, LISTEN_LINE, listeners).unwrap_or_else(|| {
+                panic!(
+                    "{label}: its listeners are bound and its log announces fewer than \
+                     {listeners} on tcp, so the line moved: read `common::ZENOHD_LISTENER_LINE` \
+                     before re-spelling anything\n--- captured output ---\n{captured}"
+                )
+            });
         (guard, ports)
     }
 
@@ -7226,12 +7230,7 @@ pub mod common {
             .arg("transport/unicast/lowlatency:true")
             .arg("--cfg")
             .arg("transport/unicast/qos/enabled:false");
-        let (mut guard, _log) =
-            spawn_zenohd_captured("zenohd (reference router, lowlatency)", &mut command);
-        if let Err(e) = wait_for_tcp_accept_alive(guard.child_mut(), port, ZENOHD_TCP_ACCEPT_BUDGET)
-        {
-            panic!("zenohd (lowlatency): {e}");
-        }
+        let (guard, _log) = spawn_zenohd_up("zenohd (reference router, lowlatency)", &mut command);
         wait_for_zenohd_handshake_ready(&format!("127.0.0.1:{port}"), mk_probe_stderr);
         guard
     }
@@ -7261,7 +7260,6 @@ pub mod common {
                 format!("tcp/127.0.0.1:{tcp_port}"),
                 format!("ws/127.0.0.1:{ws_port}"),
             ],
-            tcp_port,
             &format!("ws/127.0.0.1:{ws_port}"),
             mk_probe_stderr,
         )
@@ -7295,7 +7293,6 @@ pub mod common {
                 format!("tcp/127.0.0.1:{tcp_port}"),
                 format!("udp/127.0.0.1:{udp_port}"),
             ],
-            tcp_port,
             &format!("127.0.0.1:{tcp_port}"),
             mk_probe_stderr,
         )
@@ -7334,7 +7331,6 @@ pub mod common {
                 format!("tcp/127.0.0.1:{tcp_port}"),
                 format!("unixsock-stream/{sock_path}"),
             ],
-            tcp_port,
             &format!("unixsock-stream/{sock_path}"),
             mk_probe_stderr,
         )
@@ -7465,13 +7461,7 @@ pub mod common {
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
             .arg("none");
-        let (mut guard, _log) =
-            spawn_zenohd_captured("zenohd (reference router, tls)", &mut command);
-        if let Err(e) =
-            wait_for_tcp_accept_alive(guard.child_mut(), tcp_port, ZENOHD_TCP_ACCEPT_BUDGET)
-        {
-            panic!("zenohd (tls): {e}");
-        }
+        let (guard, _log) = spawn_zenohd_up("zenohd (reference router, tls)", &mut command);
         wait_for_zenohd_handshake_ready(&format!("127.0.0.1:{tcp_port}"), mk_probe_stderr);
         guard
     }
@@ -7512,13 +7502,7 @@ pub mod common {
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
             .arg("none");
-        let (mut guard, _log) =
-            spawn_zenohd_captured("zenohd (reference router, quic)", &mut command);
-        if let Err(e) =
-            wait_for_tcp_accept_alive(guard.child_mut(), tcp_port, ZENOHD_TCP_ACCEPT_BUDGET)
-        {
-            panic!("zenohd (quic): {e}");
-        }
+        let (guard, _log) = spawn_zenohd_up("zenohd (reference router, quic)", &mut command);
         wait_for_zenohd_handshake_ready(&format!("127.0.0.1:{tcp_port}"), mk_probe_stderr);
         guard
     }
@@ -10914,6 +10898,47 @@ pub mod wire_tap {
         packets
     }
 
+    /// The second an anonymised capture starts at (`scripts/lib/capture_anonymise.py`,
+    /// `REBASE_EPOCH`).
+    const RECORDED_EPOCH: u32 = 1_767_225_600;
+
+    /// The port a recorded wire is written with for the side that dialled. The real one is
+    /// ephemeral, as is a listener's on a port the kernel chose.
+    pub const RECORDED_DIALER_PORT: u16 = 40_000;
+
+    /// The port a recorded wire is written with for the side that listened.
+    pub const RECORDED_LISTENER_PORT: u16 = 7447;
+
+    /// The capture file of a wire a recorder drove (`captures/upstream/`), one packet a
+    /// segment. The addresses are loopback's, so with the anonymiser's epoch the file is one
+    /// the anonymiser leaves as it is.
+    pub fn recorded_capture(wire: &[(Side, Vec<u8>)]) -> Vec<u8> {
+        let packets = synthesise_packets(wire, RECORDED_DIALER_PORT, RECORDED_LISTENER_PORT);
+        let rows: Vec<(u32, u32, &[u8])> = packets
+            .iter()
+            .map(|(_, at, frame)| (RECORDED_EPOCH, *at, frame.as_slice()))
+            .collect();
+        wz_capture::pcap::write(wz_capture::link::LINKTYPE_ETHERNET, &rows)
+    }
+
+    /// The wire of a file [`recorded_capture`] wrote: what each side sent, in order.
+    pub fn recorded_wire(capture: &[u8]) -> Vec<(Side, Vec<u8>)> {
+        /// Ethernet, IPv4 and TCP, each without options, as [`tcp_packet`] writes them.
+        const HEADERS: usize = 14 + 20 + 20;
+        let file = wz_capture::pcap::parse(capture).expect("the capture reads as a pcap");
+        file.packets
+            .iter()
+            .map(|packet| {
+                let side = match u16::from_be_bytes([packet.data[34], packet.data[35]]) {
+                    RECORDED_DIALER_PORT => Side::FromDialer,
+                    RECORDED_LISTENER_PORT => Side::FromListener,
+                    port => panic!("a recorded wire has two ports, and {port} is neither"),
+                };
+                (side, packet.data[HEADERS..].to_vec())
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -10927,11 +10952,9 @@ pub mod wire_tap {
         /// changed the sweep's INPUT: a flipped byte now breaks a checksum as
         /// well as a field, so a position can move from "the decoder objected"
         /// to "the capture never parsed". Nobody re-measured the split. And the
-        /// only consumer is `zenohd_wire_dissection.rs`, which asserts
-        /// `swept > 0` and `yielded_err > 0` — so a move between the other
-        /// buckets keeps every assertion green — and it is `#[ignore]`d behind
-        /// a real zenohd, so the unmeasured classification sat behind an
-        /// interop lane.
+        /// only consumer is `recorded_zenohd_sessions.rs`, which asserts
+        /// `yielded_err > 0`, so a move between the other buckets keeps every
+        /// assertion there green.
         ///
         /// This test answers both. The recording is CRAFTED rather than
         /// captured, from `wz-session-wire-fixtures`' own Init/Open bytes, so
@@ -11059,6 +11082,20 @@ pub mod wire_tap {
             direction_lost: 3,
             still_clean: 11,
         };
+
+        /// A recorded wire reads back as it was written, both sides and an empty segment
+        /// included. Turned red by a header length or a port that the writer and the reader
+        /// take differently.
+        #[test]
+        fn a_recorded_capture_reads_back_as_the_wire_it_was_written_from() {
+            let wire = vec![
+                (Side::FromDialer, b"from the dialer".to_vec()),
+                (Side::FromListener, vec![0, 0]),
+                (Side::FromListener, Vec::new()),
+                (Side::FromDialer, vec![7; 300]),
+            ];
+            assert_eq!(recorded_wire(&recorded_capture(&wire)), wire);
+        }
 
         /// R311y888 (open-debt item 363) — THE PCAP THIS MODULE SYNTHESISES IS
         /// CHECKSUM-CLEAN, in both directions.
@@ -11582,7 +11619,7 @@ pub mod ext_bodies {
 ///
 /// ## Why a second reader at all
 ///
-/// `tests/wz_chain_drop_zenohd_interop.rs` measures what a genuine `zenohd`
+/// `tests/it/files/recorded_stalled_chains.rs` reads what a genuine `zenohd`
 /// puts on the wire when it abandons a fragment chain, and its headline is that
 /// the `0x3 Drop` marker is NOT there. Asking wz's own dissector would make the
 /// census vouch for itself, so the walk here is written against upstream's
@@ -11591,15 +11628,9 @@ pub mod ext_bodies {
 ///
 /// ## Why it lives in the lib rather than beside the leg that uses it
 ///
-/// Because its control group has to RUN, and in that file it could not. Layer
-/// C0 requires `#[ignore]` of every `#[test]` in a binary-dep fixture, and
-/// Layer Z runs those with `-- --ignored`, which selects an un-ignored one
-/// never — so a control group written next to the leg would be gated out of the
-/// default lane by C0 and out of Z by the flag. That is R311y479's "a witness in
-/// no lane" class, and this module takes the same repair a prior round took for
-/// `the_stalled_message_offers_hypotheses_rather_than_a_verdict`: the assertion
-/// moved to the lib, where it needs no zenohd, no demo and no socket, and
-/// `cargo test --workspace` reaches it.
+/// Because more than one test reads a fragment's ext chain with it, one of them
+/// over the wire of a real `zenohd` that only Layer Z runs, and its control
+/// group has to run where no `zenohd` is.
 ///
 /// ## What the control group is FOR
 ///
@@ -11610,11 +11641,10 @@ pub mod ext_bodies {
 /// defect that survives every assertion the leg was filed with is a narrowed ID
 /// MASK, not a reordered chain walk. Reordering takes `first_marked` down too —
 /// upstream never writes First and Drop on one batch, so both are last on
-/// theirs — and the leg's own `first_marked >= 1` precondition reds on it. With
+/// theirs — and the leg's own count of chain starts reds on it. With
 /// `EXT_EID_MASK` narrowed to `0x7E` instead, `0x2` still matches itself while
-/// `0x3` folds onto it and can never match: both arms keep `first_marked` (1
-/// and 7), both keep `drop_marked == 0`, every pre-existing assertion passes,
-/// and only `drop_reader_alive_on` reds.
+/// `0x3` folds onto it and can never match: every count stays as it was, and
+/// only `drop_reader_alive_on` reds.
 pub mod fragment_ext {
     use super::wire_tap::Side;
 

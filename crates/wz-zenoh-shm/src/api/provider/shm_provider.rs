@@ -815,6 +815,9 @@ impl BusyChunk {
 pub struct ShmProvider<Backend> {
     backend: Backend,
     busy_list: Mutex<Vec<BusyChunk>>,
+    /// Whether the watchdog is kept from its buffers (`Self::unwatched`).
+    #[cfg(feature = "test-support")]
+    unwatched: bool,
 }
 
 impl<Backend: Default> Default for ShmProvider<Backend> {
@@ -942,13 +945,79 @@ where
     }
 }
 
+/// A simulated world's hold of the thread it was made on: while one stands, a buffer that the watchdog
+/// would watch (`ShmProvider::is_watched`) is refused there, since whether its receiver reads it would
+/// be the host's clock's to say. A world that ends on another thread lets go of the one it was made on.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub struct WorldThread(std::thread::ThreadId);
+
+/// The threads the worlds of the process hold, each as many times as worlds do.
+#[cfg(feature = "test-support")]
+static WORLD_THREADS: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "test-support")]
+impl WorldThread {
+    /// Hold the calling thread.
+    pub fn hold() -> Self {
+        let here = std::thread::current().id();
+        Self::held().push(here);
+        Self(here)
+    }
+
+    fn is_here() -> bool {
+        Self::held().contains(&std::thread::current().id())
+    }
+
+    fn held() -> std::sync::MutexGuard<'static, Vec<std::thread::ThreadId>> {
+        WORLD_THREADS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for WorldThread {
+    fn drop(&mut self) {
+        let mut held = Self::held();
+        if let Some(at) = held.iter().position(|thread| *thread == self.0) {
+            held.swap_remove(at);
+        }
+    }
+}
+
 // PRIVATE impls
 impl<Backend> ShmProvider<Backend> {
     fn new(backend: Backend) -> Self {
         Self {
             backend,
             busy_list: Default::default(),
+            #[cfg(feature = "test-support")]
+            unwatched: false,
         }
+    }
+
+    /// This provider with none of its buffers given up on by the watchdog, which watches those of
+    /// every other provider of the process as before. Between a sender's last hold of a buffer and
+    /// the receiver's first nobody confirms it, so what a receiver reads is a matter of how long the
+    /// host leaves its thread, which a test whose sessions keep no host's time does not judge.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn unwatched(mut self) -> Self {
+        self.unwatched = true;
+        self
+    }
+
+    /// Whether the watchdog gives up on a buffer of this provider that nobody confirms.
+    #[cfg(feature = "test-support")]
+    pub fn is_watched(&self) -> bool {
+        !self.unwatched
+    }
+
+    #[cfg(not(feature = "test-support"))]
+    #[inline(always)]
+    fn is_watched(&self) -> bool {
+        true
     }
 
     /// Whether no chunk this provider issued is outstanding, so that no release can ever make room:
@@ -1018,9 +1087,17 @@ where
             .store(self.backend.id(), Ordering::Relaxed);
 
         // add watchdog to validator
-        GLOBAL_VALIDATOR
-            .read()
-            .add(confirmed_metadata.owned.clone());
+        if self.is_watched() {
+            #[cfg(feature = "test-support")]
+            assert!(
+                !WorldThread::is_here(),
+                "a buffer the watchdog watches by the host's clock is taken on a simulated world's \
+                 thread: take the buffers of a world from a provider left `unwatched`"
+            );
+            GLOBAL_VALIDATOR
+                .read()
+                .add(confirmed_metadata.owned.clone());
+        }
 
         // Create buffer's info
         let info = ShmBufInfo::new(

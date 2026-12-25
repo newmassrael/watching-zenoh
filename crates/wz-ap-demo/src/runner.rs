@@ -10265,10 +10265,8 @@ mod serial_caller_failfast_tests {
     /// ⛔ R2723 — the mesh router ADMITS a `--listen serial/...`, where it used to
     /// refuse one at bind.
     ///
-    /// This is the shipped-seam half of the mesh-listen clause: the loop-level
-    /// witness (`accept_loop_holds_a_face_off_a_serial_listener`) proves the loop
-    /// holds the face, and this proves the CLI path a deployment actually uses no
-    /// longer turns the listen away. Its sibling
+    /// This is the shipped-seam half of the mesh-listen clause: it proves the CLI path a
+    /// deployment actually uses no longer turns the listen away. Its sibling
     /// `run_router_accepts_a_unixpipe_listen_at_bind` is the same shape for the
     /// transport that flipped at R311y392, and this arm is deliberately written
     /// as its twin rather than as something new.
@@ -10276,9 +10274,7 @@ mod serial_caller_failfast_tests {
     /// THE DEVICE DELIBERATELY DOES NOT EXIST, and that is the discriminator
     /// rather than a shortcut: the claim under test is that the BIND is admitted,
     /// and a serial bind records the endpoint while opening NOTHING (the accept
-    /// opens the device — the same property
-    /// `serial_listen_binds_without_opening_the_device_and_addresses_by_tty`
-    /// pins). Handing this test a real pty would make it depend on the accept
+    /// opens the device). Handing this test a real pty would make it depend on the accept
     /// succeeding, which is a different claim.
     ///
     /// ⚠ The accept that follows the bind therefore FAILS (`NotFound`), and that

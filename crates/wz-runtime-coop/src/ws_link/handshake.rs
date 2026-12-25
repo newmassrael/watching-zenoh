@@ -19,10 +19,6 @@ use super::WsSource;
 use crate::stream_link::StreamSocket;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-/// The longest an opening handshake takes, in microseconds: the connect timeout of a zenoh-pico
-/// session, which a waiting open of a serial line is held to as well.
-pub(crate) const OPEN_WAIT_US: u64 = 10_000_000;
-
 /// The room an opening answer is written in, longer than any this end writes.
 const HEAD_ROOM: usize = 256;
 
@@ -81,7 +77,7 @@ pub(crate) fn send_request<P: StreamSocket>(
 /// the link; the slot profile's link reads the answer itself (`super::WsFraming::client_awaiting`).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub(crate) fn read_answer<P: StreamSocket>(
-    stream: &P,
+    stream: &mut P,
     rx: Option<&mut [u8]>,
     filled: &mut usize,
     key: &[u8; KEY_LEN],
@@ -98,7 +94,7 @@ pub(crate) fn read_answer<P: StreamSocket>(
 /// waiting, and answer it on `stream` once it is whole: how many bytes followed its head (moved to
 /// the front of `rx`); `None` while it has not all arrived.
 pub(crate) fn answer_request<P: StreamSocket>(
-    stream: &P,
+    stream: &mut P,
     rx: Option<&mut [u8]>,
     filled: &mut usize,
 ) -> Option<Result<usize, LinkOpenError>> {
@@ -123,7 +119,7 @@ pub(crate) fn answer_request<P: StreamSocket>(
 /// and how many bytes that is. A stream that ended or failed, a buffer the head does not fit, or
 /// a head `head` refuses is `Err`.
 fn read_handshake<P: StreamSocket, A>(
-    stream: &P,
+    stream: &mut P,
     rx: Option<&mut [u8]>,
     filled: &mut usize,
     head: impl Fn(&[u8]) -> Option<Result<(usize, A), ()>>,

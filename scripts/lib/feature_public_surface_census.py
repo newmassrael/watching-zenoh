@@ -797,7 +797,7 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
     # each link an advanced publisher's puts go on (`AdvancedPublisherBuilder::link_history`),
     # which upstream's publisher does not have.
     "zenoh-ext": frozenset({"link-history-gate", "serialize-quota"}),
-    # A watchdog that gives up on no buffer (`watchdog::stand_still`), for a test of a crate above
+    # A provider the watchdog does not watch (`ShmProvider::unwatched`), for a test of a crate above
     # whose sessions keep no time of the host's.
     "zenoh-shm": frozenset({"test-support"}),
 }

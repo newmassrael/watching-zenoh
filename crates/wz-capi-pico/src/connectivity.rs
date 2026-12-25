@@ -116,6 +116,8 @@ use crate::result::{
 };
 use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
 use crate::string_array::z_owned_string_array_t;
+#[cfg(feature = "link-accessors")]
+use crate::string_array::HeldArray;
 use crate::whatami::z_whatami_t;
 use crate::zid::z_id_t;
 
@@ -663,7 +665,7 @@ impl LinkReach {
     /// session that handed the link out while that link stands: an array of them, empty where the
     /// stack named none. The null array, as zenoh-pico's stub answers, where the stack could not
     /// say, for a member of a group, once the link went or another link came up at its place, once
-    /// the session closed, and when the heap refuses the array.
+    /// the session closed, and when the pools have no block for the array.
     fn interfaces(&self) -> z_owned_string_array_t {
         // SAFETY: what a link keeps was written from a handle of this process's engines
         // (`Self::of_row`), or is the null link's zero, which names no engine.
@@ -673,10 +675,10 @@ impl LinkReach {
             .and_then(|engine| {
                 engine.with_said_link(self.said, |said| {
                     said.interfaces.map(|names| {
-                        z_owned_string_array_t::of_copies(
+                        z_owned_string_array_t::or_null(HeldArray::of_copies(
                             names.len(),
                             names.iter().map(str::as_bytes),
-                        )
+                        ))
                     })
                 })
             })
@@ -759,17 +761,6 @@ fn row_is_link(
     let written = HeldLink(link_of_row(row, texts)?);
     Ok(written.0.src.as_bytes() == link.src.as_bytes()
         && written.0.dst.as_bytes() == link.dst.as_bytes())
-}
-
-/// Hand `each` what `engine` says of each of its links, a row at a time, in `z_info_links`'s
-/// order.
-#[cfg(feature = "link-facts")]
-pub(crate) fn each_link_facts(engine: &Engine, mut each: impl FnMut(wz_capi_port::LinkFacts)) {
-    let mut at = 0;
-    while let Some((_, _, facts)) = wz_capi_port::SessionApi::face_link_facts_at(engine, at) {
-        at = at.saturating_add(1);
-        each(facts);
-    }
 }
 
 // ===========================================================================
@@ -2188,8 +2179,9 @@ pub unsafe extern "C" fn z_info_links(
             Ok(filter) => filter,
             Err(()) => return Z_EINVAL,
         };
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_NULL;
+        let handle = match crate::session::session_of(zs) {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         #[cfg(feature = "link-accessors")]
         let engine = crate::session::EngineHold::downgrade(crate::session::engine_held(handle));
@@ -2407,9 +2399,8 @@ listener_family! {
 /// Declare a transport listener (pico `z_declare_transport_events_listener`): a row of the one
 /// declaration body (`crate::door::declare`).
 ///
-/// A null or closed session refuses with `_Z_ERR_SESSION_CLOSED`. As pico does,
-/// a NULL session is refused BEFORE the closure is taken, so the caller still
-/// owns it; a session that is closed is refused after. A session that holds as
+/// A null or closed session refuses with `_Z_ERR_SESSION_CLOSED`, the closure
+/// taken and released as on every refusal. A session that holds as
 /// many listeners as its `MAX_TRANSPORT_EVENTS_LISTENERS` admits refuses with
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the closure released.
 #[no_mangle]
@@ -2501,7 +2492,7 @@ static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    background: false,
+    needs_block: true,
 };
 
 /// The background transport listener door's row.
@@ -2509,7 +2500,7 @@ static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::Dec
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    background: true,
+    needs_block: false,
 };
 
 /// wz's link listener door's row: pico's, its closure wz's closure of wz's link event.
@@ -2518,7 +2509,7 @@ static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    background: false,
+    needs_block: true,
 };
 
 /// Declare a link listener that is lent wz's link event (`zext_loaned_link_event_with_cause_t`):
@@ -2560,7 +2551,7 @@ static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    background: false,
+    needs_block: true,
 };
 
 /// The background link listener door's row.
@@ -2568,7 +2559,7 @@ static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareR
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
     declare: crate::door::Declare::Written,
-    background: true,
+    needs_block: false,
 };
 
 /// Write the handle of listener `id` on the face plane of `engine` into the owned block at `out`;
@@ -2589,9 +2580,9 @@ unsafe fn write_handle(out: *mut c_void, engine: &crate::session::EngineHold, id
     }
 }
 
-/// The transport listener's kind of the declaration body: a NULL session refused before the
-/// closure is taken, as pico refuses it; the closure adopted; a closed session refused after; the
-/// listener declared on the session's face plane.
+/// The transport listener's kind of the declaration body: the closure adopted first, so every
+/// refusal lets it go (cell `z_declare_transport_events_listener 1 null`); a NULL session and a
+/// closed one refused; the listener declared on the session's face plane.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a transport event closure and options.
@@ -2603,9 +2594,6 @@ pub(crate) unsafe fn declare_transport_listener_row(
     out: *mut c_void,
     _stated: crate::door::Stated,
 ) -> Result<(), ZResult> {
-    let Some(handle) = session_handle(zs) else {
-        return Err(Z_ERR_SESSION_CLOSED);
-    };
     let closure = adopt(
         callback.cast::<z_moved_closure_transport_event_t>(),
         |c| {
@@ -2614,6 +2602,9 @@ pub(crate) unsafe fn declare_transport_listener_row(
         },
         |c| c._this = z_owned_closure_transport_event_t::null_value(),
     );
+    let Some(handle) = session_handle(zs) else {
+        return Err(Z_ERR_SESSION_CLOSED);
+    };
     if handle.drive.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
@@ -2654,9 +2645,10 @@ unsafe fn link_listener_asks(
     }
 }
 
-/// The link listener's kind of the declaration body: a NULL session refused before the closure is
-/// taken; the closure adopted; the options' moved transport taken, one that holds nothing refused;
-/// a closed session refused after; the listener declared on the session's face plane.
+/// The link listener's kind of the declaration body: the closure adopted and the options' moved
+/// transport taken first, so every refusal lets them go (cell
+/// `z_declare_link_events_listener 1 null`); a NULL session refused, a transport that holds
+/// nothing, and a closed session; the listener declared on the session's face plane.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a link event closure and options.
@@ -2668,9 +2660,6 @@ pub(crate) unsafe fn declare_link_listener_row(
     out: *mut c_void,
     _stated: crate::door::Stated,
 ) -> Result<(), ZResult> {
-    let Some(handle) = session_handle(zs) else {
-        return Err(Z_ERR_SESSION_CLOSED);
-    };
     let closure = adopt(
         callback.cast::<z_moved_closure_link_event_t>(),
         |c| {
@@ -2680,7 +2669,11 @@ pub(crate) unsafe fn declare_link_listener_row(
         |c| c._this = z_owned_closure_link_event_t::null_value(),
     );
     let (history, transport) = link_listener_asks(options.cast());
-    let filter = take_filter(transport).map_err(|()| Z_EINVAL)?;
+    let filter = take_filter(transport).map_err(|()| Z_EINVAL);
+    let Some(handle) = session_handle(zs) else {
+        return Err(Z_ERR_SESSION_CLOSED);
+    };
+    let filter = filter?;
     if handle.drive.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
@@ -4523,13 +4516,11 @@ mod listener_door_tests {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// A NULL session refuses a listener with `_Z_ERR_SESSION_CLOSED` before its closure is taken,
-    /// as pico does: the closure is still the caller's and its drop has not run, and the owned
-    /// block is left null; a null closure is refused with `Z_ERR_NULL`. Turned red by a kind that
-    /// adopts the closure before it reads the session (the caller's closure is nulled, and its
-    /// drop runs).
+    /// A NULL session refuses a listener with `_Z_ERR_SESSION_CLOSED`, its moved closure let go of
+    /// once and the owned block left null; a null closure is refused with `Z_ERR_NULL`. Turned red
+    /// by a kind that reads the session before it adopts the closure (the drop never runs).
     #[test]
-    fn a_listener_on_no_session_leaves_the_closure_the_callers() {
+    fn a_listener_on_no_session_lets_go_of_its_closure() {
         let before = DROPS.load(Ordering::SeqCst);
         let mut closure = z_moved_closure_transport_event_t {
             _this: z_owned_closure_transport_event_t {
@@ -4552,11 +4543,8 @@ mod listener_door_tests {
         };
         assert_eq!(rc, Z_ERR_SESSION_CLOSED);
         assert!(listener.handle.is_null(), "the owned block is left null");
-        assert!(
-            closure._this.drop.is_some(),
-            "the closure is still the caller's"
-        );
-        assert_eq!(DROPS.load(Ordering::SeqCst), before);
+        assert!(closure._this.drop.is_none(), "the closure is taken");
+        assert_eq!(DROPS.load(Ordering::SeqCst), before + 1);
         // SAFETY: a null session and closure.
         let rc = unsafe {
             z_declare_background_link_events_listener(

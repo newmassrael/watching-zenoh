@@ -13,7 +13,8 @@ use core::ffi::{c_char, c_void};
 
 use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, SessionKeys, WireKey};
 use wz_session_core::keyexpr_canon::{
-    canonize_parts_as, is_canon, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
+    canon_status, canonize_parts_as, CanonBytes, KeyexprCanonError, KeyexprDialect, PartsForm,
+    PartsRefusal,
 };
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::policy::KeyexprCanonicalOnly;
@@ -49,6 +50,17 @@ pub(crate) unsafe fn keyexpr_str<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
     let bytes = view_bytes((*ke)._start, (*ke)._len)?;
     // SAFETY: the caller's: a `str` where the key was made, unchanged while the key is lent.
     Some(unsafe { core::str::from_utf8_unchecked(bytes) })
+}
+
+/// The text of the key a door is handed ([`keyexpr_str`]), or the code the door refuses it with:
+/// `Z_ERR_NULL` for a null pointer and `Z_EINVAL` for a key of no text, as a key expression is
+/// never empty.
+///
+/// # Safety
+/// As [`keyexpr_str`].
+pub(crate) unsafe fn key_of<'a>(ke: *const z_loaned_keyexpr_t) -> Result<&'a str, ZResult> {
+    // SAFETY: the caller's.
+    unsafe { keyexpr_str(ke) }.ok_or_else(|| crate::abi::vacant_code(ke, Z_EINVAL))
 }
 
 // A door sends the text a key holds and judges no form, so a build that states the policy off has
@@ -734,7 +746,7 @@ fn too_deep(form: &[u8]) -> bool {
 /// The one body of every door that makes a key of a caller's text (the view and owned
 /// constructors, checked, unchecked and canonizing) or canonizes the text where it lies,
 /// as `flags` ([`how`]) says. Each such door is a call of it, so each step of the walk is reached
-/// from one place: the canon judgement ([`is_canon`]), the in-place canonizer and the
+/// from one place: the canon judgement ([`canon_status`]), the in-place canonizer and the
 /// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
@@ -778,14 +790,25 @@ unsafe fn key_from(
     } else {
         len
     };
-    let Some(read) = crate::abi::text_of(core::slice::from_raw_parts(text.cast::<u8>(), len))
-    else {
+    let bytes = core::slice::from_raw_parts(text.cast::<u8>(), len);
+    // A checked view's form is judged as its text is read, and one of ASCII bytes is UTF-8 with no
+    // second reading; an owned key's form is judged where the key is stored. A view is not held to
+    // the bound of a stored key.
+    let ascii = if has(how::CHECK) && !has(how::OWNED) {
+        match canon_status(bytes) {
+            Ok(read) => read == CanonBytes::Ascii,
+            Err(_) => return Z_EINVAL,
+        }
+    } else {
+        false
+    };
+    if !ascii && crate::abi::text_of(bytes).is_none() {
         return if has(how::OWNED) {
             Z_ERR_NULL
         } else {
             Z_EINVAL
         };
-    };
+    }
     if has(how::OWNED) {
         // The text is the one part of a key with nothing on its left, so it is judged or
         // canonized, held to the bound and stored by the body the concatenation and the join use.
@@ -825,10 +848,6 @@ unsafe fn key_from(
             *text.add(written) = 0;
         }
         written
-    } else if has(how::CHECK) && !is_canon(read) {
-        // A view is not held to the bound of a stored key. A door that checks here makes a view:
-        // an owned key returned above.
-        return Z_EINVAL;
     } else {
         len
     };
@@ -1690,7 +1709,7 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
     }
     let text = core::slice::from_raw_parts(start.cast::<u8>(), len);
     match wz_session_core::keyexpr_canon::canon_status(text) {
-        Ok(()) => Z_OK,
+        Ok(_) => Z_OK,
         Err(CanonStop::LoneDollarStar) => Z_KEYEXPR_CANON_LONE_DOLLAR_STAR,
         Err(CanonStop::SingleStarAfterDoubleStar) => Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR,
         Err(CanonStop::DoubleStarAfterDoubleStar) => Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR,

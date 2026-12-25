@@ -14,11 +14,11 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::hash::{BuildHasher, Hash};
 
-use crate::key_tree::{HeldKey, KeyTree, Store};
+use crate::key_tree::{AskedKey, KeyTree, Store, TreeKey};
 use crate::rows::{Chained, Chains, Place, Rows};
 
 /// Members of type `M` on keys, with a `V` each. See the module documentation.
-pub(crate) struct MemberRows<M, V> {
+pub(crate) struct KeyMembers<M, V> {
     members: Rows<Member<M, V>>,
     /// The members by the node they stand under and themselves.
     by_member: Chains,
@@ -50,7 +50,7 @@ impl<M, V> Chained for Member<M, V> {
     }
 }
 
-impl<M, V> MemberRows<M, V> {
+impl<M, V> KeyMembers<M, V> {
     /// No member, on the tree `keys`, whose hasher the members are hashed under too: both are a
     /// remote's to choose.
     pub(crate) fn new(keys: &mut KeyTree) -> Self {
@@ -98,7 +98,7 @@ impl<M, V> MemberRows<M, V> {
     pub(crate) fn on_key<'s>(
         &'s self,
         keys: &KeyTree,
-        keyexpr: &str,
+        keyexpr: &(impl AskedKey + ?Sized),
     ) -> impl Iterator<Item = (&'s M, &'s V)> + 's {
         keys.find(keyexpr)
             .map(|node| self.on_node(keys, node))
@@ -107,7 +107,7 @@ impl<M, V> MemberRows<M, V> {
     }
 
     /// How many members stand on exactly `keyexpr`.
-    pub(crate) fn count_on(&self, keys: &KeyTree, keyexpr: &str) -> usize {
+    pub(crate) fn count_on(&self, keys: &KeyTree, keyexpr: &(impl AskedKey + ?Sized)) -> usize {
         keys.find(keyexpr)
             .map_or(0, |node| keys.count(node, self.store) as usize)
     }
@@ -124,7 +124,7 @@ impl<M, V> MemberRows<M, V> {
     }
 }
 
-impl<M: Hash + Eq, V> MemberRows<M, V> {
+impl<M: Hash + Eq, V> KeyMembers<M, V> {
     fn hash_of(keys: &KeyTree, node: Place, member: &M) -> u32 {
         keys.hasher().hash_one((node, member)) as u32
     }
@@ -137,22 +137,38 @@ impl<M: Hash + Eq, V> MemberRows<M, V> {
             .map(|(place, _)| place)
     }
 
-    fn place_of(&self, keys: &KeyTree, keyexpr: &str, member: &M) -> Option<Place> {
+    fn place_of(
+        &self,
+        keys: &KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        member: &M,
+    ) -> Option<Place> {
         let node = keys.find(keyexpr)?;
         self.at(node, Self::hash_of(keys, node, member), member)
     }
 
     /// The value of `member` on exactly `keyexpr`.
-    pub(crate) fn get(&self, keys: &KeyTree, keyexpr: &str, member: &M) -> Option<&V> {
+    pub(crate) fn get(
+        &self,
+        keys: &KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        member: &M,
+    ) -> Option<&V> {
         let at = self.place_of(keys, keyexpr, member)?;
         Some(&self.members[at].value)
     }
 }
 
-impl<M: Hash + Eq + Clone, V: Clone + PartialEq> MemberRows<M, V> {
+impl<M: Hash + Eq + Clone, V: Clone + PartialEq> KeyMembers<M, V> {
     /// Stand `member` on `keyexpr` with `value`, saying whether that changed anything: it did not
     /// stand there, or with another value.
-    pub(crate) fn put(&mut self, keys: &mut KeyTree, keyexpr: &str, member: M, value: V) -> bool {
+    pub(crate) fn put(
+        &mut self,
+        keys: &mut KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        member: M,
+        value: V,
+    ) -> bool {
         let node = keys.make(keyexpr);
         let hash = Self::hash_of(keys, node, &member);
         if let Some(at) = self.at(node, hash, &member) {
@@ -182,10 +198,15 @@ impl<M: Hash + Eq + Clone, V: Clone + PartialEq> MemberRows<M, V> {
     }
 }
 
-impl<M: Hash + Eq + Clone, V: Clone> MemberRows<M, V> {
+impl<M: Hash + Eq + Clone, V: Clone> KeyMembers<M, V> {
     /// Take `member` off `keyexpr`, saying whether it stood there. A member that did not writes
     /// nothing.
-    pub(crate) fn remove(&mut self, keys: &mut KeyTree, keyexpr: &str, member: &M) -> bool {
+    pub(crate) fn remove(
+        &mut self,
+        keys: &mut KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        member: &M,
+    ) -> bool {
         let place = self.place_of(keys, keyexpr, member);
         if let Some(place) = place {
             self.take(keys, place);
@@ -194,7 +215,7 @@ impl<M: Hash + Eq + Clone, V: Clone> MemberRows<M, V> {
     }
 
     /// Take `member` off every key it stands on, returning them. Every member is tried.
-    pub(crate) fn remove_member(&mut self, keys: &mut KeyTree, member: &M) -> Vec<HeldKey> {
+    pub(crate) fn remove_member(&mut self, keys: &mut KeyTree, member: &M) -> Vec<TreeKey> {
         let held: Vec<Place> = self
             .members
             .iter()
@@ -229,7 +250,7 @@ impl<M: Hash + Eq + Clone, V: Clone> MemberRows<M, V> {
     }
 }
 
-impl<M, V> Clone for MemberRows<M, V> {
+impl<M, V> Clone for KeyMembers<M, V> {
     fn clone(&self) -> Self {
         Self {
             members: self.members.clone(),
@@ -239,9 +260,9 @@ impl<M, V> Clone for MemberRows<M, V> {
     }
 }
 
-impl<M, V> fmt::Debug for MemberRows<M, V> {
+impl<M, V> fmt::Debug for KeyMembers<M, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MemberRows")
+        f.debug_struct("KeyMembers")
             .field("len", &self.len())
             .finish_non_exhaustive()
     }
@@ -264,8 +285,8 @@ mod tests {
     #[test]
     fn tables_on_one_tree_hold_their_own_members_of_a_key() {
         let mut keys = tree();
-        let mut one: MemberRows<u8, u32> = MemberRows::new(&mut keys);
-        let mut other: MemberRows<u8, u32> = MemberRows::new(&mut keys);
+        let mut one: KeyMembers<u8, u32> = KeyMembers::new(&mut keys);
+        let mut other: KeyMembers<u8, u32> = KeyMembers::new(&mut keys);
         assert!(one.put(&mut keys, "demo/a", 1, 10));
         assert!(!one.put(&mut keys, "demo/a", 1, 10), "nothing changed");
         assert!(one.put(&mut keys, "demo/a", 1, 11), "the value did");
@@ -302,7 +323,7 @@ mod tests {
         let mut other = KeyTree::new(RemoteKeyHasher::new(0x3e3b_0001, 0x3e3b_0003));
         let (a, b) = (one.make("a"), one.make("b"));
         assert_eq!(other.make("a"), a, "the same place");
-        let hash = |keys: &KeyTree, node| MemberRows::<u64, ()>::hash_of(keys, node, &7);
+        let hash = |keys: &KeyTree, node| KeyMembers::<u64, ()>::hash_of(keys, node, &7);
         assert_ne!(hash(&one, a), hash(&other, a));
         assert_ne!(hash(&one, a), hash(&one, b));
     }
@@ -313,7 +334,7 @@ mod tests {
     #[test]
     fn a_member_leaves_every_key_and_no_other_member() {
         let mut keys = tree();
-        let mut rows: MemberRows<u8, ()> = MemberRows::new(&mut keys);
+        let mut rows: KeyMembers<u8, ()> = KeyMembers::new(&mut keys);
         for (key, members) in [("a", [1, 2, 3]), ("b/*", [2, 1, 3]), ("c", [2, 3, 1])] {
             for member in members {
                 assert!(rows.put(&mut keys, key, member, ()));

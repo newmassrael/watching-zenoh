@@ -175,28 +175,87 @@ pub type Omission<'a> = (KindHost<'a>, (&'a str, &'a str));
 pub type Promotion<'a> = (KindHost<'a>, (i64, i64));
 /// A table from a kind to a test (or a target).
 pub type Table<'a> = [(&'a str, &'a str)];
+/// A row of `HOST_EVIDENCE`: (kind, host) -> the tests that host alone runs.
+pub type HostTests<'a> = (KindHost<'a>, &'a [&'a str]);
 /// A surface that is not a link, the hosts that owe it and its opt-in targets.
 pub type Plane<'a> = (&'a str, Hosts, &'a [&'a str]);
 
 /// (surface, host) where upstream serves it and wz does not. Empty: every row is a debt.
 pub const SERVE_GAPS: [Debt<'static>; 0] = [];
 
-/// wz kind -> the wz-runtime-tokio integration-test targets that run it.
-pub const EVIDENCE: [(&str, &[&str]); 11] = [
+/// wz kind -> what runs it: a wz-runtime-tokio integration-test target by its name, or one test of
+/// another package as `package/target/test` ([`Witness`]), whose target is `lib` for a test of its
+/// library. The C ABI's system tests open both ends of a session on the cooperative engine over the
+/// link and carry a put across it. No line is there to lend a serial link on every host, so what
+/// each host reads is the link over a line in memory, and [`HOST_EVIDENCE`] adds the host's own.
+///
+/// The cooperative engine has no reliable-datagram link, so `UdpReliable` is witnessed where one is.
+/// `Vsock` is served on no host with a leg, and has no row.
+pub const EVIDENCE: [(&str, &[&str]); 10] = [
     (
         "Tcp",
-        &["accept_and_open_session", "connect_and_open_session"],
+        &["wz-capi-c/wz_capi_c_system/files::links::a_client_reaches_a_peer_over_tcp"],
     ),
-    ("Udp", &["udp_seam_e2e"]),
+    (
+        "Udp",
+        &["wz-capi-c/wz_capi_c_system/files::links::a_client_reaches_a_peer_over_udp"],
+    ),
     ("UdpReliable", &["udp_reliable_e2e"]),
-    ("Tls", &["tls_e2e"]),
-    ("Quic", &["quic_e2e"]),
-    ("QuicDatagram", &["quic_datagram_e2e"]),
-    ("Serial", &["serial_link_e2e"]),
-    ("Unixpipe", &["unixpipe_e2e", "unixpipe_file_mask"]),
-    ("UnixsockStream", &["unixsock_e2e"]),
-    ("Vsock", &["vsock_e2e"]),
-    ("Ws", &["ws_e2e"]),
+    (
+        "Tls",
+        &[
+            "wz-capi-c/wz_capi_c_system/files::tls::a_client_that_trusts_the_peers_certificate_reaches_it_over_tls",
+        ],
+    ),
+    (
+        "Quic",
+        &[
+            "wz-capi-c/wz_capi_c_system/files::quic::a_client_that_trusts_the_peers_certificate_reaches_it_over_quic",
+        ],
+    ),
+    (
+        "QuicDatagram",
+        &[
+            "wz-capi-c/wz_capi_c_system/files::quic::a_client_reaches_its_peer_over_a_link_of_quic_datagrams",
+        ],
+    ),
+    (
+        "Serial",
+        &[
+            "wz-runtime-coop/lib/serial_link::links::tests::a_dial_that_waits_is_made_once_the_peer_answers_on_the_line",
+            "wz-runtime-coop/lib/serial_link::links::tests::a_link_frames_each_batch_and_hands_over_each_whole_frame_it_reads",
+        ],
+    ),
+    (
+        "Unixpipe",
+        &["wz-capi-c/wz_capi_c_system/files::unixpipe::a_client_reaches_a_peer_over_unixpipe"],
+    ),
+    (
+        "UnixsockStream",
+        &[
+            "wz-capi-c/wz_capi_c_system/files::links::a_client_reaches_a_peer_over_a_unix_socket_until_it_closes",
+        ],
+    ),
+    (
+        "Ws",
+        &["wz-capi-c/wz_capi_c_system/files::links::a_client_reaches_a_peer_over_ws"],
+    ),
+];
+
+/// (wz kind, host) -> what runs it there beside its EVIDENCE, for a test that only that host
+/// compiles. A Windows runner has no COM port, so what it can be asked is whether the build reaches
+/// the host's ports at all.
+pub const HOST_EVIDENCE: [HostTests<'static>; 2] = [
+    (
+        ("Serial", "macos"),
+        &["wz-capi-c/wz_capi_c_system/files::serial::a_client_reaches_a_peer_over_a_serial_line"],
+    ),
+    (
+        ("Serial", "windows"),
+        &[
+            "wz-capi-c/lib/session::coop_engine::tests::serial::a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line",
+        ],
+    ),
 ];
 
 /// Surfaces that are not links, and the opt-in targets that witness them on a host.
@@ -1211,6 +1270,10 @@ pub fn walk(root: &str, reader: &mut Reader) -> Result<(Files, Vec<String>), Cfg
 
 // ─── cargo's feature graph ───────────────────────────────────────────────────
 
+/// What a witness names a package's library by, and the kinds cargo gives one.
+const LIB: &str = "lib";
+const LIB_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
+
 /// One workspace package, as `cargo metadata` gives it.
 #[derive(Clone, Debug, Default)]
 pub struct Package {
@@ -1219,6 +1282,8 @@ pub struct Package {
     pub deps: BTreeMap<String, String>,
     /// Its targets' root files, as cargo names them.
     pub roots: Vec<String>,
+    /// Its integration-test targets' root files, by target name, and its library's under `lib`.
+    pub tests: BTreeMap<String, String>,
 }
 
 /// The packages, by name.
@@ -1248,6 +1313,17 @@ pub fn workspace_packages(meta: &serde_json::Value) -> Result<Packages, String> 
             for t in targets {
                 if let Some(src) = t.get("src_path").and_then(|v| v.as_str()) {
                     package.roots.push(pathlib(src));
+                    let kinds = t.get("kind").and_then(|k| k.as_array());
+                    let is = |of: &[&str]| {
+                        let mut kinds = kinds.into_iter().flatten().filter_map(|k| k.as_str());
+                        kinds.any(|k| of.contains(&k))
+                    };
+                    if is(&LIB_KINDS) {
+                        package.tests.insert(LIB.to_string(), pathlib(src));
+                    } else if is(&["test"]) {
+                        let target = t.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+                        package.tests.insert(target.to_string(), pathlib(src));
+                    }
                 }
             }
         }
@@ -1520,33 +1596,37 @@ fn match_at<'t>(re: &Re, text: &'t str, pos: usize) -> Option<Caps<'t>> {
         .filter(|m| m.start() == pos)
 }
 
-/// `head_features`: the features a test target's inner `#![cfg]` needs, when it can be read,
-/// and how it is gated.
-pub fn head_features(src: &SourceFile) -> (Option<BTreeSet<String>>, String) {
-    let trees: Vec<&Pred> = src
-        .sites
+/// `head_of`: the predicates of a file's inner `#![cfg]`.
+fn head_of(src: &SourceFile) -> Vec<Pred> {
+    src.sites
         .iter()
         .filter(|s| s.inner && s.span.1 == src.masked.len())
-        .map(|s| &s.tree)
-        .collect();
-    let mut feats = BTreeSet::new();
+        .map(|s| s.tree.clone())
+        .collect()
+}
+
+/// `gate_features`: the features the gates `trees` need, when they can be read, and how they are
+/// gated. An `any` over features has no single answer; a `not` asks for nothing to be enabled, and
+/// the leg's selection of the test answers whether the build leaves it true.
+fn gate_features(trees: &[Pred]) -> (Option<BTreeSet<String>>, String) {
     fn conj(tree: &Pred, feats: &mut BTreeSet<String>) -> bool {
         match tree {
             Pred::Op("all", args) => args.iter().all(|a| conj(a, feats)),
+            Pred::Op("any", _) => features_named(tree).is_empty(),
             Pred::Kv(key, value) if key == "feature" => {
                 feats.insert(value.clone());
                 true
             }
-            Pred::Id(_) | Pred::Kv(_, _) => true,
-            Pred::Op(_, _) => false,
+            _ => true,
         }
     }
-    for t in &trees {
+    let mut feats = BTreeSet::new();
+    for t in trees {
         if !conj(t, &mut feats) {
             return (None, render(t));
         }
     }
-    let how: Vec<String> = trees.iter().copied().map(render).collect();
+    let how: Vec<String> = trees.iter().map(render).collect();
     let how = how.join(" & ");
     (
         Some(feats),
@@ -1556,6 +1636,72 @@ pub fn head_features(src: &SourceFile) -> (Option<BTreeSet<String>>, String) {
             how
         },
     )
+}
+
+/// `head_features`: the features a test target's inner `#![cfg]` needs, when it can be read,
+/// and how it is gated.
+pub fn head_features(src: &SourceFile) -> (Option<BTreeSet<String>>, String) {
+    gate_features(&head_of(src))
+}
+
+/// `DeclaredTest`.
+struct DeclaredTest {
+    name: String,
+    /// The inline modules of its file it lies in, outermost first.
+    modules: Vec<String>,
+    /// Every gate over it: its file's, its modules' and its own.
+    gates: Vec<Pred>,
+}
+
+/// `declared_tests`: the tests `src` declares, reached under `ctx`: the plain ones, or the
+/// `#[ignore]` ones.
+fn declared_tests(src: &SourceFile, ctx: &[Pred], ignored: bool) -> Vec<DeclaredTest> {
+    let mut inline: Vec<(usize, usize, String)> = MOD_INLINE
+        .finditer(&src.masked)
+        .iter()
+        .map(|m| {
+            let open = m.end() - 1;
+            (open, close_bracket(&src.masked, open), m.g(1).to_string())
+        })
+        .collect();
+    inline.sort();
+    let mut out = Vec::new();
+    for m in TEST_ATTR.finditer(&src.masked) {
+        let run_end = skip_attrs(&src.masked, m.start());
+        let run = &src.masked[attr_run_start(&src.masked, m.start())..run_end];
+        if IGNORE.search(run).is_some() != ignored {
+            continue;
+        }
+        let Some(func) = match_at(&FN, &src.masked, run_end) else {
+            continue;
+        };
+        let around = inline
+            .iter()
+            .filter(|(a, b, _)| *a < m.start() && m.start() < *b);
+        let mut gates = ctx.to_vec();
+        gates.extend(context_at(&src.sites, run_end));
+        out.push(DeclaredTest {
+            name: func.g(1).to_string(),
+            modules: around.map(|(_, _, name)| name.clone()).collect(),
+            gates,
+        });
+    }
+    out
+}
+
+/// `selected`: the names of `tests` that a build of `enabled` compiles on `host`.
+fn selected(
+    tests: Vec<DeclaredTest>,
+    host: &str,
+    enabled: &BTreeSet<String>,
+) -> Result<Vec<String>, CfgError> {
+    let mut out = Vec::new();
+    for t in tests {
+        if hosts_of(&t.gates, &|f: &str| enabled.contains(f))?.has(host) {
+            out.push(t.name);
+        }
+    }
+    Ok(out)
 }
 
 /// `runnable_tests`: the tests a target selects on `host` under `enabled` (the opt-in
@@ -1568,34 +1714,151 @@ pub fn runnable_tests(
 ) -> Result<Vec<String>, CfgError> {
     let mut out = Vec::new();
     for (src, ctx) in files {
-        for m in TEST_ATTR.finditer(&src.masked) {
-            let run_end = skip_attrs(&src.masked, m.start());
-            let run = &src.masked[attr_run_start(&src.masked, m.start())..run_end];
-            if IGNORE.search(run).is_some() != ignored {
-                continue;
-            }
-            let Some(func) = match_at(&FN, &src.masked, run_end) else {
-                continue;
-            };
-            let mut preds = ctx.clone();
-            preds.extend(context_at(&src.sites, run_end));
-            if hosts_of(&preds, &|f: &str| enabled.contains(f))?.has(host) {
-                out.push(func.g(1).to_string());
-            }
-        }
+        out.extend(selected(declared_tests(src, ctx, ignored), host, enabled)?);
     }
     Ok(out)
 }
 
-/// The leg of one host: the targets it runs, the features its one build enables, what it
-/// defers, and the targets run with `--ignored`.
+/// `Witness`: an EVIDENCE name, read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Witness<'a> {
+    pub package: &'a str,
+    /// The integration-test target, or [`LIB`] for the package's library.
+    pub target: &'a str,
+    /// The test's path in the target; empty for a wz-runtime-tokio target, run whole.
+    pub test: &'a str,
+    /// The name a leg holds the target by.
+    pub key: &'a str,
+}
+
+impl Witness<'_> {
+    fn shown(&self) -> String {
+        if self.package == RUNTIME {
+            format!("tests/{}.rs", self.target)
+        } else {
+            format!("{}/{}", self.key, self.test)
+        }
+    }
+
+    /// What names the target to cargo.
+    fn flags(&self) -> Vec<String> {
+        if self.target == LIB {
+            vec!["--lib".to_string()]
+        } else {
+            vec!["--test".to_string(), self.target.to_string()]
+        }
+    }
+}
+
+/// `witness_of`.
+pub fn witness_of(name: &str) -> Witness<'_> {
+    let Some((package, rest)) = name.split_once('/') else {
+        return Witness {
+            package: RUNTIME,
+            target: name,
+            test: "",
+            key: name,
+        };
+    };
+    let (target, test) = rest.split_once('/').unwrap_or((rest, ""));
+    Witness {
+        package,
+        target,
+        test,
+        key: &name[..package.len() + 1 + target.len()],
+    }
+}
+
+/// `named_test`: the test `w` names, once for each context its file is reached under; empty when
+/// there is none. A test's path is the modules of its file, then the inline ones around it.
+fn named_test(files: &Files, w: &Witness) -> Vec<DeclaredTest> {
+    let root = files.first().map_or("", |(src, _)| src.path.as_str());
+    let base = parent(root);
+    let mut modules: Vec<&str> = w.test.split("::").collect();
+    let name = modules.pop().unwrap_or_default();
+    let mut out = Vec::new();
+    for n in 0..=modules.len() {
+        let (of_file, inline) = modules.split_at(n);
+        let held = if of_file.is_empty() {
+            vec![root.to_string()]
+        } else {
+            let at = pjoin(&base, &of_file.join("/"));
+            vec![format!("{at}.rs"), format!("{at}/mod.rs")]
+        };
+        for (src, ctx) in files.iter().filter(|(src, _)| held.contains(&src.path)) {
+            let declared = declared_tests(src, ctx, false).into_iter();
+            out.extend(declared.filter(|t| t.name == name && t.modules == inline));
+        }
+    }
+    out
+}
+
+/// `witness_features`: the features the build of `w` needs, its target's and those of the test it
+/// names.
+fn witness_features(files: &Files, w: &Witness) -> (Option<BTreeSet<String>>, String) {
+    let mut gates = head_of(&files[0].0);
+    if w.package != RUNTIME {
+        let named = named_test(files, w).into_iter().next();
+        gates.extend(named.into_iter().flat_map(|t| t.gates));
+    }
+    gate_features(&gates)
+}
+
+/// `witness_tests`: the tests of `w` that a plain run selects on `host`, the one it names or the
+/// target's.
+fn witness_tests(
+    files: &Files,
+    w: &Witness,
+    host: &str,
+    enabled: &BTreeSet<String>,
+) -> Result<Vec<String>, CfgError> {
+    if w.package == RUNTIME {
+        return runnable_tests(files, host, enabled, false);
+    }
+    selected(named_test(files, w), host, enabled)
+}
+
+/// `evidence_on`: what runs each kind on `host`, its EVIDENCE and then what that host alone can
+/// run.
+fn evidence_on<'a>(
+    host: &str,
+    evidence: &[(&'a str, &'a [&'a str])],
+    of_host: &[HostTests<'a>],
+) -> BTreeMap<&'a str, Vec<&'a str>> {
+    let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (kind, names) in evidence {
+        out.entry(*kind).or_default().extend(names.iter());
+    }
+    for ((kind, _), names) in of_host.iter().filter(|((_, h), _)| *h == host) {
+        out.entry(*kind).or_default().extend(names.iter());
+    }
+    out
+}
+
+/// `host_evidence_findings`: a row for a host the kind is not served on names a test no leg would
+/// run.
+fn host_evidence_findings(served: &BTreeMap<String, Hosts>, of_host: &[HostTests]) -> Vec<String> {
+    let mut rows: Vec<KindHost> = of_host.iter().map(|(at, _)| *at).collect();
+    rows.sort_unstable();
+    rows.into_iter()
+        .filter(|(kind, host)| !served.get(*kind).is_some_and(|h| h.has(host)))
+        .map(|(kind, host)| {
+            format!("HOST_EVIDENCE names ({kind}, {host}), and wz does not serve {kind} there")
+        })
+        .collect()
+}
+
+/// The leg of one host: the targets it runs, each by its [`Witness::key`], the features each
+/// package's one build enables, what it defers, the targets run with `--ignored`, and the tests a
+/// target runs by name (a target that is not there runs whole).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Leg {
     pub host: String,
     pub targets: Vec<String>,
-    pub features: BTreeSet<String>,
+    pub features: BTreeMap<String, BTreeSet<String>>,
     pub deferred: Vec<String>,
     pub ignored: BTreeSet<String>,
+    pub tests: BTreeMap<String, Vec<String>>,
 }
 
 /// What `leg_findings` asks for a target's files: none when there is no such target.
@@ -1606,16 +1869,16 @@ pub fn leg_findings(
     host: &str,
     served: &BTreeMap<String, Hosts>,
     target_files: &mut TargetFiles,
-    closure: &dyn Fn(&BTreeSet<String>) -> BTreeSet<String>,
+    closure: &dyn Fn(&str, &BTreeSet<String>) -> BTreeSet<String>,
     evidence: &[(&str, &[&str])],
     exec_gaps: &[Debt],
     planes: &[Plane],
 ) -> Result<(Leg, Vec<String>), CfgError> {
     let mut out = Vec::new();
     let mut targets: Vec<String> = Vec::new();
-    let mut wanted = BTreeSet::new();
+    let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut deferred = Vec::new();
-    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut rows: Vec<(&str, Witness)> = Vec::new();
     for (kind, hosts) in served {
         if !hosts.has(host) {
             if lookup_pair(exec_gaps, kind, host).is_some() {
@@ -1637,29 +1900,27 @@ pub fn leg_findings(
             ));
             continue;
         }
-        for name in names {
-            rows.push((kind.clone(), name.to_string()));
-        }
+        rows.extend(names.iter().map(|name| (kind.as_str(), witness_of(name))));
     }
-    let unreadable = |how: &str, name: &str| {
+    let unreadable = |how: &str, shown: &str| {
         format!(
-            "tests/{name}.rs is gated `{how}`, which names no single feature set -- the leg \
+            "{shown} is gated `{how}`, which names no single feature set -- the leg \
              cannot say what to enable for it"
         )
     };
-    let mut heads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (kind, name) in &rows {
-        let Some(files) = target_files(name)? else {
+    let mut heads: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (kind, w) in &rows {
+        let Some(files) = target_files(w.key)? else {
             out.push(format!(
-                "EVIDENCE names `{name}` for {kind}, and there is no tests/{name}.rs"
+                "EVIDENCE names `{}` for {kind}, and there is no {}",
+                w.key,
+                w.shown()
             ));
             continue;
         };
-        match head_features(&files[0].0) {
-            (Some(feats), _) => {
-                heads.insert(name.clone(), feats);
-            }
-            (None, how) => out.push(unreadable(&how, name)),
+        match witness_features(&files, w) {
+            (Some(feats), _) => heads.entry(w.key).or_default().extend(feats),
+            (None, how) => out.push(unreadable(&how, &w.shown())),
         }
     }
     let mut plane_rows: Vec<(String, String)> = Vec::new();
@@ -1682,46 +1943,60 @@ pub fn leg_findings(
                 (Some(feats), _) => {
                     plane_heads.insert(name.to_string(), feats);
                 }
-                (None, how) => out.push(unreadable(&how, name)),
+                (None, how) => out.push(unreadable(&how, &format!("tests/{name}.rs"))),
             }
         }
     }
-    for (_, name) in &rows {
-        if let Some(feats) = heads.get(name) {
-            wanted.extend(feats.iter().cloned());
+    for (_, w) in &rows {
+        if let Some(feats) = heads.get(w.key) {
+            let of = wanted.entry(w.package.to_string()).or_default();
+            of.extend(feats.iter().cloned());
         }
     }
     for feats in plane_heads.values() {
-        wanted.extend(feats.iter().cloned());
+        let of = wanted.entry(RUNTIME.to_string()).or_default();
+        of.extend(feats.iter().cloned());
     }
-    let enabled = closure(&wanted);
-    for (kind, name) in &rows {
-        if !heads.contains_key(name) {
+    let enabled: BTreeMap<&str, BTreeSet<String>> = wanted
+        .iter()
+        .map(|(package, feats)| (package.as_str(), closure(package, feats)))
+        .collect();
+    let mut named: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (kind, w) in &rows {
+        if !heads.contains_key(w.key) {
             continue;
         }
-        let files = target_files(name)?.unwrap_or_default();
-        let tests = runnable_tests(&files, host, &enabled, false)?;
+        let files = target_files(w.key)?.unwrap_or_default();
+        let tests = witness_tests(&files, w, host, &enabled[w.package])?;
         if let Some((item, why)) = lookup_pair(exec_gaps, kind, host) {
             if !tests.is_empty() {
                 out.push(format!(
-                    "EXEC_GAPS names ({kind}, {host}) as item {item}, but tests/{name}.rs now \
+                    "EXEC_GAPS names ({kind}, {host}) as item {item}, but {} now \
                      selects {} test(s) there -- put it in the leg and close the item",
+                    w.shown(),
                     tests.len()
                 ));
             } else {
-                deferred.push(format!("{kind} ({name}): item {item} -- {why}"));
+                deferred.push(format!("{kind} ({}): item {item} -- {why}", w.key));
             }
             continue;
         }
         if tests.is_empty() {
             out.push(format!(
-                "tests/{name}.rs is {kind}'s evidence on {host} and selects NO runnable test there \
-                 under the leg's features -- the leg would pass it on an empty selection"
+                "{} is {kind}'s evidence on {host} and selects NO runnable test there \
+                 under the leg's features -- the leg would pass it on an empty selection",
+                w.shown()
             ));
             continue;
         }
-        if !targets.contains(name) {
-            targets.push(name.clone());
+        if !targets.iter().any(|t| t == w.key) {
+            targets.push(w.key.to_string());
+        }
+        if !w.test.is_empty() {
+            let of = named.entry(w.key.to_string()).or_default();
+            if !of.iter().any(|t| t == w.test) {
+                of.push(w.test.to_string());
+            }
         }
     }
     let mut ignored_targets = BTreeSet::new();
@@ -1730,7 +2005,7 @@ pub fn leg_findings(
             continue;
         }
         let files = target_files(name)?.unwrap_or_default();
-        let tests = runnable_tests(&files, host, &enabled, true)?;
+        let tests = runnable_tests(&files, host, &enabled[RUNTIME], true)?;
         if tests.is_empty() {
             out.push(format!(
                 "tests/{name}.rs is {plane}'s evidence on {host} and selects NO opt-in \
@@ -1761,39 +2036,48 @@ pub fn leg_findings(
         features: wanted,
         deferred,
         ignored: ignored_targets,
+        tests: named,
     };
     Ok((leg, out))
 }
 
-fn leg_cargo(leg: &Leg, extra: &[&str]) -> Vec<String> {
+fn leg_cargo(leg: &Leg, package: &str, extra: &[&str]) -> Vec<String> {
     let mut cmd: Vec<String> = vec!["cargo".to_string(), "test".to_string()];
     cmd.extend(extra.iter().map(|s| s.to_string()));
     cmd.push("-p".to_string());
-    cmd.push(RUNTIME.to_string());
-    if !leg.features.is_empty() {
+    cmd.push(package.to_string());
+    if let Some(features) = leg.features.get(package).filter(|f| !f.is_empty()) {
         cmd.push("--features".to_string());
-        cmd.push(leg.features.iter().cloned().collect::<Vec<_>>().join(","));
+        cmd.push(features.iter().cloned().collect::<Vec<_>>().join(","));
     }
     cmd
 }
 
-/// `leg_build_command`: build every target of the leg once.
-pub fn leg_build_command(leg: &Leg) -> Vec<String> {
-    let mut cmd = leg_cargo(leg, &["--no-run"]);
+/// `leg_build_commands`: build every target of the leg once, one command a package.
+pub fn leg_build_commands(leg: &Leg) -> Vec<Vec<String>> {
+    let mut held: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for t in &leg.targets {
-        cmd.push("--test".to_string());
-        cmd.push(t.clone());
+        let w = witness_of(t);
+        let of = held
+            .entry(w.package)
+            .or_insert_with(|| leg_cargo(leg, w.package, &["--no-run"]));
+        of.extend(w.flags());
     }
-    cmd
+    held.into_values().collect()
 }
 
 /// `leg_target_command`: run one target, with the features the build used.
 pub fn leg_target_command(leg: &Leg, target: &str) -> Vec<String> {
-    let mut cmd = leg_cargo(leg, &[]);
-    cmd.extend(["--test".to_string(), target.to_string(), "--".to_string()]);
-    cmd.push("--nocapture".to_string());
+    let w = witness_of(target);
+    let mut cmd = leg_cargo(leg, w.package, &[]);
+    cmd.extend(w.flags());
+    cmd.extend(["--".to_string(), "--nocapture".to_string()]);
     if leg.ignored.contains(target) {
         cmd.push("--ignored".to_string());
+    }
+    if let Some(tests) = leg.tests.get(target) {
+        cmd.push("--exact".to_string());
+        cmd.extend(tests.iter().cloned());
     }
     cmd
 }
@@ -2650,10 +2934,10 @@ pub fn check<'c>(
     }
 
     // arm 4
-    let closure = |feats: &BTreeSet<String>| -> BTreeSet<String> {
+    let closure = |package: &str, feats: &BTreeSet<String>| -> BTreeSet<String> {
         let mut all: Vec<String> = feats.iter().cloned().collect();
         all.push("default".to_string());
-        own_closure(&tree.pkgs, RUNTIME, &all)
+        own_closure(&tree.pkgs, package, &all)
     };
     let links: BTreeMap<String, Hosts> = tree
         .served
@@ -2662,10 +2946,20 @@ pub fn check<'c>(
         .map(|(k, h)| (k.clone(), *h))
         .collect();
     let mut legs: Vec<(String, Leg)> = Vec::new();
+    findings.extend(host_evidence_findings(&links, &HOST_EVIDENCE));
     for host in LEG_HOSTS {
         let tests_root = format!("{root}/{RUNTIME_TESTS}");
         let mut target_files = |name: &str| -> Result<Option<Files>, CfgError> {
-            let path = format!("{tests_root}/{name}.rs");
+            let w = witness_of(name);
+            let path = if w.package == RUNTIME {
+                format!("{tests_root}/{name}.rs")
+            } else {
+                let package = tree.pkgs.get(w.package);
+                let Some(path) = package.and_then(|p| p.tests.get(w.target)) else {
+                    return Ok(None);
+                };
+                path.clone()
+            };
             if !reader.exists(&path) {
                 return Ok(None);
             }
@@ -2677,12 +2971,15 @@ pub fn check<'c>(
             }
             Ok(Some(files))
         };
+        let evidence = evidence_on(host, &EVIDENCE, &HOST_EVIDENCE);
+        let evidence: Vec<(&str, &[&str])> =
+            evidence.iter().map(|(k, v)| (*k, v.as_slice())).collect();
         let got = leg_findings(
             host,
             &links,
             &mut target_files,
             &closure,
-            &EVIDENCE,
+            &evidence,
             &EXEC_GAPS,
             &PLANES,
         );
@@ -2864,11 +3161,15 @@ The population is the thing that was missing, so the population is derived.
      twelve errors), one that switches OFF loses its fallback and leaves that
      host with neither arm.
   4. EVIDENCE. For macOS and Windows -- the two hosts no other lane runs -- each
-     link wz serves names the integration-test targets that exercise it, and the
-     target's own cfg must select at least one non-ignored test on that host
-     under the leg's features. `--run <host>` builds the union feature set ONCE,
-     then runs each target on its own deadline and requires every target to
-     report a passing count of at least one; a target that stalls is killed
+     link wz serves names what exercises it: an integration-test target of
+     wz-runtime-tokio, whose own cfg must select at least one non-ignored test on
+     that host under the leg's features, or one test of another package, in a
+     test target or in the library, which must be selected there itself. The
+     features a build enables are the ones the gates over its tests name.
+     `HOST_EVIDENCE` adds what one host alone can run. `--run <host>` builds each
+     package's union feature set ONCE, then runs each target on its own deadline and
+     requires every target to report a passing count of at least one, and of every
+     test it was asked for by name; a target that stalls is killed
      with its tree and named by its last line, and the targets after it still
      report. `EXEC_GAPS` names what cannot run there, and a gap whose target
      now selects a test is stale. R3014: `PLANES` carries the surfaces that are
@@ -3130,7 +3431,9 @@ fn legs(cx: &Context, host: &str) -> Report {
         report.code = if checked.code != 0 { checked.code } else { 2 };
         return report;
     };
-    report.out(leg_build_command(leg).join(" "));
+    for build in leg_build_commands(leg) {
+        report.out(build.join(" "));
+    }
     for target in &leg.targets {
         report.out(leg_target_command(leg, target).join(" "));
     }
@@ -3500,7 +3803,24 @@ fn tests_of(files: &Files, host: &str, enabled: &BTreeSet<String>, ignored: bool
 
 type FileTable = BTreeMap<String, Files>;
 
+/// The features of a package that a set of them turns on.
+type Closure<'c> = &'c dyn Fn(&str, &BTreeSet<String>) -> BTreeSet<String>;
+
 fn leg_of(
+    host: &str,
+    served: &BTreeMap<String, Hosts>,
+    files: &FileTable,
+    evidence: &[(&str, &[&str])],
+    exec_gaps: &[Debt],
+    planes: &[Plane],
+) -> (Leg, Vec<String>) {
+    let own = |_: &str, feats: &BTreeSet<String>| feats.clone();
+    leg_under(&own, host, served, files, evidence, exec_gaps, planes)
+}
+
+/// [`leg_of`] with a package's own feature graph.
+fn leg_under(
+    closure: Closure,
     host: &str,
     served: &BTreeMap<String, Hosts>,
     files: &FileTable,
@@ -3510,17 +3830,290 @@ fn leg_of(
 ) -> (Leg, Vec<String>) {
     let mut target_files =
         |name: &str| -> Result<Option<Files>, CfgError> { Ok(files.get(name).cloned()) };
-    let identity = |feats: &BTreeSet<String>| feats.clone();
     leg_findings(
         host,
         served,
         &mut target_files,
-        &identity,
+        closure,
         evidence,
         exec_gaps,
         planes,
     )
     .unwrap_or_else(|e| (Leg::default(), vec![e.to_string()]))
+}
+
+/// Arm 4, a witness of another package: the one test it names, built and run with that package.
+/// `files` holds the wz-runtime-tokio target beside it.
+fn selftest_named_tests(f: &mut Vec<String>, files: &FileTable) {
+    let abi = "wz-abi/wz_abi_system";
+    let system: Files = [
+        (
+            "#![cfg(feature = \"os-host\")]\nmod files;\n",
+            "system/main.rs",
+        ),
+        (
+            concat!(
+                "#[test]\nfn over_tcp() {}\n#[cfg(feature = \"ws\")]\n#[test]\nfn over_ws() {}\n",
+                "#[cfg(unix)]\n#[test]\nfn over_a_path() {}\n",
+                "#[cfg(not(feature = \"slim\"))]\n#[test]\nfn over_all() {}\n",
+                "#[cfg(any(feature = \"a\", feature = \"b\"))]\n#[test]\nfn over_either() {}\n",
+                "#[cfg(any(windows, target_os = \"macos\"))]\n#[test]\nfn over_a_line() {}\n",
+            ),
+            "system/files/links.rs",
+        ),
+        ("#[test]\nfn elsewhere() {}\n", "system/files/beside.rs"),
+    ]
+    .into_iter()
+    .map(|(text, path)| (fixture(text, path), Vec::new()))
+    .collect();
+    let mut abi_files = files.clone();
+    abi_files.insert(abi.to_string(), system);
+    let both = hosts_map(&[("Serial", Hosts::ALL), ("Tcp", Hosts::ALL)]);
+    let own = |_: &str, feats: &BTreeSet<String>| feats.clone();
+    let abi_leg = |closure: Closure, host: &str, tests: &[&str]| {
+        let named: Vec<String> = tests.iter().map(|t| format!("{abi}/{t}")).collect();
+        let named: Vec<&str> = named.iter().map(String::as_str).collect();
+        let table: [(&str, &[&str]); 2] = [("Serial", &["serial_link_e2e"]), ("Tcp", &named)];
+        leg_under(closure, host, &both, &abi_files, &table, &[], &[])
+    };
+    let asked = ["files::links::over_tcp", "files::links::over_a_path"];
+    let (leg, got) = abi_leg(&own, "macos", &asked);
+    expect!(
+        f,
+        "a witness of another package joins the leg by its tests",
+        (
+            leg.targets.clone(),
+            leg.tests.clone(),
+            leg.features.clone(),
+            got
+        ),
+        (
+            strings(&["serial_link_e2e", abi]),
+            BTreeMap::from([(abi.to_string(), strings(&asked))]),
+            BTreeMap::from([
+                (RUNTIME.to_string(), set(&["transport-link-serial"])),
+                ("wz-abi".to_string(), set(&["os-host"])),
+            ]),
+            Vec::<String>::new()
+        )
+    );
+    let words = |line: &str| -> Vec<String> { line.split(' ').map(str::to_string).collect() };
+    expect!(
+        f,
+        "each package is built once, under its own features",
+        leg_build_commands(&leg),
+        [
+            words("cargo test --no-run -p wz-abi --features os-host --test wz_abi_system"),
+            words(
+                "cargo test --no-run -p wz-runtime-tokio --features transport-link-serial \
+                 --test serial_link_e2e"
+            ),
+        ]
+    );
+    expect!(
+        f,
+        "the named tests run alone",
+        leg_target_command(&leg, abi),
+        words(
+            "cargo test -p wz-abi --features os-host --test wz_abi_system -- --nocapture \
+             --exact files::links::over_tcp files::links::over_a_path"
+        )
+    );
+    for (what, host, test) in [
+        (
+            "a named test another host compiles",
+            "windows",
+            "files::links::over_a_path",
+        ),
+        (
+            "a named test that is gone",
+            "macos",
+            "files::links::renamed",
+        ),
+        (
+            "a named test of another file",
+            "macos",
+            "files::links::elsewhere",
+        ),
+        ("a named test at the root", "macos", "over_tcp"),
+    ] {
+        let (_, got) = abi_leg(&own, host, &[test]);
+        let why = format!("{abi}/{test} is Tcp's evidence on {host} and selects NO");
+        refused(f, what, &got, &why);
+    }
+    let both_tests = ["files::links::over_tcp", "files::links::over_ws"];
+    let (leg, got) = abi_leg(&own, "macos", &both_tests);
+    expect!(
+        f,
+        "the features over each named test join its target's",
+        (leg.features["wz-abi"].clone(), got),
+        (set(&["os-host", "ws"]), Vec::<String>::new())
+    );
+    let over_all = ["files::links::over_all"];
+    let (leg, got) = abi_leg(&own, "macos", &over_all);
+    expect!(
+        f,
+        "a gate on a feature left out enables nothing",
+        (leg.features["wz-abi"].clone(), got),
+        (set(&["os-host"]), Vec::<String>::new())
+    );
+    let slim = |package: &str, feats: &BTreeSet<String>| {
+        let mut all = feats.clone();
+        if package == "wz-abi" {
+            all.insert("slim".to_string());
+        }
+        all
+    };
+    let (_, got) = abi_leg(&slim, "macos", &over_all);
+    refused(
+        f,
+        "and a build whose own graph turns it on lacks the test",
+        &got,
+        "over_all is Tcp's evidence on macos and selects NO",
+    );
+    let (_, got) = abi_leg(&own, "macos", &["files::links::over_either"]);
+    refused(
+        f,
+        "a named test behind either of two features",
+        &got,
+        "over_either is gated `any(",
+    );
+    let (_, got) = abi_leg(&own, "macos", &["files::links::over_a_line"]);
+    expect!(
+        f,
+        "an `any` over hosts asks for no feature",
+        got,
+        Vec::<String>::new()
+    );
+    let tcp = hosts_map(&[("Tcp", Hosts::ALL)]);
+    let gone: [(&str, &[&str]); 1] = [("Tcp", &["wz-abi/wz_abi_system/files::t"])];
+    let (_, got) = leg_of("macos", &tcp, files, &gone, &[], &[]);
+    refused(
+        f,
+        "a target no package has",
+        &got,
+        "EVIDENCE names `wz-abi/wz_abi_system` for Tcp",
+    );
+}
+
+/// A witness in a package's library, in the inline modules of a file, and what one host alone
+/// runs.
+fn selftest_host_witnesses(f: &mut Vec<String>) {
+    let lib = "wz-abi/lib";
+    let under = parse_cfg("feature = \"line\")", 0).expect("a predicate").0;
+    let files: Files = vec![
+        (
+            fixture(
+                "#[cfg(feature = \"line\")]\nmod line;\n#[test]\nfn at_the_root() {}\n",
+                "src/lib.rs",
+            ),
+            Vec::new(),
+        ),
+        (
+            fixture(
+                concat!(
+                    "#[cfg(test)]\nmod tests {\n    #[test]\n    fn plain() {}\n",
+                    "    #[cfg(all(windows, feature = \"ports\"))]\n    mod ports {\n",
+                    "        #[test]\n        fn refused() {}\n    }\n}\n",
+                ),
+                "src/line.rs",
+            ),
+            vec![under],
+        ),
+    ];
+    let files: FileTable = [(lib.to_string(), files)].into();
+    let serial = hosts_map(&[("Serial", Hosts::ALL)]);
+    let lib_leg = |host: &str, tests: &[&str]| {
+        let named: Vec<String> = tests.iter().map(|t| format!("{lib}/{t}")).collect();
+        let named: Vec<&str> = named.iter().map(String::as_str).collect();
+        leg_of(host, &serial, &files, &[("Serial", &named)], &[], &[])
+    };
+    let words = |line: &str| -> Vec<String> { line.split(' ').map(str::to_string).collect() };
+    let (leg, got) = lib_leg(
+        "windows",
+        &["line::tests::plain", "line::tests::ports::refused"],
+    );
+    expect!(
+        f,
+        "a library's tests are built and run as its library",
+        (leg_build_commands(&leg), leg_target_command(&leg, lib), got),
+        (
+            vec![words(
+                "cargo test --no-run -p wz-abi --features line,ports --lib"
+            )],
+            words(
+                "cargo test -p wz-abi --features line,ports --lib -- --nocapture --exact \
+                 line::tests::plain line::tests::ports::refused"
+            ),
+            Vec::<String>::new()
+        )
+    );
+    expect!(
+        f,
+        "a library's test at its root",
+        lib_leg("macos", &["at_the_root"]).1,
+        Vec::<String>::new()
+    );
+    for (what, host, test) in [
+        (
+            "a library's test another host compiles",
+            "macos",
+            "line::tests::ports::refused",
+        ),
+        (
+            "a library's test without its inline module",
+            "macos",
+            "line::plain",
+        ),
+        (
+            "a library's test in another inline module",
+            "macos",
+            "line::tests::ports::plain",
+        ),
+    ] {
+        let (_, got) = lib_leg(host, &[test]);
+        let why = format!("{lib}/{test} is Serial's evidence on {host} and selects NO");
+        refused(f, what, &got, &why);
+    }
+
+    let alone: [HostTests; 2] = [
+        (("Serial", "macos"), &["a_tty"]),
+        (("Tcp", "windows"), &["a_port"]),
+    ];
+    let shared: [(&str, &[&str]); 1] = [("Serial", &["s"])];
+    expect!(
+        f,
+        "a host's own evidence follows the kind's",
+        (
+            evidence_on("macos", &shared, &alone),
+            evidence_on("windows", &shared, &alone)
+        ),
+        (
+            BTreeMap::from([("Serial", vec!["s", "a_tty"])]),
+            BTreeMap::from([("Serial", vec!["s"]), ("Tcp", vec!["a_port"])])
+        )
+    );
+    let both = hosts_map(&[("Serial", Hosts::ALL), ("Tcp", Hosts::ALL)]);
+    expect!(
+        f,
+        "each on a host its kind is served on",
+        host_evidence_findings(&both, &alone),
+        Vec::<String>::new()
+    );
+    let linux = hosts_map(&[("Serial", Hosts::of(&["linux"]))]);
+    let got = host_evidence_findings(&linux, &alone);
+    refused(
+        f,
+        "a host the kind is not served on",
+        &got,
+        "HOST_EVIDENCE names (Serial, macos)",
+    );
+    refused(
+        f,
+        "a kind nothing serves",
+        &got,
+        "HOST_EVIDENCE names (Tcp, windows)",
+    );
 }
 
 /// Arm 4, and the plane targets.
@@ -3598,16 +4191,17 @@ fn selftest_legs(f: &mut Vec<String>) {
         f,
         "the gap's link is still built",
         leg.features,
-        set(&["transport-link-serial"])
+        BTreeMap::from([(RUNTIME.to_string(), set(&["transport-link-serial"]))])
     );
     let (leg, got) = leg_of("macos", &served, &files, &ev, &[], &[]);
     expect!(
         f,
         "the macos leg",
-        (leg.targets, leg.features, got),
+        (leg.targets, leg.features, leg.tests, got),
         (
             strings(&["serial_link_e2e"]),
-            set(&["transport-link-serial"]),
+            BTreeMap::from([(RUNTIME.to_string(), set(&["transport-link-serial"]))]),
+            BTreeMap::new(),
             Vec::<String>::new()
         )
     );
@@ -3657,7 +4251,7 @@ fn selftest_legs(f: &mut Vec<String>) {
         (
             leg.targets.clone(),
             leg.ignored.clone(),
-            leg.features.clone(),
+            leg.features[RUNTIME].clone(),
             got
         ),
         (
@@ -3687,7 +4281,10 @@ fn selftest_legs(f: &mut Vec<String>) {
     expect!(
         f,
         "the plane is built with the leg",
-        has(leg_build_command(&leg), "multicast_host_roundtrip"),
+        has(
+            leg_build_commands(&leg).concat(),
+            "multicast_host_roundtrip"
+        ),
         true
     );
     let no_optin: Files = vec![(
@@ -3724,17 +4321,19 @@ fn selftest_legs(f: &mut Vec<String>) {
         (false, Vec::<String>::new())
     );
 
+    selftest_named_tests(f, &files);
+
     let plan = Leg {
         host: "macos".to_string(),
         targets: strings(&["a_e2e", "b_e2e"]),
-        features: set(&["f2", "f1"]),
+        features: BTreeMap::from([(RUNTIME.to_string(), set(&["f2", "f1"]))]),
         ..Leg::default()
     };
     expect!(
         f,
         "one build covers every target",
-        leg_build_command(&plan),
-        strings(&[
+        leg_build_commands(&plan),
+        [strings(&[
             "cargo",
             "test",
             "--no-run",
@@ -3746,7 +4345,7 @@ fn selftest_legs(f: &mut Vec<String>) {
             "a_e2e",
             "--test",
             "b_e2e",
-        ])
+        ])]
     );
     expect!(
         f,
@@ -4423,6 +5022,7 @@ pub fn selftest_failures() -> Vec<String> {
     selftest_matrix(&mut failures);
     selftest_sites(&mut failures);
     selftest_legs(&mut failures);
+    selftest_host_witnesses(&mut failures);
     selftest_interop(&mut failures);
     failures
 }
@@ -4461,6 +5061,11 @@ mod tests {
     #[test]
     fn platform_surface_matrix_derives_each_leg_and_its_commands() {
         none(selftest_legs);
+    }
+
+    #[test]
+    fn platform_surface_matrix_reads_a_librarys_tests_and_a_hosts_own() {
+        none(selftest_host_witnesses);
     }
 
     #[test]

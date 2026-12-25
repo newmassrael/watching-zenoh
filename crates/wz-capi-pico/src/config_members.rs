@@ -39,8 +39,11 @@ use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer, TextRoom};
 use wz_session_core::json5_rows::{after_element, next_element, open_list, read_whole};
 use wz_session_core::json5_rows::{after_member, open_object, Refused};
 #[cfg(feature = "listen-set")]
+use wz_session_core::limits::SessionLimits;
+#[cfg(feature = "listen-set")]
 use wz_session_core::listen_shares::{ListenShare, ListenShares};
 use wz_session_core::policy_document::EXT_MEMBER;
+use wz_session_core::WhatAmI;
 
 use crate::config::{
     ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_DEFAULT, Z_CONFIG_MODE_KEY,
@@ -58,9 +61,6 @@ const CONNECT_EXIT_ON_FAILURE_KEY: u8 = 0x58;
 const LISTEN_TIMEOUT_KEY: u8 = 0x59;
 /// pico `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`.
 const LISTEN_EXIT_ON_FAILURE_KEY: u8 = 0x5A;
-
-/// The members of zenoh's mode-dependent form, in the order a resolved row keeps them.
-const MODES: [&str; 3] = ["router", "peer", "client"];
 
 /// One name of an object the reader walks, and what it does with the member's value, as the
 /// table is written: read while the build is compiled, which places it as [`TABLE`].
@@ -287,7 +287,7 @@ const fn lists_below(members: &[Member]) -> usize {
             ..
         } => {
             if per_mode {
-                MODES.len()
+                WhatAmI::NAMES.len()
             } else {
                 1
             }
@@ -658,7 +658,7 @@ impl ValueText for Value<'_> {
     }
 }
 
-/// A key's value as the document states it: one, or one for each mode (`MODES`' order).
+/// A key's value as the document states it: one, or one for each mode (`WhatAmI::NAMES`' order).
 #[derive(Clone, Copy)]
 enum Stated<'t> {
     One(Value<'t>),
@@ -893,8 +893,13 @@ impl<'t> DocumentKeys<'t> {
                     2 => {
                         accept_pending = u16::try_from(read_whole(lex)?)
                             .ok()
+                            // The document is read before its session states a limit: an entry is
+                            // held to what a session of nothing stated admits.
                             .filter(|&most| {
-                                most != 0 && usize::from(most) <= caps::MAX_ACCEPT_PENDING
+                                most != 0
+                                    && SessionLimits::BUILD
+                                        .max_accept_pending()
+                                        .admits(usize::from(most))
                             })
                             .ok_or(Refused)?;
                     }
@@ -1023,7 +1028,7 @@ impl<'t> DocumentKeys<'t> {
             _ => None,
         });
         let mode = stated_mode.or(held_mode).unwrap_or(Z_CONFIG_MODE_DEFAULT);
-        let at = MODES.iter().position(|known| *known == mode);
+        let at = WhatAmI::NAMES.iter().position(|known| *known == mode);
         let mut written = Written {
             rows: BoundedVec::new_static(),
             lists: &self.lists,
@@ -1317,7 +1322,7 @@ fn read_stated<'t>(
     let mut values = [Value::Nothing; 3];
     let mut seen = 0u64;
     while let Some(name) = lex.next_member()? {
-        let at = MODES
+        let at = WhatAmI::NAMES
             .iter()
             .position(|mode| name.eq_str(mode))
             .ok_or(Refused)?;

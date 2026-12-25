@@ -297,6 +297,41 @@ pub struct PixitItem {
     pub distinct_from: Option<String>,
 }
 
+impl PixitItem {
+    /// Refuses an answer the item does not take, saying why: a text that is empty, holds a
+    /// control character or is past `max_bytes`, an integer not written in digits, and a word
+    /// that is none of a choice's `values`.
+    pub fn takes(&self, answer: &str) -> Result<(), String> {
+        match self.answer {
+            PixitKind::Text => {
+                let max = self.max_bytes.map_or(usize::MAX, |max| max as usize);
+                if answer.is_empty() {
+                    Err("the text is empty".to_string())
+                } else if answer.chars().any(char::is_control) {
+                    Err("the text holds a control character".to_string())
+                } else if answer.len() > max {
+                    Err(format!(
+                        "the text is {} bytes, past the item's {max}",
+                        answer.len()
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            PixitKind::Integer => {
+                let digits = !answer.is_empty() && answer.bytes().all(|b| b.is_ascii_digit());
+                if digits && answer.parse::<u64>().is_ok() {
+                    Ok(())
+                } else {
+                    Err(format!("{answer:?} is no unsigned integer in digits"))
+                }
+            }
+            PixitKind::Choice if self.values.iter().any(|value| value == answer) => Ok(()),
+            PixitKind::Choice => Err(format!("{answer:?} is none of {}", self.values.join(", "))),
+        }
+    }
+}
+
 /// An implementation's answers to the PICS proforma, read from its conformance statement.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -413,6 +448,11 @@ impl Suite {
     /// The PICS item of `id`.
     pub fn pics_item(&self, id: &str) -> Option<&PicsItem> {
         self.pics.items.iter().find(|item| item.id == id)
+    }
+
+    /// The PIXIT item of `id`.
+    pub fn pixit_item(&self, id: &str) -> Option<&PixitItem> {
+        self.pixit.items.iter().find(|item| item.id == id)
     }
 }
 

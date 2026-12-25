@@ -97,6 +97,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         *reader = Some(ReadTask::Driven {
             run,
             on: None,
+            reads_out_from_us: None,
             #[cfg(wz_owners)]
             pooled,
         });
@@ -106,7 +107,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One turn of the driven read `run` ([`DrivenSession::turn`]): the session stepped once with
     /// no wait, then the handles its read would wait on next written into `waits`, emptied first,
     /// and the bound of that wait, at most `most_ms`. [`DrivenTurn::Stopped`] for a run that is
-    /// not armed or that a stop or a close ended, before the turn or during it.
+    /// not armed or that a stop or a close ended, before the turn or during it. A session closed
+    /// from inside a call of its own, whose close ended no run, or by the end of its links is
+    /// turned on until its links are let go of ([`Session::driven_close`]): the turns read each
+    /// peer to its end, and none waits for one on the driver's thread.
     pub fn driven_turn(
         &self,
         run: DrivenRun,
@@ -117,7 +121,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.driven_on(run, Some(os::current())) {
             return DrivenTurn::Stopped;
         }
-        let turned = self.driven_step(most_ms, waits);
+        let turned = self.driven_step(most_ms, waits).or_else(|closed| {
+            waits.clear();
+            self.driven_close_turn(run, most_ms, waits).ok_or(closed)
+        });
         let armed = self.driven_on(run, None);
         match turned {
             Ok(ms) if armed && self.run_now() == run.get() => DrivenTurn::Wait { ms },
@@ -165,6 +172,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             _ => false,
         }
+    }
+
+    /// The turn of a session that is closed ([`Session::driven_close`]), on the session's clock from
+    /// the first of them: the bound of the wait after it, `None` once its links are let go of, or
+    /// where the run is over, whose stop lets them go.
+    fn driven_close_turn(
+        &self,
+        run: DrivenRun,
+        most_ms: u32,
+        waits: &mut Vec<DriveHandle>,
+    ) -> Option<u32> {
+        if self.run_now() != run.get() {
+            return None;
+        }
+        let now_us = self.lock_called().0.engine.clock.now_us();
+        let from_us = match lock(&self.reader).as_mut() {
+            Some(ReadTask::Driven {
+                reads_out_from_us, ..
+            }) => *reads_out_from_us.get_or_insert(now_us),
+            _ => return None,
+        };
+        let left_us = self.driven_close(now_us.saturating_sub(from_us), &mut |wait| {
+            waits.push(handle_of(wait));
+        })?;
+        Some(wz_runtime_coop::session_drive::wait_ms(left_us).min(most_ms))
     }
 
     /// The step of a turn and the gather of the wait after it: the session's wake made quiet, so

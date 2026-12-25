@@ -2846,13 +2846,21 @@ impl<C: QuerySink, P: Storage, I> QueryableRegistry<C, P, I> {
 /// singly.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 #[derive(Debug, Clone, Copy)]
-pub struct QueryEnvelope {
+pub struct RequestEnvelope {
     /// The request id (correlation key).
     pub rid: crate::wire_id::RequestId,
     /// The requester's completeness target.
     pub target: Option<QueryTarget>,
     /// The requester's QoS, which every reply inherits.
     pub qos: QosLevel,
+}
+
+/// A query's envelope as the session that answers it reads it.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[derive(Debug, Clone, Copy)]
+pub struct QueryEnvelope {
+    /// What the Request's own envelope says.
+    pub request: RequestEnvelope,
     /// How the session that answers reads which reply keys the query accepts: the dialect of
     /// the API the session was opened through.
     pub reply_keys: crate::reply_acceptance::ReplyKeyDialect,
@@ -2866,27 +2874,15 @@ pub struct QueryEnvelope {
 /// (`QueryPeer::fire_projection`).
 #[cfg(all(feature = "request-query", feature = "storage-profile"))]
 struct QueryProjection<'q> {
-    /// The selector parameters.
-    parameters: Option<&'q [u8]>,
-    /// The attachment's bytes.
-    attachment: Option<&'q [u8]>,
-    /// The querier's source info.
-    source_info: Option<crate::sample::SourceInfo>,
-    /// The value in its plain shape, read off the chain where it lies: its encoding's packed id
-    /// and schema, and its payload. A build with no heap does not project a query's value: its
-    /// encoding is an owned hint, and the queryables of such a build (the admin space) read none.
-    #[cfg(feature = "alloc")]
-    plain_value: Option<crate::encoding::ValueParts<'q>>,
+    /// What is read where the query lies.
+    asked: &'q pinned::AskedQuery<'q>,
     /// The value held as shareable bytes: un-swapped out of shared memory, or a
-    /// range of a frame the link lent. Preferred over `plain_value` when present.
+    /// range of a frame the link lent. Preferred over `asked`'s `plain_value` when present.
     #[cfg(feature = "alloc")]
     shared_value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
-    /// The attachment held as shareable bytes, beside `attachment`.
+    /// The attachment held as shareable bytes, beside `asked`'s `attachment`.
     #[cfg(feature = "alloc")]
     attachment_shared: Option<crate::link::RxBytes>,
-    /// The timestamp stack the query carried, when it is instrumented.
-    #[cfg(feature = "pubsub-ts-stack")]
-    ts_stack: Option<&'q crate::ts_stack::TsStack>,
 }
 
 /// Whether a query's parameters or its attachment are longer than the bound for each admits.
@@ -3137,9 +3133,7 @@ impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
         // of slices after a marker: there is nothing to un-swap.
         self.local_query_with_value(
             QueryEnvelope {
-                rid,
-                target,
-                qos,
+                request: RequestEnvelope { rid, target, qos },
                 reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             },
             keyexpr,
@@ -3189,7 +3183,8 @@ impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
         ts_stack: Option<&crate::ts_stack::TsStack>,
         replies: &mut dyn StagesReplies,
     ) -> usize {
-        let projection = project_owned_query(query, value, ts_stack);
+        let asked = pinned::AskedQuery::of_owned(query, ts_stack.cloned());
+        let projection = project_owned_query(&asked, query, value);
         fire_query(
             self,
             &mut (),
@@ -3226,12 +3221,12 @@ pub fn ask_local_queryables<L: LocalQueryables, X>(
 where
     L::Sink: QueryDelivered<X, L::RowId>,
 {
-    let projection = project_owned_query(
+    let asked = pinned::AskedQuery::of_owned(
         query,
-        value,
         #[cfg(feature = "pubsub-ts-stack")]
         None,
     );
+    let projection = project_owned_query(&asked, query, value);
     fire_query(
         queryables,
         cx,
@@ -3445,21 +3440,23 @@ impl QueryPeer {
         // into `QueryInner::qos`, then into each reply builder).
         let qos = crate::declare_ext_qos::read_request_qos(request);
         let envelope = QueryEnvelope {
-            rid: request.rid,
-            target,
-            qos,
+            request: RequestEnvelope {
+                rid: request.rid,
+                target,
+                qos,
+            },
             reply_keys: self.reply_keys,
         };
         // The timestamp stack the Request carries: the nodes it crossed recorded on it.
         #[cfg(feature = "pubsub-ts-stack")]
         let ts_stack =
             crate::ts_stack::read_ts_stack(request.extensions.entries().unwrap_or(&[]).iter());
-        let projection = project_owned_query(
+        let asked = pinned::AskedQuery::of_owned(
             query,
-            unswapped_value,
             #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack.as_ref(),
+            ts_stack,
         );
+        let projection = project_owned_query(&asked, query, unswapped_value);
         let matched = self.fire_projection(queryables, cx, envelope, resolved, projection, replies);
         DispatchOutcome::routed(matched)
     }
@@ -3529,8 +3526,8 @@ impl QueryPeer {
     {
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if request_past_bounds(
-            projection.parameters,
-            projection.attachment,
+            projection.asked.parameters,
+            projection.asked.attachment,
             max_parameters,
             max_attachment,
         ) {
@@ -3753,46 +3750,39 @@ impl QueryPeer {
     }
 }
 
-/// What a queryable is shown of the owned query `query`, read off it ONCE for every queryable it
-/// is matched against; the fan-out is [`fire_query`].
+#[cfg(all(feature = "request-query", feature = "alloc"))]
+impl<'q> pinned::AskedQuery<'q> {
+    /// What a queryable is shown of the owned query `query` beside its key and the shareable forms
+    /// ([`project_owned_query`]), each part read off it ONCE for every queryable it is matched
+    /// against, and lent where it lies; `ts_stack` is the one its Request carried.
+    fn of_owned(
+        query: &'q QueryOwned,
+        #[cfg(feature = "pubsub-ts-stack")] ts_stack: Option<crate::ts_stack::TsStack>,
+    ) -> Self {
+        Self {
+            parameters: query_parameters(query),
+            attachment: extract_query_attachment(query),
+            source_info: extract_query_source_info(query),
+            // The plain shape alone: a value that arrived as a list of slices was read and
+            // acknowledged before the query was routed (`dispatch_request`), and is lent beside
+            // this as the shareable buffer it was read into.
+            plain_value: extract_query_value_parts(query),
+            sliced: false,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack,
+        }
+    }
+}
+
+/// What a queryable is shown of the owned query `query`: `asked`, its parts
+/// ([`pinned::AskedQuery::of_owned`]), beside its value and its attachment as shareable bytes. The
+/// fan-out is [`fire_query`].
 #[cfg(all(feature = "request-query", feature = "alloc"))]
 fn project_owned_query<'q>(
-    query: &'q QueryOwned,
+    asked: &'q pinned::AskedQuery<'q>,
+    query: &QueryOwned,
     unswapped_value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
-    #[cfg(feature = "pubsub-ts-stack")] ts_stack: Option<&'q crate::ts_stack::TsStack>,
 ) -> QueryProjection<'q> {
-    // The projection inputs, extracted ONCE; the fan-out is
-    // `fire_projection`.
-    //
-    // R311gb-3b-cleanup — extract the projection inputs ONCE per
-    // matched queryable (the parameters byte slice and attachment
-    // view are stable across all matched handlers for a single
-    // inbound query); the fan-out builds one `QueryRef` from them.
-    // The keyexpr field re-borrows the
-    // dispatcher's `keyexpr` argument; the parameters field
-    // borrows directly from `Query.parameters`; the attachment
-    // view is extracted from the inbound extensions chain at R311v
-    // (`extract_query_attachment`).
-    // R311cj — query-selector-parameters gates the parameters
-    // slice projection. cfg-off: callback always observes None.
-    // R2844 — through the one projection the forwarder uses too.
-    let parameters_view = query_parameters(query);
-    let attachment_view = extract_query_attachment(query);
-    // R311 — querier source-info, decoded once per inbound query into
-    // this local; the fan-out's `QueryRef` lends it
-    // (`.as_ref()`), matching the attachment/parameters borrow shape.
-    let source_info_view = extract_query_source_info(query);
-    // R311y248 — querier VALUE ext, decoded once per inbound query into
-    // this local (owned encoding + borrowed payload); each matched
-    // queryable's `QueryRef` lends both, matching the source_info
-    // borrow shape.
-    //
-    // R3044 -- a value that arrived as a list of slices after a
-    // shared-memory marker was read and acknowledged BEFORE this query was
-    // routed (`dispatch_request`), and its bytes come in as `unswapped_value`
-    // and are lent as they are; the plain shape is still read off the
-    // chain here, borrowed.
-    let plain_value = extract_query_value_parts(query);
     // R3061 -- the un-swapped value is held as the shareable type and LENT as it is,
     // so a value that is one shared-memory slice reaches each matched queryable as
     // the page it lies on (`QueryRef::payload_shared`) as well as the bytes of it.
@@ -3803,22 +3793,15 @@ fn project_owned_query<'q>(
         let _ = unswapped_value;
         None::<(crate::sample::EncodingHint, crate::link::RxBytes)>
     };
-    // A plain value that arrived in a frame the link lent is LENT too, as the range of
-    // that frame that follows its encoding, so a queryable that keeps the query takes a
-    // second reference to the storage and not a copy of the bytes. It is the same run
-    // of bytes `plain_value` borrows, so the two readings cannot disagree.
-    let unswapped_value = unswapped_value.or_else(|| extract_query_value_shared(query));
-    // The attachment likewise: the range of the frame, lent beside the value.
-    let attachment_shared = extract_query_attachment_shared(query);
     QueryProjection {
-        parameters: parameters_view,
-        attachment: attachment_view,
-        source_info: source_info_view,
-        plain_value,
-        shared_value: unswapped_value,
-        attachment_shared,
-        #[cfg(feature = "pubsub-ts-stack")]
-        ts_stack,
+        asked,
+        // A plain value that arrived in a frame the link lent is LENT too, as the range of
+        // that frame that follows its encoding, so a queryable that keeps the query takes a
+        // second reference to the storage and not a copy of the bytes. It is the same run
+        // of bytes `plain_value` borrows, so the two readings cannot disagree.
+        shared_value: unswapped_value.or_else(|| extract_query_value_shared(query)),
+        // The attachment likewise: the range of the frame, lent beside the value.
+        attachment_shared: extract_query_attachment_shared(query),
     }
 }
 
@@ -3854,23 +3837,15 @@ where
 {
     let Asker { heard, requester } = asker;
     let QueryEnvelope {
-        rid,
-        target,
-        qos,
+        request: RequestEnvelope { rid, target, qos },
         reply_keys,
     } = envelope;
     let QueryProjection {
-        parameters: parameters_view,
-        attachment: attachment_view,
-        source_info: source_info_view,
-        #[cfg(feature = "alloc")]
-        plain_value,
+        asked,
         #[cfg(feature = "alloc")]
             shared_value: unswapped_value,
         #[cfg(feature = "alloc")]
         attachment_shared,
-        #[cfg(feature = "pubsub-ts-stack")]
-        ts_stack,
     } = projection;
     // The value as its parts, read where they lie: a shared value's off its hint, a plain one's in
     // the frame the query came in, so a holder that keeps the query past its call reads them
@@ -3881,24 +3856,24 @@ where
             Some(bytes.as_slice()),
             Some((encoding.packed_id, encoding.schema.as_deref())),
         ),
-        None => match plain_value {
+        None => match asked.plain_value {
             Some(parts) => (Some(parts.payload), Some((parts.packed_id, parts.schema))),
             None => (None, None),
         },
     };
     #[cfg(all(feature = "alloc", not(feature = "query-value")))]
     let (payload, encoding) = {
-        let _ = plain_value;
+        let _ = asked.plain_value;
         (None, None)
     };
     #[cfg(not(feature = "alloc"))]
     let (payload, encoding) = (None, None);
     let query = crate::query_sink::QueryRef {
-        parameters: parameters_view,
+        parameters: asked.parameters,
         payload,
         encoding,
-        attachment: attachment_view,
-        source_info: source_info_view.as_ref(),
+        attachment: asked.attachment,
+        source_info: asked.source_info.as_ref(),
         // R311li — loopback origin marker (pico _is_local parity); the deferred Session-tier
         // sink routes its replies by this.
         is_local: heard == HeardFrom::Session,
@@ -3910,7 +3885,7 @@ where
         #[cfg(feature = "alloc")]
         attachment_shared: attachment_shared.as_ref(),
         #[cfg(feature = "pubsub-ts-stack")]
-        ts_stack,
+        ts_stack: asked.ts_stack.as_ref(),
         ..crate::query_sink::QueryRef::new(rid, keyexpr, qos)
     };
     fire_record(queryables, cx, heard, target, reply_keys, &query, replies)
@@ -5839,9 +5814,11 @@ mod tests {
             .expect("a query with nothing set has a body");
         reg.local_query_with_stack(
             QueryEnvelope {
-                rid: 44,
-                target: None,
-                qos: QosLevel::DEFAULT,
+                request: RequestEnvelope {
+                    rid: 44,
+                    target: None,
+                    qos: QosLevel::DEFAULT,
+                },
                 reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             },
             "home/temp",
@@ -7062,9 +7039,11 @@ mod tests {
             &mut reg,
             &mut cx,
             QueryEnvelope {
-                rid: 7,
-                target: None,
-                qos: QosLevel::DEFAULT,
+                request: RequestEnvelope {
+                    rid: 7,
+                    target: None,
+                    qos: QosLevel::DEFAULT,
+                },
                 reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             },
             "demo/a",
@@ -7188,16 +7167,18 @@ mod tests {
         ];
         for (at, opts) in carried.iter().enumerate() {
             let body = opts.loopback_query().expect("the builder carries it");
-            let (ask, mut joined) = (opts.ask(), Vec::new());
+            let (ask, mut joined, mut asked) = (opts.ask(), Vec::new(), None);
             let own = ask
-                .own_query(7, "demo/a", None, &mut joined)
+                .own_query(7, "demo/a", None, &mut joined, &mut asked)
                 .expect("the options carry it");
             let mut replies = KeptReplies::new();
             reg.local_query_with_value(
                 QueryEnvelope {
-                    rid: 7,
-                    target: opts.effective_target(),
-                    qos: opts.effective_qos(),
+                    request: RequestEnvelope {
+                        rid: 7,
+                        target: opts.effective_target(),
+                        qos: opts.effective_qos(),
+                    },
                     reply_keys: ReplyKeyDialect::Zenoh,
                 },
                 "demo/a",
@@ -7224,8 +7205,8 @@ mod tests {
         ];
         for (at, opts) in refused.iter().enumerate() {
             assert!(opts.loopback_query().is_err(), "case {at}");
-            let (ask, mut joined) = (opts.ask(), Vec::new());
-            let own = ask.own_query(7, "demo/a", None, &mut joined);
+            let (ask, mut joined, mut asked) = (opts.ask(), Vec::new(), None);
+            let own = ask.own_query(7, "demo/a", None, &mut joined, &mut asked);
             assert!(own.is_err(), "case {at}");
         }
     }
@@ -7459,9 +7440,11 @@ mod tests {
             let mut replies = KeptReplies::new();
             reg.local_query_with_value(
                 QueryEnvelope {
-                    rid: 7,
-                    target: None,
-                    qos: QosLevel::DEFAULT,
+                    request: RequestEnvelope {
+                        rid: 7,
+                        target: None,
+                        qos: QosLevel::DEFAULT,
+                    },
                     reply_keys,
                 },
                 "demo/**",

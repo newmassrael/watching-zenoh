@@ -57,6 +57,51 @@ fn a_counted_clock_made_of_a_placed_one_goes_on_from_its_stamps() {
     );
 }
 
+/// The clock built over a bound resolved first reads the source it is handed and holds that bound,
+/// and a node that does not stamp has none over it either. Turned red by a clock over the host's
+/// time, or over another bound than the one resolved.
+#[cfg(feature = "time-hlc")]
+#[test]
+fn a_clock_over_a_bound_resolved_first_reads_the_source_it_is_handed() {
+    let zid = [0x0b, 0x2f];
+    let limits = &RuntimeLimits::BUILD;
+    let node = |whatami| {
+        let enabled = TimestampingEnabled::default();
+        let bound = PlacedNodeHlc::bound_configured_by(
+            &zid,
+            whatami,
+            enabled,
+            NodeClockLimits::BUILD,
+            None,
+        )
+        .expect("the build's own bound");
+        PlacedNodeHlc::for_node_over_source_bounded(
+            &zid,
+            whatami,
+            enabled,
+            FrozenEpoch,
+            &SessionPolicy::defaults(),
+            bound,
+        )
+    };
+    let bounded = node(WhatAmI::Router);
+    let one_step = PlacedNodeHlc::for_node_over_source_by(
+        &zid,
+        WhatAmI::Router,
+        TimestampingEnabled::default(),
+        FrozenEpoch,
+        &SessionPolicy::defaults(),
+        limits,
+    );
+    let first = |clock: &PlacedNodeHlc| clock.view().stamp().expect("a router stamps").time;
+    assert_eq!(first(&bounded), first(&one_step), "the source's instant");
+    assert_eq!(
+        bounded.view().max_delta_word(),
+        Some(bound_of(NodeClockLimits::BUILD).as_word())
+    );
+    assert!(!node(WhatAmI::Client).view().is_stamping());
+}
+
 /// What the clock reads of a snapshot is the snapshot's `CLOCK_MAX_FORWARD_STEP_MS`: the build's
 /// for the build's snapshot, and a value the snapshot selected where the domain allows one. Turned
 /// red by a `NodeClockLimits::of` that reads the build's value in place of the snapshot's.

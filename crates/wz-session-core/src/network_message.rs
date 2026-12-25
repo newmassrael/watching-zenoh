@@ -2317,64 +2317,6 @@ pub(crate) fn walk_each_record<'f>(
     pull::hand_records(rules, payload, each)
 }
 
-/// [`walk_each_record`] of the one Request at the front of `payload`, which a walk of its frame
-/// stopped before (`crate::driver_loop::lend_request`): counted as `counted`
-/// counts a record the walk lends, offered to `ingress`, and handed to `each` by the one read of
-/// a Request (`pull::lend_request`). What of `payload` follows it.
-#[cfg(all(
-    any(
-        all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile",
-            any(
-                all(feature = "session-slot", not(feature = "alloc")),
-                feature = "alloc"
-            )
-        ),
-        all(
-            feature = "codec-frame",
-            feature = "session-unicast",
-            feature = "storage-profile"
-        )
-    ),
-    feature = "codec-request",
-    feature = "rx-request"
-))]
-#[inline(always)]
-pub(crate) fn lend_one_request<'f>(
-    rules: crate::ext_admit::ChainRules,
-    payload: &'f [u8],
-    each: &mut impl EachRecord<'f>,
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
-        &RecordClass<'_>,
-    ),
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))] ingress: Option<
-        &mut dyn crate::lent_ingress::LentIngress,
-    >,
-) -> Result<&'f [u8], crate::parse_error::InboundParseError> {
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    {
-        let mut admitting = Admitting {
-            each,
-            ingress,
-            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            counted,
-        };
-        pull::lend_request(rules, payload, &mut admitting)
-    }
-    #[cfg(all(
-        feature = "transport-stats",
-        feature = "alloc",
-        not(any(feature = "routing-namespace", feature = "multicast-declarations"))
-    ))]
-    let each = &mut Counting { each, counted };
-    #[cfg(not(any(feature = "routing-namespace", feature = "multicast-declarations")))]
-    pull::lend_request(rules, payload, each)
-}
-
 /// The consumer of a walk whose records the transport counts, in a build that asks no namespace of
 /// them ([`Admitting`] counts them in one that does).
 #[cfg(all(
@@ -2435,9 +2377,6 @@ struct Counting<'c, E> {
     ))
 ))]
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
-    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-    const READS_REQUESTS: bool = E::READS_REQUESTS;
-
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -2480,6 +2419,11 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
 
     fn takes(&mut self, follows: bool, request: bool) -> bool {
         self.each.takes(follows, request)
+    }
+
+    #[inline(always)]
+    fn request_read(&mut self, read: bool) -> bool {
+        self.each.request_read(read)
     }
 }
 
@@ -2539,9 +2483,6 @@ struct Admitting<'c, 'i, E> {
     )
 ))]
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
-    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-    const READS_REQUESTS: bool = E::READS_REQUESTS;
-
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -2580,6 +2521,11 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
 
     fn takes(&mut self, follows: bool, request: bool) -> bool {
         self.each.takes(follows, request)
+    }
+
+    #[inline(always)]
+    fn request_read(&mut self, read: bool) -> bool {
+        self.each.request_read(read)
     }
 
     fn take_known(&mut self, rest: &[u8]) -> usize {
@@ -2660,12 +2606,6 @@ fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass
     )
 ))]
 pub(crate) trait EachRecord<'f> {
-    /// Whether the walk reads a Request itself. A consumer that has each lent by the one lend of a
-    /// Request (`crate::driver_loop::lend_request`) answers `false` and stops the walk before
-    /// each ([`Self::takes`]): its walk is built with no read of a Request.
-    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-    const READS_REQUESTS: bool = true;
-
     /// Take `one`; an `Err` ends the walk after it and is the walk's answer.
     fn take_record(
         &mut self,
@@ -2707,6 +2647,13 @@ pub(crate) trait EachRecord<'f> {
     /// another and of each Request: of the first of any other kind a walk asks nothing.
     fn takes(&mut self, _follows: bool, _request: bool) -> bool {
         true
+    }
+
+    /// The read of a Request has returned, the record `read` or not: what the consumer kept of it
+    /// to hand under none of its view is handed now. Whether the walk ends here, the Request left
+    /// for the walk's caller, whether or not a record follows it.
+    fn request_read(&mut self, _read: bool) -> bool {
+        false
     }
 
     /// How many bytes of `rest`, the records not read yet, a Push at their front, the consumer
@@ -5807,6 +5754,60 @@ mod record_walk_tests {
             }
         }
 
+        /// A consumer is asked once the read of a Request has returned, of no other record, and told
+        /// whether it was read: one that leaves it ends the pull behind it, a record left or not, and
+        /// a Request that does not decode ends the pull with its error whatever the consumer
+        /// answers. Turned red by a pull that reads on behind a Request left, or that asks of a
+        /// record of another kind.
+        #[cfg(all(feature = "request-query", feature = "rx-request"))]
+        #[test]
+        fn a_consumer_that_leaves_a_request_ends_the_pull_behind_it() {
+            struct Leaves {
+                leaves: bool,
+                read: Vec<bool>,
+            }
+            impl<'f> EachRecord<'f> for Leaves {
+                fn take_record(
+                    &mut self,
+                    _one: WalkedRecord<'_, 'f>,
+                ) -> Result<(), InboundParseError> {
+                    Ok(())
+                }
+                fn request_read(&mut self, read: bool) -> bool {
+                    self.read.push(read);
+                    self.leaves
+                }
+            }
+            let query = crate::request_build::laid_out::literal(3, "q/1");
+            let behind = [subscriber(7), query.clone(), subscriber(8)].concat();
+            let left = subscriber(7).len() + query.len();
+            for (payload, leaves, answer) in [
+                (&behind, true, (left, true)),
+                (&query, true, (query.len(), true)),
+                (&behind, false, (behind.len(), false)),
+            ] {
+                let mut each = Leaves {
+                    leaves,
+                    read: Vec::new(),
+                };
+                let read =
+                    pull::hand_records(crate::ext_admit::ChainRules::BUILD, payload, &mut each);
+                assert_eq!(read.ok(), Some(answer), "leaves {leaves}");
+                assert_eq!(each.read, vec![true], "of the Request alone");
+            }
+            let mut each = Leaves {
+                leaves: true,
+                read: Vec::new(),
+            };
+            let torn = [wire_const::N_MID_REQUEST];
+            let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &torn, &mut each);
+            assert!(
+                matches!(read, Err(InboundParseError::Codec(_))),
+                "the decode error: {read:?}"
+            );
+            assert_eq!(each.read, vec![false]);
+        }
+
         /// A Request in a build that reads none (it writes Requests and neither answers them nor
         /// hands the publication one carries: `codec-request` without `rx-request`) is refused by
         /// name, the walk ending at it after the records before it. Turned red by a pull that reads
@@ -7647,7 +7648,8 @@ mod repeated_extension_tests {
         };
         for both in [
             crate::sample::extract_source_info(held_del),
-            crate::sample::extract_source_info_in(walked_del()),
+            crate::sample::extract_source_info_in(walked_del())
+                .map(crate::sample::SourceRef::to_info),
         ] {
             assert_reads_last(
                 "del source info",
@@ -7720,7 +7722,8 @@ mod repeated_extension_tests {
         };
         for both in [
             crate::sample::extract_source_info(held_put),
-            crate::sample::extract_source_info_in(walked_put()),
+            crate::sample::extract_source_info_in(walked_put())
+                .map(crate::sample::SourceRef::to_info),
         ] {
             assert_reads_last(
                 "put source info",
@@ -7872,7 +7875,8 @@ mod repeated_extension_tests {
         let sinfo = |bytes: &[u8]| crate::sample::extract_source_info(&[entry(SOURCE_INFO, bytes)]);
         for both in [
             crate::sample::extract_source_info(held_query),
-            crate::sample::extract_source_info_in(walked_query()),
+            crate::sample::extract_source_info_in(walked_query())
+                .map(crate::sample::SourceRef::to_info),
         ] {
             assert_reads_last(
                 "query source info",
@@ -7999,7 +8003,8 @@ mod repeated_extension_tests {
         };
         for both in [
             crate::sample::extract_source_info(held_err),
-            crate::sample::extract_source_info_in(walked_err),
+            crate::sample::extract_source_info_in(walked_err)
+                .map(crate::sample::SourceRef::to_info),
         ] {
             assert_reads_last(
                 "err source info",

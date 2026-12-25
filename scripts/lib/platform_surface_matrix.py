@@ -80,11 +80,15 @@ The population is the thing that was missing, so the population is derived.
      twelve errors), one that switches OFF loses its fallback and leaves that
      host with neither arm.
   4. EVIDENCE. For macOS and Windows -- the two hosts no other lane runs -- each
-     link wz serves names the integration-test targets that exercise it, and the
-     target's own cfg must select at least one non-ignored test on that host
-     under the leg's features. `--run <host>` builds the union feature set ONCE,
-     then runs each target on its own deadline and requires every target to
-     report a passing count of at least one; a target that stalls is killed
+     link wz serves names what exercises it: an integration-test target of
+     wz-runtime-tokio, whose own cfg must select at least one non-ignored test on
+     that host under the leg's features, or one test of another package, in a
+     test target or in the library, which must be selected there itself. The
+     features a build enables are the ones the gates over its tests name.
+     `HOST_EVIDENCE` adds what one host alone can run. `--run <host>` builds each
+     package's union feature set ONCE, then runs each target on its own deadline and
+     requires every target to report a passing count of at least one, and of every
+     test it was asked for by name; a target that stalls is killed
      with its tree and named by its last line, and the targets after it still
      report. `EXEC_GAPS` names what cannot run there, and a gap whose target
      now selects a test is stale. R3014: `PLANES` carries the surfaces that are
@@ -206,22 +210,49 @@ RUNTIME_FEATURES: dict[str, tuple[str, str, str]] = {
 #: the gate derives unixpipe as served on macOS and a stale row here is a finding.
 SERVE_GAPS: dict[tuple[str, str], tuple[int, str]] = {}
 
-#: wz kind -> the wz-runtime-tokio integration-test targets that run it.
+#: wz kind -> what runs it: a wz-runtime-tokio integration-test target by its name, or
+#: one test of another package as `package/target/test` (`Witness`), whose target is `lib`
+#: for a test of its library. The C ABI's system tests open both ends of a session on the
+#: cooperative engine over the link and carry a put across it. No line is there to lend a
+#: serial link on every host, so what each host reads is the link over a line in memory, and
+#: `HOST_EVIDENCE` adds the host's own.
+#:
+#: The cooperative engine has no reliable-datagram link, so `UdpReliable` is witnessed where
+#: one is. `Vsock` is served on no host with a leg, and has no row.
 EVIDENCE: dict[str, tuple[str, ...]] = {
-    "Tcp": ("accept_and_open_session", "connect_and_open_session"),
-    "Udp": ("udp_seam_e2e",),
+    "Tcp": ("wz-capi-c/wz_capi_c_system/files::links::a_client_reaches_a_peer_over_tcp",),
+    "Udp": ("wz-capi-c/wz_capi_c_system/files::links::a_client_reaches_a_peer_over_udp",),
     "UdpReliable": ("udp_reliable_e2e",),
-    "Tls": ("tls_e2e",),
-    "Quic": ("quic_e2e",),
-    "QuicDatagram": ("quic_datagram_e2e",),
-    "Serial": ("serial_link_e2e",),
-    # `unixpipe_file_mask` since item 851's witnesses followed the link to every
-    # Unix: the link's one locator config key reaching `mkfifo` is host work
-    # (`mode_t` is not even one width across Unixes), not a Linux property.
-    "Unixpipe": ("unixpipe_e2e", "unixpipe_file_mask"),
-    "UnixsockStream": ("unixsock_e2e",),
-    "Vsock": ("vsock_e2e",),
-    "Ws": ("ws_e2e",),
+    "Tls": (
+        "wz-capi-c/wz_capi_c_system/files::tls::a_client_that_trusts_the_peers_certificate_reaches_it_over_tls",
+    ),
+    "Quic": (
+        "wz-capi-c/wz_capi_c_system/files::quic::a_client_that_trusts_the_peers_certificate_reaches_it_over_quic",
+    ),
+    "QuicDatagram": (
+        "wz-capi-c/wz_capi_c_system/files::quic::a_client_reaches_its_peer_over_a_link_of_quic_datagrams",
+    ),
+    "Serial": (
+        "wz-runtime-coop/lib/serial_link::links::tests::a_dial_that_waits_is_made_once_the_peer_answers_on_the_line",
+        "wz-runtime-coop/lib/serial_link::links::tests::a_link_frames_each_batch_and_hands_over_each_whole_frame_it_reads",
+    ),
+    "Unixpipe": ("wz-capi-c/wz_capi_c_system/files::unixpipe::a_client_reaches_a_peer_over_unixpipe",),
+    "UnixsockStream": (
+        "wz-capi-c/wz_capi_c_system/files::links::a_client_reaches_a_peer_over_a_unix_socket_until_it_closes",
+    ),
+    "Ws": ("wz-capi-c/wz_capi_c_system/files::links::a_client_reaches_a_peer_over_ws",),
+}
+
+#: (wz kind, host) -> what runs it there beside its EVIDENCE, for a test that only that host
+#: compiles. A Windows runner has no COM port, so what it can be asked is whether the build
+#: reaches the host's ports at all.
+HOST_EVIDENCE: dict[tuple[str, str], tuple[str, ...]] = {
+    ("Serial", "macos"): (
+        "wz-capi-c/wz_capi_c_system/files::serial::a_client_reaches_a_peer_over_a_serial_line",
+    ),
+    ("Serial", "windows"): (
+        "wz-capi-c/lib/session::coop_engine::tests::serial::a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line",
+    ),
 }
 
 #: Surfaces that are not links, and the opt-in (`#[ignore]`) test targets that witness
@@ -256,12 +287,10 @@ PLANES: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
 #: (kind, host) that wz serves and BUILDS in the leg but no target can run
 #: there -> (open-debt item, why).
 #:
-#: Empty since item 852 was built (R2995): every serial witness opened an
-#: `openpty` pair (`SerialStream::pair`, `#[cfg(unix)]` in tokio-serial), which a
-#: Windows runner does not have, so the leg compiled the serial link there and
-#: executed none of it. The link's logic now runs over any `SerialByteStream`, and
-#: `serial_link_e2e` instantiates it over an in-memory duplex on every host, so the
-#: target selects tests on Windows and a stale row here is a finding.
+#: Empty since item 852 was built (R2995): every serial witness opened a pair of
+#: ttys, which a Windows runner does not have, so the leg compiled the serial link
+#: there and executed none of it. The link's logic runs over a line in memory on every
+#: host, so its tests are selected on Windows and a stale row here is a finding.
 EXEC_GAPS: dict[tuple[str, str], tuple[int, str]] = {}
 
 #: The crate that holds the router interop a host owes, and the workflow whose
@@ -824,6 +853,11 @@ def walk(
 # ─── cargo's feature graph ───────────────────────────────────────────────────
 
 
+#: What a witness names a package's library by, and the kinds cargo gives one.
+LIB = "lib"
+LIB_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
+
+
 @dataclass
 class Package:
     name: str
@@ -831,6 +865,8 @@ class Package:
     features: dict[str, list[str]]
     deps: dict[str, str]
     roots: list[pathlib.Path] = field(default_factory=list)
+    #: Its integration-test targets, by name, and its library under `LIB`.
+    tests: dict[str, pathlib.Path] = field(default_factory=dict)
 
 
 def workspace_packages(crates: pathlib.Path) -> dict[str, Package]:
@@ -848,8 +884,13 @@ def workspace_packages(crates: pathlib.Path) -> dict[str, Package]:
     for p in meta["packages"]:
         deps = {(d.get("rename") or d["name"]): d["name"] for d in p.get("dependencies", [])}
         roots = [pathlib.Path(t["src_path"]) for t in p.get("targets", [])]
+        tests = {
+            LIB if LIB_KINDS & set(t["kind"]) else t["name"]: pathlib.Path(t["src_path"])
+            for t in p.get("targets", [])
+            if (LIB_KINDS | {"test"}) & set(t["kind"])
+        }
         out[p["name"]] = Package(
-            p["name"], pathlib.Path(p["manifest_path"]), dict(p.get("features") or {}), deps, roots
+            p["name"], pathlib.Path(p["manifest_path"]), dict(p.get("features") or {}), deps, roots, tests
         )
     return out
 
@@ -1043,28 +1084,74 @@ _TEST_ATTR = re.compile(r"#\[\s*(?:tokio::)?test\b")
 _FN = re.compile(r"\b(?:async\s+)?fn\s+([A-Za-z_]\w*)")
 
 
-def head_features(src: SourceFile) -> tuple[frozenset[str] | None, str]:
-    """The features a test target's inner `#![cfg]` needs, when it can be read.
+def head_of(src: SourceFile) -> tuple[tuple, ...]:
+    """The predicates of a file's inner `#![cfg]`."""
+    return tuple(s.tree for s in src.sites if s.inner and s.span[1] == len(src.masked))
+
+
+def gate_features(trees: Sequence[tuple]) -> tuple[frozenset[str] | None, str]:
+    """The features the gates `trees` need, when they can be read.
 
     Only a conjunction of `feature = ..` atoms (plus host atoms) can be read as
-    "enable these": an `any` has no single answer, and saying which branch the
-    leg means is then the author's job, so it is refused rather than guessed.
+    "enable these": an `any` over features has no single answer, and saying which
+    branch the leg means is then the author's job, so it is refused rather than
+    guessed. A `not` asks for nothing to be enabled; whether the build leaves it true
+    is what the leg's selection of the test answers.
     """
-    trees = [s.tree for s in src.sites if s.inner and s.span[1] == len(src.masked)]
     feats: set[str] = set()
 
     def conj(tree: tuple) -> bool:
         if tree[0] == "all":
             return all(conj(a) for a in tree[1])
+        if tree[0] == "any":
+            return not features_named(tree)
         if tree[0] == "kv" and tree[1] == "feature":
             feats.add(tree[2])
-            return True
-        return tree[0] == "id" or (tree[0] == "kv" and tree[1] != "feature")
+        return True
 
     for t in trees:
         if not conj(t):
             return None, render(t)
     return frozenset(feats), " & ".join(render(t) for t in trees) or "ungated"
+
+
+def head_features(src: SourceFile) -> tuple[frozenset[str] | None, str]:
+    """The features a test target's inner `#![cfg]` needs, when it can be read."""
+    return gate_features(head_of(src))
+
+
+@dataclass(frozen=True)
+class DeclaredTest:
+    name: str
+    #: The inline modules of its file it lies in, outermost first.
+    modules: tuple[str, ...]
+    #: Every gate over it: its file's, its modules' and its own.
+    gates: tuple[tuple, ...]
+
+
+def declared_tests(src: SourceFile, ctx: tuple[tuple, ...], ignored: bool = False) -> list[DeclaredTest]:
+    """The tests `src` declares, reached under `ctx`: the plain ones, or the `#[ignore]` ones."""
+    inline = sorted(
+        (m.end() - 1, _close_bracket(src.masked, m.end() - 1), m.group(1))
+        for m in _MOD_INLINE.finditer(src.masked)
+    )
+    out: list[DeclaredTest] = []
+    for m in _TEST_ATTR.finditer(src.masked):
+        run_end = _skip_attrs(src.masked, m.start())
+        run = src.masked[_attr_run_start(src.masked, m.start()) : run_end]
+        if bool(re.search(r"#\[\s*ignore\b", run)) != ignored:
+            continue
+        fn = _FN.match(src.masked, run_end)
+        if fn is None:
+            continue
+        modules = tuple(name for a, b, name in inline if a < m.start() < b)
+        out.append(DeclaredTest(fn.group(1), modules, ctx + tuple(context_at(src.sites, run_end))))
+    return out
+
+
+def selected(tests: Iterable[DeclaredTest], host: str, enabled: frozenset[str]) -> list[str]:
+    """The names of `tests` that a build of `enabled` compiles on `host`."""
+    return [t.name for t in tests if host in hosts_of(t.gates, lambda f: f in enabled)]
 
 
 def runnable_tests(
@@ -1080,46 +1167,136 @@ def runnable_tests(
     `--ignored`: the two sets never overlap, so a target cannot satisfy the one
     question with the other's tests.
     """
-    out: list[str] = []
-    for src, ctx in files:
-        for m in _TEST_ATTR.finditer(src.masked):
-            run_end = _skip_attrs(src.masked, m.start())
-            run = src.masked[_attr_run_start(src.masked, m.start()) : run_end]
-            if bool(re.search(r"#\[\s*ignore\b", run)) != ignored:
-                continue
-            fn = _FN.match(src.masked, run_end)
-            if fn is None:
-                continue
-            preds = ctx + tuple(context_at(src.sites, run_end))
-            if hosts_of(preds, lambda f: f in enabled) & {host}:
-                out.append(fn.group(1))
+    return [t for src, ctx in files for t in selected(declared_tests(src, ctx, ignored), host, enabled)]
+
+
+@dataclass(frozen=True)
+class Witness:
+    """An EVIDENCE name, read: the target it runs, and the one test of it that counts."""
+
+    package: str
+    #: The integration-test target, or `LIB` for the package's library.
+    target: str
+    #: The test's path in the target; empty for a wz-runtime-tokio target, run whole.
+    test: str
+
+    @property
+    def key(self) -> str:
+        """The name a leg holds the target by."""
+        return self.target if self.package == RUNTIME else f"{self.package}/{self.target}"
+
+    @property
+    def shown(self) -> str:
+        return f"tests/{self.target}.rs" if self.package == RUNTIME else f"{self.key}/{self.test}"
+
+    @property
+    def flags(self) -> list[str]:
+        """What names the target to cargo."""
+        return ["--lib"] if self.target == LIB else ["--test", self.target]
+
+    @property
+    def executable(self) -> str:
+        """The name of the program cargo builds of the target."""
+        return self.package.replace("-", "_") if self.target == LIB else self.target
+
+
+def witness_of(name: str) -> Witness:
+    if "/" not in name:
+        return Witness(RUNTIME, name, "")
+    package, _, rest = name.partition("/")
+    target, _, test = rest.partition("/")
+    return Witness(package, target, test)
+
+
+def named_test(files: list[tuple[SourceFile, tuple[tuple, ...]]], w: Witness) -> list[DeclaredTest]:
+    """The test `w` names, once for each context its file is reached under; empty when there is none.
+
+    A test's path is the modules of its file, then the inline ones around it.
+    """
+    *modules, name = w.test.split("::")
+    root = files[0][0].path
+    out: list[DeclaredTest] = []
+    for n in range(len(modules) + 1):
+        at = root.parent.joinpath(*modules[:n])
+        held = {at.with_suffix(".rs"), at / "mod.rs"} if n else {root}
+        for src, ctx in files:
+            if src.path in held:
+                out += [
+                    t for t in declared_tests(src, ctx) if t.name == name and list(t.modules) == modules[n:]
+                ]
     return out
+
+
+def witness_features(
+    files: list[tuple[SourceFile, tuple[tuple, ...]]], w: Witness
+) -> tuple[frozenset[str] | None, str]:
+    """The features the build of `w` needs: its target's, and those of the test it names."""
+    gates = head_of(files[0][0])
+    if w.package != RUNTIME:
+        gates += next((t.gates for t in named_test(files, w)), ())
+    return gate_features(gates)
+
+
+def witness_tests(
+    files: list[tuple[SourceFile, tuple[tuple, ...]]], w: Witness, host: str, enabled: frozenset[str]
+) -> list[str]:
+    """The tests of `w` that a plain run selects on `host`: the one it names, or the target's."""
+    if w.package == RUNTIME:
+        return runnable_tests(files, host, enabled)
+    return selected(named_test(files, w), host, enabled)
+
+
+def evidence_on(
+    host: str,
+    evidence: Mapping[str, tuple[str, ...]],
+    of_host: Mapping[tuple[str, str], tuple[str, ...]],
+) -> dict[str, tuple[str, ...]]:
+    """What runs each kind on `host`: its EVIDENCE, then what that host alone can run."""
+    return {
+        kind: evidence.get(kind, ()) + of_host.get((kind, host), ())
+        for kind in sorted({*evidence, *(k for k, h in of_host if h == host)})
+    }
+
+
+def host_evidence_findings(
+    served: Mapping[str, frozenset[str]], of_host: Mapping[tuple[str, str], tuple[str, ...]]
+) -> list[str]:
+    """A row for a host the kind is not served on names a test no leg would run."""
+    return [
+        f"HOST_EVIDENCE names ({kind}, {host}), and wz does not serve {kind} there"
+        for kind, host in sorted(of_host)
+        if host not in served.get(kind, frozenset())
+    ]
 
 
 @dataclass
 class Leg:
     host: str
+    #: What it runs, each by its `Witness.key`.
     targets: list[str]
-    features: frozenset[str]
+    #: package -> the features its one build enables.
+    features: dict[str, frozenset[str]]
     deferred: list[str]
     #: Targets (a subset of `targets`) that run their `#[ignore]` tests, with `--ignored`.
     ignored: frozenset[str] = frozenset()
+    #: target -> the tests it runs by name; a target that is not here runs whole.
+    tests: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
 
 def leg_findings(
     host: str,
     served: dict[str, frozenset[str]],
     target_files: Callable[[str], list[tuple[SourceFile, tuple[tuple, ...]]] | None],
-    closure: Callable[[Iterable[str]], frozenset[str]],
+    closure: Callable[[str, Iterable[str]], frozenset[str]],
     evidence: dict[str, tuple[str, ...]],
     exec_gaps: dict[tuple[str, str], tuple[int, str]],
     planes: Mapping[str, tuple[frozenset[str], tuple[str, ...]]] | None = None,
 ) -> tuple[Leg, list[str]]:
     out: list[str] = []
     targets: list[str] = []
-    wanted: set[str] = set()
+    wanted: dict[str, set[str]] = {}
     deferred: list[str] = []
-    rows: list[tuple[str, str]] = []
+    rows: list[tuple[str, Witness]] = []
     for kind in sorted(served):
         if host not in served[kind]:
             if (kind, host) in exec_gaps:
@@ -1133,21 +1310,21 @@ def leg_findings(
             out.append(f"wz serves {kind} on {host} and EVIDENCE names no target that runs it")
             continue
         for name in names:
-            rows.append((kind, name))
+            rows.append((kind, witness_of(name)))
     heads: dict[str, frozenset[str]] = {}
-    for kind, name in rows:
-        files = target_files(name)
+    for kind, w in rows:
+        files = target_files(w.key)
         if files is None:
-            out.append(f"EVIDENCE names `{name}` for {kind}, and there is no tests/{name}.rs")
+            out.append(f"EVIDENCE names `{w.key}` for {kind}, and there is no {w.shown}")
             continue
-        feats, how = head_features(files[0][0])
+        feats, how = witness_features(files, w)
         if feats is None:
             out.append(
-                f"tests/{name}.rs is gated `{how}`, which names no single feature set -- "
+                f"{w.shown} is gated `{how}`, which names no single feature set -- "
                 f"the leg cannot say what to enable for it"
             )
             continue
-        heads[name] = feats
+        heads[w.key] = heads.get(w.key, frozenset()) | feats
     # A PLANE is a surface that is not a link (multicast): its target's tests are
     # `#[ignore]`d opt-ins, so the leg runs them with `--ignored`. Its features join
     # the union build like a link's, before the closure is taken.
@@ -1172,45 +1349,48 @@ def leg_findings(
             plane_heads[name] = feats
     # An exec-gap link is still BUILT: the union build is the only place its
     # module compiles on this host at all.
-    for kind, name in rows:
-        if name in heads:
-            wanted |= heads[name]
+    for kind, w in rows:
+        if w.key in heads:
+            wanted.setdefault(w.package, set()).update(heads[w.key])
     for feats in plane_heads.values():
-        wanted |= feats
-    enabled = closure(wanted)
-    for kind, name in rows:
-        if name not in heads:
+        wanted.setdefault(RUNTIME, set()).update(feats)
+    enabled = {package: closure(package, feats) for package, feats in wanted.items()}
+    named: dict[str, list[str]] = {}
+    for kind, w in rows:
+        if w.key not in heads:
             continue
-        files = target_files(name)
+        files = target_files(w.key)
         assert files is not None
-        tests = runnable_tests(files, host, enabled)
+        tests = witness_tests(files, w, host, enabled[w.package])
         gap = exec_gaps.get((kind, host))
         if gap is not None:
             if tests:
                 out.append(
                     f"EXEC_GAPS names ({kind}, {host}) as item {gap[0]}, but "
-                    f"tests/{name}.rs now selects {len(tests)} test(s) there -- put "
+                    f"{w.shown} now selects {len(tests)} test(s) there -- put "
                     f"it in the leg and close the item"
                 )
             else:
-                deferred.append(f"{kind} ({name}): item {gap[0]} -- {gap[1]}")
+                deferred.append(f"{kind} ({w.key}): item {gap[0]} -- {gap[1]}")
             continue
         if not tests:
             out.append(
-                f"tests/{name}.rs is {kind}'s evidence on {host} and selects NO "
+                f"{w.shown} is {kind}'s evidence on {host} and selects NO "
                 f"runnable test there under the leg's features -- the leg would "
                 f"pass it on an empty selection"
             )
             continue
-        if name not in targets:
-            targets.append(name)
+        if w.key not in targets:
+            targets.append(w.key)
+        if w.test and w.test not in named.setdefault(w.key, []):
+            named[w.key].append(w.test)
     ignored_targets: set[str] = set()
     for plane, name in plane_rows:
         if name not in plane_heads:
             continue
         files = target_files(name)
         assert files is not None
-        tests = runnable_tests(files, host, enabled, ignored=True)
+        tests = runnable_tests(files, host, enabled[RUNTIME], ignored=True)
         if not tests:
             out.append(
                 f"tests/{name}.rs is {plane}'s evidence on {host} and selects NO opt-in "
@@ -1226,7 +1406,8 @@ def leg_findings(
     for kind, _h in exec_gaps:
         if kind not in served:
             out.append(f"EXEC_GAPS names {kind}, which `LinkKind` does not have")
-    return Leg(host, targets, frozenset(wanted), deferred, frozenset(ignored_targets)), out
+    features = {package: frozenset(feats) for package, feats in wanted.items()}
+    return Leg(host, targets, features, deferred, frozenset(ignored_targets), named), out
 
 
 # ─── arm 5: the router interop a host owes ──────────────────────────────────
@@ -1547,7 +1728,10 @@ def promoted_tests(
     return rows
 
 
-_RUNNING = re.compile(r"^\s*Running (?:tests[\\/])?([A-Za-z0-9_-]+)\.rs\b")
+#: A target by its executable's name, which every layout prints: a target of merged files is
+#: `tests/<dir>/main.rs`, whose path does not say its name, and a library's is `src/lib.rs`,
+#: which cargo calls its unittests.
+_RUNNING = re.compile(r"^\s*Running (?:unittests )?\S+\.rs \((?:.*[\\/])?([A-Za-z0-9_]+)-[0-9a-f]+(?:\.exe)?\)")
 _RESULT = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed")
 
 
@@ -1790,13 +1974,16 @@ def attribute_results(lines: Iterable[str]) -> dict[str, tuple[str, int]]:
 def result_findings(leg: Leg, results: dict[str, tuple[str, int]], rc: int) -> list[str]:
     out: list[str] = []
     for t in leg.targets:
-        got = results.get(t)
+        got = results.get(witness_of(t).executable)
+        asked = len(leg.tests.get(t, ()))
         if got is None:
             out.append(f"`{t}` reported no result -- it did not run")
         elif got[0] != "ok":
             out.append(f"`{t}` FAILED")
         elif got[1] < 1:
             out.append(f"`{t}` passed ZERO tests -- an empty selection is not evidence")
+        elif got[1] < asked:
+            out.append(f"`{t}` passed {got[1]} of the {asked} tests it was asked for by name")
     if rc != 0 and not out:
         out.append(f"cargo exited {rc} with every target reporting green -- read the log")
     return out
@@ -1808,19 +1995,23 @@ def result_findings(leg: Leg, results: dict[str, tuple[str, int]], rc: int) -> l
 TARGET_DEADLINE_S = 240
 
 
-def _leg_cargo(leg: Leg, *extra: str) -> list[str]:
-    cmd = ["cargo", "test", *extra, "-p", RUNTIME]
-    if leg.features:
-        cmd += ["--features", ",".join(sorted(leg.features))]
+def _leg_cargo(leg: Leg, package: str, *extra: str) -> list[str]:
+    cmd = ["cargo", "test", *extra, "-p", package]
+    if leg.features.get(package):
+        cmd += ["--features", ",".join(sorted(leg.features[package]))]
     return cmd
 
 
-def leg_build_command(leg: Leg) -> list[str]:
-    """Build every target of the leg once, so no target's clock includes the build."""
-    cmd = _leg_cargo(leg, "--no-run")
+def leg_build_commands(leg: Leg) -> list[list[str]]:
+    """Build every target of the leg once, so no target's clock includes the build.
+
+    One command a package, so no package's build carries another's features.
+    """
+    held: dict[str, list[str]] = {}
     for t in leg.targets:
-        cmd += ["--test", t]
-    return cmd
+        w = witness_of(t)
+        held.setdefault(w.package, []).extend(w.flags)
+    return [_leg_cargo(leg, package, "--no-run") + held[package] for package in sorted(held)]
 
 
 def leg_target_command(leg: Leg, target: str) -> list[str]:
@@ -1832,10 +2023,13 @@ def leg_target_command(leg: Leg, target: str) -> list[str]:
 
     A plane target's tests are opt-in (`#[ignore]`): it runs with `--ignored`, and
     only it does, so a link target's `#[ignore]`d tests (real-time waits, a spawned
-    foreign binary) stay out of the leg.
+    foreign binary) stay out of the leg. A target whose tests are named runs those.
     """
+    w = witness_of(target)
     tail = ["--nocapture"] + (["--ignored"] if target in leg.ignored else [])
-    return _leg_cargo(leg) + ["--test", target, "--", *tail]
+    if target in leg.tests:
+        tail += ["--exact", *leg.tests[target]]
+    return _leg_cargo(leg, w.package) + [*w.flags, "--", *tail]
 
 
 # ─── the real tree ───────────────────────────────────────────────────────────
@@ -1997,11 +2191,17 @@ def check(require: bool, quiet: bool = False) -> tuple[Tree | None, dict[str, Le
             reached |= {src.path for src, _ctx in files}
 
     # arm 4
-    def closure(feats: Iterable[str]) -> frozenset[str]:
-        return own_closure(tree.pkgs, RUNTIME, list(feats) + ["default"])
+    def closure(package: str, feats: Iterable[str]) -> frozenset[str]:
+        return own_closure(tree.pkgs, package, list(feats) + ["default"])
 
     def target_files(name: str) -> list[tuple[SourceFile, tuple[tuple, ...]]] | None:
-        path = ROOT / RUNTIME_TESTS / f"{name}.rs"
+        w = witness_of(name)
+        if w.package == RUNTIME:
+            path = ROOT / RUNTIME_TESTS / f"{name}.rs"
+        elif w.package in tree.pkgs and w.target in tree.pkgs[w.package].tests:
+            path = tree.pkgs[w.package].tests[w.target]
+        else:
+            return None
         if not path.is_file():
             return None
         files, missing = walk(path, lambda p: load(p, tree.cache), pathlib.Path.is_file)
@@ -2010,9 +2210,11 @@ def check(require: bool, quiet: bool = False) -> tuple[Tree | None, dict[str, Le
 
     links = {k: h for k, h in tree.served.items() if k in RUNTIME_LINKS}
     legs: dict[str, Leg] = {}
+    findings += host_evidence_findings(links, HOST_EVIDENCE)
     for host in LEG_HOSTS:
         try:
-            leg, got = leg_findings(host, links, target_files, closure, EVIDENCE, EXEC_GAPS, PLANES)
+            evidence = evidence_on(host, EVIDENCE, HOST_EVIDENCE)
+            leg, got = leg_findings(host, links, target_files, closure, evidence, EXEC_GAPS, PLANES)
         except (UnknownCfg, ValueError) as e:
             findings.append(f"the {host} leg: {e}")
             continue
@@ -2094,7 +2296,7 @@ def select_targets(leg: Leg, only: Sequence[str]) -> tuple[Leg | None, str]:
     kept = [t for t in leg.targets if t in only]
     if not kept:
         return None, "--only named no target"
-    return Leg(leg.host, kept, leg.features, leg.deferred, leg.ignored & set(kept)), ""
+    return Leg(leg.host, kept, leg.features, leg.deferred, leg.ignored & set(kept), leg.tests), ""
 
 
 def run(host: str, only: Sequence[str] = ()) -> int:
@@ -2124,12 +2326,12 @@ def run(host: str, only: Sequence[str] = ()) -> int:
             return 2
         leg = narrowed
     cwd = str(ROOT / "crates")
-    build = leg_build_command(leg)
-    print(f"  platform-surface-matrix: {host} leg: {' '.join(build)}", flush=True)
-    _lines, build_rc, _hung = run_bounded(build, cwd, os.environ, None, sys.stdout)
-    if build_rc != 0:
-        print(f"platform-surface-matrix: {host} leg FAIL -- the leg did not build (cargo exited {build_rc})")
-        return 1
+    for build in leg_build_commands(leg):
+        print(f"  platform-surface-matrix: {host} leg: {' '.join(build)}", flush=True)
+        _lines, build_rc, _hung = run_bounded(build, cwd, os.environ, None, sys.stdout)
+        if build_rc != 0:
+            print(f"platform-surface-matrix: {host} leg FAIL -- the leg did not build (cargo exited {build_rc})")
+            return 1
     got: list[str] = []
     for target in leg.targets:
         cmd = leg_target_command(leg, target)
@@ -2142,7 +2344,7 @@ def run(host: str, only: Sequence[str] = ()) -> int:
                 f"its last line: {last[:160]}"
             )
             continue
-        one = Leg(host, [target], leg.features, [], leg.ignored)
+        one = Leg(host, [target], leg.features, [], leg.ignored, leg.tests)
         got += result_findings(one, attribute_results(lines), target_rc)
     if got:
         print(f"platform-surface-matrix: {host} leg FAIL -- {len(got)} finding(s)")
@@ -2351,22 +2553,23 @@ def selftest() -> int:
     tf = files.get
     served = {"Serial": ALL_HOSTS}
     ev = {"Serial": ("serial_link_e2e",)}
-    leg, got = leg_findings("windows", served, tf, frozenset, ev, {})
+    own = lambda _package, feats: frozenset(feats)  # noqa: E731 -- a closure that forwards nothing
+    leg, got = leg_findings("windows", served, tf, own, ev, {})
     refused("an empty selection", got, "selects NO runnable test")
     xgap = {("Serial", "windows"): (852, "no COM pair")}
-    leg, got = leg_findings("windows", served, tf, frozenset, ev, xgap)
+    leg, got = leg_findings("windows", served, tf, own, ev, xgap)
     expect("the declared exec gap", got, [])
     expect("the gap is reported", len(leg.deferred), 1)
-    expect("the gap's link is still built", sorted(leg.features), ["transport-link-serial"])
-    leg, got = leg_findings("macos", served, tf, frozenset, ev, {})
+    expect("the gap's link is still built", leg.features, {RUNTIME: frozenset({"transport-link-serial"})})
+    leg, got = leg_findings("macos", served, tf, own, ev, {})
     expect(
         "the macos leg",
-        (leg.targets, sorted(leg.features), got),
-        (["serial_link_e2e"], ["transport-link-serial"], []),
+        (leg.targets, leg.features, leg.tests, got),
+        (["serial_link_e2e"], {RUNTIME: frozenset({"transport-link-serial"})}, {}, []),
     )
-    leg, got = leg_findings("macos", served, tf, frozenset, ev, {("Serial", "macos"): (852, "x")})
+    leg, got = leg_findings("macos", served, tf, own, ev, {("Serial", "macos"): (852, "x")})
     refused("a stale exec gap", got, "now selects 1 test(s)")
-    leg, got = leg_findings("macos", {"Serial": ALL_HOSTS, "Ws": ALL_HOSTS}, tf, frozenset, ev, {})
+    leg, got = leg_findings("macos", {"Serial": ALL_HOSTS, "Ws": ALL_HOSTS}, tf, own, ev, {})
     refused("a served link with no evidence", got, "EVIDENCE names no target")
 
     # a PLANE target: opt-in tests, run with --ignored, features joined to the union
@@ -2381,10 +2584,10 @@ def selftest() -> int:
     mfeats = frozenset({"transport-multicast", "locator-iface"})
     expect("a plane counts its ignored tests", runnable_tests([(witness, ())], "macos", mfeats, ignored=True), ["round_trips"])
     expect("and not the plain one", runnable_tests([(witness, ())], "macos", mfeats), ["a_plain_one"])
-    leg, got = leg_findings("macos", served, pfiles.get, frozenset, ev, {}, mc)
+    leg, got = leg_findings("macos", served, pfiles.get, own, ev, {}, mc)
     expect(
         "the plane joins the macos leg",
-        (leg.targets, sorted(leg.ignored), sorted(leg.features), got),
+        (leg.targets, sorted(leg.ignored), sorted(leg.features[RUNTIME]), got),
         (
             ["serial_link_e2e", "multicast_host_roundtrip"],
             ["multicast_host_roundtrip"],
@@ -2400,7 +2603,7 @@ def selftest() -> int:
         ),
         (True, False),
     )
-    expect("the plane is built with the leg", "multicast_host_roundtrip" in leg_build_command(leg), True)
+    expect("the plane is built with the leg", "multicast_host_roundtrip" in leg_build_commands(leg)[0], True)
     narrowed, why = select_targets(leg, ["multicast_host_roundtrip"])
     expect("a narrowed leg keeps the plane's mode", narrowed.ignored if narrowed else None, frozenset({"multicast_host_roundtrip"}))
     narrowed, why = select_targets(leg, ["serial_link_e2e"])
@@ -2410,13 +2613,131 @@ def selftest() -> int:
         "multicast_host_roundtrip.rs",
     )
     leg, got = leg_findings(
-        "macos", served, {**pfiles, "multicast_host_roundtrip": [(no_optin, ())]}.get, frozenset, ev, {}, mc
+        "macos", served, {**pfiles, "multicast_host_roundtrip": [(no_optin, ())]}.get, own, ev, {}, mc
     )
     refused("a plane with no opt-in test", got, "selects NO opt-in")
-    leg, got = leg_findings("macos", served, {"serial_link_e2e": [(serial, ())]}.get, frozenset, ev, {}, mc)
+    leg, got = leg_findings("macos", served, {"serial_link_e2e": [(serial, ())]}.get, own, ev, {}, mc)
     refused("a plane target that does not exist", got, "no tests/multicast_host_roundtrip.rs")
-    leg, got = leg_findings("macos", served, pfiles.get, frozenset, ev, {}, {"UdpMulticast": (frozenset({"linux"}), ("multicast_host_roundtrip",))})
+    leg, got = leg_findings("macos", served, pfiles.get, own, ev, {}, {"UdpMulticast": (frozenset({"linux"}), ("multicast_host_roundtrip",))})
     expect("a plane another host owes is not this host's", ("multicast_host_roundtrip" in leg.targets, got), (False, []))
+
+    # a witness of another package: the one test it names, built and run with that package
+    abi = "wz-abi/wz_abi_system"
+    system = _src('#![cfg(feature = "os-host")]\nmod files;\n', "system/main.rs")
+    links = _src(
+        '#[test]\nfn over_tcp() {}\n#[cfg(feature = "ws")]\n#[test]\nfn over_ws() {}\n'
+        "#[cfg(unix)]\n#[test]\nfn over_a_path() {}\n"
+        '#[cfg(not(feature = "slim"))]\n#[test]\nfn over_all() {}\n'
+        '#[cfg(any(feature = "a", feature = "b"))]\n#[test]\nfn over_either() {}\n'
+        "#[cfg(any(windows, target_os = \"macos\"))]\n#[test]\nfn over_a_line() {}\n",
+        "system/files/links.rs",
+    )
+    beside = _src("#[test]\nfn elsewhere() {}\n", "system/files/beside.rs")
+    afiles = {**files, abi: [(system, ()), (links, ()), (beside, ())]}
+    both = {"Serial": ALL_HOSTS, "Tcp": ALL_HOSTS}
+
+    def abi_leg(host: str, *tests: str, closure: Callable = own) -> tuple[Leg, list[str]]:
+        table = {**ev, "Tcp": tuple(f"{abi}/{t}" for t in tests)}
+        return leg_findings(host, both, afiles.get, closure, table, {})
+
+    leg, got = abi_leg("macos", "files::links::over_tcp", "files::links::over_a_path")
+    expect(
+        "a witness of another package joins the leg by its tests",
+        (leg.targets, leg.tests, leg.features, got),
+        (
+            ["serial_link_e2e", abi],
+            {abi: ["files::links::over_tcp", "files::links::over_a_path"]},
+            {RUNTIME: frozenset({"transport-link-serial"}), "wz-abi": frozenset({"os-host"})},
+            [],
+        ),
+    )
+    expect(
+        "each package is built once, under its own features",
+        leg_build_commands(leg),
+        [
+            ["cargo", "test", "--no-run", "-p", "wz-abi", "--features", "os-host", "--test", "wz_abi_system"],
+            ["cargo", "test", "--no-run", "-p", RUNTIME, "--features", "transport-link-serial",
+             "--test", "serial_link_e2e"],
+        ],
+    )
+    expect(
+        "the named tests run alone",
+        leg_target_command(leg, abi),
+        ["cargo", "test", "-p", "wz-abi", "--features", "os-host", "--test", "wz_abi_system",
+         "--", "--nocapture", "--exact", "files::links::over_tcp", "files::links::over_a_path"],
+    )
+    narrowed, why = select_targets(leg, [abi])
+    expect("a leg narrowed to a package builds that one", len(leg_build_commands(narrowed)) if narrowed else None, 1)
+    expect("and keeps its tests", narrowed.tests if narrowed else None, leg.tests)
+    for what, host, test in (
+        ("a named test another host compiles", "windows", "files::links::over_a_path"),
+        ("a named test that is gone", "macos", "files::links::renamed"),
+        ("a named test of another file", "macos", "files::links::elsewhere"),
+        ("a named test at the root", "macos", "over_tcp"),
+    ):
+        _leg, got = abi_leg(host, test)
+        refused(what, got, f"{abi}/{test} is Tcp's evidence on {host} and selects NO")
+    leg, got = abi_leg("macos", "files::links::over_tcp", "files::links::over_ws")
+    expect(
+        "the features over each named test join its target's",
+        (leg.features["wz-abi"], got),
+        (frozenset({"os-host", "ws"}), []),
+    )
+    slim = lambda package, feats: frozenset(feats) | ({"slim"} if package == "wz-abi" else set())  # noqa: E731
+    leg, got = abi_leg("macos", "files::links::over_all")
+    expect("a gate on a feature left out enables nothing", (leg.features["wz-abi"], got), (frozenset({"os-host"}), []))
+    _leg, got = abi_leg("macos", "files::links::over_all", closure=slim)
+    refused("and a build whose own graph turns it on lacks the test", got, "over_all is Tcp's evidence on macos and selects NO")
+    _leg, got = abi_leg("macos", "files::links::over_either")
+    refused("a named test behind either of two features", got, "over_either is gated `any(")
+    _leg, got = abi_leg("macos", "files::links::over_a_line")
+    expect("an `any` over hosts asks for no feature", got, [])
+    _leg, got = leg_findings("macos", {"Tcp": ALL_HOSTS}, files.get, own, {"Tcp": (f"{abi}/files::t",)}, {})
+    refused("a target no package has", got, f"EVIDENCE names `{abi}` for Tcp")
+
+    # a test of a package's library, in the inline modules of a file
+    lib = f"wz-abi/{LIB}"
+    crate = _src('#[cfg(feature = "line")]\nmod line;\n#[test]\nfn at_the_root() {}\n', "src/lib.rs")
+    line = _src(
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn plain() {}\n"
+        '    #[cfg(all(windows, feature = "ports"))]\n    mod ports {\n        #[test]\n        fn refused() {}\n    }\n}\n',
+        "src/line.rs",
+    )
+    lfiles = {lib: [(crate, ()), (line, (parse_cfg('feature = "line")', 0)[0],))]}
+
+    def lib_leg(host: str, *tests: str) -> tuple[Leg, list[str]]:
+        return leg_findings(host, {"Serial": ALL_HOSTS}, lfiles.get, own, {"Serial": tuple(f"{lib}/{t}" for t in tests)}, {})
+
+    leg, got = lib_leg("windows", "line::tests::plain", "line::tests::ports::refused")
+    expect(
+        "a library's tests are built and run as its library",
+        (leg_build_commands(leg), leg_target_command(leg, lib), got),
+        (
+            [["cargo", "test", "--no-run", "-p", "wz-abi", "--features", "line,ports", "--lib"]],
+            ["cargo", "test", "-p", "wz-abi", "--features", "line,ports", "--lib", "--", "--nocapture",
+             "--exact", "line::tests::plain", "line::tests::ports::refused"],
+            [],
+        ),
+    )
+    expect("a library's test at its root", lib_leg("macos", "at_the_root")[1], [])
+    for what, host, test in (
+        ("a library's test another host compiles", "macos", "line::tests::ports::refused"),
+        ("a library's test without its inline module", "macos", "line::plain"),
+        ("a library's test in another inline module", "macos", "line::tests::ports::plain"),
+    ):
+        refused(what, lib_leg(host, test)[1], f"{lib}/{test} is Serial's evidence on {host} and selects NO")
+
+    # what one host alone runs
+    alone = {("Serial", "macos"): ("a_tty",), ("Tcp", "windows"): ("a_port",)}
+    expect(
+        "a host's own evidence follows the kind's",
+        (evidence_on("macos", {"Serial": ("s",)}, alone), evidence_on("windows", {"Serial": ("s",)}, alone)),
+        ({"Serial": ("s", "a_tty")}, {"Serial": ("s",), "Tcp": ("a_port",)}),
+    )
+    expect("each on a host its kind is served on", host_evidence_findings(both, alone), [])
+    got = host_evidence_findings({"Serial": frozenset({"linux"})}, alone)
+    refused("a host the kind is not served on", got, "HOST_EVIDENCE names (Serial, macos)")
+    refused("a kind nothing serves", got, "HOST_EVIDENCE names (Tcp, windows)")
 
     # arm 5: the router interop a host owes
     t_tcp = "wz_client_reaches_established_against_a_stock_zenohd_on_this_host"
@@ -2573,14 +2894,25 @@ def selftest() -> int:
         "test result: ok. 8 passed; 0 failed; 0 ignored",
         "     Running tests\\ws_e2e.rs (target\\debug\\deps\\ws_e2e-2.exe)",
         "test result: ok. 0 passed; 0 failed; 5 ignored",
+        "     Running tests/system/main.rs (/x/deps/wz_abi_system-0a1b)",
+        "test result: ok. 2 passed; 0 failed; 0 ignored",
+        "     Running unittests src/lib.rs (/x/deps/wz_abi-0a1b)",
+        "test result: ok. 1 passed; 0 failed; 0 ignored",
     ]
     res = attribute_results(lines)
-    expect("attribution", res, {"tls_e2e": ("ok", 8), "ws_e2e": ("ok", 0)})
-    leg = Leg("macos", ["tls_e2e", "ws_e2e", "quic_e2e"], frozenset(), [])
+    expect(
+        "attribution",
+        res,
+        {"tls_e2e": ("ok", 8), "ws_e2e": ("ok", 0), "wz_abi_system": ("ok", 2), "wz_abi": ("ok", 1)},
+    )
+    leg = Leg("macos", ["tls_e2e", "ws_e2e", "quic_e2e"], {}, [])
     got = result_findings(leg, res, 0)
     refused("zero passed", got, "`ws_e2e` passed ZERO")
     refused("never ran", got, "`quic_e2e` reported no result")
-    one = Leg("macos", ["tls_e2e"], frozenset(), [])
+    for asked, want in ((2, []), (3, [f"`{abi}` passed 2 of the 3 tests it was asked for by name"])):
+        two = Leg("macos", [abi], {}, [], tests={abi: ["t"] * asked})
+        expect(f"{asked} tests asked for by name", result_findings(two, res, 0), want)
+    one = Leg("macos", ["tls_e2e"], {}, [])
     expect("all green", result_findings(one, res, 0), [])
     refused("rc without a red target", result_findings(one, res, 101), "exited 101")
 
@@ -2620,12 +2952,12 @@ def selftest() -> int:
     expect("relayed lines come back stripped", relayed, ["a", "b", "c"])
 
     # the plan: one build for the union, then one run per target on the same features
-    plan = Leg("macos", ["a_e2e", "b_e2e"], frozenset({"f2", "f1"}), [])
+    plan = Leg("macos", ["a_e2e", "b_e2e"], {RUNTIME: frozenset({"f2", "f1"})}, [])
     expect(
         "one build covers every target",
-        leg_build_command(plan),
-        ["cargo", "test", "--no-run", "-p", RUNTIME, "--features", "f1,f2",
-         "--test", "a_e2e", "--test", "b_e2e"],
+        leg_build_commands(plan),
+        [["cargo", "test", "--no-run", "-p", RUNTIME, "--features", "f1,f2",
+          "--test", "a_e2e", "--test", "b_e2e"]],
     )
     expect(
         "a target runs alone, uncaptured, on the build's features",
@@ -2667,10 +2999,10 @@ def selftest() -> int:
     )
 
     # a narrowed leg: only what the leg runs, in the leg's order, and a typo is refused
-    full = Leg("macos", ["a_e2e", "b_e2e", "c_e2e"], frozenset({"f"}), ["d"])
+    full = Leg("macos", ["a_e2e", "b_e2e", "c_e2e"], {RUNTIME: frozenset({"f"})}, ["d"])
     narrowed, why = select_targets(full, ["c_e2e", "a_e2e"])
     expect("narrowed targets keep the leg's order", (narrowed.targets if narrowed else None, why), (["a_e2e", "c_e2e"], ""))
-    expect("narrowing keeps features and deferrals", (narrowed.features, narrowed.deferred) if narrowed else None, (frozenset({"f"}), ["d"]))
+    expect("narrowing keeps features and deferrals", (narrowed.features, narrowed.deferred) if narrowed else None, (full.features, ["d"]))
     narrowed, why = select_targets(full, ["a_e2e", "typo_e2e"])
     expect("a typo selects nothing", narrowed, None)
     refused("a typo is named", [why], "does not run typo_e2e")
@@ -2771,7 +3103,8 @@ def main(argv: list[str]) -> int:
     _tree, legs, rc = check(require=False, quiet=True)
     if rc != 0 or host not in legs:
         return rc or 2
-    print(" ".join(leg_build_command(legs[host])))
+    for build in leg_build_commands(legs[host]):
+        print(" ".join(build))
     for target in legs[host].targets:
         print(" ".join(leg_target_command(legs[host], target)))
     return 0

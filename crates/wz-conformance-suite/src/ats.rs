@@ -20,12 +20,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::names::{feature_name, module_parameter};
 use crate::selection::Selection;
-use crate::structure::{Purpose, Structure};
+use crate::structure::{Configuration, Purpose, Structure};
 use crate::{AnswerKind, PixitKind, Suite};
 
 /// The format name and the one version of `ats/ats.toml` this module reads.
@@ -276,16 +277,16 @@ pub fn suite_document(
         errors.extend(e);
         Vec::new()
     });
-    let mut executions = Vec::new();
-    for (_, file) in &structure.purposes {
-        for purpose in &file.purposes {
-            if !ats.realises(&file.part, &purpose.id) {
-                continue;
-            }
-            match selection_of(structure, purpose) {
-                Ok(requires) => executions.push((purpose.id.as_str(), requires)),
-                Err(e) => errors.push(format!("{}: {e}", purpose.id)),
-            }
+    let mut executed = Vec::new();
+    for execution in executions(structure, ats).unwrap_or_else(|e| {
+        errors.extend(e);
+        Vec::new()
+    }) {
+        let id = execution.purpose.id.as_str();
+        let requires = execution.selection.as_ref().map(presence_condition);
+        match requires.transpose() {
+            Ok(requires) => executed.push((id, execution.guard, requires)),
+            Err(e) => errors.push(format!("{id}: {e}")),
         }
     }
     if !errors.is_empty() {
@@ -305,7 +306,7 @@ pub fn suite_document(
         out,
         r#"  <sce:import kind="feature-model" src="{FEATURES_FILE}" as="Pics"/>"#
     );
-    for (id, _) in &executions {
+    for (id, _, _) in &executed {
         let _ = writeln!(
             out,
             r#"  <sce:import kind="test-case" src="{}" as="{}"/>"#,
@@ -320,8 +321,7 @@ pub fn suite_document(
             p.id, p.ty, p.value
         );
     }
-    for (id, requires) in &executions {
-        let guard = ats.guards.get(*id).unwrap_or(&ats.guard);
+    for (id, guard, requires) in &executed {
         let _ = write!(
             out,
             r#"  <sce:execute test-case="{}" guard="{guard}""#,
@@ -336,9 +336,52 @@ pub fn suite_document(
     Ok(out)
 }
 
-/// The presence condition a purpose's execution is selected by: its configuration's selection
-/// and its own, as one `all`; none when neither states one.
-fn selection_of(structure: &Structure, purpose: &Purpose) -> Result<Option<String>, String> {
+/// One execution of the suite: a purpose it realises, and what decides whether and how its test
+/// case runs.
+#[derive(Debug, Clone)]
+pub struct Execution<'a> {
+    pub purpose: &'a Purpose,
+    /// The configuration the purpose runs in.
+    pub configuration: &'a Configuration,
+    /// The configuration's selection and the purpose's own, both of which must hold; none when
+    /// neither states one.
+    pub selection: Option<Selection>,
+    /// The guard of the test case, as `ats/ats.toml` writes it ([`guard_duration`]).
+    pub guard: &'a str,
+}
+
+/// The executions of the suite, one per purpose it realises, in purpose order.
+///
+/// Refused: a purpose that runs in no configuration, and a selection that does not parse.
+pub fn executions<'a>(
+    structure: &'a Structure,
+    ats: &'a AtsFile,
+) -> Result<Vec<Execution<'a>>, Vec<String>> {
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    for (_, file) in &structure.purposes {
+        for purpose in &file.purposes {
+            if !ats.realises(&file.part, &purpose.id) {
+                continue;
+            }
+            match execution_of(structure, ats, purpose) {
+                Ok(execution) => out.push(execution),
+                Err(e) => errors.push(format!("{}: {e}", purpose.id)),
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
+}
+
+fn execution_of<'a>(
+    structure: &'a Structure,
+    ats: &'a AtsFile,
+    purpose: &'a Purpose,
+) -> Result<Execution<'a>, String> {
     let configuration = structure
         .configurations
         .configurations
@@ -362,19 +405,166 @@ fn selection_of(structure: &Structure, purpose: &Purpose) -> Result<Option<Strin
             Some(left) => Selection::And(Box::new(left), Box::new(parsed)),
         });
     }
-    joined.as_ref().map(presence_condition).transpose()
+    Ok(Execution {
+        purpose,
+        configuration,
+        selection: joined,
+        guard: ats.guards.get(&purpose.id).unwrap_or(&ats.guard),
+    })
 }
 
-/// Whether `text` is a duration of the profile: whole seconds, milliseconds or microseconds,
-/// above zero.
-fn is_guard(text: &str) -> bool {
-    let digits = text
-        .strip_suffix("ms")
-        .or_else(|| text.strip_suffix("us"))
-        .or_else(|| text.strip_suffix('s'));
-    digits.is_some_and(|d| {
-        !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) && d.bytes().any(|b| b != b'0')
-    })
+/// The time a guard states: a duration of the profile, whole seconds, milliseconds or
+/// microseconds, above zero; none for any other text.
+pub fn guard_duration(text: &str) -> Option<Duration> {
+    type Unit = fn(u64) -> Duration;
+    let (digits, unit): (&str, Unit) = if let Some(digits) = text.strip_suffix("ms") {
+        (digits, Duration::from_millis)
+    } else if let Some(digits) = text.strip_suffix("us") {
+        (digits, Duration::from_micros)
+    } else {
+        (text.strip_suffix('s')?, Duration::from_secs)
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|count| *count > 0).map(unit)
+}
+
+/// The documents of one test case the suite realises that say what it needs of a test system.
+struct CaseDocuments {
+    purpose: &'static str,
+    /// The document of its test configuration.
+    configuration: &'static str,
+    /// The documents of its component types.
+    components: &'static [&'static str],
+}
+
+macro_rules! case_documents {
+    ($purpose:literal, $configuration:literal, [$($component:literal),+]) => {
+        CaseDocuments {
+            purpose: $purpose,
+            configuration: include_str!(concat!(
+                "../../../conformance/suite/ats/configurations/",
+                $configuration
+            )),
+            components: &[$(include_str!(concat!(
+                "../../../conformance/suite/ats/components/",
+                $component
+            ))),+],
+        }
+    };
+}
+
+/// The documents of every test case the suite realises.
+const CASE_DOCUMENTS: &[CaseDocuments] = &[
+    case_documents!(
+        "TP-INIT-1",
+        "tp_init_1_configuration.scxml",
+        ["tp_init_1_lt.scxml"]
+    ),
+    case_documents!(
+        "TP-INIT-2",
+        "tp_init_2_configuration.scxml",
+        ["tp_init_2_lt.scxml"]
+    ),
+    case_documents!(
+        "TP-INIT-3",
+        "tp_init_3_configuration.scxml",
+        ["tp_init_3_lt.scxml"]
+    ),
+    case_documents!(
+        "TP-OPEN-1",
+        "tp_open_1_configuration.scxml",
+        ["tp_open_1_lt.scxml"]
+    ),
+    case_documents!(
+        "TP-EXT-1",
+        "tp_ext_1_configuration.scxml",
+        ["tp_ext_1_lt.scxml"]
+    ),
+    case_documents!(
+        "TP-EXT-2",
+        "tp_ext_2_configuration.scxml",
+        ["tp_ext_2_lt.scxml"]
+    ),
+];
+
+/// The port type documents a system port of a test case may be of.
+const TMP_PORT_FILE: &str = "tmp_port.scxml";
+const WIRE_PORT_FILE: &str = "wire_port.scxml";
+
+/// What a test case needs of the test system that runs it, as its documents state it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseNeeds {
+    /// The system port of the test management protocol's channel, if the case has an upper
+    /// tester.
+    pub upper_tester: Option<String>,
+    /// The system ports of its test links, in the order its configuration declares them.
+    pub links: Vec<String>,
+    /// The module parameters its components read, by id, each once, in the order they declare
+    /// them.
+    pub parameters: Vec<String>,
+}
+
+/// What the test case of the purpose `id` needs.
+///
+/// Refused: a purpose the suite does not realise, and a document whose system port is of no port
+/// type a test system carries.
+pub fn case_needs(id: &str) -> Result<CaseNeeds, String> {
+    let documents = CASE_DOCUMENTS
+        .iter()
+        .find(|documents| documents.purpose == id)
+        .ok_or_else(|| format!("{id}: the suite holds no test case of it"))?;
+    needs_of(documents.configuration, documents.components).map_err(|e| format!("{id}: {e}"))
+}
+
+fn needs_of(configuration: &str, components: &[&str]) -> Result<CaseNeeds, String> {
+    let parse = |text| roxmltree::Document::parse(text).map_err(|e| format!("is not XML: {e}"));
+    let mut needs = CaseNeeds {
+        upper_tester: None,
+        links: Vec::new(),
+        parameters: Vec::new(),
+    };
+    let document = parse(configuration)?;
+    let elements = |name: &'static str| {
+        document
+            .root_element()
+            .children()
+            .filter(move |node| node.has_tag_name((SCE_NAMESPACE, name)))
+    };
+    for port in elements("system-port") {
+        let id = port.attribute("id").unwrap_or_default();
+        let alias = port.attribute("type");
+        let source = elements("import")
+            .find(|import| import.attribute("as") == alias)
+            .and_then(|import| import.attribute("src"))
+            .and_then(|src| src.rsplit('/').next());
+        match source {
+            Some(TMP_PORT_FILE) if needs.upper_tester.is_none() => {
+                needs.upper_tester = Some(id.to_string());
+            }
+            Some(WIRE_PORT_FILE) => needs.links.push(id.to_string()),
+            _ => {
+                return Err(format!(
+                    "the system port {id:?} is neither the one channel to the upper tester nor a \
+                     test link"
+                ))
+            }
+        }
+    }
+    for component in components {
+        let document = parse(component)?;
+        let read = document.descendants().filter(|node| {
+            node.tag_name().name() == "data"
+                && node.attribute((SCE_NAMESPACE, "module-parameter")) == Some("true")
+        });
+        for id in read.filter_map(|node| node.attribute("id")) {
+            if needs.parameters.iter().all(|parameter| parameter != id) {
+                needs.parameters.push(id.to_string());
+            }
+        }
+    }
+    Ok(needs)
 }
 
 /// Holds `ats/ats.toml` to its format and to the purposes: a part it names has a purpose file and
@@ -405,7 +595,7 @@ pub fn check_ats(structure: &Structure, ats: &AtsFile) -> Vec<String> {
             out.push(format!("{at}: names the part {part} twice"));
         }
     }
-    if !is_guard(&ats.guard) {
+    if guard_duration(&ats.guard).is_none() {
         out.push(format!(
             "{at}: the guard {} is not a duration in s, ms or us above zero",
             ats.guard
@@ -447,7 +637,7 @@ pub fn check_ats(structure: &Structure, ats: &AtsFile) -> Vec<String> {
                 "{at}: a guard for {id}, which is no purpose the suite realises"
             ));
         }
-        if !is_guard(guard) {
+        if guard_duration(guard).is_none() {
             out.push(format!(
                 "{at}: the guard {guard} of {id} is not a duration in s, ms or us above zero"
             ));
@@ -728,6 +918,107 @@ guard = "60s"
         let written =
             suite_document(&suite, &structure, &ats).expect("the committed files give a suite");
         assert_eq!(SUITE_DOCUMENT, written);
+    }
+
+    #[test]
+    fn a_guard_is_a_time_above_zero_in_one_of_three_units() {
+        for (text, time) in [
+            ("60s", Some(Duration::from_secs(60))),
+            ("250ms", Some(Duration::from_millis(250))),
+            ("7us", Some(Duration::from_micros(7))),
+            ("0s", None),
+            ("s", None),
+            ("60", None),
+            ("+6s", None),
+            ("99999999999999999999s", None),
+        ] {
+            assert_eq!(guard_duration(text), time, "{text}");
+        }
+    }
+
+    /// The needs are read from the documents the cases name, and from every one of them.
+    #[test]
+    fn the_needs_of_every_realised_case_are_read_from_its_documents() {
+        let (_, structure) = committed();
+        let ats = AtsFile::committed().unwrap();
+        let realised = executions(&structure, &ats).unwrap();
+        let mut held: Vec<&str> = CASE_DOCUMENTS.iter().map(|d| d.purpose).collect();
+        let mut ids: Vec<&str> = realised.iter().map(|e| e.purpose.id.as_str()).collect();
+        held.sort_unstable();
+        ids.sort_unstable();
+        assert_eq!(held, ids);
+        for documents in CASE_DOCUMENTS {
+            let name = case_name(documents.purpose);
+            let dir = wz_codegen_build::data_dir("conformance/suite/ats");
+            let read = |path: String| std::fs::read_to_string(dir.join(path)).unwrap();
+            let case = read(case_path(documents.purpose));
+            assert!(
+                case.contains(&format!("../configurations/{name}_configuration.scxml")),
+                "{name}"
+            );
+            assert_eq!(
+                documents.configuration,
+                read(format!("configurations/{name}_configuration.scxml"))
+            );
+            let imported = documents
+                .configuration
+                .matches(r#"import kind="test-component""#)
+                .count();
+            assert_eq!(documents.components.len(), imported, "{name}");
+            for component in documents.components {
+                let at = component
+                    .find(r#"sce:kind="test-component" name=""#)
+                    .unwrap();
+                let named = component[at..].split('"').nth(3).unwrap();
+                assert!(
+                    documents
+                        .configuration
+                        .contains(&format!("../components/{named}.scxml")),
+                    "{name}: {named}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_case_needs_its_ports_and_the_parameters_its_components_read() {
+        let needs = case_needs("TP-OPEN-1").unwrap();
+        assert_eq!(needs.upper_tester.as_deref(), Some("ut"));
+        assert_eq!(needs.links, ["link"]);
+        assert_eq!(
+            needs.parameters,
+            [
+                "X_LT_LOCATORS",
+                "T_FSN_RES",
+                "T_RID_RES",
+                "T_BATCH_UNICAST",
+                "T_LEASE"
+            ]
+        );
+        assert_eq!(
+            case_needs("TP-INIT-1").unwrap().parameters,
+            ["X_LT_LOCATORS"]
+        );
+        let refused = case_needs("TP-KA-1").unwrap_err();
+        assert!(refused.contains("holds no test case"), "{refused}");
+    }
+
+    #[test]
+    fn a_system_port_no_test_system_carries_is_refused() {
+        let configuration = CASE_DOCUMENTS[0].configuration;
+        let other = edit(
+            configuration,
+            "../ports/wire_port.scxml",
+            "../ports/x.scxml",
+        );
+        let refused = needs_of(&other, &[]).unwrap_err();
+        assert!(refused.contains("\"link\" is neither"), "{refused}");
+        let twice = edit(
+            configuration,
+            r#"id="link" type="WirePort""#,
+            r#"id="link" type="TmpPort""#,
+        );
+        assert!(needs_of(&twice, &[]).is_err());
     }
 
     #[test]

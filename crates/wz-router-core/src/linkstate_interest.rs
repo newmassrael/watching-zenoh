@@ -65,8 +65,8 @@ use wz_routing_graph::{Versioned, Zid};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 
 use crate::hash::{LocalKeySet, RemoteKeySet};
-use crate::key_tree::{HeldKey, KeyTree};
-use crate::member_rows::MemberRows;
+use crate::key_tree::{AskedKey, KeyTree, TreeKey};
+use crate::member_rows::KeyMembers;
 use crate::rows::Place;
 
 /// The peers interested in each key expression, each with the value `V` it
@@ -80,12 +80,12 @@ pub struct LinkstatepeerInterest<V> {
     /// R2908 — [`Versioned`], so every change to the table moves
     /// [`version`](Self::version) whichever method made it; a route cached
     /// against this table reads its freshness there.
-    rows: Versioned<MemberRows<Zid, V>>,
+    rows: Versioned<KeyMembers<Zid, V>>,
 }
 
 /// The table with the tree its keys stand on, for reading.
 pub struct PeerInterest<'s, V> {
-    rows: &'s MemberRows<Zid, V>,
+    rows: &'s KeyMembers<Zid, V>,
     keys: &'s KeyTree,
 }
 
@@ -102,7 +102,7 @@ impl<V> LinkstatepeerInterest<V> {
     /// writes a key is given again.
     pub fn new(keys: &mut KeyTree) -> Self {
         Self {
-            rows: Versioned::new(MemberRows::new(keys)),
+            rows: Versioned::new(KeyMembers::new(keys)),
         }
     }
 
@@ -139,7 +139,12 @@ impl<V: Clone> LinkstatepeerInterest<V> {
     /// interested (a real change the caller re-propagates onward), `false`
     /// otherwise. Value-agnostic — a withdraw drops
     /// the peer regardless of `V`. Mirrors zenoh `unregister_peer_subscription`.
-    pub fn withdraw(&mut self, keys: &mut KeyTree, keyexpr: &str, peer: &Zid) -> bool {
+    pub fn withdraw(
+        &mut self,
+        keys: &mut KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        peer: &Zid,
+    ) -> bool {
         self.on(keys).holds(keyexpr, peer) && self.rows.remove(keys, keyexpr, peer)
     }
 
@@ -147,7 +152,7 @@ impl<V: Clone> LinkstatepeerInterest<V> {
     /// peer's face goes down or the graph loses it, so stale interest never keeps a departed
     /// subscriber / queryable armed in the route gate. Mirrors zenoh's `pubsub_remove_node` /
     /// `queries_remove_node` link-down purge. The returned order is unspecified.
-    pub fn remove_peer_keys(&mut self, keys: &mut KeyTree, peer: &Zid) -> Vec<HeldKey> {
+    pub fn remove_peer_keys(&mut self, keys: &mut KeyTree, peer: &Zid) -> Vec<TreeKey> {
         self.rows.remove_member(keys, peer)
     }
 }
@@ -158,7 +163,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// WITHOUT dropping. The router forwarder reads it before a purge, so the
     /// propagate can compare each keyexpr's fold against the state the purge
     /// is about to change.
-    pub fn keys_held_by(self, peers: &[Zid]) -> Vec<&'s HeldKey> {
+    pub fn keys_held_by(self, peers: &[Zid]) -> Vec<&'s TreeKey> {
         let mut seen: LocalKeySet<Place> = LocalKeySet::default();
         self.rows
             .iter()
@@ -178,7 +183,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// a late-joining branch exactly as a steady-state re-flood does — the
     /// multi-hop QueryableInfo propagation. For `V = ()` (subs) the value is the
     /// zero-size unit.
-    pub fn entries(self) -> Vec<(HeldKey, Zid, V)>
+    pub fn entries(self) -> Vec<(TreeKey, Zid, V)>
     where
         V: Clone,
     {
@@ -310,7 +315,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// exact ke it learned, not a wildcard cover. Self is never a source here
     /// (derive-not-store: self is not inserted into a tier table), so no
     /// self-exclusion is needed.
-    pub fn source_count(self, keyexpr: &str) -> usize {
+    pub fn source_count(self, keyexpr: &(impl AskedKey + ?Sized)) -> usize {
         self.rows.count_on(self.keys, keyexpr)
     }
 
@@ -322,7 +327,7 @@ impl<'s, V> PeerInterest<'s, V> {
 
     /// Whether `peer` is registered under the EXACT `keyexpr`: a registration of the pair would
     /// add no row to the table ([`count`](LinkstatepeerInterest::count)), whatever value it carries.
-    pub fn holds(self, keyexpr: &str, peer: &Zid) -> bool {
+    pub fn holds(self, keyexpr: &(impl AskedKey + ?Sized), peer: &Zid) -> bool {
         self.rows.get(self.keys, keyexpr, peer).is_some()
     }
 
@@ -330,7 +335,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// [`source_count`](Self::source_count), for a caller that decides per
     /// source rather than counting them (R2881: the router's token plane asks
     /// the inter-region filter once per origin). Order is unspecified.
-    pub fn sources_of(self, keyexpr: &str) -> impl Iterator<Item = &'s Zid> {
+    pub fn sources_of(self, keyexpr: &(impl AskedKey + ?Sized)) -> impl Iterator<Item = &'s Zid> {
         self.rows.on_key(self.keys, keyexpr).map(|(peer, _)| peer)
     }
 
@@ -341,7 +346,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// `local_*_qabl_info` fold over the opposite-tier table (`queries.rs:67-133`).
     /// Exact (per-`Resource`), self-excluding by construction (self is never a
     /// source — derive-not-store).
-    pub fn values_for(self, keyexpr: &str) -> impl Iterator<Item = &'s V> {
+    pub fn values_for(self, keyexpr: &(impl AskedKey + ?Sized)) -> impl Iterator<Item = &'s V> {
         self.rows.on_key(self.keys, keyexpr).map(|(_, value)| value)
     }
 }
@@ -359,7 +364,13 @@ impl<V: Clone + PartialEq> LinkstatepeerInterest<V> {
     /// re-propagates. For `V = ()` the value never differs, so this is the prior
     /// "new peer only" subscription gate exactly. The caller re-floods only on
     /// `true` (the loop-bounding change-gate).
-    pub fn register(&mut self, keys: &mut KeyTree, keyexpr: &str, peer: Zid, value: V) -> bool {
+    pub fn register(
+        &mut self,
+        keys: &mut KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        peer: Zid,
+        value: V,
+    ) -> bool {
         // Read first, so that a re-declare of what stands leaves the routes computed from the table.
         if self.rows.get(keys, keyexpr, &peer) == Some(&value) {
             return false;
@@ -409,7 +420,7 @@ mod tests {
             self.table.withdraw(&mut self.keys, keyexpr, peer)
         }
 
-        fn remove_peer_keys(&mut self, peer: &Zid) -> Vec<HeldKey> {
+        fn remove_peer_keys(&mut self, peer: &Zid) -> Vec<TreeKey> {
             self.table.remove_peer_keys(&mut self.keys, peer)
         }
 

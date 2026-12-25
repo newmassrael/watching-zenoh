@@ -214,6 +214,30 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
     );
 }
 
+/// A column names several places where two of its bits are set, in one word or in two, and not where
+/// one is or none, whichever word holds it. Turned red by a reading of the first word alone.
+#[test]
+fn a_column_names_several_places_from_its_second_on() {
+    fn several<const WORDS: usize>(places: &[usize]) -> bool {
+        let mut owed = OwedLegs::<WORDS, 0>::NONE;
+        for at in places {
+            assert_eq!(owed.owe(*at, LegOwes::Final), Some(1));
+        }
+        owed.names_several()
+    }
+    for (places, expected) in [
+        (&[][..], false),
+        (&[0], false),
+        (&[63], false),
+        (&[3, 9], true),
+    ] {
+        assert_eq!(several::<1>(places), expected, "{places:?}");
+        assert_eq!(several::<2>(places), expected, "{places:?} of two words");
+    }
+    assert!(!several::<2>(&[64]));
+    assert!(several::<2>(&[63, 64]));
+}
+
 /// The places a set names are narrowed where they lie: to every one the caller keeps, or to the
 /// first of them alone, and where that one is asked for and none is kept the set stands as it was.
 /// The places lie in two words. Turned red by a choice that leaves a place beside the one chosen, or

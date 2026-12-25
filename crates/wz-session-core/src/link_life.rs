@@ -150,6 +150,8 @@ impl UnicastLinkActions for LinkBinding {
 pub struct LinkTimes {
     /// How long a dial, and the handshake that follows it, may take, in milliseconds.
     pub open_timeout_ms: u64,
+    /// Whether the two share that time or each have it.
+    pub open_counts: OpenCounts,
     /// How long the session waits to dial its endpoints again once none answered, in
     /// milliseconds; `None` for a session that dials none again. Never zero, so the wait and
     /// its absence share one word: a schedule that states no wait is dialled again at the
@@ -173,6 +175,42 @@ pub struct LinkTimes {
     /// `.peers_connector_retry(peers_to_retry, false)`). Read only for the dial role's face before
     /// its link was ever up, in a build that carries it (`carries-connect-holds-endpoint`).
     pub holds_retried_endpoint: bool,
+}
+
+/// What the time an open of an endpoint is given counts from: its dial, the handshake having what
+/// that left of it, or each of the two from its own beginning, so that a connection slow to come
+/// leaves the handshake no less. Only a build with `link-times` tells them apart, and holds which;
+/// in another each has the whole time and this is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenCounts {
+    #[cfg(feature = "link-times")]
+    from_dial: bool,
+}
+
+impl OpenCounts {
+    /// Each of the two has the whole time, as zenoh-pico's handshake has.
+    pub const APART: Self = Self {
+        #[cfg(feature = "link-times")]
+        from_dial: false,
+    };
+
+    /// As the open of `dialect`'s original counts it (`WireDialect::open_counts_from_the_dial`).
+    pub const fn of(dialect: crate::wire_dialect::WireDialect) -> Self {
+        #[cfg(not(feature = "link-times"))]
+        let _ = dialect;
+        Self {
+            #[cfg(feature = "link-times")]
+            from_dial: dialect.open_counts_from_the_dial(),
+        }
+    }
+
+    const fn is_from_dial(self) -> bool {
+        #[cfg(feature = "link-times")]
+        let from_dial = self.from_dial;
+        #[cfg(not(feature = "link-times"))]
+        let from_dial = false;
+        from_dial
+    }
 }
 
 /// How a session that dials its endpoints again after its established link was lost paces those
@@ -367,8 +405,9 @@ fn wait_us_of(wait_ms: WaitMs) -> u64 {
 }
 
 /// The shortest wait before a round of dials comes again, in microseconds: the smallest the engine
-/// counts. A first wait of 0, upstream's dial again at once, waits it, as a session's re-dial of no
-/// first wait does: a dial refused at once would otherwise be dialled again in the same turn.
+/// counts. After a loss a first wait of 0, upstream's dial again at once, waits it, as a session's
+/// re-dial of no first wait does: a dial refused at once would otherwise be dialled again in the
+/// same turn.
 #[cfg(feature = "link-times")]
 const LEAST_WAIT_US: u64 = 1000;
 
@@ -451,6 +490,15 @@ impl PaceRule {
             most_ms: policy.period_max_ms,
             factor_bits: policy.period_increase_factor.to_bits(),
         }
+    }
+
+    /// Whether an endpoint this rule paces is tried once while its link was never up: a first
+    /// wait of none, as zenoh's connect and listen try such an endpoint
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if retry_config.timeout().is_zero() || self.get_global_connect_timeout().is_zero() {`).
+    /// Never of zenoh-pico's rule, whose first wait is stated by no one.
+    pub const fn tries_once(self) -> bool {
+        self.first_ms() == 0
     }
 
     /// The first wait.
@@ -914,6 +962,7 @@ enum DialStage {
 #[derive(Debug, Clone, Copy)]
 struct TimesUs {
     open_us: u64,
+    counts: OpenCounts,
     /// A wait `LinkTimes` holds never zero, kept here with its tag: a niche in the link's life
     /// would move where the face row lays the life out, and every reader of the row pays for it.
     redial_us: Option<u64>,
@@ -943,6 +992,7 @@ impl TimesUs {
     fn of(times: LinkTimes) -> Self {
         Self {
             open_us: us_of_ms(times.open_timeout_ms),
+            counts: times.open_counts,
             redial_us: times.redial_ms.map(|ms| us_of_ms(ms.get())),
             #[cfg(feature = "retry-schedule")]
             redial_ms: times.redial_ms.map(NonZeroU64::get),
@@ -1018,7 +1068,7 @@ struct LinkData {
     /// What the endpoints of the round under way state of the wait after it.
     #[cfg(feature = "link-times")]
     round: RoundWait,
-    /// How many rounds ended since the open or since the link was last up.
+    /// How many rounds ended since the open or since the link was last lost.
     #[cfg(feature = "link-times")]
     rounds: u32,
     /// Whether the departure the life waits for is of a link cut while another face holds its
@@ -1044,7 +1094,8 @@ struct LinkData {
 
 /// What the endpoints dialled in a round state of the wait before the next
 /// ([`LinkSettings::retry`]): the round comes again once the first of them is due, an endpoint
-/// that states nothing being due at the session's own wait.
+/// that states nothing being due at the session's own wait. One tried once
+/// ([`PaceRule::tries_once`]) states no wait before the link is up, so it brings no round nearer.
 ///
 /// [`LinkSettings::retry`]: crate::link_settings::LinkSettings::retry
 #[cfg(feature = "link-times")]
@@ -1074,7 +1125,9 @@ impl RoundWait {
     #[cfg(feature = "link-times")]
     fn over(self, session_us: u64) -> u64 {
         let least_us = self.least_us.max(LEAST_WAIT_US);
-        if self.unstated {
+        if self.none_waits() {
+            session_us.max(LEAST_WAIT_US)
+        } else if self.unstated {
             least_us.min(session_us)
         } else {
             least_us
@@ -1086,13 +1139,11 @@ impl RoundWait {
         session_us
     }
 
-    /// Whether the endpoints left state a first wait of none: dialled once under the hold, as
-    /// zenoh's connect tries once an endpoint whose retry has no first period
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `if retry_config.timeout().is_zero() || self.get_global_connect_timeout().is_zero() {`).
-    #[cfg(all(feature = "link-times", feature = "carries-connect-holds-endpoint"))]
-    const fn states_no_wait(self) -> bool {
-        !self.unstated && self.least_us == 0
+    /// Whether no endpoint left waits for another try: each was tried its one time
+    /// ([`PaceRule::tries_once`]).
+    #[cfg(feature = "link-times")]
+    const fn none_waits(self) -> bool {
+        !self.unstated && self.least_us == u64::MAX
     }
 }
 
@@ -1100,15 +1151,25 @@ impl LinkData {
     /// The endpoint dialled is left for the next: what it states of the round's wait is taken.
     #[cfg(feature = "link-times")]
     fn leave_row(&mut self) {
+        let once = self.tries_row_once();
         match self.dial_retry.take() {
+            _ if once => {}
             Some(pace) => {
-                // The wait as stated, a 0 kept: the hold reads it as a dial made once
-                // (`RoundWait::states_no_wait`), and the round's wait floors it (`RoundWait::over`).
-                let wait_us = wait_us_of(pace.wait_after(self.rounds));
+                // Held below the mark of no wait stated (`RoundWait::none_waits`).
+                let wait_us = wait_us_of(pace.wait_after(self.rounds)).min(u64::MAX - 1);
                 self.round.least_us = self.round.least_us.min(wait_us);
             }
             None => self.round.unstated = true,
         }
+    }
+
+    /// Whether the endpoint dialled is tried once, by what it states over the session's pace: while
+    /// the link was never up, since zenoh dials the endpoints of a session that closed again
+    /// whatever their first period (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`).
+    #[cfg(feature = "link-times")]
+    fn tries_row_once(&self) -> bool {
+        !self.has_been_up && self.dial_retry.unwrap_or(self.times.pace).tries_once()
     }
 
     /// The round of dials ended with no link: what its endpoints state of the wait after it.
@@ -1123,7 +1184,7 @@ impl LinkData {
         RoundWait
     }
 
-    /// The rounds are counted from the first again, the link being up.
+    /// The rounds are counted from the first again, the link that was up being lost.
     #[cfg(feature = "link-times")]
     fn restart_rounds(&mut self) {
         self.round = RoundWait::NEW;
@@ -1169,10 +1230,12 @@ impl LinkData {
     }
 
     /// The wait of the next round of a session that dials again, whose first is `first_us`, the
-    /// round after it to wait that one grown by the rule.
+    /// round after it to wait that one grown by the rule. A rule of no first wait grows none, as
+    /// zenoh's never does whatever the factor (`commons/zenoh-config/src/connection_retry.rs` @
+    /// `if self.conf.period_init_ms == 0 {`).
     #[cfg(feature = "retry-schedule")]
     fn redial_wait_us(&mut self, first_us: u64) -> u64 {
-        if !self.times.grows() {
+        if !self.times.grows() || self.times.pace.tries_once() {
             return first_us;
         }
         let wait_us = self.redial_next_ms.map_or(first_us, us_of_ms);
@@ -1418,8 +1481,12 @@ impl UnicastLink {
     /// owes no report of a dial; each dial the walk asks for starts from the open's timeout again.
     /// The waits `times` names are read once the endpoint is left with no link
     /// (`LinkData::leave_row`).
+    ///
+    /// Whether the dial is not to be made, the endpoint having been given its one try
+    /// (`PaceRule::tries_once`) in a round before: its owner reports it refused, and the walk goes
+    /// on.
     #[cfg(feature = "link-settings")]
-    pub fn bound_dial(&mut self, times: LifeTimes) {
+    pub fn bound_dial(&mut self, times: LifeTimes) -> bool {
         if self.data.stage == DialStage::Owed {
             self.data.dial_open_us = times.handshake_ms.map(us_of_ms);
             #[cfg(feature = "link-times")]
@@ -1430,6 +1497,23 @@ impl UnicastLink {
                     .then(|| self.data.times.pace.over(times.retry));
                 self.data.dial_attempt_us = times.attempt_ms.map(us_of_ms);
             }
+        }
+        #[cfg(feature = "link-times")]
+        let spent = self.data.rounds > 0 && self.data.tries_row_once();
+        #[cfg(not(feature = "link-times"))]
+        let spent = false;
+        spent
+    }
+
+    /// How many of the session's endpoints the walk that came to the link that is up, or to the
+    /// node another face holds, dialled: those before the one it settled on, or every one where a
+    /// round had ended before.
+    #[cfg(feature = "link-times")]
+    pub fn rows_walked(&self) -> usize {
+        if self.data.rounds > 0 {
+            self.data.endpoints
+        } else {
+            self.data.row
         }
     }
 
@@ -1672,8 +1756,6 @@ impl UnicastLink {
                         {
                             self.data.redial_next_ms = None;
                         }
-                        #[cfg(feature = "link-times")]
-                        self.data.restart_rounds();
                         Some(UnicastLinkEvent::HandshakeDone)
                     }
                     LinkInput::Ended => Some(self.walk_on(now_us, &FROM_HANDSHAKING)),
@@ -1778,9 +1860,10 @@ impl UnicastLink {
                 None
             }
             LinkInput::DialMade if stage != DialStage::Made => {
-                // The handshake is given the open's timeout from the link: a connection slow to
-                // come leaves it no less, whether the dial was answered at once or later.
-                self.data.deadline_us = self.data.deadline_from(now_us);
+                // Of a dial answered at once the two are one instant.
+                if stage == DialStage::Owed || !self.data.times.counts.is_from_dial() {
+                    self.data.deadline_us = self.data.deadline_from(now_us);
+                }
                 self.data.stage = DialStage::Made;
                 Some(UnicastLinkEvent::DialMade)
             }
@@ -1826,9 +1909,12 @@ impl UnicastLink {
         if matches!(role, LinkRole::Taken | LinkRole::Attached) {
             return from.gone;
         }
-        // Only the walk on past the endpoint dialled is held, not a walk sent past the last.
+        // The walk on past the endpoint dialled, not a walk sent past the last: alone held, and
+        // alone the end of a round in which each endpoint had its dial.
+        #[cfg(any(feature = "carries-connect-holds-endpoint", feature = "link-times"))]
+        let next = row == self.data.row.saturating_add(1);
         #[cfg(feature = "carries-connect-holds-endpoint")]
-        let held = self.data.holds_row() && row == self.data.row.saturating_add(1);
+        let held = self.data.holds_row() && next;
         #[cfg(feature = "link-times")]
         self.data.leave_row();
         #[cfg(feature = "carries-connect-holds-endpoint")]
@@ -1843,6 +1929,10 @@ impl UnicastLink {
         }
         let round = self.data.end_round();
         if !self.data.has_been_up {
+            #[cfg(feature = "link-times")]
+            if next && round.none_waits() {
+                self.data.pace.end();
+            }
             let wait_us = self
                 .data
                 .pace
@@ -1873,12 +1963,11 @@ impl UnicastLink {
     /// the life's rest where the session goes on without it, once the retry is over, as zenoh's
     /// client connect fails at its timeout with no endpoint after the held one dialled
     /// (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers_to_retry, false)`);
-    /// `None` for an endpoint that states no wait, which is dialled once, and the walk goes on.
+    /// `None` for an endpoint tried once, and the walk goes on.
     #[cfg(feature = "carries-connect-holds-endpoint")]
     fn hold(&mut self, now_us: u64, from: &WalkEvents) -> Option<UnicastLinkEvent> {
         #[cfg(feature = "link-times")]
-        if self.data.round.states_no_wait() {
-            self.data.round = RoundWait::NEW;
+        if self.data.round.none_waits() {
             return None;
         }
         let round = self.data.end_round();
@@ -1929,6 +2018,8 @@ impl UnicastLink {
         if self.data.role.goes_with_link() {
             return UnicastLinkEvent::LinkGone;
         }
+        #[cfg(feature = "link-times")]
+        self.data.restart_rounds();
         #[cfg(feature = "carries-peer-close-final")]
         let final_close = self.data.peer_closed && !self.data.times.after_peer_close;
         #[cfg(not(feature = "carries-peer-close-final"))]
@@ -1978,6 +2069,8 @@ impl UnicastLink {
         now_us: u64,
     ) -> UnicastLinkEvent {
         if self.data.role == LinkRole::Dial && self.data.redials() && self.data.endpoints > 0 {
+            #[cfg(feature = "link-times")]
+            self.data.restart_rounds();
             #[cfg(feature = "face-departures")]
             {
                 self.data.held_after_departure = true;
@@ -2174,8 +2267,8 @@ impl FaceLife {
 
     /// [`UnicastLink::bound_dial`].
     #[cfg(feature = "link-settings")]
-    pub fn bound_dial(&mut self, times: LifeTimes) {
-        self.0.bound_dial(times);
+    pub fn bound_dial(&mut self, times: LifeTimes) -> bool {
+        self.0.bound_dial(times)
     }
 }
 
@@ -2206,8 +2299,9 @@ pub trait FaceLives: SessionParts {
 
     /// Give the life of the face at place `at` of `faces` the `times` the endpoint of its dial
     /// states (`FaceLife::bound_dial`): a bound and not a move, so no count moves with it.
+    /// Whether the dial is not to be made; no where no face holds the place.
     #[cfg(feature = "link-settings")]
-    fn bound_dial(faces: &mut Self::Faces, at: usize, times: LifeTimes);
+    fn bound_dial(faces: &mut Self::Faces, at: usize, times: LifeTimes) -> bool;
 
     /// What the life of the face at place `at` of `faces` left of its link; `None` where no face
     /// holds the place.
@@ -2338,14 +2432,7 @@ impl<P: FaceLives> SessionState<P> {
         io: &mut I,
     ) -> Result<(), SessionEnded> {
         let (mut input, mut now_us) = (input, now_us);
-        // The bound a dial's endpoint states is the life's before the dial's report reaches it.
-        #[cfg(feature = "link-settings")]
-        let mut bound = None;
         loop {
-            #[cfg(feature = "link-settings")]
-            if let Some(bound) = bound.take() {
-                P::bound_dial(&mut self.faces, at, bound);
-            }
             let Some(effects) = P::tell(&mut self.faces, &mut self.engine, at, input, now_us)
             else {
                 return Ok(());
@@ -2395,10 +2482,17 @@ impl<P: FaceLives> SessionState<P> {
                 io.begin_handshake(self, at)
             } else if let Some(row) = effects.dial() {
                 #[cfg(feature = "link-settings")]
-                {
-                    bound = Some(io.life_times(self, at, row));
+                let spent = {
+                    let times = io.life_times(self, at, row);
+                    P::bound_dial(&mut self.faces, at, times)
+                };
+                #[cfg(not(feature = "link-settings"))]
+                let spent = false;
+                if spent {
+                    LinkInput::DialRefused
+                } else {
+                    io.dial(self, at, row)
                 }
-                io.dial(self, at, row)
             } else {
                 // A wait to dial again is the life's: its wake brings the engine's next look.
                 return Ok(());
@@ -2437,6 +2531,7 @@ mod state_look_tests {
 
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1000,
+        open_counts: OpenCounts::APART,
         redial_ms: NonZeroU64::new(5000),
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
@@ -2494,10 +2589,10 @@ mod state_look_tests {
         }
 
         #[cfg(feature = "link-settings")]
-        fn bound_dial(faces: &mut Lives, at: usize, times: LifeTimes) {
-            if let Some(life) = faces.life_mut(at) {
-                life.bound_dial(times);
-            }
+        fn bound_dial(faces: &mut Lives, at: usize, times: LifeTimes) -> bool {
+            faces
+                .life_mut(at)
+                .is_some_and(|life| life.bound_dial(times))
         }
 
         fn up_mut(faces: &mut Lives, at: usize) -> Option<&mut FaceUp> {
@@ -2711,8 +2806,8 @@ mod state_look_tests {
             "the session ends with the last endpoint's refusal"
         );
         assert_eq!(
-            Parts::up_mut(&mut state.faces, 0).map(|up| up.refusal.clone()),
-            Some(None),
+            Parts::up_mut(&mut state.faces, 0).map(|up| up.refusal.is_none()),
+            Some(true),
             "the refusal is handed out once"
         );
     }
@@ -3297,6 +3392,7 @@ mod tests {
     const MS: u64 = 1000;
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1000,
+        open_counts: OpenCounts::APART,
         redial_ms: NonZeroU64::new(5000),
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
@@ -3396,6 +3492,7 @@ mod tests {
         );
         let endless = LinkTimes {
             open_timeout_ms: u64::MAX,
+            open_counts: OpenCounts::APART,
             redial_ms: Some(NonZeroU64::MAX),
             dial_look_ms: u64::MAX,
             accept_timeout_ms: u64::MAX,
@@ -3449,6 +3546,33 @@ mod tests {
         assert!(late.ends_session());
         link.dial_passed(2000 * MS);
         assert_eq!(link.dial_deadline(), None, "no dial is under way");
+    }
+
+    /// Where the open's time counts from the dial, the handshake has what the dial left of it, and is
+    /// given up at its end: a dial that took 600 ms of 1000 leaves 400. The CONTROL is a session
+    /// whose times count from the link. Turned red by a handshake timed from its link whatever the
+    /// times say (`LinkInput::DialMade` in `dialing`).
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_handshake_has_what_its_dial_left_where_the_open_counts_from_the_dial() {
+        use crate::wire_dialect::WireDialect;
+
+        for (dialect, over_ms) in [(WireDialect::Zenoh, 1000), (WireDialect::Pico, 1600)] {
+            let mut slot = MaybeUninit::uninit();
+            let times = LinkTimes {
+                open_counts: OpenCounts::of(dialect),
+                ..TIMES
+            };
+            let link = made(&mut slot, times, 2);
+            link.input(LinkInput::Open, 0);
+            link.input(LinkInput::DialPending, 0);
+            assert!(link.input(LinkInput::DialMade, 600 * MS).begin_handshake());
+            assert!(link.input(LinkInput::HandshakeBegun, 600 * MS).is_empty());
+            assert!(link.input(LinkInput::Tick, over_ms * MS - 1).is_empty());
+            let over = link.input(LinkInput::Tick, over_ms * MS);
+            assert_eq!(over.end_handshake(), Some(0), "{dialect:?}");
+            assert_eq!(over.dial(), Some(1), "{dialect:?}");
+        }
     }
 
     /// A dial answered at once gives its handshake `open_timeout_ms` from the time the answer
@@ -4244,7 +4368,7 @@ mod tests {
     /// goes on past it, as zenoh's connect tries once an endpoint whose retry has no first period;
     /// the next endpoint is held, and once the hold's wait is over it is that endpoint that is
     /// dialled again, not the first. Turned red by a hold that waits on an endpoint stating no
-    /// wait (`RoundWait::states_no_wait`), or a wait past which the walk starts again at the
+    /// wait (`RoundWait::none_waits`), or a wait past which the walk starts again at the
     /// first endpoint (`LinkData::held`).
     #[cfg(all(
         feature = "carries-connect-holds-endpoint",
@@ -5156,30 +5280,154 @@ mod tests {
         }
     }
 
-    /// An endpoint whose config states a first wait of 0 is dialled again after the smallest wait
-    /// the engine counts, 1 ms, round after round. Turned red by a wait of 0, which dials an
-    /// endpoint that refuses at once again in the same turn without end.
+    /// The statement of an endpoint whose config states a first wait of 0.
+    #[cfg(feature = "link-times")]
+    fn no_first_wait() -> LifeTimes {
+        let mut stated = LinkSettings::default();
+        stated.read_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=0");
+        stated.life_times()
+    }
+
+    /// An endpoint whose config states a first wait of 0 is dialled once until its link is up,
+    /// whatever the open's retry, and dialled again after a loss at the smallest wait the engine
+    /// counts, 1 ms, round after round. Turned red by an open that waits for it, or by a wait of 0
+    /// after the loss, which dials an endpoint that refuses at once again in the same turn without
+    /// end.
     #[cfg(feature = "link-times")]
     #[test]
-    fn an_endpoint_that_states_no_first_wait_waits_the_smallest_one() {
+    fn an_endpoint_that_states_no_first_wait_is_dialled_once_until_its_link_was_up() {
         let times = LinkTimes {
             open_retry: OpenRetry::Endless,
             ..TIMES
         };
-        let mut stated = LinkSettings::default();
-        stated.read_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=0");
-        let stated = stated.life_times();
-        let refused = |link: &mut UnicastLink, now_us: u64| {
-            link.bound_dial(stated);
-            let refused = link.input(LinkInput::DialRefused, now_us);
-            refused.backs_off().then(|| link.wake_at(now_us)).flatten()
-        };
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, times, 1);
         link.input(LinkInput::Open, 0);
-        assert_eq!(refused(link, 0), Some(MS));
-        assert_eq!(link.input(LinkInput::Tick, MS).dial(), Some(0));
-        assert_eq!(refused(link, MS), Some(2 * MS), "held at the smallest");
+        assert!(!link.bound_dial(no_first_wait()), "its one dial is made");
+        assert!(link.input(LinkInput::DialRefused, 0).ends_session());
+
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        bring_up(link, 0);
+        link.input(LinkInput::Ended, 0);
+        #[cfg(feature = "face-departures")]
+        link.input(LinkInput::DepartureTold, 0);
+        for round in 0..3 {
+            assert!(!link.bound_dial(no_first_wait()), "dialled after a loss");
+            let now_us = round * MS;
+            assert!(link.input(LinkInput::DialRefused, now_us).backs_off());
+            assert_eq!(link.wake_at(now_us), Some(now_us + MS), "round {round}");
+            assert_eq!(
+                link.input(LinkInput::Tick, now_us + MS).dial(),
+                Some(0),
+                "round {round}"
+            );
+        }
+    }
+
+    /// An endpoint that states no first wait is passed over in each round after the one that dialled
+    /// it, whichever row it is, and the round comes again at the other's waits, the session's.
+    /// Turned red by a dial asked for again (`UnicastLink::bound_dial` answering no), or by a round
+    /// that ends the walk, or comes sooner, for an endpoint dialled no more
+    /// (`LinkData::leave_row`).
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_round_passes_over_an_endpoint_that_had_its_one_dial() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::Endless,
+            ..TIMES
+        };
+        for once in [0, 1] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, times, 2);
+            let mut asked = link.input(LinkInput::Open, 0);
+            let mut now_us = 0;
+            for (round, wait_ms) in [100, 200, 400].into_iter().enumerate() {
+                for row in 0..2 {
+                    assert_eq!(asked.dial(), Some(row), "round {round}");
+                    let stated = if row == once {
+                        no_first_wait()
+                    } else {
+                        LifeTimes::default()
+                    };
+                    assert_eq!(
+                        link.bound_dial(stated),
+                        row == once && round > 0,
+                        "row {row} of round {round}"
+                    );
+                    asked = link.input(LinkInput::DialRefused, now_us);
+                }
+                assert!(asked.backs_off(), "round {round}");
+                now_us += wait_ms * MS;
+                assert_eq!(link.wake_at(0), Some(now_us), "round {round}");
+                asked = link.input(LinkInput::Tick, now_us);
+            }
+        }
+    }
+
+    /// How many endpoints the walk dialled before it settled is kept while the link is up: those
+    /// before the one it settled on, and every one once a round had ended. Turned red by rounds
+    /// counted from the first again as the link comes up (`LinkData::restart_rounds`).
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_link_that_is_up_says_how_many_endpoints_its_walk_dialled() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::Endless,
+            ..TIMES
+        };
+        for (refusals, walked) in [(0, 0), (1, 1), (3, 3), (4, 3)] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, times, 3);
+            link.input(LinkInput::Open, 0);
+            for _ in 0..refusals {
+                if link.input(LinkInput::DialRefused, 0).backs_off() {
+                    link.input(LinkInput::Tick, 100 * MS);
+                }
+            }
+            link.input(LinkInput::DialMade, 100 * MS);
+            link.input(LinkInput::HandshakeBegun, 100 * MS);
+            assert!(link.input(LinkInput::Established, 100 * MS).bring_up());
+            assert_eq!(link.rows_walked(), walked, "{refusals} refused");
+        }
+    }
+
+    /// The rounds after a loss of a session whose rule has no first wait stay at its first re-dial
+    /// wait whatever its factor. The CONTROL grows. Turned red by a rule that grows the raised wait
+    /// (`LinkData::redial_wait_us`).
+    #[cfg(all(feature = "retry-schedule", feature = "carries-reconnect-pace"))]
+    #[test]
+    fn a_redial_rule_of_no_first_wait_never_grows() {
+        for (first_ms, waits_ms) in [(0, [1, 1, 1]), (1, [1, 2, 4])] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(
+                &mut slot,
+                LinkTimes {
+                    redial_ms: NonZeroU64::new(1),
+                    pace: PaceRule {
+                        first_ms,
+                        most_ms: 4000,
+                        factor_bits: 2.0f64.to_bits(),
+                    },
+                    reconnect: Reconnect {
+                        grows: true,
+                        ..Reconnect::AT_ONCE
+                    },
+                    ..TIMES
+                },
+                1,
+            );
+            bring_up(link, 0);
+            link.input(LinkInput::Ended, 0);
+            #[cfg(feature = "face-departures")]
+            link.input(LinkInput::DepartureTold, 0);
+            let mut now_us = 0;
+            for wait_ms in waits_ms {
+                assert!(link.input(LinkInput::DialRefused, now_us).backs_off());
+                now_us += wait_ms * MS;
+                assert_eq!(link.wake_at(0), Some(now_us), "first {first_ms}");
+                assert_eq!(link.input(LinkInput::Tick, now_us).dial(), Some(0));
+            }
+        }
     }
 
     /// A round over several endpoints comes again at the shortest wait one of them states, an

@@ -61,7 +61,7 @@ use crate::text::py_str_list;
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[""],
+    paths: &[".github/workflows", "deploy/soft_jobs.json"],
     env: &[],
     outside: &["the clock"],
 };
@@ -1516,13 +1516,16 @@ fn read_tree(cx: &Context) -> Result<Tree, String> {
     let mut texts = BTreeMap::new();
     let mut sizes = BTreeMap::new();
     let prefix = format!("{WORKFLOWS_DIR}/");
-    for file in corpus.files() {
-        let Some(name) = file.path().strip_prefix(&prefix) else {
+    for path in corpus.under(WORKFLOWS_DIR) {
+        let Some(name) = path.strip_prefix(&prefix) else {
             continue;
         };
         if name.contains('/') || !(name.ends_with(".yml") || name.ends_with(".yaml")) {
             continue;
         }
+        let Some(file) = corpus.file(&path) else {
+            continue;
+        };
         let size = file.bytes().map_err(|e| e.to_string())?.len();
         sizes.insert(file.path().to_string(), size);
         let text = file.text().map_err(|e| e.to_string())?;

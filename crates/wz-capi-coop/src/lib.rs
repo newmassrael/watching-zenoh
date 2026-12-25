@@ -443,8 +443,6 @@ pub use wz_runtime_coop::either_links;
 /// The place of one of two sockets, nested for more, and of each socket alone, its leaves: what a
 /// composer states the place of its links' sockets with (`ComposedLinks::PlacedIn`).
 pub use wz_runtime_coop::erased_socket::{OneDatagram, OneOf, OneStream};
-/// The sockets the links of a composer's stacks hold, and the ones of them its place gives no
-/// rank, by which a composer's test states that no link of its build is refused at its open.
 pub mod held_sockets;
 /// What an ABI composes the links of its system's sockets of, by the links its build carries: the
 /// IP stack's links over a datagram socket and a stream dial (`IpLinks`), the datagram socket of
@@ -486,6 +484,10 @@ pub fn calling_thread() -> usize {
 
 #[cfg(feature = "time-base")]
 pub mod time_base;
+
+// The wall clock a session's own clock tells, by which its node stamps.
+#[cfg(feature = "node-clock")]
+mod wall;
 /// The process's owners of faces turned by a driver of the program's executor.
 #[cfg(feature = "driven-reader")]
 pub use engine::drive_read_team;
