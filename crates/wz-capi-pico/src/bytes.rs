@@ -1875,16 +1875,22 @@ unsafe fn refuse_owned(dst: *mut z_owned_bytes_t) -> ZResult {
     Z_ERR_NULL
 }
 
-/// Refuse a length past [`LEN_MAX`]: `Z_EINVAL`, and `dst` left null as [`refuse_owned`] leaves it.
+/// Refuse the bytes a door is given for an owned payload, slice or string, `dst` left null as
+/// [`refuse_owned`] leaves it: `Z_ERR_NULL` where there are none at `data`, and `Z_EINVAL` for a
+/// length past [`LEN_MAX`].
 ///
 /// # Safety
 /// As [`refuse_owned`]'s.
 #[cold]
 #[inline(never)]
-unsafe fn refuse_length(dst: *mut z_owned_bytes_t) -> ZResult {
+unsafe fn refuse_source(dst: *mut z_owned_bytes_t, data: *const u8) -> ZResult {
     // SAFETY: the caller's.
-    let _ = unsafe { refuse_owned(dst) };
-    crate::result::Z_EINVAL
+    let refused = unsafe { refuse_owned(dst) };
+    if data.is_null() {
+        refused
+    } else {
+        crate::result::Z_EINVAL
+    }
 }
 
 /// Fill `dst` with a payload holding each of `parts` one after another
@@ -2206,61 +2212,53 @@ unsafe fn slice_from(
             NullSource::Counted => data.is_null() && len != 0,
             NullSource::Refused => data.is_null(),
         };
-        if refused {
-            // An owned value is left null, and a view as the caller had it.
-            return match mode.makes {
-                Makes::Bytes | Makes::Slice | Makes::String => refuse_owned(out.cast()),
-                Makes::SliceView | Makes::StringView => Z_ERR_NULL,
+        let makes = mode.makes;
+        if matches!(makes, Makes::SliceView | Makes::StringView) {
+            // A view refused is left as the caller had it.
+            if refused {
+                return Z_ERR_NULL;
+            }
+            // A slice's view and a string's are one layout of a start and a length.
+            *out.cast::<z_view_slice_t>() = z_view_slice_t {
+                _start: data,
+                _len: len,
+                _pad: [0usize; 2],
             };
+            return Z_OK;
+        }
+        if refused || len > LEN_MAX {
+            // SAFETY: the caller's: `out` is not null, so writable as the value made.
+            return unsafe { refuse_source(out.cast(), data) };
         }
         // A null source left here counts no bytes, so it is read as an empty one.
         let start = NonNull::new(data.cast_mut()).unwrap_or(NonNull::dangling());
         // A payload, a slice and a string are each stored by one body (`store_bytes`); a copy
         // and an alias are already of the form a slice or a string keeps, one piece from the start
         // of a block of its own.
-        let made = match (mode.makes, mode.copies) {
-            (Makes::Bytes | Makes::Slice | Makes::String, _) if len > LEN_MAX => {
-                // SAFETY: the caller's: `out` is not null, so writable as the value made.
-                return unsafe { refuse_length(out.cast()) };
-            }
-            (makes @ (Makes::Bytes | Makes::Slice | Makes::String), true) => {
-                // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
-                let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
-                // SAFETY: the lent payload is let go before this returns, and `bytes` outlive it.
-                unsafe { ByteBuf::lent(bytes) }.copy_range(
-                    0,
-                    bytes.len(),
-                    matches!(makes, Makes::String),
-                )
-            }
-            (makes @ (Makes::Bytes | Makes::Slice | Makes::String), false) => {
-                // Bytes that no deleter releases take no block, and dropping the value does nothing.
-                if deleter.is_none() {
-                    // SAFETY: the caller's: `out` is the place of a payload, or of a slice or a
-                    // string, which lies as one, and the bytes live as long as any holder reads
-                    // them.
-                    unsafe {
-                        let made = bytes_from_static_buf(out.cast(), start.as_ptr(), len);
-                        // A slice's and a string's views read the extent as a length, so theirs is
-                        // marked as standing only once a payload takes it over
-                        // ([`ByteBuf::taken_over`]).
-                        if !matches!(makes, Makes::Bytes) {
-                            (*out.cast::<ByteBuf>()).extent = len;
-                        }
-                        return made;
-                    }
+        let made = if mode.copies {
+            // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
+            let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
+            // SAFETY: the lent payload is let go before this returns, and `bytes` outlive it.
+            unsafe { ByteBuf::lent(bytes) }.copy_range(
+                0,
+                bytes.len(),
+                matches!(makes, Makes::String),
+            )
+        } else if deleter.is_none() {
+            // Bytes that no deleter releases take no block, and dropping the value does nothing.
+            // SAFETY: the caller's: `out` is the place of a payload, or of a slice or a string,
+            // which lies as one, and the bytes live as long as any holder reads them.
+            unsafe {
+                let made = bytes_from_static_buf(out.cast(), start.as_ptr(), len);
+                // A slice's and a string's views read the extent as a length, so theirs is marked
+                // as standing only once a payload takes it over ([`ByteBuf::taken_over`]).
+                if !matches!(makes, Makes::Bytes) {
+                    (*out.cast::<ByteBuf>()).extent = len;
                 }
-                ByteBuf::aliased(start.as_ptr(), len, release)
+                return made;
             }
-            (Makes::SliceView | Makes::StringView, _) => {
-                // A slice's view and a string's are one layout of a start and a length.
-                *out.cast::<z_view_slice_t>() = z_view_slice_t {
-                    _start: data,
-                    _len: len,
-                    _pad: [0usize; 2],
-                };
-                return Z_OK;
-            }
+        } else {
+            ByteBuf::aliased(start.as_ptr(), len, release)
         };
         store_bytes(out.cast(), made)
     })
@@ -2369,15 +2367,13 @@ pub(crate) unsafe fn bytes_from_static_buf(
     if bytes.is_null() {
         return Z_ERR_NULL;
     }
-    let start = match NonNull::new(data.cast_mut()) {
-        Some(start) => start,
-        None if len == 0 => NonNull::dangling(),
-        // SAFETY: the caller's: `bytes` is not null, so writable as an owned payload.
-        None => return unsafe { refuse_owned(bytes) },
+    let (start, most) = match NonNull::new(data.cast_mut()) {
+        Some(start) => (start, LEN_MAX),
+        None => (NonNull::dangling(), 0),
     };
-    if len > LEN_MAX {
-        // SAFETY: as above.
-        return unsafe { refuse_length(bytes) };
+    if len > most {
+        // SAFETY: the caller's: `bytes` is not null, so writable as an owned payload.
+        return unsafe { refuse_source(bytes, data) };
     }
     // SAFETY: the caller's, both of the place and of the bytes. The tag word is cleared, as an owned
     // payload's is, and the payload lies in the words before it.

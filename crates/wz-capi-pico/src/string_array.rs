@@ -111,8 +111,9 @@ enum Reads {
 /// the entries after it. The address of its head is the handle a program holds it by
 /// ([`Self::handle`]), so a reader that knows only the head reads it. A push past the block's room
 /// moves the head and the entries to a block of its own of twice the room, and the array's handle
-/// with them; an entry's view never moves, as its own block holds it.
-pub(crate) struct HeldArray(Block);
+/// with them; an entry's view never moves, as its own block holds it. An array of no strings has no
+/// block and is the null one, as zenoh-pico's is, so a program's check answers the same of both.
+pub(crate) struct HeldArray(Option<Block>);
 
 impl HeldArray {
     /// Where the entries lie in the block.
@@ -121,16 +122,25 @@ impl HeldArray {
     /// The entries a push that finds no room asks room for at the least.
     const FIRST: usize = 4;
 
-    /// An array of no strings with room for at least `entries`, or `NoRoom` when the pools have no
-    /// block for it.
+    /// An array of no strings with room for the `entries` its maker pushes next, no block for none,
+    /// or `NoRoom` when the pools have no block for it.
     fn with_room(entries: usize) -> Result<Self, NoRoom> {
+        Ok(Self(match entries {
+            0 => None,
+            entries => Some(Self::block_for(entries)?),
+        }))
+    }
+
+    /// A block of an array of no strings with room for at least `entries`, or `NoRoom` when the
+    /// pools have none.
+    fn block_for(entries: usize) -> Result<Block, NoRoom> {
         let room = entries
             .checked_mul(size_of::<Block>())
             .and_then(|row| row.checked_add(Self::ENTRIES_AT))
             .ok_or(NoRoom)?;
-        let array = Self(Block::with_room(room, 0).ok_or(NoRoom)?);
-        array.lay(0);
-        Ok(array)
+        let block = Block::with_room(room, 0).ok_or(NoRoom)?;
+        Self::lay(&block, 0);
+        Ok(block)
     }
 
     /// An array of copies of `items`, about `count` of them, or [`NoRoom`] with nothing kept when
@@ -147,35 +157,35 @@ impl HeldArray {
         Ok(array)
     }
 
-    /// Where the entries lie, after the head.
-    fn entries(&self) -> *mut Block {
-        self.0
+    /// Where the entries lie in an array's `block`, after the head.
+    fn entries(block: &Block) -> *mut Block {
+        block
             .contents()
             .wrapping_add(Self::ENTRIES_AT)
             .cast::<Block>()
     }
 
-    /// Lay the head over the first `len` entries.
-    fn lay(&self, len: usize) {
+    /// Lay the head of `block` over its first `len` entries.
+    fn lay(block: &Block, len: usize) {
         let head = StringArrayState {
             reads: Reads::Owned {
-                entries: self.entries(),
+                entries: Self::entries(block),
                 len,
             },
         };
         // SAFETY: the block starts with room for the head, aligned to 16, and only its one holder
         // writes it.
-        unsafe { self.0.contents().cast::<StringArrayState>().write(head) };
+        unsafe { block.contents().cast::<StringArrayState>().write(head) };
     }
 
-    /// Whether the block has room for an entry past its first `len`.
-    fn has_room_past(&self, len: usize) -> bool {
+    /// Whether `block` has room for an entry past its first `len`.
+    fn has_room_past(block: &Block, len: usize) -> bool {
         // The entries of a block's bytes, which no count of them can pass the address space in.
         let end = len
             .saturating_add(1)
             .saturating_mul(size_of::<Block>())
             .saturating_add(Self::ENTRIES_AT);
-        end <= self.0.room()
+        end <= block.room()
     }
 
     /// Put a copy of `bytes` after the last string, or `NoRoom` with the array as it was when the
@@ -185,42 +195,58 @@ impl HeldArray {
     fn push(&mut self, bytes: &[u8]) -> Result<(), NoRoom> {
         let entry = entry_of(bytes)?;
         let len = self.len();
-        if !self.has_room_past(len) {
-            let wider = Self::with_room(len.saturating_mul(2).max(Self::FIRST))?;
-            // SAFETY: a block of more entries than the array holds, apart from its own; the entries
-            // are the wider array's from here, and the old one is left with none to let go.
-            unsafe { core::ptr::copy_nonoverlapping(self.entries(), wider.entries(), len) };
-            self.lay(0);
-            *self = wider;
-        }
+        let block = match &self.0 {
+            Some(block) if Self::has_room_past(block, len) => block,
+            narrow => {
+                let wider = Self::block_for(len.saturating_mul(2).max(Self::FIRST))?;
+                if let Some(narrow) = narrow {
+                    // SAFETY: a block of more entries than the array holds, apart from its own; the
+                    // entries are the wider block's from here, and the old one goes with none.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            Self::entries(narrow),
+                            Self::entries(&wider),
+                            len,
+                        );
+                    }
+                }
+                self.0.insert(wider)
+            }
+        };
         // SAFETY: the block has room for an entry past its last, just seen or just made.
-        unsafe { self.entries().add(len).write(entry) };
-        self.lay(len.saturating_add(1));
+        unsafe { Self::entries(block).add(len).write(entry) };
+        Self::lay(block, len.saturating_add(1));
         Ok(())
     }
 
-    /// The handle a program holds the array by, which names its one share of the block.
+    /// The handle a program holds the array by, which names its one share of the block; null for an
+    /// array of no strings.
     fn handle(&self) -> *mut c_void {
-        self.0.contents().cast::<c_void>()
+        self.0
+            .as_ref()
+            .map_or(core::ptr::null_mut(), |block| block.contents().cast())
     }
 
     /// The array `handle` names, its share of the block the answer's from here.
     ///
     /// # Safety
     /// `handle` is one [`Self::handle`] answered of an array not let go of since.
-    unsafe fn of_handle(handle: NonNull<c_void>) -> Self {
+    unsafe fn of_handle(handle: *mut c_void) -> Self {
         // SAFETY: the caller's: the contents of the block the handle holds the share of.
-        Self(unsafe { Block::of_start(handle.cast::<u8>()) })
+        Self(NonNull::new(handle.cast::<u8>()).map(|start| unsafe { Block::of_start(start) }))
     }
 }
 
 impl Drop for HeldArray {
     fn drop(&mut self) {
+        let Some(block) = &self.0 else {
+            return;
+        };
         // SAFETY: the array's own entries, written by its pushes, let go of once and before the
         // block they lie in.
         unsafe {
             core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-                self.entries(),
+                Self::entries(block),
                 self.len(),
             ));
         }
@@ -231,12 +257,23 @@ impl core::ops::Deref for HeldArray {
     type Target = StringArrayState;
 
     fn deref(&self) -> &StringArrayState {
-        // SAFETY: the block holds an array, its head first, while this lives.
-        unsafe { &*self.0.contents().cast::<StringArrayState>() }
+        match &self.0 {
+            // SAFETY: the block holds an array, its head first, while this lives.
+            Some(block) => unsafe { &*block.contents().cast::<StringArrayState>() },
+            None => StringArrayState::NONE,
+        }
     }
 }
 
 impl StringArrayState {
+    /// What an array of no strings, which has no block, is read through.
+    const NONE: &'static Self = &Self {
+        reads: Reads::Owned {
+            entries: core::ptr::null(),
+            len: 0,
+        },
+    };
+
     /// A deep copy: every entry's bytes copied as they are, a lent entry's included.
     ///
     /// An alias is COPIED here on purpose: the callers are the deep-copy paths
@@ -337,11 +374,9 @@ impl z_owned_string_array_t {
         }
     }
 
-    /// The owned array `array`, or the null one where it was refused, the one answer a call with
-    /// no result has, and where it holds no string: an array of none is the null one, as
-    /// zenoh-pico's is, so a program's check answers the same of both.
+    /// The owned array `array`, or the null one where it was refused: the one answer a call with
+    /// no result has.
     pub(crate) fn or_null(array: Result<HeldArray, NoRoom>) -> Self {
-        let array = array.ok().filter(|array| array.len() != 0);
         Self {
             handle: array.map_or(core::ptr::null_mut(), |array| {
                 ManuallyDrop::new(array).handle()
@@ -356,6 +391,14 @@ unsafe fn string_array_state<'a>(
 ) -> Option<&'a StringArrayState> {
     let array = array.as_ref()?;
     (array.handle as *const StringArrayState).as_ref()
+}
+
+/// What the array at `array` is read through, the null one as an array of no strings.
+///
+/// # Safety
+/// `array` is a live loaned string array, not null.
+unsafe fn string_array_read<'a>(array: *const z_loaned_string_array_t) -> &'a StringArrayState {
+    string_array_state(array).unwrap_or(StringArrayState::NONE)
 }
 
 /// Number of strings in the array (pico `z_string_array_len`).
@@ -443,12 +486,10 @@ pub unsafe extern "C" fn z_string_array_loan_mut(
 }
 
 /// # Safety
-/// `handle` must be a live handle of an owned array ([`HeldArray::handle`]).
+/// `handle` must be a live handle of an owned array ([`HeldArray::handle`]), or null.
 unsafe fn free_string_array(handle: *mut c_void) {
-    if let Some(handle) = NonNull::new(handle) {
-        // SAFETY: the caller's.
-        drop(unsafe { HeldArray::of_handle(handle) });
-    }
+    // SAFETY: the caller's.
+    drop(unsafe { HeldArray::of_handle(handle) });
 }
 
 crate::abi::impl_type_facts!(
@@ -573,28 +614,19 @@ unsafe fn string_array_push(
     if array.is_null() {
         return 0;
     }
-    let len = z_string_array_len(array);
+    let state = string_array_read(array);
     let bytes = value
         .as_ref()
         .and_then(|view| crate::abi::view_bytes(view._start, view._len));
-    let Some(bytes) = bytes else {
-        return len;
+    let (Some(bytes), false) = (bytes, state.is_lent()) else {
+        return state.len();
     };
-    let held = match NonNull::new((*array).handle) {
-        Some(_) if string_array_state(array).is_some_and(StringArrayState::is_lent) => return len,
-        // SAFETY: an array that lends no strings is a `HeldArray`, whose share its handle keeps,
-        // written back below.
-        Some(handle) => Ok(HeldArray::of_handle(handle)),
-        None => HeldArray::with_room(HeldArray::FIRST),
-    };
-    let Ok(mut held) = held else {
-        return len;
-    };
+    // SAFETY: an array that lends no strings is a `HeldArray`, whose share its handle keeps.
+    let mut held = ManuallyDrop::new(HeldArray::of_handle((*array).handle));
     // Pools with no block for the copy add nothing, and the count is answered as it was.
     let _ = held.push(bytes);
-    let len = held.len();
-    (*array).handle = z_owned_string_array_t::or_null(Ok(held)).handle;
-    len
+    (*array).handle = held.handle();
+    held.len()
 }
 
 /// Deep-copy a string array (pico `z_string_array_clone`).
@@ -613,11 +645,7 @@ pub unsafe extern "C" fn z_string_array_clone(
     if src.is_null() {
         return crate::result::Z_ERR_NULL;
     }
-    let Some(state) = string_array_state(src) else {
-        // The null array holds no string, and its copy is it.
-        return crate::result::Z_OK;
-    };
-    let copy = match state.copied() {
+    let copy = match string_array_read(src).copied() {
         Ok(copy) => copy,
         Err(no_room) => return no_room.code(),
     };
