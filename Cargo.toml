@@ -332,12 +332,6 @@ members = [
     # Ends a test process when a thread that is no test's panics; it depends on nothing, so a test
     # binary of any crate links it.
     "crates/wz-test-panics",
-    # R311mo (Level B) — isolated multicast-only test crate for the tokio
-    # Session API. Like the wz-mcu-* crates it CANNOT join the `--workspace`
-    # unification (the workspace pulls transport-unicast in from siblings,
-    # gating out the multicast-only Session it tests), so C1/C2 `--exclude`
-    # it and a dedicated isolated lane (C1s) runs it via `-p`.
-    "crates/wz-runtime-tokio-multicast-tests",
     "crates/wz-ap-demo",
     # The binary Layer F measures the codec catalog on (docs/design/footprint-probe.md).
     "crates/wz-footprint-probe",

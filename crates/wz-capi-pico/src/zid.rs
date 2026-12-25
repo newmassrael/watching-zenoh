@@ -43,7 +43,7 @@ use crate::abi::z_owned_string_t;
 use crate::bytes::store_owned_string;
 use crate::pubsub::z_closure_drop_callback_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::{session_handle, z_loaned_session_t};
+use crate::session::{session_handle, session_of, z_loaned_session_t};
 
 /// pico's `ZENOH_ID_SIZE` (`protocol/core.h:59-62`).
 pub const Z_ID_SIZE: usize = 16;
@@ -264,9 +264,9 @@ unsafe fn enumerate_peers(
         // From here every return path must release `taken`, so the body runs
         // inside a closure and the release is unconditional below.
         let rc = (|| {
-            let state = match session_handle(zs) {
-                Some(s) => s,
-                None => return Z_ERR_NULL,
+            let state = match session_of(zs) {
+                Ok(state) => state,
+                Err(code) => return code,
             };
             let call = match taken.call {
                 Some(call) => call,
@@ -469,6 +469,43 @@ mod tests {
 
             assert_eq!(z_id_to_string(core::ptr::null(), &mut out), Z_ERR_NULL);
             assert_eq!(z_id_to_string(&id, core::ptr::null_mut()), Z_ERR_NULL);
+        }
+    }
+
+    /// A list asked of no session is refused with nothing listed and its closure let go of: a null
+    /// loan with `Z_ERR_NULL` and a value that holds no session with `Z_EINVAL`. Turned red by
+    /// `enumerate_peers` telling the two alike.
+    #[test]
+    fn a_list_asked_of_no_session_is_refused_and_lets_its_closure_go() {
+        unsafe extern "C" fn listed(_id: *const z_id_t, context: *mut c_void) {
+            // SAFETY: the closure's context below.
+            unsafe { *context.cast::<(u32, u32)>() }.0 += 1;
+        }
+        unsafe extern "C" fn dropped(context: *mut c_void) {
+            // SAFETY: as above.
+            unsafe { (*context.cast::<(u32, u32)>()).1 += 1 };
+        }
+        // SAFETY: a zeroed loan holds no session; the closures are moved in and their context
+        // outlives the calls.
+        unsafe {
+            let empty: z_loaned_session_t = core::mem::zeroed();
+            for (session, code) in [
+                (core::ptr::null(), Z_ERR_NULL),
+                (core::ptr::from_ref(&empty), crate::result::Z_EINVAL),
+            ] {
+                for list in [z_info_routers_zid, z_info_peers_zid] {
+                    let mut runs = (0u32, 0u32);
+                    let mut closure = z_moved_closure_zid_t {
+                        _this: z_owned_closure_zid_t {
+                            context: core::ptr::from_mut(&mut runs).cast(),
+                            call: Some(listed),
+                            drop: Some(dropped),
+                        },
+                    };
+                    assert_eq!(list(session, &mut closure), code);
+                    assert_eq!(runs, (0, 1));
+                }
+            }
         }
     }
 

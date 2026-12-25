@@ -86,6 +86,11 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the registry's table of face table sets from the build's faces and task cells; a session's limits hold the faces it admits to fewer through ArenaPlan::of",
     ),
     Site::new(
+        "crates/wz-capi-coop/src/engine/registry/placed.rs",
+        "FIRST_KEY",
+        "a constant that parts the page past an arena between its rows and its keys, room the build lays out for one key of its longest; a session's limits hold the keys it admits to shorter ones",
+    ),
+    Site::new(
         "crates/wz-capi-pico/src/process_pool.rs",
         "BUILT_TOKENS",
         "a constant that sizes the process's pool of cancellation tokens from the gets each session's tables hold at most, as TOKEN_PLACES sizes a kernel's table; the pool is reserved for the process, apart from any session's limits",

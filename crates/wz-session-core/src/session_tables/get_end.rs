@@ -12,14 +12,15 @@
 
 use super::GetsOwner;
 use super::{
-    request_of, EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback,
-    RowCallbacks, SessionTables,
+    EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks,
+    SessionTables,
 };
 use crate::bounded::Storage;
 use crate::policy::HeldRepliesAtDeadline;
 use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::RowCall;
 use crate::slot_map::Removal;
+use crate::wire_id::RequestId;
 
 /// Who ends gets: what it marks each it takes with. One value for every take of one end, so each
 /// reads its ender as data and calls nothing through a pointer.
@@ -93,11 +94,12 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
     /// What the get is handed for the deadline that ended it, after what it held and before its
     /// end: zenoh's timeout reply for a get told by reply, none for one told silently
     /// ([`DeadlineTold`]), nor for a get its deadline did not end, a get a pick stopped among them.
-    pub fn timeout_reply(&self) -> Option<ReplyRef<'static>> {
+    /// `rid` is the get's id ([`super::request_of`]), which its caller made for what the get held.
+    pub fn timeout_reply(&self, rid: RequestId) -> Option<ReplyRef<'static>> {
         if self.end != GetFate::TimedOut {
             return None;
         }
-        self.told.reply(request_of(self.handle))
+        self.told.reply(rid)
     }
 
     /// Whether a reply is handed with its timestamp, as its row answered it.

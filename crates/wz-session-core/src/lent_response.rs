@@ -212,9 +212,8 @@ impl<'a> ResponseWriter<'a> {
                     encoding: encoding
                         .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
                     // One of no zid names no source and is left out, as the owned builder leaves it.
-                    source_info: source_info.filter(|info| {
-                        cfg!(feature = "reply-source-info") && !info.zid_prefix().is_empty()
-                    }),
+                    source_info: source_info
+                        .filter(|info| cfg!(feature = "reply-source-info") && !info.zid.is_empty()),
                     attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
                 }
             }
@@ -356,7 +355,7 @@ struct ReplyBody<'r> {
     /// The value's encoding, a Put's or an Err's.
     encoding: Option<crate::reply_stage::ReplyEncoding<'r>>,
     /// The source info, of one that names its source.
-    source_info: Option<&'r crate::sample::SourceInfo>,
+    source_info: Option<crate::sample::SourceRef<'r>>,
     /// The attachment.
     attachment: Option<ReplyRun<'r>>,
 }
@@ -395,7 +394,7 @@ impl ReplyBody<'_> {
         if let Some(info) = self.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-            out.identity(info.zid_prefix(), info.eid, Some(info.sn));
+            out.identity(info.zid, info.eid, Some(info.sn));
         }
         if let Some(attachment) = &self.attachment {
             // The attachment is under the id of the arm it rides.
@@ -657,9 +656,7 @@ mod codec_parts {
                 PartsKind::Reply {
                     source_info: Some(info),
                     ..
-                } if !info.zid_prefix().is_empty() => {
-                    identity_bytes(info.zid_prefix(), info.eid, Some(info.sn))
-                }
+                } if !info.zid.is_empty() => identity_bytes(info.zid, info.eid, Some(info.sn)),
                 _ => Vec::new(),
             };
             #[cfg(feature = "reply-source-info")]
@@ -892,7 +889,7 @@ mod tests {
                                                 .map(crate::reply_stage::ReplyEncoding::of),
                                             timestamp,
                                             attachment: attachment.map(ReplyRun::of),
-                                            source_info,
+                                            source_info: source_info.map(SourceInfo::view),
                                         },
                                     };
                                     assert_eq!(
@@ -1440,7 +1437,7 @@ mod tests {
                                     encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                     timestamp,
                                     attachment: attachment.map(ReplyRun::of),
-                                    source_info,
+                                    source_info: source_info.map(SourceInfo::view),
                                 },
                             };
                             direct_matches_generic(parts);

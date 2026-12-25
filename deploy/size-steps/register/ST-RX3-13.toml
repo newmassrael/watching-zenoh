@@ -1,0 +1,20 @@
+title = "a message on a key with a plan is walked by the rows the plan names"
+design = "docs/size/steps/turn-work.md"
+section = "9.6"
+status = "branch"
+branch = "st-rx3-12-1225"
+change = "I575fe21531c19ff78934d083524e53ec5a5bb46d"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the instructions of a message on a planned key: 84 a row the key does not reach at main d1ca3bd473b, 1,260 with
+# fifteen such rows. At 39031ca2ecd over main 24aba89a32a two keys in turn in the build of one thread take 1,396 less a
+# message, 6,052 to 4,656 against the target's 4,315, and the count no longer grows with the subscriptions. The three images
+# keep no plan: nostd is 32 less as a pin reads a row's fence after its reach, read with ST-RX3-12 at fc954babfa7 over
+# main 319120f0588 (nostd -144, pdef -128, api -128, RAM 0).
+measured = ["nostd=-32", "pdef=+0", "api=+0"]
+estimate = [-200, 100]
+deletes = [
+    "the question put to every row of the table whether the key's plan names it",
+]
+after = ["ST-RX3-7"]

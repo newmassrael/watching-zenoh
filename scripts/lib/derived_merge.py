@@ -291,6 +291,14 @@ import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, 
 from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, read_decl_toml, tool_entry,  # noqa: E402
                        tool_prefix, venv_sites)
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {
+    "--check": ("bx.toml", "mnemosyne.toml", ".gitattributes", ".gitmodules", ".githooks/**", "scripts/**",
+                "configs/**", "deploy/**", "vendor/zenoh-pico", "crates/wz-capi-core/src/lib.rs",
+                "crates/wz-capi-pico/src/lib.rs", "crates/wz-session-core/src/static_key_ids/fixture.json",
+                "crates/wz-zenoh/Cargo.toml", "crates/wz-zenoh/DEFAULT_CONFIG.json5"),
+}
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 LOCK = "Cargo.lock"

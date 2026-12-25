@@ -64,7 +64,10 @@ before submission: nothing of them has to wait for the integrator.
      gate `calls`); whether each test it adds behind a feature has a
      leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
-     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the landing
+     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether each job whose entry
+     of job_reads.toml it changes is read as the entry says, or without one (`lane_digest.py --range`,
+     gate `job-reads`), where a job whose entry stands while a script it runs changed is Layer C0's to
+     find after the landing; whether the landing
      can write the feature models its crates' manifests give (`sce_feature_model.py --owed`, gate `model`,
      which says those it writes); and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
@@ -172,9 +175,12 @@ from git_tree import (  # noqa: E402
     FIXTURE_COMMIT_ENV,
     Fixture,
     GitError,
+    checkout_apart,
     clean_env,
     git,
+    held_submodules,
     in_scratch,
+    link_submodules,
     repo_env,
     scope_env,
     scratch_objects,
@@ -212,10 +218,13 @@ ITEM_REFS = ("refs/bx-land/{target}/items/{id}", "refs/heads/bx-land/{target}/it
 COMMITS_SHOWN = 6
 #: How many paths a line of the report names.
 PATHS_SHOWN = 4
-#: How many of its last lines a gate that refuses is told by.
+#: How many of its lines a gate that refuses is told by (`why_shown`).
 GATE_LINES_SHOWN = 20
 #: How many of them one that could not judge is told by, in a line.
 WHY_SHOWN = 6
+#: A line in which a gate says what fails, and one that says a case passed, whatever the case is named.
+SAYS_FAIL = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
+SAYS_PASS = re.compile(r"\s*\[?ok\b|.*: ok$")
 #: How a gate that passes says of a file the item leaves behind that the landing's derive writes it.
 LANDING_WRITES = "the landing writes "
 #: The seconds after which the gates, the merges or a question of the fleet are given up. Nothing they do takes
@@ -304,8 +313,8 @@ LANES_READS = (":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", "scripts/lib/lane
 TIP_GATES = (
     # a test the item adds behind a feature no leg builds, and a leg of its own that
     # selects none (leg_filter_gate.py, "Who answers for one"). What two items make together is no item's,
-    # so the landing writes it down and refuses nothing. A leg that selects none judges nothing on main
-    # until Layer C0s says so.
+    # and the night's census lists it. A leg that selects none judges nothing on main until Layer C0s
+    # says so.
     TipGate("legs", "scripts/lib/leg_filter_gate.py",
             ("python3", "-I", "-B", "scripts/lib/leg_filter_gate.py", "--range", "{base}..{head}")),
     # what the lanes declare held to the workspaces and the dispatch table. An item
@@ -313,6 +322,13 @@ TIP_GATES = (
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
     TipGate("lanes", "scripts/lib/lanes_gate.py", ("python3", "-I", "-B", "scripts/lib/lanes_gate.py", "--check"),
             reads=LANES_READS),
+    # the entries of job_reads.toml the item adds, takes out or gives other
+    # packages, each held to what the reader reads of its job. A row taken out that its job still needs
+    # keys the job by the whole tree, and the leg of Layer C0 that says so runs after the landing. It is
+    # asked only where the item moves that file, since reading one job takes tens of seconds.
+    TipGate("job-reads", "scripts/lib/lane_digest.py",
+            ("python3", "-I", "-B", "scripts/lib/lane_digest.py", "--range", "{base}..{head}"),
+            reads=("scripts/lib/job_reads.toml",)),
     # the feature models the state machines are gated by, each written by the landing
     # from its crate's manifest (the action `feature-models`). One the item leaves behind its manifest is
     # said and refuses nothing; a manifest the landing could write no model from is refused, since every
@@ -322,7 +338,8 @@ TIP_GATES = (
     # the arms of the gate modules the item changes, or that declare they read
     # a path it changes, and the selftest of a shell script it changes, each an arm that builds
     # nothing (changed_gate_selftests.py). Without it a
-    # table changed by one commit met the module that reads it only in a lane after the landing.
+    # table changed by one commit met the module that reads it only in a lane after the landing. What
+    # such an arm already says of main's tip is main's, and refuses no item.
     TipGate("arms", "scripts/lib/changed_gate_selftests.py",
             ("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{base}..{head}"),
             tells=True),
@@ -739,6 +756,25 @@ def _applied(root: Path, base: str, path: str) -> bool:
     return bool(_text(root, "log", "--max-count=1", "--full-history", "--format=%h", base, "--", path).strip())
 
 
+def why_shown(words: str, most: int) -> list[str]:
+    """At most `most` lines of what a gate that ended red printed: all of them where they are no more, else first
+    each line that says what fails with the indented lines under it, each given an even share, and then the last
+    of the others. A gate says other things after its finding, and its last lines alone do not say why it is red."""
+    lines = [line.rstrip() for line in words.splitlines() if line.strip()]
+    if len(lines) <= most:
+        return lines
+    heads = [n for n, line in enumerate(lines) if SAYS_FAIL.search(line) and not SAYS_PASS.match(line)][:most]
+    picked: list[int] = []
+    for head in heads:
+        under = head + 1
+        while under < len(lines) and under not in heads and lines[under][:1].isspace() \
+                and under - head < most // len(heads):
+            under += 1
+        picked += range(head, under)
+    others = [n for n in range(len(lines)) if n not in picked]
+    return [lines[n] for n in picked + others[len(others) - (most - len(picked)):]]
+
+
 def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
     """The commits of `side` on `path` that none of `lacking` holds, newest first."""
     log = _text(root, "log", f"--max-count={COMMITS_SHOWN}", "--format=%h %s", side,
@@ -780,55 +816,11 @@ def _with_theirs(root: Path, tree: str, theirs: str, paths: list[str]) -> str:
         return git(root, "write-tree", env=index).decode("ascii").strip()
 
 
-def _submodules(root: Path, at: Path) -> list[tuple[Path, Path]]:
-    """Each submodule of the checkout `at` that the checkout at `root` holds the files of, with those."""
-    top = Path(_text(root, "rev-parse", "--show-toplevel").strip())
-    links = [line.partition("\t")[2] for line in _text(at, "ls-files", "-s", "-z").split("\0")
-             if line.startswith("160000 ")]
-    return [(at / path, top / path) for path in links if (top / path).is_dir() and any(os.scandir(top / path))]
-
-
-def _linked(modules: list[tuple[Path, Path]], linked: bool) -> None:
-    """Each submodule's place in a checkout made a link to its files in another, or an empty directory."""
-    for place, files in modules:
-        if place.is_symlink():
-            place.unlink()
-        elif place.is_dir():
-            place.rmdir()
-        if linked:
-            place.parent.mkdir(parents=True, exist_ok=True)
-            place.symlink_to(files, target_is_directory=True)
-        else:
-            place.mkdir()
-
-
-def _checkout_apart(root: Path, commit: str, at: Path) -> None:
-    """`at` made a repository with a clean checkout of `commit`: the clone of `root`, by links, with a HEAD,
-    an index and an object store of its own. What a program run there asks git of the refs, the configuration or
-    what the clone keeps is the clone's; no variable of the environment says where the objects are, so none of a
-    gate's own programs loses them; and what is written there goes with the directory."""
-    common = Path(_text(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-    objects = _text(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").strip()
-    of = at / ".git"
-    for sub in ("info", "pack"):
-        (of / "objects" / sub).mkdir(parents=True)
-    (of / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
-    for entry in os.scandir(common):
-        # Those of one checkout, and what another program holds the clone by.
-        if entry.name not in ("index", "objects", "logs", "worktrees", "config.worktree") \
-                and not entry.name.endswith(("HEAD", ".lock", ".pid")):
-            (of / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
-    (of / "HEAD").write_text(f"{commit}\n", encoding="ascii")
-    git(at, "read-tree", commit)
-    git(at, "checkout-index", "--all", "--index", "--quiet")
-    _linked(_submodules(root, at), True)
-
-
 def candidate(root: Path, base: str, head: str, at: Path, within: float = ENDS_SECS) -> str:
     """`at` made a checkout of the commit the integrator would make of `head` on `base` alone, and that commit;
     of `base`, and nothing, where git's merge of them conflicts. The merge is made there, by the drivers main
     declares and their programs as main holds them: a branch left main with an older copy of either."""
-    _checkout_apart(root, base, at)
+    checkout_apart(root, base, at)
     # The author of main's tip: the integrator's, whom the gates of a published name let by.
     name, email, date = _text(at, "log", "-1", "--format=%an%x00%ae%x00%ct", base).strip().split("\0")
     who = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER")
@@ -841,11 +833,11 @@ def candidate(root: Path, base: str, head: str, at: Path, within: float = ENDS_S
                      env=who).decode("ascii").strip()
         # Read after the scope, by programs that know nothing of it.
         shutil.copytree(scope_env(at)["GIT_OBJECT_DIRECTORY"], at / ".git" / "objects", dirs_exist_ok=True)
-    modules = _submodules(root, at)
-    _linked(modules, False)
+    modules = held_submodules(root, at)
+    link_submodules(modules, False)
     git(at, "read-tree", "-m", "-u", "--no-recurse-submodules", base, commit)
     (at / ".git" / "HEAD").write_text(f"{commit}\n", encoding="ascii")
-    _linked(_submodules(root, at), True)
+    link_submodules(held_submodules(root, at), True)
     return commit
 
 
@@ -1269,7 +1261,7 @@ class Gates:
             self.running.append(one)
 
     def told(self, stages: Stages) -> tuple[list[tuple[TipGate, str]], list[str], list[str]]:
-        """The gates that refuse the merge, each with the end of what it printed; what those that pass say
+        """The gates that refuse the merge, each with why (`why_shown`); what those that pass say
         of it; and why each that did not judge it did not. A status reads as the hook reads it
         (scripts/lib/push-verdict.sh), and each gate's own seconds are kept in `stages`."""
         ends = time.monotonic() + self.within
@@ -1290,11 +1282,11 @@ class Gates:
                 self.notes += [f"gate {name}: {' '.join(line.split())}" for line in words.splitlines()
                                if one.gate.tells and line.startswith("  ")]
                 continue
-            shown = words.strip().splitlines()[-GATE_LINES_SHOWN:]
             if status == 2 or status >= 126 or status < 0:
-                self.unknown.append(f"gate {name} could not judge it (rc {status}): {' | '.join(shown[-WHY_SHOWN:])}")
+                why = " | ".join(why_shown(words, WHY_SHOWN))
+                self.unknown.append(f"gate {name} could not judge it (rc {status}): {why}")
             else:
-                self.refused.append((one.gate, "\n".join(shown)))
+                self.refused.append((one.gate, "\n".join(why_shown(words, GATE_LINES_SHOWN))))
         return self.refused, self.notes, self.unknown
 
     def end(self) -> None:
@@ -1998,6 +1990,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
 
 def selftest() -> int:
     failures: list[str] = []
+    # `--tip` runs this as a gate of a tip that changes this file, with no build let; the cases say
+    # themselves which of theirs may build.
+    os.environ.pop(TOOL_BUILD, None)
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
         print(f"  selftest -- {name}: {'ok' if ok else 'FAIL ' + str(detail)}")
@@ -2368,6 +2363,19 @@ def selftest() -> int:
         # Red when a gate past its time refuses the item, is waited for without end, or passes.
         expect("a gate that does not end in its time is unknown",
                got == [] and unknown == ["gate slow did not end in 0 s"], (got, unknown))
+        # Red while a gate's finding is lost behind what it says after it.
+        after = [f"counted anew {n}" for n in range(30)]
+        finding = ["held-counts: FAIL -- two holders", "  - a: 3, main has 2", "  - b: new"]
+        expect("a gate is told first by the lines that say what fails, and then by its last",
+               why_shown("\n".join(["reads 4 files", *finding, *after]), 5) == [*finding, *after[-2:]],
+               why_shown("\n".join(["reads 4 files", *finding, *after]), 5))
+        many = [line for n in range(3) for line in (f"gate {n}: FAIL", *(f"  - {n}.{m}" for m in range(9)))]
+        expect("and each of several findings has a share",
+               why_shown("\n".join(many + after), 6) == [f"{line}" for n in range(3) for line in (f"gate {n}: FAIL", f"  - {n}.0")],
+               why_shown("\n".join(many + after), 6))
+        expect("a case that passes names no finding, and what is short is shown as it was said",
+               (why_shown("\n".join(["  [ok] a FAIL is told", "a FAIL is told: ok", *after]), 2), why_shown("a\nb: FAIL\n", 2))
+               == (after[-2:], ["a", "b: FAIL"]))
         got, said, unknown = gates_say(start, judged, (
             gate("tells", "echo '  ok     a.py --selftest (0.1 s)'; echo one arm", tells=True), gate("quiet", "echo '  ok'")))
         expect("a gate that tells says what it ran where it passes, and another does not",
@@ -2521,6 +2529,33 @@ def selftest() -> int:
         followed = fx.commit({**to_root, "scripts/lib/lanes.toml": declared.replace("crates:app", ".:app")})
         got, said, unknown = gates_say(in_crates, followed, lane_gate)
         expect("and one whose declaration follows the workspace passes", got == [] and said == [], (got, said))
+        # Gate `job-reads`: the real check, over a job whose build only its entry says.
+        of_rows = ("import sys\nfrom pathlib import Path\n"
+                   f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport lane_digest\n"
+                   "assert sys.argv[1] == '--range'\n"
+                   "found, asked = lane_digest.changed_row_findings(Path.cwd(), *sys.argv[2].split('..'))\n"
+                   "print('\\n'.join(found))\nsys.exit(1 if found else 0)\n")
+        rows, head_row = "scripts/lib/job_reads.toml", 'schema = "wz-job-reads/1"\n'
+        one_row = head_row + '\n[[job]]\nid = "ci.yml:built"\npackages = ["crates:app"]\nreason = "read at run time"\n'
+        build = '      - run: for p in $(cat list); do cargo build -p "$p"; done\n'
+        workflow = "on: push\njobs:\n  built:\n    runs-on: ubuntu-latest\n    steps:\n" + build
+        at(in_crates)
+        with_rows = fx.commit({"scripts/lib/lane_digest.py": of_rows, rows: one_row, ".github/workflows/ci.yml": workflow})
+        rows_gate = tuple(g for g in TIP_GATES if g.name == "job-reads")
+        rowless = fx.commit({rows: head_row})
+        got, said, unknown = gates_say(with_rows, rowless, rows_gate)
+        # Red when a row a job is unreadable without can land out, or the gate is not among TIP_GATES.
+        expect("an item that takes out a row its job still needs is refused, for that job",
+               [g.name for g, _ in got] == ["job-reads"]
+               and "job ci.yml:built cannot be read without an entry" in got[0][1] and said == [], (got, said))
+        read_whole = fx.commit({".github/workflows/ci.yml": workflow.replace(build, "      - run: cargo build -p app\n")})
+        got, said, unknown = gates_say(with_rows, read_whole, rows_gate)
+        expect("CONTROL: the row taken out with the call it stood for passes", got == [] and said == [], (got, said))
+        at(with_rows)
+        unread = fx.commit({".github/workflows/ci.yml": workflow + "  other:\n    runs-on: ubuntu-latest\n    steps:\n" + build})
+        got, said, unknown = gates_say(with_rows, unread, rows_gate)
+        # The bound the gate states: such a job is Layer C0's to find.
+        expect("and an item that changes no row is not asked", got == [] and said == [], (got, said))
         at(judged)
         with_verify = judged
         # Gate `model`, its script's part played by one that holds a manifest's names to its model.

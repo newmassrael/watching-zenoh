@@ -51,7 +51,7 @@ use crate::bounded::Storage;
 use crate::driver_loop::OwedToProjection;
 use crate::network_message::ResponseRead;
 use crate::reply_sink::{ReplyKind, ReplyRef, ReplySink};
-use crate::sample::SourceInfo;
+use crate::sample::SourceRef;
 use crate::wireexpr_resolve::{
     resolve_wireexpr_viewed_held, KeyexprBuf, KeyexprPastBound, MappingSpaces,
 };
@@ -79,7 +79,7 @@ struct LentBody<'r, 'f> {
     /// The value's encoding for a Put, the error's for an Err, none for a Del.
     encoding: Option<(u32, Option<&'r [u8]>)>,
     attachment: Option<&'r [u8]>,
-    source_info: Option<SourceInfo>,
+    source_info: Option<SourceRef<'r>>,
     timestamp: Option<&'r Timestamp<'f>>,
 }
 
@@ -144,8 +144,8 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
 }
 
 /// The body of a Reply as a lent reply delivers it: its Put or its Del read as a publication's
-/// body is ([`PublicationBody::lent`]), the source info decoded under the gate the owned path
-/// reads it under. `Ok(None)` for an unknown inner body tag or a kind this build does not deliver,
+/// body is ([`PublicationBody::lent`]), the source info under the gate the owned path reads it
+/// under. `Ok(None)` for an unknown inner body tag or a kind this build does not deliver,
 /// which the owned path drops too, and the fallback for a Put whose payload is sliced.
 ///
 /// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
@@ -194,10 +194,12 @@ fn lent_reply_body<'r, 'f>(
     feature = "pubsub-delete",
     feature = "query-reply"
 ))]
-fn kept_source_info(entry: Option<&wz_codecs::ext_entry::ExtEntryView<'_>>) -> Option<SourceInfo> {
+fn kept_source_info<'r>(
+    entry: Option<&'r wz_codecs::ext_entry::ExtEntryView<'_>>,
+) -> Option<SourceRef<'r>> {
     #[cfg(feature = "reply-source-info")]
     {
-        crate::sample::extract_source_info_in(entry).map(crate::sample::SourceRef::to_info)
+        crate::sample::source_info_of_entry(entry)
     }
     #[cfg(not(feature = "reply-source-info"))]
     {
@@ -309,17 +311,14 @@ impl super::ReplyReceive {
 
 /// Where a lent reply's key is composed when it is not one text of the peer's tables: the
 /// caller's, held for as long as it holds the reply ([`lend_response`]).
-/// The reply's source info is kept here too, decoded off its chain, for the reply to borrow.
 pub struct ReplyRoom {
     composed: KeyexprBuf,
-    source_info: Option<SourceInfo>,
 }
 
 impl Default for ReplyRoom {
     fn default() -> Self {
         Self {
             composed: KeyexprBuf::new(),
-            source_info: None,
         }
     }
 }
@@ -370,12 +369,9 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
     if view.ts_stack.is_some() {
         return Err(Fallback::Instrumented);
     }
-    let ReplyRoom {
-        composed,
-        source_info,
-    } = room;
     let (keyexpr, held) =
-        match resolve_wireexpr_viewed_held(&view.keyexpr.body, spaces, composed.into()) {
+        match resolve_wireexpr_viewed_held(&view.keyexpr.body, spaces, (&mut room.composed).into())
+        {
             Ok(Some(resolved)) => resolved,
             // An error reply is not about a key: a node that expires a query it forwarded
             // (upstream's routing does) sends its `Timeout` with no key expression at all, and
@@ -388,8 +384,6 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
-    *source_info = body.source_info;
-    let source_info: &'r Option<SourceInfo> = source_info;
     // A Response is read in place only off a link, so it was routed to this node; its bytes are
     // the link's, lent for the call, so the record names no storage to share and a sink that
     // keeps them copies them.
@@ -399,7 +393,7 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
             .encoding
             .map(|(id, schema)| (id, schema.map(crate::byte_run::ReplyRun::of))),
         attachment: body.attachment.map(crate::byte_run::ReplyRun::of),
-        source_info: source_info.as_ref(),
+        source_info: body.source_info,
         timestamp: body.timestamp.map(|ts| crate::reply_stage::TimestampParts {
             time: ts.time,
             zid: ts.zid.into_inner().as_slice(),
@@ -424,7 +418,7 @@ mod tests {
     use crate::driver_loop::InPlaceRecord;
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::response_build::{ResponseErrBuilder, ResponseReplyBuilder};
-    use crate::sample::{EncodingHint, TimestampHint};
+    use crate::sample::{EncodingHint, SourceInfo, TimestampHint};
     use alloc::string::String;
     use alloc::vec::Vec;
     use hashbrown::HashMap;
@@ -470,7 +464,7 @@ mod tests {
                 .encoding
                 .map(|(id, s)| (id, s.map(|schema| schema.to_vec()))),
             attachment: reply.attachment.map(|attachment| attachment.to_vec()),
-            source_info: reply.source_info.cloned(),
+            source_info: reply.source_info.map(crate::sample::SourceRef::to_info),
             timestamp: reply
                 .timestamp
                 .map(|stamp| TimestampHint::new(stamp.time, stamp.zid).unwrap()),
@@ -542,7 +536,8 @@ mod tests {
 
     /// A reply read for a caller that hands it to the pending gets itself is what the registry's
     /// own dispatch hands them, field for field, through the same matcher; its key composed in the
-    /// caller's room when it is a peer's id with a suffix; and a key no space holds reads nothing.
+    /// caller's room when it is a peer's id with a suffix, the source it names read in the frame; and a
+    /// key no space holds reads nothing. Turned red by a source copied on its way.
     #[test]
     fn a_reply_lent_to_its_caller_is_what_the_registry_hands_its_sinks() {
         let peer = peer();
@@ -551,6 +546,7 @@ mod tests {
             crate::wire_key::WireKey::from_parts(5, Some("/deeper")).expect("a key"),
             b"composed",
         )
+        .source_info(&SourceInfo::new(&[0xA0, 1, 2], 3, 4))
         .build()
         .expect("build");
         let unknown = ResponseReplyBuilder::new(
@@ -571,6 +567,14 @@ mod tests {
         let Ok(Some(reply)) = lend_response(&decoded, MappingSpaces::from(&peer), &mut room) else {
             panic!("a reply lent where it lies");
         };
+        #[cfg(feature = "reply-source-info")]
+        {
+            let source = reply.record().source_info.expect("the source it says");
+            assert!(
+                wire.as_ptr_range().contains(&source.zid.as_ptr()),
+                "read where the frame holds it"
+            );
+        }
         let (mut registry, log) = recording();
         assert_eq!(registry.dispatch_borrowed(&reply.record()), 1);
         assert_eq!(*log.lock().expect("not poisoned"), owned);

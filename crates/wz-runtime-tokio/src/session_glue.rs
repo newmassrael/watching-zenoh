@@ -168,43 +168,6 @@ pub fn signing_key_from_os_entropy() -> Result<SigningKey, getrandom::Error> {
         .expect("32-byte entropy buffer always satisfies the >= 32 length contract"))
 }
 
-/// R3b — draw a fresh per-handshake nonce from OS-backed cryptographic
-/// entropy. The wz mirror of zenoh drawing `prng.gen::<u64>()` per accepted
-/// handshake (its `PseudoRng` is OS-entropy seeded at transport-manager build).
-/// Pulls 8 bytes from `getrandom` (the same source as
-/// `signing_key_from_os_entropy`) and little-endian-decodes them to a `u64`.
-///
-/// The no_std session core cannot draw entropy (`getrandom` has no bare-metal
-/// backend), so the AP layer draws here and supplies the value to whichever
-/// core-side slot needs it. It consumed two, for the same replay reason on two
-/// different secrets:
-///
-/// - the usrpwd / pubkey responder challenge, where a reused nonce lets a
-///   captured OpenSyn `{user, hmac}` replay against the responder. Since R2779
-///   the session draws those itself, one per method at every InitAck, through
-///   the installed [`OsEntropy`] port — the seam's single draw was one value
-///   shared by every method (open-debt item 803).
-/// - `SessionLinkActions::refresh_cookie_nonce` — the anti-amplification cookie
-///   (R311y813). A reused nonce lets a captured OpenSyn cookie echo replay.
-///
-/// **Ungated as of R311y813** (it was `session-extauth`-only). The cookie
-/// consumer is not behind any feature — every acceptor mints a cookie — and
-/// `new_session_actions` calls this in every build, so widening the gate adds
-/// no dead code to any subset.
-///
-/// The fallible surface returns `getrandom::Error` for the same
-/// sandbox-without-entropy reason as the signing-key draw.
-///
-/// R2783 — the last in-tree caller, the multilink accept seam's one draw per
-/// bundle, is gone: the session draws that challenge at InitAck through the
-/// installed [`OsEntropy`] port too. This stays as the public one-shot draw a
-/// host can still call; nothing in this tree does.
-pub fn nonce_from_os_entropy() -> Result<u64, getrandom::Error> {
-    let mut buf = [0u8; 8];
-    getrandom::getrandom(&mut buf)?;
-    Ok(u64::from_le_bytes(buf))
-}
-
 // The AP profile's entropy source is defined beside the profile's `SessionRuntime` binding,
 // which names it as the session's `EntropyDraw` in every build whose session core declares
 // that item, `transport-unicast` or not; this module is `transport-unicast`'s.
@@ -625,10 +588,9 @@ pub use wz_session_core::push_build::{
 // methods and the crate::session_glue::* paths keep the bare names.
 #[cfg(feature = "codec-declare")]
 pub use crate::owned_declare::{
-    build_declare_kexpr, build_declare_queryable, build_declare_queryable_nonlocal,
-    build_declare_subscriber, build_declare_subscriber_nonlocal, build_declare_token,
-    build_declare_token_nonlocal, build_undeclare_kexpr, build_undeclare_queryable,
-    build_undeclare_subscriber, build_undeclare_token,
+    build_declare_kexpr, build_declare_queryable, build_declare_subscriber, build_declare_token,
+    build_undeclare_kexpr, build_undeclare_queryable, build_undeclare_subscriber,
+    build_undeclare_token,
 };
 // R2702 — `build_declare_final` carries its OWN gate upstream of here
 // (`owned_declare.rs` @ `#[cfg(feature = "declare-final")]`) and was being

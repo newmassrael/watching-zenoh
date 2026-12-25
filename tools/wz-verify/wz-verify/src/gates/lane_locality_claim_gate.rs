@@ -248,7 +248,7 @@ fn false_claims(corpus: &Corpus) -> Result<Tally, String> {
         held,
         repair: "correct the reason: a hosted workflow runs the lane it calls local-only"
             .to_string(),
-        summed: false,
+        ..Tally::default()
     })
 }
 

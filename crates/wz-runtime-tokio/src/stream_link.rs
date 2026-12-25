@@ -113,7 +113,7 @@ pub struct StreamReadDriver<R> {
     /// conclusion does not follow: a link's FIRST POLL IS ITS HANDSHAKE, which
     /// happens before Established, so first poll pinned exactly the universal
     /// width onto a lowlatency link that the paragraph said it was avoiding.
-    /// `lowlatency_e2e` over real TCP measured it. The repair is in
+    /// A lowlatency session over real TCP measured it. The repair is in
     /// [`crate::uring_reactor::UringReactor::attach`], which no longer takes a
     /// width at all — so this moment no longer has to be the one the width is
     /// knowable at, and the only thing left to justify is the cost.

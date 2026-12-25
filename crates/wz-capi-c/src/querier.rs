@@ -965,8 +965,8 @@ mod tests {
 }
 
 /// A querier of the registry asks through the session's engine.
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod engine_tests {
     use std::ffi::CString;
 

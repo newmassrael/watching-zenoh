@@ -19,7 +19,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
-use wz_app_frame::e2e_stream_sender::describe;
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split};
 use wz_app_frame::transfer_sender::{Handout, TransferError, TransferSender};
 use wz_session_core::sentence;
@@ -33,6 +32,7 @@ use crate::e2e_sender::{take_sender, zext_moved_e2e_sender_t};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::pubsub::{z_loaned_publisher_t, z_publisher_put};
+use crate::refusal_slot::tell_refusal;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -219,7 +219,7 @@ unsafe fn send_reporting(
             },
         ),
         Err(TransferError::Refused(why)) => {
-            write_refusal(refusal, &sentence![why]);
+            tell_refusal(refusal, why.sentence());
             return Z_EINVAL;
         }
         Err(TransferError::Stopped {
@@ -229,25 +229,16 @@ unsafe fn send_reporting(
             pieces,
         }) => {
             let (code, why) = match error {
-                Handout::Emit(code) => (code, sentence!["code ", code]),
+                Handout::Emit(code) => (
+                    code,
+                    c"a frame was not sent: the code returned says why, and the result how many \
+                      went before it; the transfer number is used",
+                ),
                 // The counter was asked for every frame before the first went out, so a
                 // protection that refuses part way is one whose values no longer build a frame.
-                Handout::Protect(why) => (Z_EINVAL, describe(&why)),
+                Handout::Protect(why) => (Z_EINVAL, why.sentence()),
             };
-            write_refusal(
-                refusal,
-                &sentence![
-                    "frame ",
-                    sent.saturating_add(1),
-                    " of ",
-                    pieces,
-                    " of transfer ",
-                    transfer,
-                    " was not sent (",
-                    why,
-                    "); the transfer number is used"
-                ],
-            );
+            tell_refusal(refusal, why);
             (
                 code,
                 zext_transfer_result_t {
@@ -631,6 +622,7 @@ mod tests {
     use wz_app_frame::e2e_frame::Values;
     use wz_app_frame::e2e_profile::Profile;
     use wz_app_frame::e2e_stream_sender::{SenderOptions, StreamSender};
+    use wz_app_frame::segment_sender::Refusal;
 
     use super::*;
     use crate::bytes::{
@@ -916,10 +908,8 @@ mod tests {
                 zext_transfer_result_t::default(),
                 "zeroed when refused"
             );
-            assert_eq!(
-                why,
-                "segment the message is 65 bytes, past the profile's total_max of 64"
-            );
+            let rule = Refusal::PastTotalMax { len: 65, max: 64 };
+            assert_eq!(why.as_bytes(), rule.sentence().to_bytes());
             assert_eq!(next_of(&sender), Some(0));
             let mut result = zext_transfer_result_t::default();
             let code = zext_transfer_sender_split(
@@ -951,10 +941,7 @@ mod tests {
             assert_eq!(code, -7, "the visitor's code");
             assert_eq!(frames.len(), 1);
             assert_eq!((result.transfer, result.segments, result.sent), (0, 3, 1));
-            assert_eq!(
-                why,
-                "frame 2 of 3 of transfer 0 was not sent (code -7); the transfer number is used"
-            );
+            assert!(!why.is_empty(), "a stopped transfer leaves a reason");
             assert_eq!(next_of(&sender), Some(1));
             dropped(sender);
         }

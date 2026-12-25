@@ -6,9 +6,8 @@
 //! LAST remaining accept-direction cross-impl gap.
 //!
 //! wz's vsock ACCEPTOR arm (`bind_locator`'s `AnyLocator::Vsock` -> `BoundListener::Vsock`,
-//! plus `accept_raw`'s direct wrap — no post-accept handshake, R311xj) is proven
-//! wz<->wz by `wz_runtime_tokio::vsock_e2e`, but no INDEPENDENT impl had ever dialed
-//! it. This is that proof — the AF_VSOCK sibling of
+//! plus `accept_raw`'s direct wrap — no post-accept handshake, R311xj) had never been
+//! dialed by an INDEPENDENT impl. This is that proof — the AF_VSOCK sibling of
 //! `wz_unixsock_acceptor_zenohd_interop` / `wz_ws_acceptor_zenohd_interop`.
 //!
 //! Vehicle: zenoh-pico has NO vsock client, so a real **zenohd** (built with
@@ -43,7 +42,7 @@
 //! CLI (`z_pub`), AND — unlike the ws/tls/unixsock/udp acceptor legs — a
 //! vsock-capable HOST: AF_VSOCK loopback (`VMADDR_CID_LOCAL`) needs the
 //! `vsock_loopback` kernel module, ABSENT on the hosted CI runner (a bind returns
-//! `EPERM`). So this is HOST-ONLY, exactly like `vsock_e2e`: it runs on a
+//! `EPERM`). So this is HOST-ONLY: it runs on a
 //! vsock-capable host via the `--ignored` Layer Z lane, which SKIPs it when the vsock
 //! oracle is absent (the hosted required job never provisions it). The `zenohd`
 //! substring in the fn name keeps the default Layer E sweep's `--skip zenohd` from

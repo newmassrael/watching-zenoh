@@ -9,7 +9,8 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "router-swap-1223"
 # A step for instructions, held to no growth of an image. Read at c066e15c18d over main 2e0bf05d7b8.
 # Static RAM 0 in each.
-# The cell it is for, a history that meets no token with one thread, is not read yet.
+# Instructions measured on main 4a2f91890ec: a history that meets tokens, the declaring session, 12,383 to 12,142 with
+# one thread and 13,142 to 12,904 with many. The history that meets none is won with one thread, 18,033 against 18,203.
 measured = ["nostd=+0", "pdef=-64", "api=+0", "ship=-96"]
 estimate = [-100, 0]
 deletes = [

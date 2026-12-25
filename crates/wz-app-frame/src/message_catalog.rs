@@ -69,6 +69,7 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ffi::CStr;
 
 use wz_app_schema::catalog_plan::{read_catalog, CatalogJudge, CatalogPlan, ProtectionRefusal};
 use wz_session_core::json5::Json5Value;
@@ -124,6 +125,24 @@ pub enum HandleError {
     Sender(SendError),
     /// The receiver refused its values or keying.
     Receiver(NewError),
+}
+
+impl HandleError {
+    /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
+    /// door tells it and takes no memory for it.
+    pub fn sentence(&self) -> &'static CStr {
+        match self {
+            Self::NoSuchMessage => c"the catalog has no such message",
+            Self::NoSuchNode => c"the catalog has no such node",
+            Self::NotPublisher => c"the node does not publish the message",
+            Self::NotSubscriber => c"the node does not subscribe to the message",
+            Self::Unprotected => c"the message is not protected",
+            Self::NotSupervised => c"the message's reception is not supervised",
+            Self::Document(_) => c"the message's profile or header values are refused",
+            Self::Sender(why) => why.sentence(),
+            Self::Receiver(why) => why.sentence(),
+        }
+    }
 }
 
 wz_session_core::nested_pieces!(HandleError);

@@ -47,8 +47,7 @@ pub struct DeclEvent<'a> {
 /// and not a feature of this crate.
 pub trait RoundCalls: 'static {
     /// The policy of storage the planes' plain tables are of: the lent policy where the session's
-    /// open lends or places their rows, and the on-use policy where each takes its rows at its
-    /// first value ([`Taken::AtFirstUse`](crate::bounded::Taken::AtFirstUse)).
+    /// open lends or places their rows.
     type TablePolicy: SeqsGrow;
 }
 

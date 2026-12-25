@@ -65,7 +65,9 @@ use crate::app_link_table::{
 #[cfg(feature = "app-link-lend")]
 use crate::app_link_table::{Committed, LentPlace};
 #[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, RunKeep, SessionWord};
+use crate::app_link_table::{
+    KeepsStorage, KeptQueues, LentQueues, QueueRows, RunKeep, SessionWord,
+};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
@@ -80,7 +82,7 @@ pub trait AppPort: Send + Sync {
     /// Open `link`, a link of `kind`, for `locator`, which is at most the
     /// [`AppLinkKind::longest_locator`] of `kind` bytes ([`AppTransport::begin_open`]). A
     /// dial of an endpoint is named by the endpoint's locator as it is written, its address not
-    /// written again (`wz-capi-core/include/zext/transport.h`, the program's transport).
+    /// written again (`wz-capi-port/include/zext/transport.h`, the program's transport).
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen;
     /// Send `bytes` on `link`.
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend;
@@ -1187,14 +1189,12 @@ impl SessionTransport {
     /// and the lease withdraws them when it drops.
     pub fn lend_rows<K: KeepsStorage>(&mut self, lent: KeptQueues<K>) -> Option<RowsLease> {
         let KeptQueues { queues, hold } = lent;
+        let QueueRows { rows, queue, .. } = queues.links();
         debug_assert_eq!(
-            queues.queue(),
-            self.queue,
+            queue, self.queue,
             "the session's rows are laid out to its own bound"
         );
-        if queues.rows() == 0
-            || LentQueues::row_bytes(queues.queue()) < LentQueues::row_bytes(self.queue)
-        {
+        if rows == 0 || LentQueues::row_bytes(queue) < LentQueues::row_bytes(self.queue) {
             return None;
         }
         // A keep the table does not take goes back as `hold` drops, after the lock.
@@ -1607,7 +1607,8 @@ mod tests {
             calls_at: CallsAt::NOBODY,
         };
         // SAFETY: no row: nothing is reached through the pointer.
-        let none = unsafe { LentQueues::over(core::ptr::NonNull::dangling(), 0, 0, queue) };
+        let none =
+            unsafe { LentQueues::over(core::ptr::NonNull::dangling(), QueueRows::of(0, 0, queue)) };
         // SAFETY: no row lies in it.
         assert!(session.lend_rows(unsafe { none.kept_by(()) }).is_none());
         assert_eq!(session.rows, None);

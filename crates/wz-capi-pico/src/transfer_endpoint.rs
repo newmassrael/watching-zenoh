@@ -30,6 +30,7 @@ use crate::e2e::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::write_defaults;
+use crate::refusal_slot::tell_refusal;
 use crate::result::ZResult;
 use crate::sized::{Out, SizedOut};
 use crate::sized_in::{read_in, SizedIn};
@@ -2378,7 +2379,7 @@ mod header_tests {
             .arg("-I")
             .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
             .arg("-I")
-            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
+            .arg(crate::zext_headers::include())
             .arg(&program)
             .output()
             .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));

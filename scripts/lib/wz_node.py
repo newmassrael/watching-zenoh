@@ -3860,7 +3860,7 @@ document_bytes = 8
     else:
         expect("a plan with a violation is refused", False)
     expect("a plan with none is held", held_plan(given) is given)
-    memory_h = (ROOT / "crates/wz-capi-core/include/zext/memory.h").read_text(encoding="utf-8")
+    memory_h = (ROOT / wz_config.ZEXT_INCLUDE / "zext/memory.h").read_text(encoding="utf-8")
     struct_text = memory_h[memory_h.index("typedef struct zext_config_plan_t {"):memory_h.index("} zext_config_plan_t;")]
     expect("the struct is memory.h's, its members in their order",
            f"#define ZEXT_CONFIG_PLAN_VIOLATIONS ((size_t){PLAN_VIOLATIONS})" in memory_h

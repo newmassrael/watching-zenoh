@@ -3,7 +3,7 @@
 (* What a program that supplies a session's transport, and the session     *)
 (* that runs over it, may rely on, with no mechanism (SCE ADR 0115, D1):   *)
 (* the contract of zext_transport_t in                                     *)
-(* crates/wz-capi-core/include/zext/transport.h, "the program's transport" *)
+(* crates/wz-capi-port/include/zext/transport.h, "the program's transport" *)
 (* and the sections this names.                                            *)
 (*                                                                         *)
 (* A link is named by the session before the program is asked to open it  *)

@@ -755,6 +755,17 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'nondefault-census-join/C1cn') }}
         run: bash scripts/run-ci.sh --layer C1cn
 
+      # The census leaves each test no leg runs in the directory it joins. A lane that gives one its leg
+      # reads the newest artifact of this name (docs/agent-reference.md, "The tests owed a leg").
+      - name: Keep the tests owed a leg
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-owed-a-leg
+          path: census-units/owed.txt
+          retention-days: 30
+          if-no-files-found: ignore
+
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 600 90 20 '${{ job.status }}'

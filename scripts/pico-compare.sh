@@ -426,6 +426,9 @@ esac
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$root" || exit 2
+# shellcheck source=scripts/lib/zext-include.sh
+source "$root/scripts/lib/zext-include.sh"
+zext_include="$(zext_include_of "$root")" || exit 2
 
 examples="$root/vendor/zenoh-pico/examples/unix/c11"
 pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
@@ -3991,7 +3994,7 @@ perf_external_arm() {
             # A package of wz's built from this tree, with the program's transport: its probe over that transport,
             # against the tree's zext headers, as arm W's (Wapp).
             cc -std=gnu11 -O2 "$root/scripts/host-bench/perf_probe.c" -DZENOH_LINUX -DPERF_WZ_ARM \
-                -DPERF_PROGRAM_TRANSPORT -I"$inc" -I"$root/crates/wz-capi-core/include" \
+                -DPERF_PROGRAM_TRANSPORT -I"$inc" -I"$zext_include" \
                 -o "$dir/bin/perf_probe_Xapp" "$lib" "-Wl,-rpath,$lib_dir" \
                 -lpthread ${cc_args[@]+"${cc_args[@]}"} 2>"$dir/build-probe-Xapp.log" \
                 || perf_fail "arm X's probe over the program's transport did not build (see $dir/build-probe-Xapp.log)"
@@ -4139,7 +4142,7 @@ perf_build() {
         perf_matrix_wz_arm "$dir" Wapp "$(perf_arm_features Wapp)" --first-link ${kept[@]+"${kept[@]}"}
         perf_matrix_wz_arm "$dir" Wudp "$(perf_arm_features Wudp)" --first-link ${kept[@]+"${kept[@]}"}
         perf_probe_build "$dir" P zenohpico
-        perf_wz_probes "$dir" W "$root/crates/wz-capi-core/include"
+        perf_wz_probes "$dir" W "$zext_include"
         perf_external_arm "$dir"
         stamp_tree "$dir/tree-digest"
     else
@@ -4159,7 +4162,7 @@ perf_build() {
 # arm W's three builds named B, Bapp and Budp, and base.json, the reference.json of that build with its commit
 # ($BX_SOURCE_BASE_COMMIT, else the tree's HEAD).
 perf_src_arms() {
-    local src="${1:-}" as="${3:-}" dir work stage commit pair from to features
+    local src="${1:-}" as="${3:-}" dir work stage commit pair from to features tree_include
     [ -d "$src/crates" ] && [ -f "$src/scripts/host-bench/perf_matrix.py" ] \
         || perf_fail "perf-arms: $src holds no tree of this repository"
     case "$as" in
@@ -4205,7 +4208,8 @@ perf_src_arms() {
         { mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to"; } \
             || perf_fail "arm $to did not move into $dir"
     done
-    perf_wz_probes "$dir" "$as" "$work/tree/crates/wz-capi-core/include"
+    tree_include="$(zext_include_of "$work/tree")" || perf_fail "the tree of $commit has no one zext.h"
+    perf_wz_probes "$dir" "$as" "$tree_include"
     # Before arm P's headers leave the stage: a wz-arm build there copies them.
     perf_src_own "$work/tree" "$stage" "$dir" "$as"
     if [ "$as" = W ]; then
@@ -4233,7 +4237,7 @@ json.dump(record, open(sys.argv[3], "w", encoding="utf-8"), indent=1, sort_keys=
 # what laid them out to <dir>/run-text.json. A tree whose wz-arm links no first link, or a host without the tracer,
 # has no plan of its own build, which <dir>/run-text.json says, and why: perf_pair then refuses the pair with it.
 perf_src_own() {
-    local tree="$1" stage="$2" dir="$3" as="$4" pair from to features
+    local tree="$1" stage="$2" dir="$3" as="$4" pair from to features tree_include
     rm -rf "${dir:?}/own" "$dir/run-text.json"
     if ! grep -q -e '"--first-link"' "$tree/scripts/host-bench/perf_matrix.py" \
         || ! grep -q -e '"--run-text"' "$tree/scripts/host-bench/perf_matrix.py"; then
@@ -4252,7 +4256,8 @@ perf_src_own() {
             >"$dir/build-first-$from.log" 2>&1 \
             || perf_fail_log "$dir/build-first-$from.log" "the first link of arm $from did not build (see $dir/build-first-$from.log)"
     done
-    perf_wz_probes "$stage" W "$tree/crates/wz-capi-core/include"
+    tree_include="$(zext_include_of "$tree")" || perf_fail "the tree of the first links has no one zext.h"
+    perf_wz_probes "$stage" W "$tree_include"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$stage" \
         --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
         --server-cpus "$server_cpus" \
@@ -4807,7 +4812,7 @@ batch_build_arms() {
     for size in "${list[@]}"; do
         batch_probe_build "$dir" "P$size" zenohpico
     done
-    batch_probe_build "$dir" W wz_capi_pico -DBATCH_PROBE_DOCUMENT -I"$root/crates/wz-capi-core/include"
+    batch_probe_build "$dir" W wz_capi_pico -DBATCH_PROBE_DOCUMENT -I"$zext_include"
     stamp_tree "$dir/tree-digest"
 }
 
@@ -4930,7 +4935,7 @@ selftest_abi_lay() {
     cp -R "$root/scripts/lib" "$1/scripts/lib" || return 1
     for path in deploy/wz-config.toml docs/abi/capi-pico/register.toml docs/abi/capi-c/register.toml \
         crates/wz-capi-c/include/wz_capi_c.h crates/wz-capi-c/include/wz_capi_c_revision.h \
-        crates/wz-capi-c/src/revision_generated.rs crates/wz-capi-core/include/zext/revision.h \
+        crates/wz-capi-c/src/revision_generated.rs "${zext_include#"$root"/}/zext/revision.h" \
         crates/wz-capi-pico/src/revision_generated.rs crates/wz-capi-pico/src/capabilities_generated.rs; do
         mkdir -p "$1/${path%/*}" && cp "$root/$path" "$1/$path" || return 1
     done

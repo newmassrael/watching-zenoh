@@ -746,11 +746,11 @@ fn a_sessions_own_get_reaches_its_own_background_queryable_inside_the_call() {
     }
 }
 
-// The local calls a thread of the test's own makes while the program's thread drops or closes
-// what they run in: the host's threads are their subject.
-#[cfg(feature = "multi-thread")]
+// The local calls one thread of the program makes while another drops or closes what they run in:
+// the order of the two is their subject, which the model checker searches.
+#[cfg(feature = "model")]
 mod threads;
 // A close that waits for its session's threads under a deadline, under a call of the session's
 // own on either thread.
-#[cfg(all(feature = "multi-thread", feature = "close-keep-closing"))]
+#[cfg(all(feature = "model", feature = "close-keep-closing"))]
 mod closing;

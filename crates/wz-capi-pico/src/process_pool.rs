@@ -99,26 +99,7 @@ use wz_capi_coop::arena::ArenaMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
-#[cfg(not(any(
-    feature = "e2e-sender",
-    feature = "e2e-receiver",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "message-payload",
-    feature = "segment-sender",
-    feature = "transfer-endpoint"
-)))]
-use wz_platform::sync::Lock as PoolsLock;
-#[cfg(any(
-    feature = "e2e-sender",
-    feature = "e2e-receiver",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "message-payload",
-    feature = "segment-sender",
-    feature = "transfer-endpoint"
-))]
-use wz_platform::sync::ThreadsLock as PoolsLock;
+use wz_platform::sync::Lock;
 use wz_session_core::caps;
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
@@ -1923,11 +1904,11 @@ unsafe impl Send for Reserved {}
 /// The library's context of the process: with the lock it is held behind, the one word the process
 /// writes for it. The lock is its once-word: the context is looked for and laid in one hold of it,
 /// so of two threads that make the first object at once one lays it and the other finds it laid. In
-/// a library with a handle several of the program's threads may call, it keeps threads out in a build
-/// of one thread too: the text of such a call's refusal lies in a block of here, taken by that call
-/// and given back by the thread that read it. No other library's pools are reached by two threads
-/// there, and their lock is the build's own.
-static RESERVED: PoolsLock<Reserved> = PoolsLock::new(Reserved::NONE);
+/// a build of one thread it is that build's own and keeps none out: a handle several threads may
+/// call takes nothing from here, its refusals told by sentences of the image
+/// (`crate::refusal_slot::tell_refusal`), but a segment sender's split, which joins each piece in a
+/// block of here: the splits keep one another out themselves (`crate::segment_sender`).
+static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
 
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
 /// first object reserves the region when none is ([`Reserved::region`]); when it cannot be
@@ -1950,7 +1931,7 @@ trait Holder {
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R;
 }
 
-impl Holder for PoolsLock<Reserved> {
+impl Holder for Lock<Reserved> {
     #[inline(always)]
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R {
         self.with(f)
@@ -2860,59 +2841,27 @@ fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
     true
 }
 
-/// A number read beside another thread of the host that holds the lock the context is held behind:
-/// the host's threads are the subject.
+/// A number read under the lock the context is held behind.
 #[cfg(all(test, feature = "advanced", feature = "os-host", any(unix, windows)))]
 mod lock_tests {
     use super::*;
 
-    /// A number is read while another thread holds the lock the context is held behind: the read
-    /// takes the locale's handle under the lock and reads after it, so no holder of the lock keeps
-    /// a time from being read and no path of the read takes the lock again. Turned red by a read
-    /// under the lock (`c_reader` reading inside `RESERVED.with`), which waits here until the
-    /// test gives up on it.
+    /// A number is read while the lock the context is held behind is held: the read takes the
+    /// locale's handle under the lock and reads after it, so no holder of the lock keeps a time
+    /// from being read and no path of the read takes the lock again. The holder is the reading
+    /// thread itself, which a read that takes the lock never gets past. Turned red by such a read.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
                   cannot call"
     )]
-    fn a_number_is_read_while_another_thread_holds_the_context() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-        // A handle of the C library's is no thread's own: the reader thread is handed it.
-        struct Handed(crate::os::CReader);
-        // SAFETY: the locale is read by one thread at a time here, as the C library allows.
-        unsafe impl Send for Handed {}
-        let reader = Handed(c_reader().expect("the test binary's region and its C locale"));
-        let (held, is_held) = mpsc::channel();
-        let (go, may_go) = mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            RESERVED.with(|_| {
-                held.send(())
-                    .expect("the test waits for the lock to be held");
-                let _ = may_go.recv_timeout(Duration::from_secs(30));
-            });
-        });
-        is_held.recv().expect("the holder holds the lock");
-        let (read, was_read) = mpsc::channel();
-        let readers = std::thread::spawn(move || {
-            // Moved whole, as a closure moves only the field it names.
-            let handed = reader;
-            // SAFETY: a NUL-terminated literal and no end, and the locale is the test binary's
-            // context's, which is never let go while the test runs.
-            let number = unsafe { handed.0.strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
-            let _ = read.send(number);
-        });
-        let answered = was_read.recv_timeout(Duration::from_secs(10));
-        let _ = go.send(());
-        holder.join().expect("the holder lets go");
-        readers.join().expect("the reader ends");
-        assert_eq!(
-            answered,
-            Ok(1.5),
-            "the read waited for the lock another thread held"
-        );
+    fn a_number_is_read_while_the_context_is_held() {
+        let reader = c_reader().expect("the test binary's region and its C locale");
+        // SAFETY: a NUL-terminated literal and no end, and the locale is the test binary's
+        // context's, which is never let go while the test runs.
+        let read = || unsafe { reader.strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
+        assert_eq!(RESERVED.with(|_| read()), 1.5);
     }
 }
 

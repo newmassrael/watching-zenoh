@@ -219,26 +219,38 @@ fn run_arm(driver: &Path, keyexpr: &str, arm: &str) -> String {
     );
 
     // Both the PUT and the DELETE must have landed before the observer's log is
-    // read; the driver's own sleeps cover the send side, this covers the
-    // receive side.
-    let _ = wait_for_substring(&mut stdout, "with encoding", Duration::from_secs(10));
-    std::thread::sleep(Duration::from_millis(800));
-    read_all(&stdout)
+    // read, and neither says it was the last. Two plain puts follow the driver's
+    // end on the same key: the observer reads every link that has something each
+    // time round, so what the driver sent is read by the time the first of them is,
+    // and printed by the time the second is. The log is what came before the first.
+    let mut said = String::new();
+    for later in LATER_VALUES {
+        let put = Command::new(zenoh_pico_cli_binary("z_put"))
+            .args(["-k", keyexpr, "-v", later, "-e", &listen, "-m", "client"])
+            .output_bounded()
+            .unwrap_or_else(|e| panic!("{arm}: failed to run z_put: {e}"));
+        assert!(
+            put.status.success(),
+            "{arm}: z_put exited {:?}\n--- its stdout ---\n{}",
+            put.status,
+            String::from_utf8_lossy(&put.stdout)
+        );
+        said = wait_for_substring(&mut stdout, later, Duration::from_secs(20)).unwrap_or_else(
+            |said| panic!("{arm}: the observer never heard the later put {later}:\n{said}"),
+        );
+    }
+    let first_later = said
+        .lines()
+        .position(|line| line.contains(LATER_VALUES[0]))
+        .expect("the later put is in the log");
+    said.lines()
+        .take(first_later)
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
-/// Read a tempfile from the start.
-fn read_all(file: &std::fs::File) -> String {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = file.try_clone().expect("clone file handle");
-    f.seek(SeekFrom::Start(0)).expect("rewind");
-    let mut raw = Vec::new();
-    f.read_to_end(&mut raw).expect("read observer log");
-    // LOSSY, deliberately: an attachment that fails to decode leaves raw bytes
-    // in the observer's output, and the harness must survive that to REPORT it
-    // rather than dying on it. Both arms are read the same way, so a decode
-    // failure still shows up as a difference when only one arm has it.
-    String::from_utf8_lossy(&raw).into_owned()
-}
+/// The values of the puts that follow the driver's, which end its part of the observer's log.
+const LATER_VALUES: [&str; 2] = ["later-first", "later-second"];
 
 /// Drop the lines whose content cannot agree between two runs.
 ///

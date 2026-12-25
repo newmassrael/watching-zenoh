@@ -196,8 +196,10 @@ impl<'a> Metadata<'a> {
         if body.source_info.is_none() {
             body.source_info = self
                 .source_info
+                .as_ref()
                 // SAFETY: a live local.
-                .and_then(|info| unsafe { crate::pubsub::source_info_hint_of(&info) });
+                .and_then(|info| unsafe { crate::pubsub::source_info_hint_of(info) })
+                .map(wz_session_core::sample::SourceRef::to_info);
         }
     }
 }

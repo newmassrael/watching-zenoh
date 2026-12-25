@@ -16,7 +16,7 @@ use crate::filter::{
 };
 use crate::ip_facts::PacketInterface;
 use crate::link::FlowKey;
-use crate::pcapng::InterfaceName;
+use crate::pcapng::InterfaceDescription;
 use wz_session_core::passive::Direction;
 
 /// The names of `(section, id, name)` descriptions.
@@ -24,13 +24,17 @@ fn names(described: &[(usize, u32, Option<&str>)]) -> InterfaceNames {
     InterfaceNames::of(&described_as(described))
 }
 
-fn described_as(described: &[(usize, u32, Option<&str>)]) -> Vec<InterfaceName> {
+fn described_as(described: &[(usize, u32, Option<&str>)]) -> Vec<InterfaceDescription> {
     described
         .iter()
-        .map(|&(section, id, name)| InterfaceName {
+        .map(|&(section, id, name)| InterfaceDescription {
             section,
             id,
+            link_type: crate::link::LINKTYPE_ETHERNET,
             name: name.map(String::from),
+            ts_resol: 6,
+            ts_offset: 0,
+            comments: Vec::new(),
         })
         .collect()
 }
@@ -516,7 +520,7 @@ mod documents {
         let (file, _) = capture();
         let d = crate::Dissection::from_capture(&file).expect("the capture reads");
         let got: Vec<(usize, u32, Option<&str>)> = d
-            .interface_names()
+            .described_interfaces()
             .iter()
             .map(|i| (i.section, i.id, i.name.as_deref()))
             .collect();
@@ -656,10 +660,10 @@ mod documents {
         d.follow_container(&mut cursor, &file[..first])
             .expect("the first window follows");
         let early = crate::node::session_grouping(&d);
-        assert_eq!(d.interface_names().len(), 5);
+        assert_eq!(d.described_interfaces().len(), 5);
         d.follow_container(&mut cursor, &file)
             .expect("the second window follows");
-        assert_eq!(d.interface_names(), whole.interface_names());
+        assert_eq!(d.described_interfaces(), whole.described_interfaces());
         let later = crate::node::session_grouping(&d);
         let iface = Filter::parse("iface == eth1")
             .expect("compiles")

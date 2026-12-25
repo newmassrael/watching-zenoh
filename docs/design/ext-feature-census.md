@@ -309,7 +309,7 @@ it so), so the count and the note describe the build it was before.
 ## 6. How the cells were read, and what the reading misses
 
 The doors of `wz-capi-pico` are the `zext_*` functions declared in
-`crates/wz-capi-core/include/zext.h`, `zext/*.h`, `zext_spi.h` and
+`crates/wz-capi-port/include/zext.h`, `zext/*.h`, `zext_spi.h` and
 `zext_testing.h`, each with the preprocessor conditions it stands under; a
 condition names a capability by `ZEXT_FEATURE_<ID>` or by the upstream switch
 the declaration maps to it. Those of `wz-capi-c` are the `#[no_mangle]`

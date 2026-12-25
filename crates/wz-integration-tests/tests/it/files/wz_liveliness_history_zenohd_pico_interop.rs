@@ -52,21 +52,17 @@ use wz_integration_tests::common::{
     zenoh_pico_cli_binary, ChildGuard,
 };
 
+use super::router_events::{until_a_later_token, until_alive};
+
 /// The literal pico declares, and the exact string the replay must carry. The
 /// subscriber's filter is a wildcard, so a sample naming THIS token can only be a
 /// real intersect against a real declaration, never an echo of the request.
 const PICO_TOKEN: &str = "demo/token/pico";
 const SUB_FILTER: &str = "demo/**";
 
-/// How long the twin waits, AFTER wz reports steady state, before concluding the
-/// replay never came.
-///
-/// A negative assertion is only worth its bound, so this one is anchored rather
-/// than picked: in the positive arm the sample lands within ~2s of the demo
-/// starting, and that arm's own wait below is `SAMPLE_TIMEOUT`. This is longer
-/// than that, so the twin cannot pass merely by being asked earlier than its
-/// sibling was.
-const NO_SAMPLE_WINDOW: Duration = Duration::from_secs(8);
+/// A token declared once wz's subscription stands: wz hears of it with or without
+/// `history`, and of what zenohd replayed before it.
+const LATER_TOKEN: &str = "demo/token/later";
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// One arm of the pair: zenohd, then a pico token holder gated on its OWN
@@ -127,6 +123,9 @@ fn run_arm_inner(history: bool, late: bool) -> String {
         );
     }
 
+    // The banner is pico's own; the declaration still has to reach zenohd.
+    until_alive(&endpoint, PICO_TOKEN, &mut [&mut zenohd, &mut pico_child]);
+
     let demo_stderr = tempfile::tempfile().expect("tempfile for wz-ap-demo stderr");
     let demo_stderr_writer = demo_stderr.try_clone().expect("dup demo stderr handle");
     let mut demo_stderr_reader = demo_stderr;
@@ -182,10 +181,13 @@ fn run_arm_inner(history: bool, late: bool) -> String {
     let outcome = if history {
         wait_for_substring(&mut demo_stderr_reader, &expected, SAMPLE_TIMEOUT)
     } else {
-        // The twin cannot "wait for nothing", so it sleeps its bound and then reads
-        // whatever landed. Anything present is a real replay and a real failure.
-        std::thread::sleep(NO_SAMPLE_WINDOW);
-        Ok(String::new())
+        Ok(until_a_later_token(
+            &endpoint,
+            LATER_TOKEN,
+            &mut demo_child,
+            &mut demo_stderr_reader,
+            &format!("LIVELINESS SAMPLE PUT filter='{SUB_FILTER}' keyexpr='{LATER_TOKEN}'"),
+        ))
     };
 
     let mut demo_captured = read_captured(&mut demo_stderr_reader);
@@ -334,7 +336,7 @@ fn wz_liveliness_history_replays_locally_to_a_late_second_subscriber_behind_zeno
 fn wz_liveliness_without_history_ignores_the_zenohd_routed_token() {
     let captured = run_arm(false);
     assert!(
-        !captured.contains("LIVELINESS SAMPLE"),
+        !captured.contains(&format!("keyexpr='{PICO_TOKEN}'")),
         "history=false is FUTURE-ONLY, but a token declared BEFORE the subscriber was \
          replayed anyway. Either the `history` flag no longer gates the CURRENT bit, or \
          the sibling test's green is not evidence of this atom at all -- it would pass \

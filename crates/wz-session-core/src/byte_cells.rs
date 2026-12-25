@@ -835,8 +835,8 @@ impl<F: CellFlag> LentByteCells<F> {
 }
 
 /// `len` zero bytes on the heap, or `None` when the heap has no room for them: `vec![0; len]`
-/// with no path that ends the program. The one body a link's buffers, a group's and a kept
-/// publish's place are each taken by where they take their memory on use.
+/// with no path that ends the program. The one body a link's records, a group's datagram and a raw
+/// link's frame are each taken by.
 #[cfg(feature = "alloc")]
 pub fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
     let mut bytes = alloc::vec::Vec::new();

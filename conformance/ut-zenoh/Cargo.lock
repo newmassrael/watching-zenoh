@@ -3706,6 +3706,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "socket2 0.6.5",
+ "wz-codegen-build",
  "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
@@ -3719,6 +3720,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "socket2 0.6.5",
+ "wz-codegen-build",
  "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",

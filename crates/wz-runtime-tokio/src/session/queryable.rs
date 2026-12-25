@@ -361,7 +361,9 @@ impl OwnedQueryEvent {
             attachment_lent,
             payload,
             payload_lent,
-            source_info: query.source_info.cloned(),
+            source_info: query
+                .source_info
+                .map(wz_session_core::sample::SourceRef::to_info),
             encoding: query.encoding.map(EncodingHint::of),
             rid: query.rid,
             is_local: query.is_local,
@@ -384,7 +386,7 @@ impl OwnedQueryEvent {
                 .as_ref()
                 .map(|encoding| (encoding.packed_id, encoding.schema.as_deref())),
             attachment: self.attachment.as_deref(),
-            source_info: self.source_info.as_ref(),
+            source_info: self.source_info.as_ref().map(SourceInfo::view),
             is_local: self.is_local,
             requester: self.requester,
             payload_shared: self.payload.as_ref().filter(|_| self.payload_lent),
@@ -1155,7 +1157,7 @@ mod tests {
         let attachment = b"the attachment".to_vec();
         let source = SourceInfo::new(&[0x44; 8], 2, 9);
         let view = QueryRef {
-            source_info: Some(&source),
+            source_info: Some(source.view()),
             is_local: true,
             requester: Some([0x5A; 16]),
             encoding: Some((11, Some(&b"schema"[..]))),
@@ -1182,7 +1184,7 @@ mod tests {
         assert_eq!(kept.keyexpr, "demo/q");
         assert_eq!(kept.rid, 3);
         assert_eq!(kept.requester, Some([0x5A; 16]));
-        assert_eq!(kept.source_info, Some(&source));
+        assert_eq!(kept.source_info, Some(source.view()));
         assert_eq!(kept.encoding, Some((11, Some(&b"schema"[..]))));
         assert_eq!(kept.payload, Some(&value[..]));
         assert_eq!(kept.attachment, Some(&attachment[..]));

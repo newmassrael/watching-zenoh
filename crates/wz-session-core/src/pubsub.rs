@@ -579,8 +579,7 @@ struct InterestSide<P: Storage = Profile> {
     /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
     /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
     /// shares (`INTEREST_SHAPE`), so a face holds the interests its peer asked and not the most it
-    /// could; on the on-use one the rows are taken at the first interest, each a row of the
-    /// session's `SESSION_MAX_INBOUND_SUB_INTERESTS` its key budget holds.
+    /// could.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     rows: InterestTable<P>,
     /// What the answers could not do, counted rather than dropped in silence; see
@@ -3457,59 +3456,6 @@ impl SubscriberPeer<crate::bounded::Static> {
 // value, every sequence holding none.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
 
-#[cfg(feature = "alloc")]
-impl SubscriberPeer<crate::bounded::OnUse> {
-    /// The rows the peer's alias table is counted to, which its first alias takes: the quota it is
-    /// held to ([`Self::limit_aliases_to`]) when it was stated with no alias held, the build's
-    /// `MAX_PEER_KEYEXPR_ALIASES` before.
-    #[cfg(feature = "storage-profile")]
-    pub fn alias_rows(&self) -> usize {
-        self.naming.aliases.capacity()
-    }
-}
-
-/// The alias table of a peer's side on use.
-#[cfg(all(test, feature = "alloc", feature = "storage-profile"))]
-mod on_use_alias_tests {
-    use super::SubscriberPeer;
-    use crate::bounded::OnUse;
-    use crate::limit_binding::{LimitSpec, Quota};
-    use crate::limits::{MaxPeerKeyexprAliases, MaxPeerKeyexprAliasesHeld};
-
-    /// A side whose alias table holds no alias is counted to the quota it is held to, above the
-    /// build's `MAX_PEER_KEYEXPR_ALIASES` (a group's face) or under it, so its first alias takes
-    /// that many rows. Turned red by a `limit_aliases_to` that stores the quota alone
-    /// (`PeerIds::recount` left out), whose table keeps the build's rows.
-    #[test]
-    fn an_on_use_alias_table_is_counted_to_its_quota() {
-        let mut side = SubscriberPeer::<OnUse>::default();
-        let build = crate::caps::MAX_PEER_KEYEXPR_ALIASES;
-        assert_eq!(
-            side.alias_rows(),
-            build,
-            "CONTROL: the build's rows before a quota"
-        );
-        let others = [build.saturating_mul(2), 1];
-        if MaxPeerKeyexprAliases::DOMAIN.is_singleton() {
-            // A build that keeps the build's value alone refuses every other quota itself.
-            for rows in others.into_iter().filter(|rows| *rows != build) {
-                assert!(MaxPeerKeyexprAliasesHeld::select(Quota::at_most(rows)).is_err());
-            }
-            return;
-        }
-        let quota = others
-            .into_iter()
-            .find_map(|rows| MaxPeerKeyexprAliasesHeld::select(Quota::at_most(rows)).ok())
-            .expect("a domain of more than one value holds one of these quotas");
-        side.limit_aliases_to(quota);
-        assert_eq!(
-            Some(side.alias_rows()),
-            quota.get().most(),
-            "the table is counted to its quota"
-        );
-    }
-}
-
 impl SubscriberPeer<Profile> {
     /// An empty side of this build's storage profile, for a session that has heard
     /// nothing yet. `const` where the profile is the static policy, so a session slot
@@ -3800,11 +3746,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
     /// (`alias_refusals`), and the aliases already held are kept, as a lowered soft
-    /// limit keeps what it holds. A table that holds no alias and whose rows are counted when it is
-    /// made is counted to `quota` too ([`PeerIds::recount`]), so a quota above the build's
-    /// (a group's face, which holds every member's) has the rows to hold it, and to the rows it
-    /// was made with for a quota of no most ([`PeerIds::recount_as_made`]), so a place a group's
-    /// face held is counted as a peer's again for its next face whatever the quota bounds.
+    /// limit keeps what it holds.
     #[cfg(feature = "storage-profile")]
     pub fn limit_aliases_to(&mut self, quota: crate::limits::MaxPeerKeyexprAliasesHeld) {
         self.parts().0.limit_aliases_to(quota);
@@ -3986,12 +3928,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     }
 
     /// Hold the peer's alias table to admit at least `rows` ids, what the session reserved for a
-    /// group's members: its quota raised to `rows` where it admits fewer, a table whose rows are
-    /// counted when it is made counted up to them where it is counted fewer and holds no alias
-    /// ([`PeerIds::recount`]), and one whose rows lie in a pool admitting as many whatever one
-    /// peer's bound (`IdMap::bind_reserved`). A quota that admits as many is kept, and so is a
-    /// count of as many rows: a table counted when made holds no more ids than its count,
-    /// whatever its quota admits, so both are asked.
+    /// group's members: its quota raised to `rows` where it admits fewer, a table whose
+    /// rows lie in a pool admitting as many whatever one peer's bound (`IdMap::bind_reserved`). A
+    /// quota that admits as many is kept.
     #[cfg(feature = "storage-profile")]
     pub fn hold_aliases_at_least(&mut self, rows: usize) {
         self.parts().0.hold_aliases_at_least(rows)
@@ -4426,32 +4365,20 @@ impl<P: Storage> SubscriberPeer<P> {
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
     /// (`alias_refusals`), and the aliases already held are kept, as a lowered soft
-    /// limit keeps what it holds. A table that holds no alias and whose rows are counted when it is
-    /// made is counted to `quota` too ([`PeerIds::recount`]), so a quota above the build's
-    /// (a group's face, which holds every member's) has the rows to hold it, and to the rows it
-    /// was made with for a quota of no most ([`PeerIds::recount_as_made`]), so a place a group's
-    /// face held is counted as a peer's again for its next face whatever the quota bounds.
+    /// limit keeps what it holds.
     #[cfg(feature = "storage-profile")]
     pub fn limit_aliases_to(&mut self, quota: crate::limits::MaxPeerKeyexprAliasesHeld) {
         self.naming.alias_quota = quota;
-        let aliases = &mut self.naming.aliases;
         #[cfg(feature = "carries-multicast-declarations")]
         {
             self.naming.members_aliases = 0;
         }
-        match quota.get().most() {
-            Some(rows) => PeerIds::<PeerAliasRow<P>, P::Keys>::recount(aliases, rows),
-            None => PeerIds::<PeerAliasRow<P>, P::Keys>::recount_as_made(aliases),
-        };
     }
 
     /// Hold the peer's alias table to admit at least `rows` ids, what the session reserved for a
-    /// group's members: its quota raised to `rows` where it admits fewer, a table whose rows are
-    /// counted when it is made counted up to them where it is counted fewer and holds no alias
-    /// ([`PeerIds::recount`]), and one whose rows lie in a pool admitting as many whatever one
-    /// peer's bound (`IdMap::bind_reserved`). A quota that admits as many is kept, and so is a
-    /// count of as many rows: a table counted when made holds no more ids than its count,
-    /// whatever its quota admits, so both are asked.
+    /// group's members: its quota raised to `rows` where it admits fewer, a table whose
+    /// rows lie in a pool admitting as many whatever one peer's bound (`IdMap::bind_reserved`). A
+    /// quota that admits as many is kept.
     #[cfg(feature = "storage-profile")]
     pub fn hold_aliases_at_least(&mut self, rows: usize) {
         #[cfg(feature = "carries-multicast-declarations")]
@@ -4465,11 +4392,6 @@ impl<P: Storage> SubscriberPeer<P> {
         };
         if !self.naming.alias_quota.get().admits(rows) {
             self.naming.alias_quota = quota;
-        }
-        // A table whose rows lie in a pool has no count: the rows are those the session reserved.
-        let counted = PeerIds::<PeerAliasRow<P>, P::Keys>::counted_rows(&self.naming.aliases);
-        if counted.is_some_and(|held| held < rows) {
-            PeerIds::<PeerAliasRow<P>, P::Keys>::recount(&mut self.naming.aliases, rows);
         }
     }
 

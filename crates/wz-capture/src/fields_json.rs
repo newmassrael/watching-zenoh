@@ -1080,7 +1080,8 @@ fn document_since_judged<W: DocOut>(
         {
             return None;
         }
-        if !memory.walk.reread.as_ref()?.reads(capture) {
+        let container = memory.walk.reread.as_ref()?;
+        if !container.readable || !container.reads(capture) {
             return None;
         }
         for (walk, flow) in memory.walk.datagram.iter().zip(d.datagram_flows()) {
@@ -1909,11 +1910,48 @@ pub(crate) struct RereadResume {
     /// The walk standing before packet `chunk * REREAD_CHUNK`, for each chunk from
     /// `first_chunk` on that the walk has reached the start of.
     checkpoints: alloc::collections::VecDeque<crate::CaptureCursor>,
-    /// Every packet the walk has passed whose block carries a comment, in
-    /// container order. Kept whole, unlike the checkpoints: a comment on a
-    /// packet older than every held message is still a flow's, and the few
-    /// words it takes follow the commented packets, which are rare.
+    /// Whether the bytes are a container this can read a second time (see
+    /// [`WholeContainer::of`]). A walk that stopped at bytes that are not is
+    /// kept with what it noted, and goes on from there, so the bytes before
+    /// the stop are not read again at every call.
+    readable: bool,
+    /// What the walk noted of the packets and headers it has passed.
+    notes: ContainerNotes,
+}
+
+/// What a walk of the container notes on its way, for the members that say
+/// something of the container as a whole. Kept whole, unlike the checkpoints:
+/// a comment on a packet older than every held message is still a flow's, and
+/// what is noted grows with the headers and the commented packets, which are
+/// few, and not with the packets.
+#[derive(Clone, Debug, Default)]
+struct ContainerNotes {
+    /// The interfaces the headers describe, in file order: a pcapng's IDBs, or
+    /// one for each file header of a classic pcap.
+    interfaces: Vec<crate::pcapng::InterfaceDescription>,
+    /// `(section, packet)` for every section that holds a packet, ascending:
+    /// the number its first packet takes in the container.
+    first_packets: Vec<(usize, usize)>,
+    /// Every packet whose block carries a comment, in container order.
     commented: Vec<CommentedPacket>,
+}
+
+impl ContainerNotes {
+    /// Note what the walk hands on next.
+    fn take(&mut self, event: &crate::CaptureEvent<'_>) {
+        match event {
+            crate::CaptureEvent::Frame(frame) => {
+                if self.first_packets.last().map(|&(section, _)| section) != Some(frame.section) {
+                    self.first_packets.push((frame.section, frame.index));
+                }
+                self.commented.extend(CommentedPacket::of(frame));
+            }
+            crate::CaptureEvent::Interface(described) => self.interfaces.push(described.clone()),
+            crate::CaptureEvent::Secrets(_)
+            | crate::CaptureEvent::Stats(_)
+            | crate::CaptureEvent::Drops(_) => {}
+        }
+    }
 }
 
 impl RereadResume {
@@ -1925,7 +1963,8 @@ impl RereadResume {
             fingerprint: 0,
             first_chunk: 0,
             checkpoints: alloc::collections::VecDeque::from([start]),
-            commented: Vec::new(),
+            readable: false,
+            notes: ContainerNotes::default(),
         }
     }
 
@@ -1937,16 +1976,22 @@ impl RereadResume {
     }
 
     /// Walk `capture` from where the last call stopped to where its bytes end,
-    /// leaving a checkpoint at the start of every chunk it passes. `false` when the
-    /// bytes are not a container this can read a second time (see
-    /// [`Reread::of`]), in which case nothing of it is to be kept.
+    /// leaving a checkpoint at the start of every chunk it passes, and say
+    /// whether the bytes are a container this can read a second time.
     fn advance(&mut self, capture: &[u8]) -> bool {
+        self.readable = self.walk_on(capture);
+        self.fingerprint = container_fingerprint(capture, self.cursor.consumed());
+        self.readable
+    }
+
+    /// [`Self::advance`]'s walk, and its answer.
+    fn walk_on(&mut self, capture: &[u8]) -> bool {
         loop {
             let mut chunk_ended = false;
-            let commented = &mut self.commented;
+            let notes = &mut self.notes;
             let walk = self.cursor.walk(capture, |event| {
+                notes.take(&event);
                 if let crate::CaptureEvent::Frame(frame) = event {
-                    commented.extend(CommentedPacket::of(&frame));
                     if (frame.index + 1) % REREAD_CHUNK == 0 {
                         chunk_ended = true;
                         return core::ops::ControlFlow::Break(());
@@ -1961,7 +2006,7 @@ impl RereadResume {
                     self.checkpoints.push_back(self.cursor.clone());
                 }
                 // To where the bytes end, on a boundary or inside a record, once the
-                // container has begun (see [`Reread::of`]).
+                // container has begun (see [`WholeContainer::of`]).
                 Ok(crate::CaptureWalk::Halted { .. }) if self.cursor.consumed() > 0 => return true,
                 _ => return false,
             }
@@ -2134,7 +2179,7 @@ impl HeadInputs {
         Self {
             reread: reread.is_some(),
             commented: reread
-                .map(|r| r.commented.iter().filter_map(|p| p.flow).collect())
+                .map(|r| r.notes.commented.iter().filter_map(|p| p.flow).collect())
                 .unwrap_or_default(),
         }
     }
@@ -2481,21 +2526,22 @@ fn document_selected<W: DocOut>(
     // packets across containers, and `capture` is the container it follows now:
     // its first packet is `first_packet` in the rows' numbering.
     let first_packet = coordinates.map_or(0, |c| c.container_first_packet());
-    let reread = if tracking {
+    let whole;
+    let (reread, notes) = if tracking {
         // Held only while it reads this container: a walk that begins again
         // dropped it above if it did not.
-        let mut kept = reread_slot.take().unwrap_or_else(RereadResume::new);
-        let readable = kept.advance(capture);
-        if readable {
-            kept.fingerprint = container_fingerprint(capture, kept.cursor.consumed());
-            kept.prune_before(oldest_held_packet(d).saturating_sub(first_packet));
-        }
-        *reread_slot = readable.then_some(kept);
-        reread_slot
-            .as_ref()
-            .map(|kept| Reread::indexed(capture, kept, first_packet))
+        let kept = reread_slot.get_or_insert_with(RereadResume::new);
+        kept.advance(capture);
+        kept.prune_before(oldest_held_packet(d).saturating_sub(first_packet));
+        let kept = &*kept;
+        (
+            kept.readable
+                .then(|| Reread::indexed(capture, kept, first_packet)),
+            &kept.notes,
+        )
     } else {
-        Reread::of(capture, first_packet)
+        whole = WholeContainer::of(capture);
+        (whole.reread(first_packet), &whole.notes)
     };
     // Under `Heads::Changed`, what every head is written from beside its flow,
     // read once for the document; and the heads this document writes, which the
@@ -2704,7 +2750,7 @@ fn document_selected<W: DocOut>(
     write_membership(d.control(), out);
     // Revision 77 — the interfaces a flow's `network.interface_ids` name, and
     // since revision 91 which packets each one's section holds.
-    write_capture_interfaces(capture, first_packet, out);
+    write_capture_interfaces(notes, first_packet, out);
     // Revision 80 — the name lookups, capture-wide because a lookup precedes
     // the flow it names, and when it fails there is no flow.
     write_dns(d.dns(), &tcp_openings(d), out);
@@ -6605,6 +6651,7 @@ fn write_unrowed_comments<W: DocOut>(
         return;
     };
     let mut own = reread
+        .notes
         .commented
         .iter()
         .filter(|packet| packet.flow.as_ref() == Some(flow))
@@ -7632,11 +7679,15 @@ fn write_dns<W: DocOut>(
 /// entry's section takes in the rows' numbering, or `null` while that section
 /// holds no packet. A row's packet is in the section with the greatest
 /// `section_first_packet` not above it.
-fn write_capture_interfaces<W: DocOut>(capture: &[u8], first_packet: usize, out: &mut W) {
+///
+/// Written from what the walk of the container noted on its way
+/// ([`ContainerNotes`]), so it lists what is described before the container
+/// stops reading.
+fn write_capture_interfaces<W: DocOut>(notes: &ContainerNotes, first_packet: usize, out: &mut W) {
     out.key("capture_interfaces");
     out.open_array();
-    let firsts = section_first_packets(capture);
-    for i in capture_interfaces(capture) {
+    let firsts = &notes.first_packets;
+    for i in &notes.interfaces {
         out.open_map();
         out.key("section");
         out.uint(i.section as u64);
@@ -7659,56 +7710,13 @@ fn write_capture_interfaces<W: DocOut>(capture: &[u8], first_packet: usize, out:
         out.key("section_first_packet");
         out.opt_uint(
             firsts
-                .iter()
-                .find(|&&(section, _)| section == i.section)
-                .map(|&(_, packet)| (first_packet + packet) as u64),
+                .binary_search_by_key(&i.section, |&(section, _)| section)
+                .ok()
+                .map(|at| (first_packet + firsts[at].1) as u64),
         );
         out.close_map();
     }
     out.close_array();
-}
-
-/// The interfaces a capture's headers describe, in file order: a pcapng's
-/// IDBs, or one per file header of a classic pcap, as
-/// [`write_capture_interfaces`] lists them.
-fn capture_interfaces(capture: &[u8]) -> Vec<crate::pcapng::InterfaceDescription> {
-    if crate::pcapng::looks_like_pcapng(capture) {
-        return crate::pcapng::interface_descriptions(capture);
-    }
-    crate::pcap::section_headers(capture)
-        .into_iter()
-        .map(|header| crate::pcapng::InterfaceDescription {
-            section: header.section,
-            id: 0,
-            link_type: header.link_type,
-            name: None,
-            // The `if_tsresol` byte that says the same unit.
-            ts_resol: match header.timestamp_unit {
-                crate::pcap::TimestampUnit::Microseconds => 6,
-                crate::pcap::TimestampUnit::Nanoseconds => 9,
-            },
-            ts_offset: 0,
-            comments: Vec::new(),
-        })
-        .collect()
-}
-
-/// `(section, packet)` for every section of `capture` that holds a packet, in
-/// order: the number its first packet takes in the container. Read by the walk
-/// every door reads packets by, to where the container stops reading.
-fn section_first_packets(capture: &[u8]) -> Vec<(usize, usize)> {
-    let mut firsts: Vec<(usize, usize)> = Vec::new();
-    // A container that stops reading part way still holds the sections before
-    // the stop, which is what is listed.
-    let _ = crate::CaptureCursor::new().walk(capture, |event| {
-        if let crate::CaptureEvent::Frame(frame) = event {
-            if firsts.last().map(|&(section, _)| section) != Some(frame.section) {
-                firsts.push((frame.section, frame.index));
-            }
-        }
-        core::ops::ControlFlow::Continue(())
-    });
-    firsts
 }
 
 /// The document's `membership` member (revision 76): the IGMP and MLD messages
@@ -9606,16 +9614,15 @@ fn walk_agrees(walked: &str, framed: &str) -> bool {
 /// # Two shapes, one answer
 ///
 /// A document that keeps nothing between calls reads the whole container into
-/// memory ([`Self::of`]). One that keeps its walk reads a packet from the chunk of
+/// memory ([`WholeContainer::of`]). One that keeps its walk reads a packet from the chunk of
 /// the container that holds it, from the checkpoint before the chunk
 /// ([`RereadResume`]), so what a call costs is the chunks its rows name and not the
 /// container, and a window in the middle of a long capture finds its packets as
 /// well as the first one does.
 struct Reread<'a> {
     packets: RereadPackets<'a>,
-    /// Every packet of the container whose block carries a comment, in
-    /// container order.
-    commented: Vec<CommentedPacket>,
+    /// What the walk of the container noted.
+    notes: &'a ContainerNotes,
     /// The number the container's first packet takes in the rows' numbering:
     /// `0` but for a live handle that went on into a later container of its
     /// capture ([`RowCoordinates::container_first_packet`]). A packet before it is
@@ -9626,7 +9633,7 @@ struct Reread<'a> {
 enum RereadPackets<'a> {
     /// Every whole packet, in the order the container holds them, which is
     /// ascending in `index`.
-    All(Vec<crate::CapturedFrame<'a>>),
+    All(&'a [crate::CapturedFrame<'a>]),
     /// Chunks read on demand.
     Chunked {
         capture: &'a [u8],
@@ -9692,20 +9699,29 @@ impl CommentedPacket {
     }
 }
 
-impl<'a> Reread<'a> {
-    /// The whole container, read once.
-    fn of(capture: &'a [u8], first_packet: usize) -> Option<Self> {
+/// A container read once from its first byte, for a document that keeps nothing
+/// between calls.
+struct WholeContainer<'a> {
+    /// Its packets, or `None` when the bytes are not a container that can be
+    /// read a second time.
+    frames: Option<Vec<crate::CapturedFrame<'a>>>,
+    /// What the walk noted, up to where the container stops reading.
+    notes: ContainerNotes,
+}
+
+impl<'a> WholeContainer<'a> {
+    fn of(capture: &'a [u8]) -> Self {
         let mut frames = Vec::new();
-        let mut commented = Vec::new();
+        let mut notes = ContainerNotes::default();
         let mut cursor = crate::CaptureCursor::new();
         let walk = cursor.walk(capture, |event| {
+            notes.take(&event);
             if let crate::CaptureEvent::Frame(frame) = event {
-                commented.extend(CommentedPacket::of(&frame));
                 frames.push(frame);
             }
             core::ops::ControlFlow::Continue(())
         });
-        match walk {
+        let readable = match walk {
             // To where the bytes end, on a boundary or inside a record — but
             // only once the FILE HEADER is whole. The cursor judges the header
             // before it judges the magic and calls a short one "not all there
@@ -9715,22 +9731,33 @@ impl<'a> Reread<'a> {
             // from bytes that have not become one: the second is not a capture
             // this could be said to have re-read, which is what the whole-file
             // parse always answered.
-            Ok(crate::CaptureWalk::Halted { .. }) if cursor.consumed() > 0 => Some(Self {
-                packets: RereadPackets::All(frames),
-                commented,
-                first_packet,
-            }),
-            Ok(crate::CaptureWalk::Halted { .. }) => None,
+            Ok(crate::CaptureWalk::Halted { .. }) => cursor.consumed() > 0,
             // Fewer than four bytes: the format is not known and nothing was
             // read, which is the empty slice's answer as it always was.
-            Ok(crate::CaptureWalk::Undecided) => None,
+            Ok(crate::CaptureWalk::Undecided) => false,
             // The sink above never asks to stop.
-            Ok(crate::CaptureWalk::Stopped) => None,
+            Ok(crate::CaptureWalk::Stopped) => false,
             // A container that is malformed.
-            Err(_) => None,
+            Err(_) => false,
+        };
+        Self {
+            frames: readable.then_some(frames),
+            notes,
         }
     }
 
+    /// Its packets by the rows' numbering, whose `first_packet` is the number
+    /// of the container's first.
+    fn reread(&self, first_packet: usize) -> Option<Reread<'_>> {
+        Some(Reread {
+            packets: RereadPackets::All(self.frames.as_deref()?),
+            notes: &self.notes,
+            first_packet,
+        })
+    }
+}
+
+impl<'a> Reread<'a> {
     /// The packets of `capture`, read from the checkpoints `resume` holds as the
     /// rows ask for them. `resume` has walked `capture` to its end
     /// ([`RereadResume::advance`]).
@@ -9741,7 +9768,7 @@ impl<'a> Reread<'a> {
                 resume,
                 loaded: core::cell::RefCell::new(Vec::new()),
             },
-            commented: resume.commented.clone(),
+            notes: &resume.notes,
             first_packet,
         }
     }
@@ -11943,13 +11970,17 @@ pub(crate) mod tests {
         // each one's section begins at.
         {
             let pcapng = crate::pcapng::write(&[(crate::link::LINKTYPE_ETHERNET, 6)], &[]);
-            arms.push(members(|out| write_capture_interfaces(&pcapng, 0, out)));
+            arms.push(members(|out| {
+                write_capture_interfaces(&WholeContainer::of(&pcapng).notes, 0, out)
+            }));
             let classic = [
                 crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &[(1, 0, &[1][..])]),
                 crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &[]),
             ]
             .concat();
-            arms.push(members(|out| write_capture_interfaces(&classic, 0, out)));
+            arms.push(members(|out| {
+                write_capture_interfaces(&WholeContainer::of(&classic).notes, 0, out)
+            }));
         }
         // Revision 81 — a comment object, which a capture whose packets carry
         // no comment never opens.
@@ -13656,7 +13687,8 @@ pub(crate) mod tests {
             )
         }
         fn listed(capture: &[u8], first_packet: usize) -> String {
-            members(|out| write_capture_interfaces(capture, first_packet, out))
+            let notes = WholeContainer::of(capture).notes;
+            members(|out| write_capture_interfaces(&notes, first_packet, out))
         }
         let single = crate::pcap::write(LINKTYPE_ETHERNET, &[(1, 0, &[1, 2][..])]);
         assert_eq!(
@@ -16347,7 +16379,8 @@ pub(crate) mod tests {
         let file = crate::pcap::write(LINKTYPE_ETHERNET, &rows);
         let mut kept = RereadResume::new();
         assert!(kept.advance(&file), "the container walks to its end");
-        let whole = Reread::of(&file, 7).expect("the container reads");
+        let read = WholeContainer::of(&file);
+        let whole = read.reread(7).expect("the container reads");
         let chunked = Reread::indexed(&file, &kept, 7);
         for reread in [&whole, &chunked] {
             assert!(reread.packet(6).is_none(), "6 was an earlier container's");

@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn a_transport_lies_in_the_programs_storage_and_a_null_one_is_refused() {
         assert!(
-            include_str!("../../wz-capi-core/include/zext/transport.h").contains(&format!(
+            crate::zext_headers::TRANSPORT_H.contains(&format!(
                 "#define ZEXT_TRANSPORT_STORAGE_SIZE {ZEXT_TRANSPORT_STORAGE_SIZE}\n"
             )),
             "the header states the storage's size"

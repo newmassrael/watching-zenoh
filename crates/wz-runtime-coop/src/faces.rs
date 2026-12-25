@@ -23,7 +23,7 @@ use core::mem::ManuallyDrop;
 use core::ptr::addr_of_mut;
 
 use wz_session_core::bounded::Static;
-use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage, ZeroOption};
+use wz_session_core::bounded::{push_text, BoundedVec, Lent, SeqsGrow, Storage, ZeroOption};
 #[cfg(feature = "listen")]
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
@@ -2890,9 +2890,7 @@ pub type DialPlace<D> = ZeroOption<Dial<D>>;
 /// The dial rows are at most the build's `MAX_STATIC_CONNECT`, and the listen rows at most its
 /// `MAX_ADMIN_LOCATORS`, the listening locators a node holds, which the session's plan holds each
 /// count to before it lends the rows; each row at most `MAX_LOCATOR_LEN` bytes. The rows are of
-/// the storage `P` of the session's own state: the rows its open lent ([`Lent`]), or, where the
-/// session's tables take their memory on use ([`OnUse`]), rows of the allocator counted to the
-/// endpoints the session names, taken at the first text of each role written.
+/// the storage `P` of the session's own state: the rows its open lent ([`Lent`]).
 pub struct EndpointTexts<P: Storage = Lent> {
     dial: EndpointRows<P>,
     listen: EndpointRows<P>,
@@ -2954,23 +2952,6 @@ pub enum EndpointTextRefused {
     },
     /// Every row the session reserved for its endpoints holds one already.
     Full,
-    /// The rows are taken of the allocator at the first text of their role, and it had no room
-    /// for them; `bytes` is what they take.
-    NoMemory {
-        /// The bytes of the role's rows.
-        bytes: usize,
-    },
-}
-
-impl EndpointTexts<OnUse> {
-    /// The texts of a session that names `dials` endpoints to dial and `listens` to listen on,
-    /// each role's table held to the build's bound and taking no memory before its first text.
-    pub const fn counted(dials: usize, listens: usize) -> Self {
-        Self {
-            dial: EndpointRows::<OnUse>::counted(dials),
-            listen: EndpointRows::<OnUse>::counted(listens),
-        }
-    }
 }
 
 impl<P: Storage> EndpointTexts<P> {
@@ -3015,22 +2996,13 @@ impl<P: Storage> EndpointTexts<P> {
             EndpointRole::Listen => &mut self.listen,
         };
         let at = rows.len();
-        let free = rows.free_slots();
-        if free == 0 {
-            return Err(EndpointTextRefused::Full);
-        }
-        // A free row the push does not take is one whose memory the allocator refused, which
-        // only a table that takes its rows at its first value asks it for.
-        let bytes = at
-            .saturating_add(free)
-            .saturating_mul(core::mem::size_of::<EndpointRow>());
         // SAFETY: the write leaves a whole row, an empty text, and cannot unwind.
         let Some(row) = (unsafe {
             rows.push_in_place(|row| {
                 row.write(EndpointRow::new(LocatorText::new()));
             })
         }) else {
-            return Err(EndpointTextRefused::NoMemory { bytes });
+            return Err(EndpointTextRefused::Full);
         };
         if let Err(why) = make(row) {
             // The row owns nothing, so it is given back with nothing to let go of.
@@ -3523,26 +3495,15 @@ impl<T> PortRow<T> {
 /// The rows a session's ports are kept in ([`LinkSupervisor::init_beside_links`]), one for each port the
 /// configuration lists, at its place in the list (`PortRow`): of the storage `P` of the
 /// session's own state, as its endpoints' texts are ([`EndpointTexts`]). Rows the open lent
-/// ([`Lent`], `Self::lent`), laid out with its plan, so a port the session listens on takes
-/// nothing of the allocator; or, where the session's tables take their memory on use ([`OnUse`]),
-/// rows of the allocator counted to the ports it lists and taken at the first
-/// ([`Self::counted`]). `Default` is a table of no row lent, or one counted to the build's bound,
-/// [`ENDPOINT_TEXT_ROWS`].
+/// ([`Lent`], [`Self::placed`]), laid out with its plan, so a port the session listens on takes
+/// nothing of the allocator. `Default` is a table of no row lent.
 #[cfg(feature = "listen")]
-pub struct ListenRows<T, P: Storage = OnUse>(BoundedVec<PortRow<T>, ENDPOINT_TEXT_ROWS, P>);
+pub struct ListenRows<T, P: Storage = Lent>(BoundedVec<PortRow<T>, ENDPOINT_TEXT_ROWS, P>);
 
 #[cfg(feature = "listen")]
 impl<T, P: Storage> Default for ListenRows<T, P> {
     fn default() -> Self {
         Self(BoundedVec::default())
-    }
-}
-
-#[cfg(feature = "listen")]
-impl<T> ListenRows<T, OnUse> {
-    /// The rows of `rows` ports, taken of the allocator at the first port kept.
-    pub const fn counted(rows: usize) -> Self {
-        Self(BoundedVec::counted(rows))
     }
 }
 
@@ -3925,7 +3886,7 @@ where
 /// A session's faces, dials and ports over the network `L`, each face kept as a row of the parts
 /// `K` at a place of its own in the table `P`. The first place is the dial role's face's in a
 /// session that dials, which is never taken out.
-pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Storage = OnUse> {
+pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Storage = Lent> {
     links: L,
     /// The ports the session listens on, one row for each endpoint the configuration lists, of
     /// the storage `S` of the session's own state ([`ListenRows`]): never grown. Whether they are
@@ -4013,20 +3974,6 @@ impl<L: SessionLinks<N>, K, N: CountKind, S: Storage> LinkSupervisor<L, K, N, S>
     }
 }
 
-impl<L: SessionLinks<N>, K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>, N: CountKind>
-    LinkSupervisor<L, K, N, OnUse>
-{
-    /// Hold a row for each of the `rows` ports a session whose tables take their memory on use
-    /// lists, before it listens on the first; until then the build's bound,
-    /// [`ENDPOINT_TEXT_ROWS`]. A supervisor that listens already keeps its rows.
-    #[cfg(feature = "listen")]
-    pub fn count_ports(&mut self, rows: usize) {
-        if !self.listens() {
-            *self.ports.edit().rows() = BoundedVec::counted(rows);
-        }
-    }
-}
-
 impl<
         L: SessionLinks<N>,
         K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>,
@@ -4037,9 +3984,9 @@ impl<
     /// The supervisor of a session's faces over the links written at its place
     /// ([`Self::links_at`]), its other parts written at `place`, where it stays, each once, so no
     /// supervisor is a value of the open's frame. The faces are the session's table's, handed to
-    /// each method that reads them; the ports' rows are `ports`, those the open lent, or counted to
-    /// the ports it lists (`listen`); the rows a read puts its waits in are the reader's
-    /// ([`WaitRows`]). Faces taken after the dial role's are numbered from 1.
+    /// each method that reads them; the ports' rows are `ports`, those the open lent (`listen`);
+    /// the rows a read puts its waits in are the reader's ([`WaitRows`]). Faces taken after the
+    /// dial role's are numbered from 1.
     ///
     /// # Safety
     /// `place` is aligned and valid for writes of a supervisor, its links are written whole at
@@ -4354,7 +4301,7 @@ impl<
     /// whose links are stated for the endpoint in row `endpoint` of the session's texts when the
     /// session states one. The stack is handed the text (`SessionLinks::open_listener_for`).
     /// [`LinkOpenError::Exhausted`], the stack not asked, when `row` is past the rows the ports
-    /// were given ([`ListenRows`]), or the allocator has no room for the rows.
+    /// were given ([`ListenRows`]).
     #[cfg(feature = "listen")]
     pub fn listen(
         &mut self,
@@ -6117,7 +6064,7 @@ mod tests {
         table: TestTable<F, NP>,
         /// The session's endpoints, none written: a dial these tests ask reaches an endpoint of
         /// no text.
-        texts: EndpointTexts<OnUse>,
+        texts: EndpointTexts,
         /// The rows of the ports the last wait found ready that have not yet answered that they
         /// hold no connection, as the reader asks them in its pass (`LinkWait::port_row`).
         #[cfg(feature = "listen")]
@@ -6135,11 +6082,11 @@ mod tests {
                 links: made_at_its_place(
                     links,
                     #[cfg(feature = "listen")]
-                    ListenRows::default(),
+                    lent_ports(ENDPOINT_TEXT_ROWS),
                 ),
                 room: WaitRows::reserved(waits)?,
                 table: table(dial, places),
-                texts: EndpointTexts::counted(0, 0),
+                texts: lent_texts(0, 0),
                 #[cfg(feature = "listen")]
                 found: Vec::new(),
             })
@@ -7207,7 +7154,7 @@ mod tests {
     /// one that lets go of the rows to listen on.
     #[test]
     fn endpoints_to_dial_let_go_of_are_written_again_from_the_first_row() {
-        let mut texts = EndpointTexts::counted(2, 1);
+        let mut texts = lent_texts(2, 1);
         assert_eq!(texts.write_dial("tcp/10.0.0.1:7447"), Ok(0));
         assert_eq!(texts.write_dial("tcp/10.0.0.2:7447"), Ok(1));
         assert_eq!(texts.write_listen("tcp/0.0.0.0:7447"), Ok(0));
@@ -7229,7 +7176,7 @@ mod tests {
     /// that reads the configuration, or one that reads past the last endpoint.
     #[test]
     fn an_endpoint_the_session_dials_names_its_locator_without_the_configuration() {
-        let mut texts = EndpointTexts::counted(2, 0);
+        let mut texts = lent_texts(2, 0);
         assert!(!texts.dials_locator("tcp/10.0.0.1:7447"), "nothing dialled");
         assert_eq!(texts.write_dial("tcp/10.0.0.1:7447#iface=lo"), Ok(0));
         assert_eq!(texts.write_dial("udp/10.0.0.2:7447"), Ok(1));
@@ -7249,7 +7196,7 @@ mod tests {
     /// or a text made somewhere other than the row the table reads.
     #[test]
     fn a_text_made_in_its_row_is_the_row_s_and_a_refused_one_gives_the_row_back() {
-        let mut texts = EndpointTexts::counted(1, 0);
+        let mut texts = lent_texts(1, 0);
         assert_eq!(
             texts.write_made(EndpointRole::Dial, &mut |_| Err(
                 EndpointTextRefused::TooLong { len: 300 }
@@ -7275,7 +7222,7 @@ mod tests {
     #[test]
     fn a_text_past_a_row_is_refused_as_too_long_before_a_row_is_taken() {
         let long = "t".repeat(caps::MAX_LOCATOR_LEN + 1);
-        let mut texts = EndpointTexts::counted(0, 0);
+        let mut texts = lent_texts(0, 0);
         assert_eq!(
             texts.write_dial(&long),
             Err(EndpointTextRefused::TooLong { len: long.len() }),
@@ -7284,8 +7231,8 @@ mod tests {
     }
 
     /// The session's endpoints of a named dial: `endpoint` in the first row.
-    fn texts_of(endpoint: &str) -> EndpointTexts<OnUse> {
-        let mut texts = EndpointTexts::counted(1, 0);
+    fn texts_of(endpoint: &str) -> EndpointTexts {
+        let mut texts = lent_texts(1, 0);
         assert_eq!(texts.write_dial(endpoint), Ok(0));
         texts
     }
@@ -7295,7 +7242,7 @@ mod tests {
         dial: &mut Dial<Answer>,
         hosts: &Hosts,
     ) -> DialAnswer<OpenedLink<OwnedHeapLink>, Refusal> {
-        dial.answer_on::<OneTask, Hosts, OnUse, InCell>(
+        dial.answer_on::<OneTask, Hosts, Lent, InCell>(
             hosts,
             &mut InCell,
             0,
@@ -7527,11 +7474,11 @@ mod tests {
             panic!("the first address is begun");
         };
         let mut dial = Dial::named(DialNamed::default(), begun);
-        let mut texts = EndpointTexts::counted(2, 0);
+        let mut texts = lent_texts(2, 0);
         assert_eq!(texts.write_dial(TLS), Ok(0));
         assert_eq!(texts.write_dial(TLS), Ok(1));
         assert!(dial
-            .answer_on::<OneTask, Hosts, OnUse, InCell>(&hosts, &mut InCell, 1, &texts, false,)
+            .answer_on::<OneTask, Hosts, Lent, InCell>(&hosts, &mut InCell, 1, &texts, false,)
             .is_none());
         assert_eq!(*hosts.dialled.borrow(), vec![v6, v4]);
         assert_eq!(*hosts.peers.borrow(), [TLS, TLS]);
@@ -8489,7 +8436,6 @@ mod tests {
             2,
         )
         .expect("the heap holds two waits");
-        faces.links.count_ports(2);
         let at = Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
         faces
             .links
@@ -14184,6 +14130,22 @@ mod tests {
         )
     }
 
+    /// The rows of `rows` ports lent in a test's own memory, as a session's open lends them.
+    #[cfg(feature = "listen")]
+    fn lent_ports<T>(rows: usize) -> ListenRows<T> {
+        use core::ptr::NonNull;
+
+        let bytes = ListenRows::<T>::lent_bytes(rows).expect("within the address space");
+        let memory = vec![0_u128; bytes.div_ceil(size_of::<u128>())].leak();
+        // SAFETY: the memory is leaked, so it outlives the arena and every row it lends; it is
+        // aligned as an arena's spans start, zero, at least `bytes` long, and used by nothing
+        // else.
+        let arena = unsafe { Arena::over_zeroed(NonNull::from(memory).cast::<u8>(), bytes) };
+        // SAFETY: the one table asked lies at the arena's start, inside its bytes.
+        let laid = unsafe { Laid::over(&arena, bytes) };
+        ListenRows::placed(&laid, At::START, rows)
+    }
+
     /// The texts of a session that dials `dials` and listens on `listens`, as an open writes
     /// them.
     fn texts(dials: &[&str], listens: &[&str]) -> EndpointTexts {
@@ -14213,44 +14175,6 @@ mod tests {
     #[test]
     fn a_dial_of_a_build_that_only_dials_holds_nothing_of_its_endpoint() {
         assert_eq!(core::mem::size_of::<DialNamed>(), 0);
-    }
-
-    /// Where the tables take their memory on use, a role's texts take no memory before its first
-    /// text and then the rows the session counted, past which a text is refused as full; a role
-    /// that names no endpoint takes none, and the texts read as the lent rows' do. Turned red by
-    /// rows taken when the texts are made or by the other role's text, a text written past the
-    /// count, or a refused text that takes the rows.
-    #[test]
-    fn on_use_texts_take_their_rows_at_the_first_written_and_no_more() {
-        let mut texts = EndpointTexts::counted(2, 0);
-        assert!(!texts.dial.holds_rows() && !texts.listen.holds_rows());
-        let long = "a".repeat(caps::MAX_LOCATOR_LEN + 1);
-        assert_eq!(
-            texts.write_dial(&long),
-            Err(EndpointTextRefused::TooLong { len: long.len() })
-        );
-        assert!(!texts.dial.holds_rows(), "a refused text takes no rows");
-        assert_eq!(texts.write_dial("udp/10.0.0.1:7447"), Ok(0));
-        assert!(
-            texts.dial.holds_rows(),
-            "the first text takes its role's rows"
-        );
-        assert!(!texts.listen.holds_rows(), "and none of the other role's");
-        assert_eq!(texts.write_dial("tcp/10.0.0.2:7447"), Ok(1));
-        assert_eq!(
-            texts.write_dial("tcp/10.0.0.3:7447"),
-            Err(EndpointTextRefused::Full),
-            "past the count"
-        );
-        assert_eq!(
-            texts.write_listen("tcp/0.0.0.0:7447"),
-            Err(EndpointTextRefused::Full),
-            "a role that names no endpoint"
-        );
-        assert!(!texts.listen.holds_rows());
-        assert_eq!(texts.dials(), 2);
-        assert_eq!(texts.dial_text(1), "tcp/10.0.0.2:7447");
-        assert_eq!(texts.listen_text(0), "");
     }
 
     /// A text is written in the next row and answered with its place; one longer than a row is
@@ -15091,48 +15015,6 @@ mod tests {
             "once before any wait, none after a wait that found nothing, once after one that did"
         );
         assert_eq!(asks_of_a_port(false), 7, "CONTROL: asked at every look");
-    }
-
-    /// The ports are held in the rows the open counted for them: a port in a row past them is
-    /// refused for want of a row, and the ports listened on before it stay; a count asked once the
-    /// session listens leaves the rows it holds. Each port names a row of its own, since a port
-    /// listened on again in its row takes that row's place. CONTROL: each port the rows hold is
-    /// listened on. Turned red by a column that grows past its count (`LinkSupervisor::listen`
-    /// pushing with no row checked), or a count that is not kept or is taken anew under the ports
-    /// (`LinkSupervisor::count_ports`).
-    #[cfg(feature = "listen")]
-    #[test]
-    fn a_port_past_the_rows_the_open_counted_is_refused() {
-        let mut faces: Supervised<Ports> = Supervised::new(
-            Ports(Rc::new(Cell::new(0)), true),
-            TestFace {
-                life: idle_life(),
-                id: 100,
-                link: Link::Idle,
-            },
-            1,
-            2,
-        )
-        .expect("the heap holds two waits");
-        let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
-        faces.links.count_ports(2);
-        assert_eq!(
-            faces.links.listen(at(), "", 0, None),
-            Ok(()),
-            "CONTROL: the first port"
-        );
-        faces.links.count_ports(1);
-        assert_eq!(
-            faces.links.listen(at(), "", 1, None),
-            Ok(()),
-            "CONTROL: the second port"
-        );
-        assert_eq!(
-            faces.links.listen(at(), "", 2, None),
-            Err(LinkOpenError::Exhausted),
-            "a third port has no row"
-        );
-        assert_eq!(faces.links.listening().count(), 2, "the two ports stay");
     }
 
     /// The ports' rows a session's open makes are the arena's, as many as its plan laid out in the
@@ -16189,7 +16071,7 @@ mod tests {
             LinkSupervisor::init_beside_links(
                 place.as_mut_ptr(),
                 #[cfg(feature = "listen")]
-                ListenRows::counted(1),
+                lent_ports(1),
             )
         };
         // SAFETY: written whole above, and read in place.

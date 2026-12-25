@@ -527,8 +527,7 @@ listen = ["wz-runtime-coop/listen", "wz-session-core/peer-row-pools"]
 # host's links a `udp/` listener, one socket whose peers are told apart by the address each
 # datagram came from, each a face of its own. The open gives the ports of a session that listens
 # on `udp/` their memory by the kind its links count by (`Session::assemble`): the rows of
-# their peers and the slots of their datagrams its plan lays out and lends, or, where the tables
-# take their memory on use, the heap's, counted to the same rows and slots. A behaviour
+# their peers and the slots of their datagrams its plan lays out and lends. A behaviour
 # zenoh-pico's peer does not have: its POSIX link listens on no unicast `udp/` endpoint
 # (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
 # `static z_result_t _z_udp_posix_listen(`). The pico ABI's capability of the same name
@@ -1900,50 +1899,30 @@ open-plan = [
 # (`ArenaPlan::rows`). An open handed a region takes it where the config lays out what the build
 # laid the region out from, and lays its own plan out where it does not
 # (`arena::PlanFrom::region_from`). Off, every open is by a region the build laid out when it was compiled
-# (`arena::ArenaRegion`): the image carries neither the walk of the rows nor a table of them, a
+# (`arena::ShapeRegion`): the image carries neither the walk of the rows nor a table of them, a
 # plan keeping the bytes its rows take and the rows each layer lends from; the session's registry
 # and its key arena are fields of a region the build lays out (`region::StateRegion`), reserved
 # zeroed beside the arena. A C ABI whose config may state a policy or a limit turns it on. A
 # session that takes faces beside its dial role's (`listen`, `group`) lends its tables from the
-# arena whether or not its plan is laid out here (`build.rs`, `TablePolicy`), so neither names
-# it: a build that knows each shape it opens lays every one out when it is compiled
-# (`arena::ArenaRegion`). The crate's own tests open by config whatever this says; without it and
+# arena whether or not its plan is laid out here, so neither names it: a build that knows each shape it opens lays every one out when it is compiled
+# (`arena::ShapeRegion`). The crate's own tests open by config whatever this says; without it and
 # without a session that takes faces, their registry is the region's.
 runtime-plan = []
-# The session's tables take their memory from the allocator at each table's first row, and a key at
-# its making, rather than at the open (`wz_session_core::bounded::OnUse`,
-# docs/size/steps/heap-native.md section 11): the registry is made by value, each table counted
-# from the limits the open resolved and holding no row, and the session's keys are counted against a
-# budget of its `KEY_ARENA_BYTES`. The budget and the places of the state's own values (its planes,
-# the cells it lends for a step, the rows of its plain tables) lie in a state of the
-# session's own, one allocation the open takes from the allocator apart from its arena, and no
-# region is laid out; the engine lies in an allocation of its own the open claims first, which keeps
-# the arena's memory while it is held. The arena is still the open's for the rest. Beside
-# `runtime-plan` the counts are the config's and the memory is still taken on use: the moment is
-# this feature's and where the counts come from is `runtime-plan`'s, two facts the build script
-# reads apart (`build.rs`, `TablePolicy`), but in a session that takes faces beside its dial role's
-# (`listen`, `group`), whose faces' sets are lent from the pools its arena lays out until they are
-# made on use, and which lends its tables at the open until then (`--all-features` is that form).
-# Off, every table takes its memory at the open and none after (docs/upstream-parity.md, D12).
-tables-on-use = []
 # A session states what its open took of memory, part by part (`Session::memory_rows`,
 # `src/held_memory.rs`): the engine keeps the bytes of its block and the rows of the plan the block
-# was laid out by, or the counts its tables take their rows under where they take them on use. Read
-# by a C ABI's report alone (`wz-capi-pico/session-memory`), so a build without one keeps neither.
+# was laid out by, read by a C ABI's report alone (`wz-capi-pico/session-memory`), so a build without one keeps neither.
 memory-rows = []
 # A session whose tables are placed at its open commits its block in two steps (`build.rs`,
 # `wz_rows_late`): the state, the arena and the rows of each of the application's tables the open's
 # limits guarantee (`OPEN_COMMITTED_ROWS`) at the open, the rest of each table a chunk at a time where
 # it adds a row (`wz_session_core::late_commit`). It needs a memory that reserves addresses apart from
 # pages (`ArenaMemory::reserve_late`, `HostPages`); every other memory's block is committed whole as
-# it is given, and a session whose tables take their memory on use reserves none of them.
+# it is given.
 commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows", "wz-heap/commit-rows"]
-# A session's links take their buffers of the heap as zenoh's pipeline shapes a link's, whatever the
-# tables' policy (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
+# A session's links take their buffers of the heap as zenoh's pipeline shapes a link's (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`
 # says, and as many receive buffers as `transport/link/rx/buffer_size` holds batches. Off, the
-# links' buffers are rows of the session's arena, or of the heap where the tables take their memory
-# on use, a buffer of the batch each as zenoh-pico keeps one.
+# links' buffers are rows of the session's arena, a buffer of the batch each as zenoh-pico keeps one.
 link-pipeline = ["wz-runtime-coop/link-pipeline"]
 # A clock the program moves (a time base it supplies, `wz-capi-pico`'s `time-base`): the word that
 # tells a read the clock moved on (`CoopConfig::clock_moves`), which ends the read's wait beside

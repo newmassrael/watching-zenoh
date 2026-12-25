@@ -5,9 +5,10 @@
 //!
 //! The confirm of a request that makes an entity (a session, a publisher, a subscriber, ...)
 //! carries the handle the upper tester gives it, and the lower tester names the entity by it
-//! afterwards. A wire identifier is never a handle. Handles are numbers from 1, and no number is
-//! given twice after a `hello-reply`, `reset` included, so a command that names an entity a reset
-//! returned is answered `unknown-handle` and never reaches another entity.
+//! afterwards. A wire identifier is never a handle. The first entity after a `hello-reply` has the
+//! handle 1 and each one after it the next number, `reset` included: the lower tester knows which
+//! handle a confirm carries, and a command that names an entity a reset returned is answered
+//! `unknown-handle` and never reaches another entity.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;

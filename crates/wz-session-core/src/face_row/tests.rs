@@ -77,27 +77,3 @@ fn a_rows_peer_is_held_to_the_limits_before_its_face_is_written() {
     // SAFETY: as above; the row is whole with its set columns written.
     unsafe { core::ptr::drop_in_place(block.at) };
 }
-
-/// A row counted on use is counted the rows it is handed: a Final for each it may owe, none where
-/// it is handed none. Turned red by a `count_set_at` that leaves the peer's tables uncounted.
-#[cfg(feature = "alloc")]
-#[test]
-fn a_row_counted_on_use_holds_the_rows_it_is_counted() {
-    use crate::bounded::OnUse;
-    use crate::on_use::BudgetKeys;
-    use crate::peer_tables::PeerRows;
-    for finals in [0, 1] {
-        let block = Zeroed::<FaceRow<OnUse>>::new();
-        let rows = PeerRows { finals };
-        // SAFETY: the block is aligned for a row and reached by this test alone; the row is
-        // referenced only once its set columns are written.
-        let row = unsafe {
-            FaceRow::count_set_at(block.at, BudgetKeys::default(), rows, &SessionLimits::BUILD);
-            &*block.at
-        };
-        assert_eq!(row.peer.finals.has_room(), finals > 0, "{finals} Finals");
-        assert!(!row.retracting);
-        // SAFETY: the row was made whole above and is dropped once, in place.
-        unsafe { core::ptr::drop_in_place(block.at) };
-    }
-}

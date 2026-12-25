@@ -46,7 +46,6 @@
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::ffi::CString;
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use core::ffi::{c_char, c_void, CStr};
@@ -69,6 +68,7 @@ use crate::message_catalog::{
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
+use crate::refusal_slot::tell_refusal;
 use crate::result::{
     ZResult, ZEXT_ERR_PAYLOAD_ABSENT, ZEXT_ERR_PAYLOAD_PATH, ZEXT_ERR_PAYLOAD_RANGE,
     ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
@@ -175,7 +175,7 @@ enum StoreRefused {
     /// Null storage for a store that takes some.
     Null,
     /// The text of a refusal of the shape or the storage.
-    Invalid(&'static str),
+    Invalid(&'static CStr),
 }
 
 impl ProgramStore {
@@ -187,7 +187,7 @@ impl ProgramStore {
         bytes: usize,
     ) -> Result<Self, StoreRefused> {
         let need = storage_size(fields, bytes).ok_or(StoreRefused::Invalid(
-            "fields and bytes: their storage does not fit the address space",
+            c"fields and bytes: their storage does not fit the address space",
         ))?;
         if need == 0 {
             return Ok(Self {
@@ -198,7 +198,7 @@ impl ProgramStore {
         let mut storage = storage.ok_or(StoreRefused::Null)?;
         if storage.fits(1, need).is_err() {
             return Err(StoreRefused::Invalid(
-                "storage: shorter than zext_message_payload_storage_size gives",
+                c"storage: shorter than zext_message_payload_storage_size gives",
             ));
         }
         // The padding, the slots and the bytes lie within `need` bytes, which the storage holds:
@@ -206,7 +206,7 @@ impl ProgramStore {
         let slots = storage.carve(fields, Entry::default);
         let (Some(entries), Some(bytes)) = (slots, storage.carve(bytes, || 0)) else {
             return Err(StoreRefused::Invalid(
-                "storage: no slot can be aligned in it",
+                c"storage: no slot can be aligned in it",
             ));
         };
         Ok(Self { entries, bytes })
@@ -279,21 +279,26 @@ unsafe fn answer(refusal: *mut z_owned_string_t, outcome: Result<(), Refusal>) -
     match outcome {
         Ok(()) => Z_OK,
         Err(why) => {
-            say(refusal, || why.to_string());
+            tell_refusal(refusal, why.sentence());
             code_of(&why)
         }
     }
 }
 
-/// Write the sentence `why` gives as the caller's refusal, made only when the caller gave a slot
-/// for one, so a program that asks for none takes nothing from the heap for it.
+/// The code a payload that cannot be encoded answers with, and its sentence in `refusal`. The one
+/// path an encoding refuses is one the program did not name, so the sentence says how it is found.
 ///
 /// # Safety
 /// `refusal` is null or writable for a `z_owned_string_t`.
-unsafe fn say(refusal: *mut z_owned_string_t, why: impl FnOnce() -> String) {
-    if !refusal.is_null() {
-        write_refusal(refusal, &why());
+unsafe fn not_encoded(refusal: *mut z_owned_string_t, why: Refusal) -> ZResult {
+    if let Refusal::Absent { .. } = why {
+        tell_refusal(
+            refusal,
+            c"a required field is not set: a get of that field answers ZEXT_ERR_PAYLOAD_ABSENT",
+        );
+        return ZEXT_ERR_PAYLOAD_ABSENT;
     }
+    answer(refusal, Err(why))
 }
 
 /// A refusal for a value read as one kind and found another, which the reader never gives.
@@ -635,8 +640,8 @@ pub unsafe extern "C" fn zext_message_payload_new(
         };
         let message = match schema.message(message) {
             Ok(message) => message,
-            Err(why) => {
-                write_refusal(refusal, &why);
+            Err(_) => {
+                tell_refusal(refusal, c"the schema has no message of that name");
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -652,7 +657,7 @@ pub unsafe extern "C" fn zext_message_payload_new(
             Ok(store) => store,
             Err(StoreRefused::Null) => return Z_ERR_NULL,
             Err(StoreRefused::Invalid(why)) => {
-                write_refusal(refusal, why);
+                tell_refusal(refusal, why);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -933,39 +938,33 @@ pub unsafe extern "C" fn zext_message_payload_get_bool(
 /// `out` is null or writable for `capacity` bytes; `len` is writable.
 unsafe fn copy_out(
     refusal: *mut z_owned_string_t,
-    path: &str,
     read: Result<&[u8], Refusal>,
     nul: bool,
     out: *mut u8,
     capacity: usize,
     len: *mut usize,
 ) -> ZResult {
-    let outcome = read.map(|bytes| {
-        // A length at the top of the address space is past every capacity, so it is refused.
-        let need = bytes.len().saturating_add(usize::from(nul));
-        if need > capacity {
-            return Some((bytes.len(), need));
-        }
-        if !bytes.is_empty() {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
-        }
-        if nul {
-            *out.add(bytes.len()) = 0;
-        }
-        *len = bytes.len();
-        None
-    });
-    match outcome {
-        Ok(Some((length, need))) => {
-            *len = length;
-            say(refusal, || {
-                format!("`{path}`: the value needs {need} byte(s), and the buffer has {capacity}")
-            });
-            Z_ERR_OVERFLOW
-        }
-        Ok(None) => Z_OK,
-        Err(why) => answer(refusal, Err(why)),
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(why) => return answer(refusal, Err(why)),
+    };
+    *len = bytes.len();
+    // A length at the top of the address space is past every capacity, so it is refused.
+    if bytes.len().saturating_add(usize::from(nul)) > capacity {
+        tell_refusal(
+            refusal,
+            c"the buffer does not hold the value and the NUL a text ends in: the length written is \
+              the value's, the NUL left out",
+        );
+        return Z_ERR_OVERFLOW;
     }
+    if !bytes.is_empty() {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+    }
+    if nul {
+        *out.add(bytes.len()) = 0;
+    }
+    Z_OK
 }
 
 /// The text of the `string` field `path` names, or the name of the enum field's value, written to
@@ -1000,7 +999,7 @@ pub unsafe extern "C" fn zext_message_payload_get_string(
                 Ok(_) => Err(other_kind(path)),
                 Err(why) => Err(why),
             };
-            copy_out(refusal, path, read, true, out.cast::<u8>(), capacity, len)
+            copy_out(refusal, read, true, out.cast::<u8>(), capacity, len)
         })
     })
 }
@@ -1034,7 +1033,7 @@ pub unsafe extern "C" fn zext_message_payload_get_bytes(
                 Ok(_) => Err(other_kind(path)),
                 Err(why) => Err(why),
             };
-            copy_out(refusal, path, read, false, out, capacity, len)
+            copy_out(refusal, read, false, out, capacity, len)
         })
     })
 }
@@ -1148,16 +1147,14 @@ pub unsafe extern "C" fn zext_message_payload_encode(
         // Measured first and written where the program asked: nothing is built apart.
         let need = match held.payload.encoded_len() {
             Ok(need) => need,
-            Err(why) => return answer(refusal, Err(why)),
+            Err(why) => return not_encoded(refusal, why),
         };
         *written = need;
         if need > capacity {
-            say(refusal, || {
-                format!(
-                    "`{}`: the value needs {need} byte(s), and the buffer has {capacity}",
-                    held.payload.message_name()
-                )
-            });
+            tell_refusal(
+                refusal,
+                c"the buffer is shorter than the encoding: the length written is the encoding's",
+            );
             return Z_ERR_OVERFLOW;
         }
         if need == 0 {
@@ -1169,7 +1166,7 @@ pub unsafe extern "C" fn zext_message_payload_encode(
             Ok(_) => Z_OK,
             Err(why) => {
                 *written = 0;
-                answer(refusal, Err(why))
+                not_encoded(refusal, why)
             }
         }
     })
@@ -1318,5 +1315,51 @@ mod sized_tests {
                 unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use alloc::string::String;
+
+    use super::*;
+    use crate::bytes::{z_string_data, z_string_drop, z_string_loan, z_string_move};
+
+    /// A payload that cannot be encoded for a required field left out keeps the code of an absent
+    /// field, and its sentence names the call that finds which; one refused for any other rule is
+    /// told as every call is. Turned red by an encoding refused in the words of a get.
+    #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
+    fn an_encoding_refused_for_an_absent_field_says_how_it_is_found() {
+        let (path, at, reason) = (String::new, String::new, String::new);
+        let absent = Refusal::Absent {
+            path: path(),
+            at: at(),
+        };
+        let schema = Refusal::Schema {
+            path: path(),
+            reason: reason(),
+        };
+        let told = [(absent, true), (schema, false)].map(|(why, own)| {
+            let rule = why.sentence();
+            let code = code_of(&why);
+            // SAFETY: a local slot the helper writes, read and dropped here.
+            unsafe {
+                let mut slot: z_owned_string_t = core::mem::zeroed();
+                assert_eq!(not_encoded(&mut slot, why), code);
+                let text = CStr::from_ptr(z_string_data(z_string_loan(&slot)));
+                assert_eq!(text != rule, own, "{text:?}");
+                let names = text
+                    .to_str()
+                    .is_ok_and(|text| text.contains("ZEXT_ERR_PAYLOAD_ABSENT"));
+                z_string_drop(z_string_move(&mut slot));
+                names
+            }
+        });
+        assert_eq!(told, [true, false]);
     }
 }

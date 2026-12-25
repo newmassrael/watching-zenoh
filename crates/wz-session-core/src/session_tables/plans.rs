@@ -103,6 +103,8 @@ pub(super) const fn current(at: u32, epoch: u32) -> bool {
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static COMPILES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    // How many times a walk of the one table of entities asked it for its next row on this thread.
+    pub(crate) static WALKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

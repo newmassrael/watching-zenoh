@@ -3,9 +3,9 @@
 
 //! A session's OWN scouting: finding, over multicast, the nodes it should connect to.
 //!
-//! [`crate::scouting`] is `z_scout`: a one-shot survey a program asks for and reads. This is
-//! the other thing zenoh does with the same group. A node that is not told where to connect
-//! looks for peers and routers itself, and zenoh opens a session to each it is willing to
+//! `z_scout` is a one-shot survey a program asks for and reads. This is the other thing zenoh
+//! does with the same group. A node that is not told where to connect looks for peers and routers
+//! itself, and zenoh opens a session to each it is willing to
 //! (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn autoconnect_all(`), and a client with
 //! nothing to dial scouts for the first one it can open (`connect_first`). Before this the C
 //! ABI refused a config that stated no endpoint while scouting was on, so a program that calls
@@ -32,7 +32,6 @@
 //! dialling.
 
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::io;
 use std::net::IpAddr;
 
@@ -52,10 +51,9 @@ use wz_runtime_tokio::scouting_glue::{
     drive_window, HelloList, HelloRecord, ScoutOutcome, ScoutParams, ScoutWindow, ScoutedHello,
 };
 use wz_runtime_tokio::{LinkDriver, McastSocketConfig, UdpDriver};
-use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
+use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS, SCOUT_TICK_MS};
 use wz_session_core::session_zid::SessionZid;
 
-use crate::scouting::SCOUT_TICK_MS;
 use wz_platform::caller_span::CallerSpan;
 
 // The plan is the document's, read by the configuration's reader (`wz-open-plan`); the sockets
@@ -457,53 +455,6 @@ impl ScoutStream {
             thread: Some(thread),
         })
     }
-}
-
-/// Scout on `plan` for the roles `what` names for `budget_ms` of `clock`, handing every Hello to
-/// `each` on the caller's thread as it arrives, and return once the budget has passed, with no
-/// call of `each` after that: the scout a program starts and waits on, as zenoh-c's `z_scout`
-/// starts upstream's scout and sleeps its timeout before it lets the scout go (zenoh-c
-/// `src/scouting.rs` @ `tokio::time::sleep(std::time::Duration::from_millis(timeout)).await;`).
-/// The cadence and the Hellos handed over are [`ScoutLink::scout_each`]'s, and each Scout names
-/// no asker, as [`ScoutStream::start`]'s.
-///
-/// A plan no socket can carry finds nobody for the whole budget, as upstream's scout with no socket
-/// is one with no task, whose timeout the caller still sleeps; a scout whose link is lost waits out
-/// the rest of it the same way. The error is a runtime that could not be built.
-///
-/// `policy` is the snapshot the scout's creator resolved, which its sockets are opened under.
-pub fn scout_for(
-    plan: &ScoutingPlan,
-    policy: &SessionPolicy,
-    what: u8,
-    clock: TokioTime,
-    budget_ms: u64,
-    mut each: impl FnMut(&ScoutedHello),
-) -> io::Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()?;
-    runtime.block_on(whole_budget(&clock, budget_ms, async {
-        if let Some(link) = ScoutLink::bind_for_scout(plan, policy).await {
-            link.scout_each(what, None, clock, |delivery| {
-                each(delivery.hello);
-                true
-            })
-            .await;
-        }
-    }));
-    Ok(())
-}
-
-/// Run `scout` until `budget_ms` of `clock` have passed, and wait out what is left of them where
-/// it ends before.
-async fn whole_budget(clock: &TokioTime, budget_ms: u64, scout: impl Future<Output = ()>) {
-    let scout = async {
-        scout.await;
-        std::future::pending::<()>().await
-    };
-    let _ = wz_runtime_tokio::runtime_impl::timeout_on(clock, budget_ms, scout).await;
 }
 
 impl Drop for ScoutStream {

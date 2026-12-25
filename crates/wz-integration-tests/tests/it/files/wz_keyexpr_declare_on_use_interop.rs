@@ -17,11 +17,12 @@
 //! `tests::declare_on_use` and the session core's `shared_key_ids::forms_tests`.
 
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz_capture::Dissection;
 use wz_codecs::declare::DeclareOwnedVariant;
 use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
+use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
     read_captured, wait_for_substring, zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
@@ -29,6 +30,8 @@ use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Side};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::passive::{Carried, Direction, PassiveFrame};
 use zenoh::Wait;
+
+use super::router_events::until_said;
 
 /// The synthesised endpoint ports; the lower one is `Direction::A`, so the dialler is B.
 const DIALER_PORT: u16 = 40_000;
@@ -131,9 +134,12 @@ fn assert_declared_as_made(crossed: &[(&'static str, u64)]) {
     );
 }
 
-/// Declare [`UNUSED`] and [`KEY`] on `session` and put on [`KEY`] by its declaration until
-/// `heard` answers.
-fn put_on_one_of_two_declarations(session: &zenoh::Session, mut heard: impl FnMut() -> bool) {
+/// Declare [`UNUSED`] and [`KEY`] on `session` and, once `routed` returns for the second, put on it
+/// by its declaration.
+fn put_on_one_of_two_declarations(
+    session: &zenoh::Session,
+    routed: impl FnOnce(&zenoh::key_expr::KeyExpr<'_>),
+) {
     let _unused = session
         .declare_keyexpr(UNUSED)
         .wait()
@@ -142,13 +148,8 @@ fn put_on_one_of_two_declarations(session: &zenoh::Session, mut heard: impl FnMu
         .declare_keyexpr(KEY)
         .wait()
         .expect("the key expression declares");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut delivered = false;
-    while !delivered && Instant::now() < deadline {
-        session.put(&declared, "v").wait().expect("puts");
-        delivered = heard();
-    }
-    assert!(delivered, "no sample put on the declaration arrived");
+    routed(&declared);
+    session.put(&declared, "v").wait().expect("puts");
 }
 
 /// A wz client under `form`, through the tap relay to a stock zenoh-pico `z_sub` listening as
@@ -184,11 +185,12 @@ fn against_a_stock_pico_listener(form: &str) -> Vec<(Side, Vec<u8>)> {
     let session = zenoh::open(node("client", "", &connect, form))
         .wait()
         .expect("the wz client opens a session to the stock listener");
+    // A client puts to the one node it dialled whatever that node declared, and z_sub subscribed
+    // before it said it was ready.
+    put_on_one_of_two_declarations(&session, |_| {});
     // The value is the one put_on_one_of_two_declarations puts, which z_sub prints quoted.
     // barrier-origin: test-payload "'v'"
-    put_on_one_of_two_declarations(&session, || {
-        wait_for_substring(&mut z_sub_stdout, "'v'", Duration::from_millis(200)).is_ok()
-    });
+    until_said(&z_sub_child, &mut z_sub_stdout, "'v'");
     session.close().wait().expect("the wz client closes");
     let _ = z_sub_child.child_mut().kill();
     let _ = z_sub_child.child_mut().wait();
@@ -247,12 +249,27 @@ fn between_two_wz_peers(form: &str) -> Vec<(Side, Vec<u8>)> {
     ))
     .wait()
     .expect("the dialling peer opens");
-    put_on_one_of_two_declarations(&dialler, || {
-        subscriber
-            .recv_timeout(Duration::from_millis(100))
-            .expect("the subscriber's channel is open")
-            .is_some_and(|sample| sample.payload().try_to_string().ok().as_deref() == Some("v"))
+    // A peer puts to the peers that subscribed, so the put waits for the listener's declaration.
+    // The publisher that hears of it is declared on the declared key, and names no other.
+    put_on_one_of_two_declarations(&dialler, |declared| {
+        let publisher = dialler
+            .declare_publisher(declared)
+            .wait()
+            .expect("the dialler declares a publisher");
+        until("the dialler to know the listener's subscriber", || {
+            publisher
+                .matching_status()
+                .wait()
+                .expect("the matching status of a declared publisher")
+                .matching()
+        });
     });
+    let sample = until("the put to arrive", || {
+        subscriber
+            .try_recv()
+            .expect("the subscriber's channel is open")
+    });
+    assert_eq!(sample.payload().try_to_string().expect("the text put"), "v");
     dialler.close().wait().expect("the dialler closes");
     listener.close().wait().expect("the listener closes");
     relay.ended()

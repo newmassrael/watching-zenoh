@@ -377,7 +377,11 @@ impl ReplyMarshal {
                     // R311y563 — a REPLY carries a source identity too
                     // (`has_source_info` precedes the `_is_put` split), so the
                     // sample built from one must surface it.
-                    .with_source_info(reply.source_info.cloned())
+                    .with_source_info(
+                        reply
+                            .source_info
+                            .map(wz_session_core::sample::SourceRef::to_info),
+                    )
                     // R311y568 — the Put arm's E-flag, so `z_sample_encoding` on
                     // `z_reply_ok(reply)` reports what the queryable stamped.
                     .with_encoding(encoding_hint_from_wire(put_encoding)),
@@ -2094,7 +2098,10 @@ mod tests {
         fn record(&self) -> ReplyRef<'_> {
             ReplyRef {
                 responder: self.responder,
-                source_info: self.source.as_ref(),
+                source_info: self
+                    .source
+                    .as_ref()
+                    .map(wz_session_core::sample::SourceInfo::view),
                 ..ReplyRef::new(1, "demo/answered", self.kind, b"v")
             }
         }

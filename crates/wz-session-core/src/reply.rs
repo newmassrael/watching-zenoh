@@ -396,7 +396,7 @@ impl InboundReply {
                     payload.as_slice(),
                     encoding.as_ref(),
                     attachment.as_ref(),
-                    source_info.as_ref(),
+                    source_info.as_ref().map(crate::sample::SourceInfo::view),
                     timestamp.as_ref(),
                     Some(payload),
                 ),
@@ -411,7 +411,7 @@ impl InboundReply {
                     &[][..],
                     None,
                     attachment.as_ref(),
-                    source_info.as_ref(),
+                    source_info.as_ref().map(crate::sample::SourceInfo::view),
                     timestamp.as_ref(),
                     None,
                 ),
@@ -473,12 +473,12 @@ impl InboundReply {
                     .unwrap_or_else(|| crate::link::RxBytes::from(record.payload.to_vec())),
                 attachment,
                 encoding,
-                source_info: record.source_info.cloned(),
+                source_info: record.source_info.map(crate::sample::SourceRef::to_info),
                 timestamp,
             },
             ReplyKind::Del => InboundReplyBody::Del {
                 attachment,
-                source_info: record.source_info.cloned(),
+                source_info: record.source_info.map(crate::sample::SourceRef::to_info),
                 timestamp,
             },
             ReplyKind::Err => InboundReplyBody::Err {
@@ -1515,20 +1515,6 @@ impl<C: ReplySink> ReplyRegistry<C, Profile> {
     /// [`crate::pubsub::SubscriberRegistry::with_sink_backing`].
     pub fn with_sink_backing() -> Self {
         Self::default()
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<C: ReplySink> ReplyRegistry<C, crate::bounded::OnUse> {
-    /// An empty registry of at most `rows` pending queries, under `MAX_PENDING_QUERIES`, taken at
-    /// its first query, the keyexpr each was asked under counted against `keys`, the session's key
-    /// budget: the gets a session holds pending on one face, at its open.
-    pub fn counted(keys: crate::on_use::BudgetKeys, rows: usize) -> Self {
-        Self {
-            pending: BoundedVec::counted(rows),
-            keys,
-            ..Self::default()
-        }
     }
 }
 
@@ -3627,7 +3613,7 @@ mod tests {
             .record()
             .source_info
             .expect("recovered reply surfaces source_info in its record");
-        assert_eq!(got.zid_prefix(), &[0xAA; 4]);
+        assert_eq!(got.zid, &[0xAA; 4]);
         assert_eq!(got.eid, 11);
         assert_eq!(got.sn, 17);
     }
@@ -3662,7 +3648,7 @@ mod tests {
             .record()
             .source_info
             .expect("loopback reply surfaces source_info");
-        assert_eq!(got.zid_prefix(), &[0x09][..]);
+        assert_eq!(got.zid, &[0x09][..]);
         assert_eq!((got.eid, got.sn), (3, 5));
     }
 
@@ -3713,7 +3699,7 @@ mod tests {
             .record()
             .source_info
             .expect("Del recovery reply surfaces source_info");
-        assert_eq!(got.zid_prefix(), &[0xBB; 2]);
+        assert_eq!(got.zid, &[0xBB; 2]);
         assert_eq!((got.eid, got.sn), (7, 9));
     }
 
@@ -3746,7 +3732,7 @@ mod tests {
             .record()
             .source_info
             .expect("loopback Del reply surfaces source_info");
-        assert_eq!(got.zid_prefix(), &[0x0C][..]);
+        assert_eq!(got.zid, &[0x0C][..]);
         assert_eq!((got.eid, got.sn), (2, 4));
     }
 
@@ -4984,7 +4970,7 @@ mod tests {
                 zid: stamp,
             }),
             attachment: Some(crate::byte_run::ReplyRun::from(b"align")),
-            source_info: Some(source),
+            source_info: Some(source.view()),
         }
     }
 

@@ -23,11 +23,6 @@ use super::sim::{each_seed, Sim, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid};
 use crate::{CoopConfig, OpenPersistence};
 
-/// Whether a port listened on again after the open takes none of the heap: a build whose tables take
-/// their memory on use (`tables-on-use`) makes the port's record and the row of the face it accepts
-/// as they are first used, and is held to the CONTROLs alone ([`counted_relisten`]).
-const ROWS_LIE_IN_THE_OPENS_MEMORY: bool = cfg!(not(wz_on_use));
-
 /// The port the session listens on, which the test holds through the open.
 const PORT: u16 = 7447;
 
@@ -122,12 +117,10 @@ fn a_udp_port_listened_on_again_after_the_open_takes_nothing_of_the_heap() {
         let again = listened_on_again(seed, "udp", |at| {
             SimUdpSocket::bind(at).expect("the port is free")
         });
-        if ROWS_LIE_IN_THE_OPENS_MEMORY {
-            assert_eq!(
-                again, 0,
-                "a udp/ port listened on again after the open allocated {again} block(s) of the heap"
-            );
-        }
+        assert_eq!(
+            again, 0,
+            "a udp/ port listened on again after the open allocated {again} block(s) of the heap"
+        );
     });
 }
 
@@ -142,12 +135,10 @@ fn a_tcp_port_listened_on_again_after_the_open_takes_nothing_of_the_heap() {
                 .listen(at)
                 .unwrap_or_else(|_| panic!("the port is free"))
         });
-        if ROWS_LIE_IN_THE_OPENS_MEMORY {
-            assert_eq!(
-                again, 0,
-                "a tcp/ port listened on again after the open allocated {again} block(s) of the heap"
-            );
-        }
+        assert_eq!(
+            again, 0,
+            "a tcp/ port listened on again after the open allocated {again} block(s) of the heap"
+        );
     });
 }
 
@@ -248,11 +239,9 @@ mod app {
     /// a row for each link it may hold and one for each port it listens on
     /// (`SessionLinks::count_rows`), so neither its listener nor a link the program accepts after
     /// it, up to the links the session may hold, grows the table past that room. The CONTROL is
-    /// the open listening on the port, the room taken, and each stream accepted. Turned red by an
-    /// open that does not tell the links the rows it takes (`count_rows` left out of
-    /// `lend_session`) where the tables take their memory on use, which the accepted links grow
-    /// past, and where the tables are lent by one that lends the program's table no row for its
-    /// listener or for a link it may accept, whose row is then the heap's.
+    /// the open listening on the port and each stream accepted. Turned red by an open that lends
+    /// the program's table no row for its listener or for a link it may accept, whose row is then
+    /// the heap's.
     #[test]
     fn the_open_takes_room_for_the_rows_of_its_links_and_ports_at_once() {
         each_seed(|seed| {
@@ -285,16 +274,9 @@ mod app {
                 1,
                 "CONTROL: seed {seed:#x}: the open listens on the port"
             );
-            // Where the session lends the table the rows of its arena, none of them is the heap's.
+            // The session lends the table the rows of its arena, so none of them is the heap's.
             let room = transport.with(|table| table.room());
-            if cfg!(wz_on_use) {
-                assert!(
-                    room > 0,
-                    "CONTROL: seed {seed:#x}: the open took room for rows"
-                );
-            } else {
-                assert_eq!(room, 0, "seed {seed:#x}: the open took rows of the heap");
-            }
+            assert_eq!(room, 0, "seed {seed:#x}: the open took rows of the heap");
             let listener = listener.lock().unwrap().expect("the open listened");
             for at in 0..most {
                 let remote = format!("tcp/198.51.100.9:{}", 40_000 + at);
@@ -321,13 +303,11 @@ mod app {
     fn a_tcp_port_of_the_programs_transport_listened_on_again_takes_nothing_of_the_heap() {
         each_seed(|seed| {
             let again = listened_on_again_over_the_program(seed, "tcp");
-            if ROWS_LIE_IN_THE_OPENS_MEMORY {
-                assert_eq!(
-                    again, 0,
-                    "a tcp/ port of the program's transport listened on again allocated {again} \
-                     block(s) of the heap"
-                );
-            }
+            assert_eq!(
+                again, 0,
+                "a tcp/ port of the program's transport listened on again allocated {again} \
+                 block(s) of the heap"
+            );
         });
     }
 
@@ -338,13 +318,11 @@ mod app {
     fn a_udp_port_of_the_programs_transport_listened_on_again_takes_nothing_of_the_heap() {
         each_seed(|seed| {
             let again = listened_on_again_over_the_program(seed, "udp");
-            if ROWS_LIE_IN_THE_OPENS_MEMORY {
-                assert_eq!(
-                    again, 0,
-                    "a udp/ port of the program's transport listened on again allocated {again} \
-                     block(s) of the heap"
-                );
-            }
+            assert_eq!(
+                again, 0,
+                "a udp/ port of the program's transport listened on again allocated {again} \
+                 block(s) of the heap"
+            );
         });
     }
 }

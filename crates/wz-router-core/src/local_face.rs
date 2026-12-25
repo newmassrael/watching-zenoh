@@ -351,7 +351,9 @@ impl RoutedQuery {
                 .encoding
                 .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
             attachment: query.attachment.map(<[u8]>::to_vec),
-            source_info: query.source_info.cloned(),
+            source_info: query
+                .source_info
+                .map(wz_session_core::sample::SourceRef::to_info),
             qos: query.qos,
             requester: query.requester,
             reply,
@@ -387,7 +389,10 @@ impl RoutedQuery {
                 .as_ref()
                 .map(|(id, schema)| (*id, schema.as_deref())),
             attachment: self.attachment.as_deref(),
-            source_info: self.source_info.as_ref(),
+            source_info: self
+                .source_info
+                .as_ref()
+                .map(wz_session_core::sample::SourceInfo::view),
             requester: self.requester,
             ..QueryRef::new(self.rid, &self.keyexpr, self.qos)
         }

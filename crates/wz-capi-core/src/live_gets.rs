@@ -5,7 +5,7 @@
 //! of, which its close ends and then joins, as the cooperative engine's close does: every such
 //! get that still stands is ended at the close, its end handed out then, a get a query the program
 //! keeps holds open among them, and the close returns once no call or end of one runs on another
-//! thread (`SessionDrive::close`: every callback finished), so a C program may free what a
+//! thread (`SessionState::close`: every callback finished), so a C program may free what a
 //! callback reads once `z_close` returns. A get an owner asked (a querier's, an advanced
 //! subscriber's) is its owner's to end and join (`wz_capi_port::SessionApi::cancel_gets_of`), as zenoh-pico's
 //! close leaves it, and is not counted here.

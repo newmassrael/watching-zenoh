@@ -103,14 +103,8 @@ pub unsafe extern "C" fn zext_version_info(out: *mut zext_version_info_t) -> ZRe
     })
 }
 
-/// The text of `zext/version.h`, read by the tests that hold the header to this crate.
 #[cfg(test)]
-pub(crate) const VERSION_H: &str = include_str!("../../wz-capi-core/include/zext/version.h");
-
-/// The text of `zext/revision.h`, which `zext/version.h` includes: the numbers, generated from the
-/// register of the ABI as this crate's are.
-#[cfg(test)]
-pub(crate) const REVISION_H: &str = include_str!("../../wz-capi-core/include/zext/revision.h");
+use crate::zext_headers::{REVISION_H, VERSION_H};
 
 /// The value text of `#define NAME value` in `header`, the first such line.
 #[cfg(test)]

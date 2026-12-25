@@ -185,9 +185,9 @@ impl core::ops::DerefMut for Stated {
 impl Stated {
     /// `open` of the input whose config and limits are written at `places`, as an ABI writes what it
     /// reads (`crate::open_ahead`).
-    pub(crate) fn open_read_to<R>(
+    pub(crate) fn open_read_to<Room, R>(
         self,
-        places: crate::open_ahead::ReadPlaces<'_>,
+        places: crate::open_ahead::ReadPlaces<'_, Room>,
         open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R,
     ) -> R {
         use crate::open_source::RowText;
@@ -224,7 +224,11 @@ impl crate::open_source::OpenSource for Stated {
         let mut limits = core::mem::MaybeUninit::uninit();
         let mut config = core::mem::MaybeUninit::uninit();
         self.open_read_to(
-            crate::open_ahead::ReadPlaces::apart(&mut limits, &mut config),
+            crate::open_ahead::ReadPlaces::<()>::apart(
+                &mut limits,
+                &mut config,
+                &mut core::mem::MaybeUninit::uninit(),
+            ),
             open,
         )
     }

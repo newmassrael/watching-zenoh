@@ -3926,11 +3926,18 @@ fn declared_in_lent(
     subscriber
 }
 
+/// [`sample`] with `v` sixteen times over: two of them take the least span a host may lend, which
+/// is one record's at its longest head.
+fn ring_sample(sn: u32, v: u8) -> Sample {
+    let mut sample = sample(sn, v);
+    sample.payload = RxBytes::from(vec![v; 16]);
+    sample
+}
+
 /// A subscriber of the script's on `demo/data`, declared in `lent_core`, whose host lends it
-/// `words` for a ring of `samples` one-byte samples and not one more, that does `overflow` when
-/// full,
-/// recording what it delivers and the sizes of the holes it reports. The caller keeps
-/// `lent_core`, `words` and `given` past the script.
+/// `words` for a ring of `samples` samples ([`ring_sample`]) and not one more, that does
+/// `overflow` when full, recording what it delivers and the sizes of the holes it reports. The
+/// caller keeps `lent_core`, `words` and `given` past the script.
 fn lent_recording(
     script: &Arc<Script>,
     lent_core: &mut SubscriberCore<Arc<wz_capi_port::PortEngine>>,
@@ -3939,7 +3946,7 @@ fn lent_recording(
     overflow: crate::advanced_cache::Overflow,
     given: &AtomicU64,
 ) -> Recorded {
-    let bytes = bytes_of_records(samples, &sample(0, 0).record());
+    let bytes = bytes_of_records(samples, &ring_sample(0, 0).record());
     let lent = lent_core_over(lent_core, words, bytes, overflow, given);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let misses = Arc::new(Mutex::new(Vec::new()));
@@ -3980,11 +3987,11 @@ fn a_sample_that_evicts_from_a_full_lent_ring_goes_on_after_what_it_evicts() {
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10).record());
-    callback(&sample(2, 12).record());
-    callback(&sample(3, 13).record());
+    callback(&ring_sample(0, 10).record());
+    callback(&ring_sample(2, 12).record());
+    callback(&ring_sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 fill the ring");
-    callback(&sample(4, 14).record());
+    callback(&ring_sample(4, 14).record());
     assert_eq!(
         *delivered.lock().unwrap(),
         [10, 12, 13, 14],
@@ -4017,9 +4024,9 @@ fn a_sample_in_order_goes_on_while_another_sources_samples_fill_the_lent_ring() 
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10).record());
-    callback(&sample(2, 12).record());
-    callback(&sample(3, 13).record());
+    callback(&ring_sample(0, 10).record());
+    callback(&ring_sample(2, 12).record());
+    callback(&ring_sample(3, 13).record());
     callback(&other_source(0, 20).record());
     assert_eq!(
         *delivered.lock().unwrap(),
@@ -4054,9 +4061,9 @@ fn a_recovered_sample_in_order_goes_on_while_the_lent_ring_is_full() {
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10).record());
-    callback(&sample(2, 12).record());
-    callback(&sample(3, 13).record());
+    callback(&ring_sample(0, 10).record());
+    callback(&ring_sample(2, 12).record());
+    callback(&ring_sample(3, 13).record());
     assert_eq!(script.get_count(), 1, "the hole at sn 1 is asked for");
     script.reply(0, 0, &reply(1, 11));
     script.end_leg(0, 0);

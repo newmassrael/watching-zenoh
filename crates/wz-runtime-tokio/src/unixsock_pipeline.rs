@@ -124,15 +124,10 @@ pub async fn dial_unixsock(path: &str) -> io::Result<UnixStream> {
     UnixStream::connect(path).await
 }
 
-/// The suffix zenoh appends to a unix-socket path to name its lock file
-/// (`unicast.rs`, `new_listener`: `format!("{path}.lock")`). Named once so the
-/// bind side, the teardown side and the cross-impl harness that clears a
-/// crashed zenohd's leftovers all spell it the same way.
-pub const UNIXSOCK_LOCK_SUFFIX: &str = ".lock";
-
-/// The lock-file path for a unix-socket path — `{path}.lock`, zenoh's spelling.
+/// The lock-file path for a unix-socket path: `{path}.lock`, zenoh's spelling
+/// (`unicast.rs`, `new_listener`: `format!("{path}.lock")`).
 pub fn unixsock_lock_path(path: &str) -> PathBuf {
-    PathBuf::from(format!("{path}{UNIXSOCK_LOCK_SUFFIX}"))
+    PathBuf::from(format!("{path}.lock"))
 }
 
 /// Try to take an EXCLUSIVE advisory lock on `fd` without blocking. `Ok(())` =

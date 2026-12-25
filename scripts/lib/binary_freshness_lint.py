@@ -120,6 +120,9 @@ import crossimpl_corpus as corpus  # noqa: E402
 import test_sources  # noqa: E402
 from tree_counts import NO_BASE, Counts, Keep, anew, merged, tallied  # noqa: E402
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("crates/wz-integration-tests/tests/**", "crates/wz-integration-tests/src/lib.rs")}
+
 # The binary whose staleness has actually cost a wrong diagnosis. The other wz
 # e2e binaries (`wz-e2e-*`) have the same hole and are deliberately NOT counted
 # here: none of them has been observed to mislead, and folding them in would mix

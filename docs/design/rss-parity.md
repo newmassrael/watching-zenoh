@@ -499,8 +499,8 @@ in (`a_tables_rows_are_found_by_its_columns_layout`).
 ## 9. The library of `host-peer-ext-admin`: the open's frame, the relocated tables, the arena
 
 Sections 1 to 8 read the zenoh-pico preset (arm W). That library is another build:
-`configs/profiles/host-peer-ext-admin.conf`, every door of wz's own on, tables taken at the open
-(`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`). A program measured over it, small messages, multi-threaded arm,
+`configs/profiles/host-peer-ext-admin.conf`, every door of wz's own on, tables taken at the open.
+A program measured over it, small messages, multi-threaded arm,
 read its resident set 4 to 9 percent above the reference library's, in three parts and not in the
 text: the main thread's stack (+24 to 28 KiB), the relocated data (+96 to 100 KiB, with the
 `.bss` the library writes) and the session arena (104 to 188 KiB against 24 to 160 KiB of the

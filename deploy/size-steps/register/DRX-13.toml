@@ -1,0 +1,20 @@
+title = "what a declaration made, written straight to each face, and only what a link did not take owed"
+design = "docs/size/steps/decl-receive.md"
+section = "14"
+status = "branch"
+branch = "drx-13-1225"
+change = "I4281634de3652c2a6a6835c98846bc5f8848df63"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-12"]
+# The images tell each change as it is made and keep no ledger of what a face was told, so none of them holds these bodies.
+# Read at a8284418738 over its merge base 24aba89a32.
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+estimate = [-40, 40]
+deletes = [
+    "the mark a declaration made of every face before any was written",
+    "the walk of the tables for the rows a declaration has just made",
+    "the step between a declaration's two rows, and the flag that asked for it",
+    "a debt's key expression and its entity handed as one by a second walk",
+]

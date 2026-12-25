@@ -20,6 +20,7 @@
 #                                                          default|lifecycle|release|oracle
 #   bash scripts/build-wz-fixture.sh capi-c oracle --where where the oracle form is
 #   bash scripts/build-wz-fixture.sh declared-node <node>  the packaged node a declaration names
+#   bash scripts/build-wz-fixture.sh upper-tester <id>     the conformance suite's upper tester <id>
 #
 # Each but `package` and `cdylib` runs the build scripts/lib/wz-builds.sh states, the one the lanes
 # of scripts/run-ci.sh run, into the target directory those lanes read; those two are a test's
@@ -114,8 +115,13 @@ refuse() {
     echo "         hold-a-listener | dial-a-listener |" >&2
     echo "         pico-library reference|default | pico-arm <arm> |" >&2
     echo "         capi-c default|lifecycle|release|oracle [--where] |" >&2
-    echo "         declared-node <node>" >&2
+    echo "         declared-node <node> | upper-tester <id>" >&2
     exit 2
+}
+
+# ensure_zenoh_c: the zenoh-c oracle, which a caller that names one (`WZ_ZENOH_C_PREFIX`) has.
+ensure_zenoh_c() {
+    [[ -n "${WZ_ZENOH_C_PREFIX:-}" ]] || python3 scripts/lib/fixtures.py ensure zenoh-c >/dev/null
 }
 
 case "${1:-}" in
@@ -175,9 +181,7 @@ case "${1:-}" in
                 [[ -z "${3:-}" ]] || refuse "capi-c oracle takes --where or nothing, not '$3'"
                 # The arm is read from the oracle's header, so an oracle the caller does not name
                 # is made first.
-                if [[ -z "${WZ_ZENOH_C_PREFIX:-}" ]]; then
-                    python3 scripts/lib/fixtures.py ensure zenoh-c >/dev/null
-                fi
+                ensure_zenoh_c
                 wz_build_capi_c_oracle
                 ;;
             *) refuse "capi-c names no form: '${2:-}'" ;;
@@ -186,6 +190,13 @@ case "${1:-}" in
     declared-node)
         [[ -n "${2:-}" ]] || refuse "declared-node names no node"
         wz_build_declared_node "$2" "$WZ_ARTIFACTS/target/fixtures/declared-node/$2"
+        ;;
+    upper-tester)
+        # The headers its program is compiled against are the oracle's, by the caller's own prefix.
+        case "${2:-}" in
+            zenoh-c | wz-zenoh-c) ensure_zenoh_c ;;
+        esac
+        wz_build_upper_tester "${2:-}"
         ;;
     *)
         refuse "'${1:-}' is no fixture this recipe builds"

@@ -4,4 +4,4 @@ section = "4"
 families = []
 cases = ["*"]
 owner = "mcuheap"
-measured = ["pico-api-coop-nostd=+0", "pico-client-coop-nostd=+0", "pico-client-coop-nostd-on-use=+0", "pico-peer-coop=+0"]
+measured = ["pico-api-coop-nostd=+0", "pico-client-coop-nostd=+0", "pico-peer-coop=+0"]

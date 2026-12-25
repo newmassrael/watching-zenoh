@@ -768,7 +768,7 @@ impl SampleKeep for KeptStamps {
         &self,
         room: CacheRoom,
         _body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) {
         drop(room);

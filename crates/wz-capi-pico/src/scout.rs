@@ -117,6 +117,7 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 mod window {
     use wz_capi_port::ScoutAsk;
 
+    use wz_session_core::placed::ValueWritten;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::hello_table::HelloTable;
 
@@ -191,7 +192,12 @@ mod window {
             Ok(())
         }
 
-        fn links(window: Self, clock: &Clock, _place: &mut core::mem::MaybeUninit<()>) {
+        fn links(
+            window: ValueWritten<'_, Self>,
+            clock: &Clock,
+            _place: &mut core::mem::MaybeUninit<()>,
+        ) {
+            let window = window.take();
             // A test that stands up a scouting group of its own scouts there.
             #[cfg(test)]
             if crate::scout_world::stands() {
@@ -515,8 +521,9 @@ pub unsafe extern "C" fn z_hello_locators(
     if out.is_null() {
         return;
     }
-    let items = hello_state(hello).map_or_else(StringArrayState::empty, |s| s.locators().copied());
-    *out = z_owned_string_array_t::or_null(items);
+    *out = hello_state(hello).map_or_else(z_owned_string_array_t::null_value, |s| {
+        z_owned_string_array_t::or_null(s.locators().copied())
+    });
 }
 
 /// Keep a copy of the loaned hello at `src` and write its handle at `dst`, as

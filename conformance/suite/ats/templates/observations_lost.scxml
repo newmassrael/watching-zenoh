@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The notice that the upper tester could not hold everything it observed: what a purpose observes in
+  the span it covers is not known.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="observations_lost"
+       sce:type="record:TmpUpper">
+  <sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="TmpUpper"/>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="observations_lost">
+      <sce:record-match>
+        <sce:any-value field="at_ns"/>
+        <sce:any-value field="count"/>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

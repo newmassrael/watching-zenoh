@@ -28,12 +28,15 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz_host_test_support::free_port;
+use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
     graceful_terminate, read_captured, rest_plugin, wait_for_substring, zenohd_binary, ChildGuard,
 };
+
+use super::router_events::until_subscribed;
 
 // The node is a deploy crate, which the barrier gate does not read as a producer: the two lines it
 // prints are declared here, each for the needle the tests wait for.
@@ -138,7 +141,7 @@ impl Fixture {
                 .spawn()
                 .expect("spawn zenohd"),
         );
-        let fixture = Self {
+        let mut fixture = Self {
             rest: format!("127.0.0.1:{rest_port}")
                 .parse()
                 .expect("an address"),
@@ -154,18 +157,32 @@ impl Fixture {
             );
         }
         fixture.wait_for_rest();
+        // The session is up at the node, and a put the router gets before the node's subscription
+        // is routed nowhere.
+        let Self { router, node, .. } = &mut fixture;
+        until_subscribed(
+            &format!("tcp/127.0.0.1:{ROUTER_PORT}"),
+            "lab/in/temp",
+            &mut [router, node],
+        );
         fixture
     }
 
-    fn wait_for_rest(&self) {
-        let until = Instant::now() + ESTABLISH_BUDGET;
-        while Instant::now() < until {
-            if TcpStream::connect_timeout(&self.rest, Duration::from_millis(200)).is_ok() {
-                return;
+    fn wait_for_rest(&mut self) {
+        until("the REST plugin to listen", || {
+            let ended = self
+                .router
+                .child_mut()
+                .try_wait()
+                .expect("a child of this process is asked how it stands");
+            if let Some(status) = ended {
+                panic!(
+                    "zenohd ended ({status}) before its REST plugin listened\n{}",
+                    self.report()
+                );
             }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        panic!("the REST plugin never listened\n{}", self.report());
+            TcpStream::connect(self.rest).is_ok()
+        });
     }
 
     fn report(&self) -> String {
@@ -180,26 +197,16 @@ impl Fixture {
         )
     }
 
-    /// Put `body` on `key` until the node reports a sample whose payload is `hex` (the router may
-    /// not yet hold the node's subscription when the session has just come up, and a put it
-    /// routes nowhere is lost). Returns the node's output when it appears.
-    fn put_until_kept(&mut self, key: &str, body: &[u8], hex: &str) -> String {
+    /// Put `body` on `key` and wait until the node reports a sample whose payload is `hex`.
+    /// Returns the node's output when it appears.
+    fn put_and_kept(&self, key: &str, body: &[u8], hex: &str) -> String {
         let needle = format!("hex={hex}");
-        let until = Instant::now() + ESTABLISH_BUDGET;
-        loop {
-            let (status, _) = http(self.rest, "PUT", key, body);
-            assert!(status < 300, "the REST plugin refused a PUT: {status}");
-            let mut capture = self.node_out.try_clone().expect("dup");
-            if let Ok(seen) = wait_for_substring(&mut capture, &needle, Duration::from_millis(500))
-            {
-                return seen;
-            }
-            assert!(
-                Instant::now() < until,
-                "the node kept nothing of a put on {key} within {ESTABLISH_BUDGET:?}\n{}",
-                self.report()
-            );
-        }
+        let (status, _) = http(self.rest, "PUT", key, body);
+        assert!(status < 300, "the REST plugin refused a PUT: {status}");
+        let mut capture = self.node_out.try_clone().expect("dup");
+        wait_for_substring(&mut capture, &needle, ESTABLISH_BUDGET).unwrap_or_else(|_| {
+            panic!("the node kept nothing of a put on {key}\n{}", self.report())
+        })
     }
 
     fn finish(mut self) {
@@ -247,11 +254,11 @@ fn base64(bytes: &[u8]) -> String {
 #[test]
 #[ignore = "binary-dep e2e (the packaged slot-recorder, which Layer Z makes, + zenohd and its REST plugin); runs via --ignored"]
 fn zenohd_put_is_kept_and_a_query_is_answered_from_the_latest() {
-    let mut fx = Fixture::start();
+    let fx = Fixture::start();
 
     // A put the reference router routes to the node's declared subscription is kept: its key, its
     // length and its bytes are on the node's console.
-    let seen = fx.put_until_kept("lab/in/temp", b"21.5", &hex(b"21.5"));
+    let seen = fx.put_and_kept("lab/in/temp", b"21.5", &hex(b"21.5"));
     let line = *sample_lines(&seen)
         .iter()
         .rev()
@@ -274,7 +281,7 @@ fn zenohd_put_is_kept_and_a_query_is_answered_from_the_latest() {
 
     // The next sample replaces it, and the answer follows: the control of the answer above, which
     // could otherwise be a value the node had from anywhere.
-    fx.put_until_kept("lab/in/temp", b"22.5", &hex(b"22.5"));
+    fx.put_and_kept("lab/in/temp", b"22.5", &hex(b"22.5"));
     let (_, body) = http(fx.rest, "GET", "lab/in/temp", b"");
     assert!(
         body.contains(&base64(b"22.5")) && !body.contains(&base64(b"21.5")),
@@ -288,9 +295,9 @@ fn zenohd_put_is_kept_and_a_query_is_answered_from_the_latest() {
 #[test]
 #[ignore = "binary-dep e2e (the packaged slot-recorder, which Layer Z makes, + zenohd and its REST plugin); runs via --ignored"]
 fn zenohd_other_key_is_not_kept_a_long_payload_is_cut_and_a_delete_empties_the_answer() {
-    let mut fx = Fixture::start();
+    let fx = Fixture::start();
     // The node is subscribed and the router knows it: the first sample proves both.
-    fx.put_until_kept("lab/in/temp", b"warm", &hex(b"warm"));
+    fx.put_and_kept("lab/in/temp", b"warm", &hex(b"warm"));
 
     // A key the node did not subscribe to is not kept: the node's console shows no such sample.
     // The put after it, on a key the node keeps, is the fence: zenohd routes the two in order over
@@ -302,7 +309,7 @@ fn zenohd_other_key_is_not_kept_a_long_payload_is_cut_and_a_delete_empties_the_a
     // A payload over the 64 bytes the declaration asked to keep is cut there, and the node says how
     // long it was.
     let long = vec![b'a'; 100];
-    let seen = fx.put_until_kept("lab/in/temp", &long, &hex(&long[..64]));
+    let seen = fx.put_and_kept("lab/in/temp", &long, &hex(&long[..64]));
     assert!(
         !seen.contains(&hex(b"zzz")) && !seen.contains("lab/in/other"),
         "the node kept a sample of a key it did not subscribe to\n{}",

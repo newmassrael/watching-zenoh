@@ -1,0 +1,37 @@
+title = "a publisher's write asks nothing of its session a word of the publisher answers"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p1f-own-writes-1225"
+change = "I0a8900bc26ffdd30b83ecb99425d8faf0547f5b9"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The sixth tip of LC-9's step after O-0: the one body of a publisher's writes (LC-9P1d) had given
+# back cells it had won. Two commits. The first makes what a write brings where it is read: the
+# door's moved values and its body are made in place, a kept write reads its body's fields where they
+# lie with no metadata made of them, and the options' way reads what the publisher lays by reference.
+# The second takes away a question: a write that names nodes held the session's lock and found its row
+# again to ask whether the publisher was declared for one node. A publisher declared for one node is
+# now declared taking no set (ADMITS_TARGETS), so the word every write reads answers, and only which
+# refusal it is reads the row.
+# IMAGES of 181205ab03d over main 68d81867135, flash: pico-client-coop-nostd -400, pico-default -304,
+# pico-api-coop-nostd -352, the DLL -544; RAM +0 in each.
+# THE BODIES THAT WENT, by symbol in pico-api-coop-nostd: SendParts::take_moved 222, WriteFilter::
+# send_kept 222, now laid in its callers (publisher_write +306), publish_by_options 172 and
+# HeadWrite::write_wire 128 of their own.
+# Source lines of the product: 143 in, 87 out, comments and tests' lines counted.
+# CELLS IT MOVES: to, to-report, delete, delete-all and report of one thread, lost by LC-9P1d; not
+# measured yet.
+# THE BOARD BEFORE IT, main d1ca3bd473b, several threads, with LC-9P1d and without LC-9P1e: of the 54
+# cells of the options 2 lose, 10 before. to and to-report win all four (1.10 to 1.20), delete-all
+# 0.616 -> 1.052. Left: segments-time of 8 B, 0.997 [0.987, 1.004], whose two pieces are made and let
+# go of in the heap (the step that defers one block), and the memory of a publisher with options.
+# delete-report of one thread, 0.877 and about 0.93 expected here, still loses: the next step, which
+# takes TxRoute::push out from under the dispatch, is to pay it, and what is left the one put_prepared.
+# STILL TO GO, in this order: TxRoute::push 138 lines and PushOn 12 into the dispatch; send_kept_on 19,
+# send_kept 36 and the kept put's part of send_push_message 55; publish_kept 15, publish_kept_own 22,
+# put_own 17, put_own_asking 19 and put_from_plan 28 into put_prepared; then publish_by_options 28,
+# filled 32, put_pieces 10 and options 8 of the pico library.
+deletes = ["SendParts::take_moved", "SendParts::brought"]
+after = ["LC-9P1e"]

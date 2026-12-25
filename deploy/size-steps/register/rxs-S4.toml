@@ -1,0 +1,12 @@
+title = "a source's three parts are written by one body, and the api image's debt of the receive is repaid"
+design = "docs/size/steps/rx-session.md"
+section = "2.23"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "multi-listen-1224"
+# Owed over rxs-S1 to rxs-S3: api 816 and ship 452. Per body in api, over the three: QueryMarshal::write_at 103,
+# SampleParts::write_kept 128, call_get 122, send_on_advanced 113, lend_view of a Request 112, Record::write 85,
+# the writers of a Request and of a Response 101, answer_from_ring 54; and shared_head 125 and try_clone 120, which
+# rxs-B4-1 names.
+after = ["rxs-S3"]

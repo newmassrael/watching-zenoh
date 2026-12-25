@@ -1,0 +1,30 @@
+title = "a publisher's write keeps its body in one place"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p1g-one-body-place-1225"
+change = "I1fcdf381b4ce086a3cb4e310ff501a33c30062c6"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The seventh tip of LC-9's step after O-0, before the dispatch's. A write's body lay in three places:
+# what the door brings, that with the publisher's own laid under it, and, for a write sent with
+# options, the same made again. It lies in one now (publisher_write's), filled there and read there by
+# the plan's way and by the options'.
+# FRAMES, read off the code of pico-api-coop-nostd, main 24aba89a32a -> e372558b8ae, bytes:
+# publisher_write 672 -> 560, publish_by_options 480 -> 272, WriteFilter::filled 208 -> 64. LC-9P1f
+# alone had raised the first to 720 and the second to 528.
+# IMAGES of e372558b8ae over main 24aba89a32a, LC-9P1f's among them, flash: pico-client-coop-nostd
+# -960, pico-default -912, pico-api-coop-nostd -1232, the DLL -1268; RAM +0 in each.
+# Source lines, the tests' among them, comments aside: 43 in, 60 out.
+# LANDED in main 0db17f6ad93.
+# CELLS IT MOVED, instructions of one thread, 24aba89a32a -> 7d95f843b11 (LC-9P1f's change among it): the
+# lost cells of publishing fell from five to one. segments 46,113 -> 45,201 against 45,358, segments
+# with a time 54,785 -> 53,377 against 53,507, delete-report 48,545. One write: to -1,408, a time
+# -728, delete -680, attachment -736, encoding -656, all -672, segments -456, source -800, a local
+# put -992; to eight subscribers a batch, to -22,528, delete -10,880. None lost. With threads every
+# cell of publishing's instructions is won. Left: express in a batch, 46,140 against 43,382.
+# The peaks of a session did not move: the deepest chain is the open's, which holds none of these.
+# STILL TO GO: LC-9P1f's list, unchanged.
+deletes = ["Filled::body"]
+after = ["LC-9P1f"]

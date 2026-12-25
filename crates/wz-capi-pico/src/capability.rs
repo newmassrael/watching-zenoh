@@ -51,7 +51,8 @@ pub extern "C" fn zext_capability_present(cap: zext_capability_t) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::version_info::{header_capabilities, REVISION_H};
+    use crate::version_info::header_capabilities;
+    use crate::zext_headers::REVISION_H;
 
     /// A retired id is in neither the table nor the header's constants, answers false as an id the
     /// library does not know, and is listed retired by the header. Turned red by a capability

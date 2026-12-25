@@ -1,0 +1,15 @@
+title = "a Push kept for its repeats is not read a second time to learn where its key ends"
+design = "docs/size/steps/receive-hand.md"
+section = "7"
+status = "branch"
+branch = "rxs-key-once4-1225"
+change = "If14226bdac5ec09a12ff1f9fafb6ff64960b3931"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on the instructions of a message on a key the one before it was not on, in a build that hands runs of Pushes
+# (push-runs): of the 4,179 read at d1ca3bd473b, 184 are the second read and the second proof of the key as text. What
+# replaces them is a pointer's low byte taken from another, so the fall expected is 170 to 184 a message.
+# Images MEASURED at 3aeae597673 over main 0db17f6ad93: nostd 0, pdef 0, api 0, ship 0, RAM 0 in each. None of the four
+# has push-runs, so none holds the code; the library that has it is not sized here.
+deletes = ["the read of the key's record in front_of", "the second proof that a kept Push's key is text"]

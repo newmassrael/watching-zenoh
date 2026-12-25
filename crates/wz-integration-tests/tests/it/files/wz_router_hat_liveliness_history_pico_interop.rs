@@ -114,6 +114,8 @@ use wz_integration_tests::common::{
     zenoh_pico_cli_binary, ChildGuard,
 };
 
+use super::router_events::{until_a_later_token, until_alive};
+
 /// The literal pico A declares, and the exact string the replay must carry. B's
 /// filter is a WILDCARD, so a sample naming THIS token is a real intersect against
 /// a real declaration and never an echo of the request.
@@ -124,10 +126,9 @@ const SUB_FILTER: &str = "group1/**";
 /// latency: every one of the 5 positive runs landed inside a 4s window.
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How long the twin waits before concluding the replay never came. ANCHORED, not
-/// picked: it is twice the window the positive arm was measured to land inside, so
-/// the twin cannot pass merely by being asked sooner than its sibling was.
-const NO_SAMPLE_WINDOW: Duration = Duration::from_secs(8);
+/// A token declared once the subscription stands: a subscriber hears of it with or without
+/// `history`, and of what the router replayed before it.
+const LATER_TOKEN: &str = "group1/later-token";
 
 /// Spawn the router-hat demo on an ephemeral port and read the bound port back out
 /// of its own listen log. The router-hat banner is the one that names
@@ -206,13 +207,16 @@ fn run_arm(history: bool) -> String {
         );
     }
 
+    // The banner is A's own; the declaration still has to reach the router.
+    until_alive(&endpoint, PICO_TOKEN, &mut [&mut hat, &mut pico_a]);
+
     let b_stdout = tempfile::tempfile().expect("tempfile for z_sub_liveliness stdout");
     let b_writer = b_stdout.try_clone().expect("dup z_sub_liveliness handle");
     let mut b_reader = b_stdout;
     let mut cmd = Command::new("stdbuf");
     cmd.args(["-oL", "-eL"])
         .arg(zenoh_pico_cli_binary("z_sub_liveliness"))
-        .args(["-k", SUB_FILTER, "-e", &endpoint, "-m", "client", "-n", "1"]);
+        .args(["-k", SUB_FILTER, "-e", &endpoint, "-m", "client"]);
     if history {
         // The ONE difference between the arms: `-h` sets `history`, which is the
         // CURRENT bit on the outbound Interest and nothing else.
@@ -230,10 +234,13 @@ fn run_arm(history: bool) -> String {
     let outcome = if history {
         wait_for_substring(&mut b_reader, &expected, SAMPLE_TIMEOUT)
     } else {
-        // The twin cannot "wait for nothing": it sleeps its bound, then reads
-        // whatever landed. Anything present is a real replay and a real failure.
-        std::thread::sleep(NO_SAMPLE_WINDOW);
-        Ok(String::new())
+        Ok(until_a_later_token(
+            &endpoint,
+            LATER_TOKEN,
+            &mut pico_b,
+            &mut b_reader,
+            &format!("New alive token ('{LATER_TOKEN}')"),
+        ))
     };
 
     let mut b_captured = read_captured(&mut b_reader);
@@ -295,7 +302,7 @@ fn wz_router_hat_replays_a_pico_token_to_a_history_subscriber() {
 fn wz_router_hat_without_history_replays_nothing() {
     let captured = run_arm(false);
     assert!(
-        !captured.contains("New alive token"),
+        !captured.contains(&format!("New alive token ('{PICO_TOKEN}')")),
         "history=false is FUTURE-ONLY, but a token declared BEFORE the subscriber was \
          replayed anyway. Either `-h` no longer gates the CURRENT bit, or the sibling \
          test's green is not evidence of this atom at all — it would pass with history \

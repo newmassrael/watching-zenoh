@@ -286,21 +286,6 @@ impl<R: RxReassembly> FacePump<R> {
     }
 }
 
-/// A task's waker that ends a face's link wait: what the pump polls the drive loop's races with.
-#[cfg(all(feature = "transport-link-tcp", any(unix, windows)))]
-pub struct RingLink(pub LinkWaker);
-
-#[cfg(all(feature = "transport-link-tcp", any(unix, windows)))]
-impl std::task::Wake for RingLink {
-    fn wake(self: Arc<Self>) {
-        self.0.wake();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.wake();
-    }
-}
-
 #[cfg(all(test, feature = "session-unicast-accept"))]
 mod tests {
     use super::*;

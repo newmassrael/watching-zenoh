@@ -160,12 +160,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 _ => false,
             };
-            // The way the row keeps, read once: what a bare put is sent from, read off the levels
-            // the row's facts word keeps.
-            let way = row.and_then(|row| row.plain_params());
-            let bodied = row
-                .and_then(|row| row.plain())
-                .is_some_and(|way| way.bodied);
+            // The way the row keeps, looked up once.
+            let kept = row.and_then(|row| row.plain());
             // A group is no one node's link, and reaches none. A node whose link's gate is closed is
             // not reached now.
             #[cfg(feature = "publish-targets")]
@@ -197,16 +193,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 PutBy::Bare(_, brings) => {
                     // One of a payload alone is not all that an entity whose writes carry more
                     // sends.
-                    let whole = brings.body.is_some() || !bodied;
-                    let Some(mut rides) = way.filter(|_| whole) else {
+                    let whole = brings.body.is_some() || !kept.is_some_and(|way| way.bodied);
+                    let way = row
+                        .filter(|_| whole)
+                        .and_then(|row| row.plain_params_by(brings.levels.get()));
+                    let Some(rides) = way else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
-                    if let Some(levels) = brings.levels.get() {
-                        let Some(own) = levels.plain_params() else {
-                            return PutGoes::Unsent(Answer::NotPlain);
-                        };
-                        rides = own;
-                    }
                     #[cfg(wz_kept_lists)]
                     if let Some(nodes) = brings.asks.and_then(|asks| asks.nodes()) {
                         let list = wz_session_core::peer_target::Target::Nodes(nodes);

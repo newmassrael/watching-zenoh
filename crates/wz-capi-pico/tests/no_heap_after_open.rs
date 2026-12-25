@@ -3905,17 +3905,23 @@ impl Doors {
             zext_session_get_links(z_session_loan(self.pair.dialler()), &mut links),
             Z_OK
         );
-        assert_eq!(links.dialled, 1, "the dialling session holds its one link");
+        assert_eq!(
+            links.counts.dialled, 1,
+            "the dialling session holds its one link"
+        );
         #[cfg(feature = "session-counts")]
         {
             use wz_capi_pico::session_counts::{zext_session_counts_t, zext_session_get_counts};
-            let mut counts: zext_session_counts_t = std::mem::zeroed();
-            counts.struct_size = std::mem::size_of::<zext_session_counts_t>();
+            let mut said: zext_session_counts_t = std::mem::zeroed();
+            said.struct_size = std::mem::size_of::<zext_session_counts_t>();
             assert_eq!(
-                zext_session_get_counts(z_session_loan(self.pair.dialler()), &mut counts),
+                zext_session_get_counts(z_session_loan(self.pair.dialler()), &mut said),
                 Z_OK
             );
-            assert!(counts.tx_bytes > 0, "the dialling session sent its open");
+            assert!(
+                said.counts.tx_bytes > 0,
+                "the dialling session sent its open"
+            );
         }
         #[cfg(feature = "session-state")]
         {
@@ -7795,7 +7801,7 @@ impl TimeBasePair {
                 Z_OK,
                 "a session's links are read"
             );
-            links
+            links.counts
         };
         (
             read(self.pair.dialler()).dialled,

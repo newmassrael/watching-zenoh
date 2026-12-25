@@ -1882,7 +1882,7 @@ impl KeyHold {
     /// # Safety
     /// `at` is where `row` lies ([`KeyexprRow::held_at`]), and the row stays there while it
     /// stands and the session's tables do: the engine's table keeps its rows apart from itself (a
-    /// region, what it was lent, or the on-use and the growable policies' pages, [`Keyexprs`]'
+    /// region, what it was lent, or the growable policy's pages, [`Keyexprs`]'
     /// [`ROWS_STAY_APART`](crate::slot_map::SlotMap::ROWS_STAY_APART)), so no borrow of the tables
     /// reaches the row but through where it lies.
     pub unsafe fn taken(row: KeyexprHandle, at: core::ptr::NonNull<KeyexprFacts>) -> Self {
@@ -3145,8 +3145,25 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// entity said: read off the levels the row's facts word keeps ([`FilterFacts::levels`]).
     #[cfg(feature = "alloc")]
     pub fn plain_params(&self) -> Option<crate::publish_options::PlainPutParams> {
+        self.plain_params_by(None)
+    }
+
+    /// The facts a write that states the levels `own` is sent the plain way from: plain where the
+    /// entity's writes are, and sent by those levels, or by the entity's ([`Self::plain_params`])
+    /// where it states none.
+    #[cfg(feature = "alloc")]
+    pub fn plain_params_by(
+        &self,
+        own: Option<QosLevels>,
+    ) -> Option<crate::publish_options::PlainPutParams> {
         self.plain.get()?;
-        self.words.facts.levels().plain_params()
+        let word = || {
+            self.words
+                .facts
+                .word()
+                .load(core::sync::atomic::Ordering::Relaxed)
+        };
+        QosLevels::plain_params_in(own.map_or_else(word, QosLevels::to_bits))
     }
 
     /// Whether the session's own entities count.
@@ -4625,18 +4642,20 @@ pub enum ReplyAdmitted<C> {
     Dropped,
 }
 
-/// The request id the get `handle` names carries on every leg: the handle's word, never zero. A
+/// The request id the get `handle` names carries on every leg: the handle's word with its
+/// generation just above the row ([`crate::wire_id::request_id_of_word`]), never zero. A
 /// row held again is taken at another generation, so the id of the get it held before names no
 /// get; an id is held again only once its row's generation wraps.
 pub fn request_of(handle: PendingGetHandle) -> RequestId {
-    handle.to_bits().get()
+    crate::wire_id::request_id_of_word(handle.to_bits().get())
 }
 
 /// The get whose legs carry `request`, read off the id with no look at the tables: [`request_of`]
 /// read back, `None` for an id no handle makes. Whether that get stands, and is a query's, is its
 /// row's to say (`SessionTables::admit_reply`, [`SessionTables::pending_get`]).
 pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
-    PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
+    let word = crate::wire_id::request_word(request);
+    PendingGetHandle::from_bits(core::num::NonZeroU32::new(word)?)
 }
 
 /// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it
@@ -6093,6 +6112,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The entity id the next declaration takes, `None` once every one has been handed out.
     pub fn next_entity_id(&self) -> Option<EntityId> {
         self.next_entity.next()
+    }
+
+    /// The last entity id handed out, 0 before the first: each entity declared since holds a later
+    /// one.
+    pub fn last_entity_id(&self) -> EntityId {
+        self.next_entity.given
     }
 
     /// Hand out entity ids from `next` on, or none with `None`: for a host that carries a
@@ -8497,10 +8522,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut at = reach.place().map_or(PinPlace::START, |place| *place);
         let whole = loop {
             let place = at.next;
-            let Some((handle, row)) = self.next_entity(&mut at.next) else {
+            let Some((_, row)) = self.next_entity(&mut at.next) else {
                 break reach.whole();
             };
-            if row.id > at.fence || !reach.reaches(self, handle.place(), row, &rows) {
+            // The reach is asked of a row past the fence too: it moves a planned walk on.
+            if !reach.reaches(self, &mut at.next, row, &rows) || row.id > at.fence {
                 continue;
             }
             if calls.room_left() == 0 {
@@ -8529,7 +8555,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 if !self.fan_admitted(fan) {
                     return None;
                 }
-                Some(self.walk_rows(fan.key, &mut fan.planned))
+                Some(self.walk_rows(fan.key, &mut fan.planned, &mut fan.place.next))
             }
             // A query names its key by its text: its walk matches each queryable by the query's rule.
             #[cfg(all(feature = "request-query", feature = "storage-profile"))]
@@ -8561,7 +8587,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// key's plan (`read`, [`Self::read_plan`]), the rows it names ([`Self::planned`]), kept in
     /// `read` for the walk's next pin; else the key's facts, each row's pattern matched against
     /// it. A key named by its text has no plan, and its walk matches the rows.
-    fn walk_rows(&self, key: &str, read: &mut Option<Planned>) -> WalkRows<P::PlanPresence> {
+    ///
+    /// `next`, the place the walk looks for its next row from, is moved on to the next row the plan
+    /// names. A walk of the rows it names goes from each to the next ([`PlannedRows::go_on`]), so
+    /// it passes no other row, and a walk with no plan is asked nothing for it.
+    fn walk_rows(
+        &self,
+        key: &str,
+        read: &mut Option<Planned>,
+        next: &mut usize,
+    ) -> WalkRows<P::PlanPresence> {
         if <P::PlanPresence as Presence>::KEPT {
             if let Some(held) = read.as_mut() {
                 let planned = self.planned(key, *<KeyPlans as Presence>::read(held));
@@ -8569,6 +8604,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     *held = again;
                 }
                 if let Some(rows) = <P::PlanPresence as Presence>::record(planned.rows) {
+                    planned.rows.go_on(next);
                     return WalkRows::Named(rows);
                 }
             }
@@ -8629,15 +8665,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return 0;
             }
         }
-        let walk = self.walk_rows(key, &mut read);
+        let mut cursor = 0;
+        let walk = self.walk_rows(key, &mut read, &mut cursor);
         let facts = KeyFacts::of(key);
         // The rows reached are found before any is handed the message; a row of another kind is
         // handed no sample (`SubscriberRows::sink_at`).
         let mut handed_rows = PlannedRows::EMPTY;
-        for (handle, row) in self.entity_rows() {
+        while let Some((handle, row)) = self.next_entity(&mut cursor) {
             let place = handle.place();
-            if row_hears(row.stated.origin.get(), row.links, heard)
-                && walk.meets(place, row, key, facts)
+            if walk.meets(&mut cursor, row, key, facts)
+                && row_hears(row.stated.origin.get(), row.links, heard)
             {
                 let held = handed_rows.insert(place);
                 debug_assert!(held, "a set of rows has a bit for every place of the table");
@@ -8857,6 +8894,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The next row of the one table of entities at or after `cursor`, the cursor moved past it,
     /// in one call ([`SlotMap::next_from_in`]).
     fn next_entity(&self, cursor: &mut usize) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
+        #[cfg(test)]
+        plans::WALKED.with(|count| count.set(count.get() + 1));
         self.subscribers
             .next_from_in(self.subscribers_lend(), cursor)
     }
@@ -9258,54 +9297,8 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
-    /// The tables of a session, each of at most the rows `rows` gives it, under the build's bound,
-    /// none of them holding memory until its first row, their keys counted against the session's
-    /// key budget (`keys`): what an open that takes its memory on use makes, from the limits it
-    /// resolved. Nothing is taken, so nothing is refused here: a declaration past a table's count,
-    /// or one the allocator or the budget has no room for, is refused when it is made.
-    pub fn counted(keys: crate::on_use::BudgetKeys, rows: &TableRows) -> Self {
-        // SAFETY: the on-use tables are `ZeroEmpty`: all zero bytes are tables of no rows.
-        let mut tables: Self = unsafe { core::mem::zeroed() };
-        tables.count_to(keys, rows);
-        tables
-    }
-
-    /// Count tables of all zero bytes where they lie, as [`Self::counted`] makes them: each table
-    /// held to the rows `rows` gives it, their keys counted against `keys`. What an open whose
-    /// image is taken zero writes, the build's bound being every count's zero.
-    pub fn count_to(&mut self, keys: crate::on_use::BudgetKeys, rows: &TableRows) {
-        self.keys = keys;
-        self.key_gate = KeyGate::of_build();
-        self.published.gated(!self.key_gate.is_closed());
-        self.keyexprs.count_to(rows.keyexprs);
-        self.subscribers.count_to(Self::subscriber_rows(rows));
-        self.subscriber_bounds = SubscriberBounds::of(rows);
-        if let Some(filters) = <F::FilterPresence as Presence>::get_mut::<
-            WriteFilters<crate::bounded::OnUse>,
-        >(&mut self.write_filters)
-        {
-            filters.count_to(rows.write_filters());
-        }
-        self.plane_bounds = PlaneBounds::of(rows);
-        if let Some(gets) = <F::GetPresence as Presence>::get_mut::<
-            PendingGets<F, crate::bounded::OnUse>,
-        >(&mut self.pending_gets)
-        {
-            gets.count_to(rows.pending_gets());
-        }
-        #[cfg(feature = "liveliness-get")]
-        {
-            self.get_bounds = GetBounds::of(rows);
-        }
-        self.held.count_to(rows.held_replies);
-    }
-}
-
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
-// is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
-// zero is no budget): the ids are counts of ids handed out, the generation floor of zero is the
+// is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
 // first, a zero expression id is minted as 1, the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
@@ -9744,8 +9737,8 @@ pub(crate) struct PinPlace {
     /// The place the next row is looked for from: the one after the row pinned last.
     next: usize,
     /// The last entity id a row the walk reaches holds, set where a pin first stopped at a full
-    /// room: a row declared since holds a later one. `EntityId::MAX`, which passes no row, until
-    /// then.
+    /// room, or by the walk of the session's own token: a row declared since holds a later one.
+    /// `EntityId::MAX`, which passes no row, until then.
     fence: EntityId,
 }
 
@@ -9838,17 +9831,22 @@ enum WalkRows<Pr: Presence> {
 }
 
 impl<Pr: Presence> WalkRows<Pr> {
-    /// Whether the walk on `key`, read as `facts`, reaches `row`, at `place` of the table, by
-    /// its pattern: named by the key's plan, or matched against the key ([`pattern_meets`]).
+    /// Whether the walk on `key`, read as `facts`, reaches `row`, the row just before `next`, by its
+    /// pattern: named by the key's plan, as every row its walk is given is, or matched against the
+    /// key ([`pattern_meets`]). `next`, the place the walk looks for its next row from, is moved on
+    /// to the next row the plan names.
     fn meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
         &self,
-        place: usize,
+        next: &mut usize,
         row: &KindsRow<Key, S, L, T, Q, M, Lt>,
         key: &str,
         facts: KeyFacts,
     ) -> bool {
         match self {
-            Self::Named(rows) => Pr::read(rows).contains(place),
+            Self::Named(rows) => {
+                Pr::read(rows).go_on(next);
+                true
+            }
             Self::Matched => pattern_meets(row, key, facts),
         }
     }
@@ -10006,26 +10004,28 @@ impl PinReach<'_, '_> {
         !matches!(self, Self::Verdict { taken: true, .. })
     }
 
-    /// Whether the walk reaches `row`, at `place` of the table of `tables`: a fan's a row that takes
+    /// Whether the walk reaches `row` of the table of `tables`: a fan's a row that takes
     /// its record by what the row alone decides ([`FanReach::hears`]) and whose pattern meets the
     /// key as `rows` reads it ([`WalkRows::meets`]); a query's a queryable by the rule of every
     /// fan-out of a peer's query; a verdict's the first listener owed a status and no row after
-    /// it, the status recorded as told as the listener is taken, as its call is told it.
+    /// it, the status recorded as told as the listener is taken, as its call is told it. A planned
+    /// fan's walk is given the rows its plan names alone, and moves `next`, the place it looks for
+    /// its next row from, on to the next of them.
     // Out of line: inlined, the walk's loop is compiled again for each kind of reach, its kind
     // being the same at every row.
     #[inline(never)]
     fn reaches<F: RowCallbacks, P: Storage>(
         &mut self,
         tables: &SessionTables<F, P>,
-        place: usize,
+        next: &mut usize,
         row: &Subscriber<F, P>,
         rows: &WalkRows<P::PlanPresence>,
     ) -> bool {
         match self {
             Self::Fan(fan) => match rows {
                 WalkRows::Named(rows) => {
-                    <P::PlanPresence as Presence>::read(rows).contains(place)
-                        && fan.reach.hears(fan.face, row)
+                    <P::PlanPresence as Presence>::read(rows).go_on(next);
+                    fan.reach.hears(fan.face, row)
                 }
                 WalkRows::Matched => fan_reaches(fan, row),
             },
@@ -10090,6 +10090,15 @@ impl<'k> PinnedFanOut<'k> {
             face: FaceLink::UNNAMED,
             place: PinPlace::START,
         }
+    }
+
+    /// This walk, of the session's own token declared under `id` and pinned under a later hold: a
+    /// row declared since holds a later id, found the token standing, and is reached by its history
+    /// alone, so no row hears the token twice.
+    #[cfg(feature = "liveliness-by-key")]
+    pub fn declared_as(mut self, id: EntityId) -> Self {
+        self.place.fence = id;
+        self
     }
 
     /// The walk of the subscribers a peer's message on `key` reaches, as [`Self::new`], over what

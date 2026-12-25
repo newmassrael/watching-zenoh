@@ -373,10 +373,7 @@ where
             parameters: parameters.into_owned(),
             qos: qos_from(query.qos),
             #[cfg(feature = "unstable")]
-            source_info: query
-                .source_info
-                .map(wz_session_core::sample::SourceInfo::view)
-                .and_then(source_info_from),
+            source_info: query.source_info.and_then(source_info_from),
             #[cfg(feature = "unstable")]
             timestamp_stack,
             replier,
@@ -441,7 +438,11 @@ fn write_answer(
             let meta = ReplyMeta::new()
                 .with_encoding(hint.as_ref().map(|hint| hint.view()))
                 .with_timestamp(timestamp.as_ref())
-                .with_source_info(source_info.as_ref())
+                .with_source_info(
+                    source_info
+                        .as_ref()
+                        .map(wz_session_core::sample::SourceInfo::view),
+                )
                 .with_attachment(attachment.as_deref())
                 .with_qos(Some(qos_level_of(sample.qos)));
             #[cfg(all(feature = "shared-memory", wz_engine))]
@@ -969,10 +970,7 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
             #[cfg(feature = "unstable")]
             reliability: zenoh_protocol::core::Reliability::Reliable,
             #[cfg(feature = "unstable")]
-            source_info: reply
-                .source_info
-                .map(wz_session_core::sample::SourceInfo::view)
-                .and_then(source_info_from),
+            source_info: reply.source_info.and_then(source_info_from),
             attachment: reply.attachment.map(|bytes| ZBytes::from(bytes.to_vec())),
             #[cfg(feature = "unstable")]
             timestamp_stack,

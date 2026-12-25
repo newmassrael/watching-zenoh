@@ -24,7 +24,7 @@ use wz_heap::tlsf::GRANULE;
 use wz_session_core::cache_arena::{table_bytes, table_over, HOLD_BACK_BYTES};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::sample::{SourceInfo, TimestampHint};
+use wz_session_core::sample::{SourceRef, TimestampHint};
 
 use super::records::{self, CacheTable};
 use super::{CacheConfig, CacheRoom, CacheRows, SampleBody, TimeFilter};
@@ -234,7 +234,7 @@ impl CacheIn {
         &self,
         room: CacheRoom,
         body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) {
         self.memory.get().with_table(|table| {

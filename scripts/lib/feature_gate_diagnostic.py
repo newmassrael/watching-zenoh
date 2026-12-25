@@ -660,6 +660,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # final declarations and a listener's private registration with it;
             # the listener's event type exists in every build.
             "declarations-synced-event",
+            # `session-extcompression` and `transport-lowlatency` are forwarded to the session
+            # core and reached here through a session's one offer (`SessionOffer`), which every
+            # build has; what they gate in this package is inside private functions and tests.
+            "session-extcompression",
+            "transport-lowlatency",
             # `ext-pubsub-sample-miss-detection` LEFT this list for `DEFERRED`, by the R2386
             # route: `AdvancedPublisher::emit_heartbeat_once`, which sends the publisher's beacon
             # at once, is a `pub` method under the bare feature.

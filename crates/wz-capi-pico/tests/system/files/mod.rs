@@ -26,3 +26,5 @@ mod link_settings;
 ))]
 mod pico_abi_option_layout;
 mod region_pages;
+#[cfg(feature = "link-tcp")]
+mod teardown_after_the_peer;

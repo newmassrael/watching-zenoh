@@ -211,13 +211,15 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             }
         }
     }
+    // What the tick this turn ended came to, told once its KeepAlive was tried.
+    #[cfg(feature = "transport-keepalive")]
+    let mut ended = None;
     #[cfg(feature = "transport-keepalive")]
     if let Some(deadlines) = keepalive_deadlines(actions) {
         match deadlines.earliest() {
             Some(deadline_ms) if now_ms >= deadline_ms => {
                 if let Some(sink) = &mut judge {
-                    let outcome = judge_keepalive(actions, now_ms, deadlines, &mut **sink);
-                    sink.event(IterationEvent::KeepAlive(outcome));
+                    ended = Some(judge_keepalive(actions, now_ms, deadlines, &mut **sink));
                 }
                 reached = true;
             }
@@ -246,7 +248,8 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             None => {}
         }
     }
-    // A KeepAlive owed since its link had no room is tried at each turn, not woken for: a wake at
+    // The KeepAlive the tick owes is sent here, and one owed since its link had no room is tried at
+    // each turn, not woken for: a wake at
     // once would spin on a link whose room has not come back. One that another send's hold kept
     // out is due at once: the take that refused it waited its turn in the lock's line first, so the
     // next one waits likewise, and a turn that only tried would miss every gap between two sends. A
@@ -255,13 +258,14 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "transport-keepalive")]
     if let Some(sink) = judge {
         match actions.send_owed_keep_alive(sink) {
-            Some(Ok(())) => sink.event(IterationEvent::KeepAlive(
-                crate::lease::KeepAliveCheckOutcome::Emitted,
-            )),
+            Some(Ok(())) => ended = Some(crate::lease::KeepAliveCheckOutcome::Emitted),
             Some(Err(crate::send_wire_error::SendWireError::HeldConduit)) => {
                 due_ms = due_ms.min(now_ms);
             }
             _ => {}
+        }
+        if let Some(outcome) = ended {
+            sink.event(IterationEvent::KeepAlive(outcome));
         }
     } else if actions.owes_keep_alive() {
         reached = true;

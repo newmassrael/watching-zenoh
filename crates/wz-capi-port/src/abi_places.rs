@@ -208,10 +208,6 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// the session's `rows`.
     fn laid(laid: &Laid, at: PlacesAt, rows: &KindRows) -> Self;
 
-    /// The same tables where the session's tables take their memory on use: counted by the
-    /// session's `rows`, nothing taken until a place is.
-    fn counted(rows: &KindRows) -> Self;
-
     /// The next object of these places that still stands, whether its owner still holds it or
     /// only what its owner lent it to does, taken out of their hands, or `None` once there is
     /// none: what the engine's last holder retires, one at a time under the session's lock and
@@ -258,8 +254,6 @@ impl AbiPlaces for () {
     const ROWS: &'static [PlaceRow] = &[];
 
     fn laid(_laid: &Laid, _at: PlacesAt, _rows: &KindRows) -> Self {}
-
-    fn counted(_rows: &KindRows) -> Self {}
 }
 
 #[cfg(test)]

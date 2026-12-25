@@ -226,10 +226,8 @@ pub mod key_arena;
 #[cfg(feature = "alloc")]
 pub mod held_key;
 
-// The columns and the keys of the on-use storage policy ([`bounded::OnUse`]): a sequence's rows
-// taken from the allocator at its first value, all at once, a table's rows a page at a time, and a
-// key an allocation of its own counted against the session's key budget. Gated on `alloc`, whose
-// allocator it takes them from.
+// The column of the on-use storage policy ([`bounded::OnUse`]): a sequence's rows taken from the
+// allocator at its first value, all at once. Gated on `alloc`, whose allocator it takes them from.
 #[cfg(feature = "alloc")]
 pub mod on_use;
 
@@ -1050,7 +1048,7 @@ pub mod get_legs;
 pub mod face_row;
 // The session's table of faces: a place for each face it may hold, its row and what its watchers
 // are still to be told, and the kind of face each place holds, the places laid out by a store of
-// the session's form (arena spans, a region's array, allocations made on use).
+// the session's form (arena spans, a region's array).
 pub mod face_table;
 // One peer's row: everything the session keeps of one face and its link in one value of the
 // table of faces, and the part of a peer a link's and a group's member keep alike, identity,
@@ -1363,8 +1361,7 @@ pub mod encoding_hint;
 pub mod publish_options;
 
 // The droppable publishes a session that holds its faces under one lock keeps for the faces they
-// were not dropped on, in rows of its region or taken on use. Gated on `alloc`, as the options
-// it keeps are.
+// were not dropped on, in rows of its region. Gated on `alloc`, as the options it keeps are.
 #[cfg(feature = "alloc")]
 pub mod handed;
 

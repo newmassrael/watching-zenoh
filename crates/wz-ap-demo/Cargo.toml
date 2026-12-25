@@ -517,7 +517,7 @@ quic = ["wz/locator-quic", "wz/zenoh-transport-quic"]
 # zenoh's shared transport.link.tls block). NOT in `default`; only run-ci Layer Z
 # builds wz-ap-demo with it so a `--listen quic-datagram/` acceptor can accept a
 # real zenohd-quic-datagram dialer (`-e quic/<wz>?rel=0`) -- the cross-impl proof.
-quic-datagram = ["quic", "wz/transport-link-quic-datagram"]
+quic-datagram = ["quic", "wz/transport-link-quic-datagram", "wz/zenoh-transport-quic-datagram"]
 # R2810 — opt-in RELIABLE UDP (`udp/...?rel=1`, the plaintext QUIC stream link),
 # forwarding the wz facade's `transport-link-udp-reliable`. Unlike `quic` it needs
 # no cert plumbing: the listener makes its own throwaway certificate and the

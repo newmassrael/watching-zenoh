@@ -3,7 +3,7 @@
 Status: reference, 2026-12-22.
 
 Pays `debt-capi-ext-memory-and-topology-doors`: six capabilities `zext.h`
-(`crates/wz-capi-core/include/zext.h`) lacked. This note states, for each, what the library did
+(`crates/wz-capi-port/include/zext.h`) lacked. This note states, for each, what the library did
 before and why that fell short, the doors that answer it, their answers, and their tests. Every door
 is an ADDITION to the revision-7 surface: no existing door, member, enumerator or macro changes
 (`docs/design/capi-abi-baseline.md` section 4).
@@ -174,10 +174,6 @@ session lies in no arena. A second call replaces the first. `z_open`: as today, 
 `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a region too short or held by another session.
 `zext_session_region_get_state`: `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a short
 struct, a base not aligned, or a head that holds no record.
-
-**A build whose tables take their memory on use** (`tables-on-use`) reserves only the session's
-state in its arena; its tables take their rows of the allocator as they fill. The region then holds
-that state, and the rows are not the region's.
 
 **The record's word.** The head holds a mark and two bits: an open is under way (from its claim
 until it ends, opened or refused) and an arena lies there (from its reserve until it is given

@@ -86,7 +86,6 @@ wz-runtime-core 0
 wz-runtime-freertos 10
 wz-runtime-posix 13
 wz-runtime-tokio 20
-wz-runtime-tokio-multicast-tests 16
 wz-runtime-tokio-test-support 4
 wz-runtime-zephyr 7
 wz-session-control 9

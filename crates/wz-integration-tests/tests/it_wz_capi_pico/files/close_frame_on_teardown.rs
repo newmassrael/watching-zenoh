@@ -243,8 +243,7 @@ fn require_delivery(reader: &mut std::fs::File, leg: &str) {
 }
 
 /// Leg 3's client: the exported C ABI opens through the relay, publishes, and
-/// closes — the same publish-then-close program `teardown_drain.rs` gates —
-/// through the C library a C program links (`crate::drop_in`).
+/// closes, through the C library a C program links (`crate::drop_in`).
 ///
 /// Driven on its own thread so a wedged `z_open` / `z_close` surfaces as this
 /// function's timeout with a named cause, rather than hanging the whole lane.

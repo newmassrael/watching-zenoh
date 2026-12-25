@@ -31,6 +31,12 @@ use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::ffi::{guard_val, guarded};
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision"
+))]
+use crate::refusal_slot::tell_refusal;
 use crate::refusal_slot::{clear_refusal, write_refusal};
 use crate::result::{
     ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
@@ -469,7 +475,7 @@ unsafe fn handle_refused(why: &HandleError, refusal: *mut z_owned_string_t) -> Z
     match why {
         HandleError::NoSuchMessage | HandleError::NoSuchNode => Z_EINVAL,
         other => {
-            write_refusal(refusal, &sentence![other]);
+            tell_refusal(refusal, other.sentence());
             Z_ERR_CONFIG_INVALID_VALUE
         }
     }

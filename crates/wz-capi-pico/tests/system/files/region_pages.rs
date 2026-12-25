@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! region-pages: range start=<hex> bytes=<b>          (each range the peer's open mapped)
-//! region-pages: no reservation                       (the open mapped none: tables on use)
+//! region-pages: no reservation                       (the open mapped none)
 //! region-pages: <point> faces=<n> anon_kib=<k> grown_kib=<k>
 //! region-pages: <point> faces=<n> reserved=<b> resident=<b> read=<b> vma_rss_kib=<k> vm_hwm_kib=<k>
 //! region-pages: map <point> pages=<runs>             (the held pages by index, `a-b,c`)
@@ -37,10 +37,7 @@
 //! of zeros, which no process pays for; `vma_rss_kib` is the `Rss` of the `/proc/self/smaps` mapping that holds the
 //! reservation's first byte, which is that mapping whole. `vm_hwm_kib` is the peer's process's
 //! peak. `anon_kib` is the process's written pages wherever they lie (the `Anonymous` of
-//! `/proc/self/smaps_rollup`), and `grown_kib` what it gained since just before the peer's open:
-//! the one reading that compares an open which maps a reservation with one whose tables take
-//! their memory from the allocator on use, which maps none (the reservation's lines are then
-//! left out).
+//! `/proc/self/smaps_rollup`), and `grown_kib` what it gained since just before the peer's open.
 //!
 //! The form of the open is the build's: the same features measured at two commits compare the two
 //! forms. The test is `#[ignore]`d, a MEASUREMENT: it asserts only that each step answers `Z_OK`
@@ -552,7 +549,6 @@ unsafe fn open_read(made: impl FnOnce() -> z_owned_config_t) -> Opened {
     let thread_stack = thread_stack(&limits).expect("the host bounds a stack by a number");
     let [_, reservation] = mapped_between(&configured, &opened, thread_stack);
     if reservation.is_none() {
-        // A session whose tables take their memory on use maps no reservation of its own.
         println!("region-pages: no reservation");
     }
     let [_, pools] = mapped_between(&bare, &configured, thread_stack);
@@ -1065,9 +1061,7 @@ unsafe fn subscribe(
 
 /// The pages each of two sessions writes as it opens, once a face joins the two, and once each has
 /// declared one, two, four and eight entities of each kind and was told the other's: a listener and
-/// the session that dials it. Read of one build whose tables take their memory at the open and of
-/// the same build with `tables-on-use`, `grown_kib` is what the two moments cost in resident
-/// memory, of both sessions together, as they share the process.
+/// the session that dials it. `grown_kib` is of both sessions together, as they share the process.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 #[ignore = "a measurement of the pages an entity writes; run with --ignored --nocapture"]
@@ -1172,10 +1166,7 @@ const OUTSIDE_THE_BLOCK: &[&str] = &[
 
 /// The rows of the memory door that lie in a session's one block add up to the pages its open
 /// mapped for it, for a listener and for the session that dials it: the host is asked how much
-/// was mapped, so a row priced off anything but the layout the open reserved by is found here. A
-/// build whose tables take their memory on use maps no such block, and its sessions are held here
-/// to state a total alone: its block is held to its row where the engine asks for it
-/// (`wz-capi-coop`, `tests::on_use`). Turned red by a row left out, counted twice or priced by
+/// was mapped, so a row priced off anything but the layout the open reserved by is found here. Turned red by a row left out, counted twice or priced by
 /// another table's row.
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
 #[test]
@@ -1199,9 +1190,6 @@ fn the_session_memory_door_states_the_bytes_the_open_mapped() {
     for (opened, which) in [(&listener, "the listener"), (&dialler, "the dialler")] {
         let (held, rows) = stated(&opened.session);
         assert!(held.total_bytes > 0, "{which} states its memory");
-        if cfg!(feature = "tables-on-use") {
-            continue;
-        }
         let (start, end) = opened
             .reservation
             .expect("an open maps its session's block");

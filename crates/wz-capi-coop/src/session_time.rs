@@ -15,7 +15,7 @@
 //! by nothing outside the engine, whose scouting starts on it (`scout::scouted::start_on_session_clock`).
 
 use core::marker::PhantomData;
-use core::mem::{ManuallyDrop, MaybeUninit};
+use core::mem::MaybeUninit;
 
 use crate::arena::{OpenStorage, RegionSet};
 use crate::open_source::OpenInput;
@@ -23,7 +23,7 @@ use crate::{ClockSource, CoopLinks, EngineHold, LinksAt, OpenError, OpenKeyIds, 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::session_drive::LinksShape;
 use wz_runtime_coop::session_runtime::LinksEntropy;
-use wz_session_core::placed::ValueWritten;
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::policy::SessionPolicy;
 
 /// The clock a session whose host's clock is `H` runs on: the time base the program supplies where
@@ -70,8 +70,10 @@ pub unsafe trait MakeLinks<C> {
     /// there, and `Err` with nothing written.
     fn parts(self, clock: &C, place: &mut MaybeUninit<Self::Parts>) -> Result<(), Self::Refused>;
 
-    /// Write the links of `parts` at `place`, their timers reading `clock`.
-    fn links(parts: Self::Parts, clock: &C, place: &mut MaybeUninit<Self::Links>);
+    /// Write the links of `parts` at `place`, their timers reading `clock`. The parts are read
+    /// where they lie, so what goes from them to the links goes there in one copy, and the ones no
+    /// link takes are let go of here.
+    fn links(parts: ValueWritten<'_, Self::Parts>, clock: &C, place: &mut MaybeUninit<Self::Links>);
 }
 
 /// What an open's plan reads of the links a maker's parts make before they are made
@@ -92,8 +94,7 @@ impl<L: CoopLinks> LinksOf<L> for L {
 /// with the maker `M`: handed on as a reference, so no frame holds a copy of them, and let go of
 /// where they lie if no links are made of them.
 struct PartsAt<'p, C, M: MakeLinks<C>> {
-    /// Whole parts, which nothing else reads or drops while this value lives.
-    at: &'p mut MaybeUninit<M::Parts>,
+    at: ValueWritten<'p, M::Parts>,
     maker: PhantomData<fn(&C) -> M>,
 }
 
@@ -102,19 +103,7 @@ impl<C, M: MakeLinks<C>> PartsAt<'_, C, M> {
     /// go of by nothing here.
     #[inline(always)]
     fn into_links(self, clock: &C, place: &mut MaybeUninit<M::Links>) {
-        let this = ManuallyDrop::new(self);
-        // SAFETY: the parts are whole at their place and owned by this value, which is not
-        // dropped, so they are read out once.
-        let parts = unsafe { this.at.assume_init_read() };
-        M::links(parts, clock, place);
-    }
-}
-
-impl<C, M: MakeLinks<C>> Drop for PartsAt<'_, C, M> {
-    fn drop(&mut self) {
-        // SAFETY: the parts are whole at their place, owned by this value alone, and no links
-        // were made of them (`Self::into_links` does not drop it).
-        unsafe { self.at.assume_init_drop() }
+        M::links(self.at, clock, place);
     }
 }
 
@@ -125,8 +114,7 @@ where
     M::Parts: LinksOf<M::Links>,
 {
     fn shape(&self) -> LinksShape {
-        // SAFETY: the parts are whole at their place while this value lives.
-        unsafe { self.at.assume_init_ref() }.shape()
+        self.at.shape()
     }
 
     // Inlined into the lend, its one caller, so the links are written at their place.
@@ -243,7 +231,8 @@ where
             time_base,
             clock,
             parts: PartsAt {
-                at: parts,
+                // SAFETY: `MakeLinks::parts` answered `Ok`, so the parts lie whole at their place.
+                at: unsafe { ValuePlace::new(parts).write_with(|_| {}) },
                 maker: PhantomData,
             },
         })
@@ -342,7 +331,7 @@ mod tests {
             Ok(())
         }
 
-        fn links(parts: Self, clock: &C, _place: &mut MaybeUninit<()>) {
+        fn links(parts: ValueWritten<'_, Self>, clock: &C, _place: &mut MaybeUninit<()>) {
             parts.read.set(Some(clock.now_us()));
         }
     }
@@ -370,8 +359,8 @@ mod tests {
             Ok(())
         }
 
-        fn links(parts: Self, _clock: &C, _place: &mut MaybeUninit<()>) {
-            core::mem::forget(parts);
+        fn links(parts: ValueWritten<'_, Self>, _clock: &C, _place: &mut MaybeUninit<()>) {
+            parts.keep();
         }
     }
 

@@ -115,6 +115,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
+use core::ffi::CStr;
 use core::fmt;
 
 use crate::proto_decode::{
@@ -224,6 +225,26 @@ pub enum Refusal {
     /// table has slots, or more bytes of strings, bytes and kept fields than it has. A refused
     /// set changes nothing; a refused decode leaves the payload empty.
     Full { path: String, reason: String },
+}
+
+impl Refusal {
+    /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
+    /// door tells it and takes no memory for it.
+    pub fn sentence(&self) -> &'static CStr {
+        match self {
+            Self::Path { .. } => c"the path names no field the call can act on",
+            Self::Type { .. } => c"the value and the field are not of one type",
+            Self::Range { .. } => {
+                c"the value does not fit the field, or an index is past the end of its list"
+            }
+            Self::Absent { .. } => c"the field is not set",
+            Self::Schema { .. } => {
+                c"the schema states an option of the field the payload cannot act on"
+            }
+            Self::Wire(_) => c"the bytes are not a message of the schema",
+            Self::Full { .. } => c"the payload's storage has no room left for the values",
+        }
+    }
 }
 
 impl fmt::Display for Refusal {

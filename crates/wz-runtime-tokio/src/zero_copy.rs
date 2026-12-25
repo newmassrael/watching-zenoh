@@ -148,11 +148,6 @@ impl PooledChain {
             Stage::Spilled(_) => None,
         }
     }
-
-    /// Bytes staged so far — the offset the next append lands at.
-    pub fn staged_len(&self) -> usize {
-        self.len
-    }
 }
 
 /// A completed chain's slot as shared storage: what [`ChainStaging::lend`]

@@ -2819,7 +2819,7 @@ mod own_locked {
     impl Listed for Option<super::TxQueueShape> {}
 
     #[cfg(feature = "transport-stats")]
-    impl Listed for Option<crate::stats_registry::TransportMetrics> {}
+    impl Listed for crate::stats_registry::TransportMetrics {}
 
     #[cfg(all(
         feature = "transport-stats",
@@ -2850,7 +2850,7 @@ impl OwnLocked for crate::session_actions::SessionFacts {}
 impl OwnLocked for Option<TxQueueShape> {}
 
 #[cfg(feature = "transport-stats")]
-impl OwnLocked for Option<crate::stats_registry::TransportMetrics> {}
+impl OwnLocked for crate::stats_registry::TransportMetrics {}
 
 #[cfg(all(
     feature = "transport-stats",
@@ -4096,8 +4096,7 @@ mod tests {
             core::any::type_name::<T>()
         }
         assert!(
-            own_locked::<Option<crate::stats_registry::TransportMetrics>>()
-                .contains("TransportMetrics")
+            own_locked::<crate::stats_registry::TransportMetrics>().contains("TransportMetrics")
         );
     }
 

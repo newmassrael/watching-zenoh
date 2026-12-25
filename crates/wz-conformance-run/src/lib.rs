@@ -5,10 +5,11 @@
 //!
 //! A test system runs one test case at a time. It reads the list of them for an implementation's
 //! PICS ([`cases`]), checks a case against one test environment's PIXIT before anything is opened
-//! ([`prepare`]), and runs it ([`execute`]) over the implementation or over the record of an
-//! earlier run ([`Over`]). What it hands the run is its own: the clock, the place the log goes,
-//! the tap of the octets, and the [`Cancel`] that ends the run from another thread. It starts and
-//! stops the implementation and its upper tester itself.
+//! ([`prepare`]), and runs it ([`run`]) over the implementation or over the record of an earlier
+//! run ([`Over`]). What it hands the run is its own: the clock, the place the log goes, the tap of
+//! the octets, and the [`Cancel`] that ends the run from another thread. It starts and stops the
+//! implementation and its upper tester itself. [`execute`] runs a test case whose machine the
+//! caller brings.
 //!
 //! # What a run ends with
 //!
@@ -37,13 +38,15 @@
 //!
 //! # Threads
 //!
-//! [`execute`] runs the test case and hands the log on the thread that called it. A [`Cancel`] is
-//! cancelled from any thread. [`Prepared`] may be sent to another thread and shared. The tap and
-//! the clock are called from the threads of the links too. Two runs may be executed at once when
-//! they share no address and no upper tester: the crate keeps no state of its own.
+//! [`run`] and [`execute`] run the test case and hand the log on the thread that called them. A
+//! [`Cancel`] is cancelled from any thread. [`Prepared`] may be sent to another thread and shared.
+//! The tap and the clock are called from the threads of the links too. Two runs may be executed at
+//! once when they share no address and no upper tester: the crate keeps no state of its own but
+//! the documents of the suite, read once.
 
 mod catalog;
 mod execute;
+mod interpreted;
 mod log;
 mod record;
 mod watch;
@@ -52,7 +55,7 @@ pub use catalog::{
     cases, prepare, CaseEntry, LinkEntry, Pics, Pixit, PlacedLink, Prepared, Refused, Selected,
     Unmet,
 };
-pub use execute::{execute, At, Channel, Executable, Outcome, Over, TestLink};
+pub use execute::{execute, run, At, Channel, Executable, Outcome, Over, TestLink};
 pub use log::LogRecord;
 pub use record::Record;
 pub use sce_rust_runtime::test::Verdict;

@@ -1,0 +1,23 @@
+title = "a ride's bits are the count and the window its place reads"
+design = "docs/design/put-link-choice.md"
+section = "12.7"
+status = "branch"
+branch = "rxs-ride-bits3-1225"
+change = "I1becda0d5d795d0128a9428551efbba33f007a3e"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+after = ["LC-K6"]
+# LC-K6 MEASURED at 711fe75e13b, one thread, over ea55cee4d65: every one of the four bare batches of sixteen puts
+# rose by 67, where a fall of 95 was estimated, and put-gathered-reset fell behind (20,193 to 20,260, reference
+# 20,200). Read in the two libraries' machine code: in TxRoute::push the byte is compared for the count (cmp, sete,
+# inc, a spill) and for the window (two cmov), and in dispatch_network_message_in compared again.
+# Four forms were sized and dropped, each growing the nostd image. Three asked the windows by one mask of the byte
+# (058ba7bc94d +80, 1e663146050 +28, 3eca056a83e +21): fewer instructions at the entry of TxRoute::push, and 16 B more
+# of frame behind it, whose far slots each cost three bytes more. 488d2e9f3fe left the order of PushOn's fields to
+# the compiler, which the byte's values moved (dispatch_network_message_in +46).
+# Images MEASURED at b60e9801d3a over main d32355cdfae: nostd 0, pdef 0, api 0, ship 0, RAM 0 in each. The code of
+# TxRoute::push and dispatch_network_message_in is the same byte for byte in nostd, pdef and api: none of the four counts
+# loss (link-loss-count), so their byte has two values, which one bit told apart already. The 67 is of the library that
+# counts loss, and is not measured there.
+deletes = ["the comparisons of Rides in Rides::messages, Rides::is_held and window_joins", "the count of a put's messages made before every send, for a loss alone"]

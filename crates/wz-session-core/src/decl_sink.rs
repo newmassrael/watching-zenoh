@@ -267,17 +267,6 @@ impl<D: DeclSink, U: UndeclSink> DeclObserverPair<D, U, Profile> {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<D: DeclSink, U: UndeclSink> DeclObserverPair<D, U, crate::bounded::OnUse> {
-    /// Hold an empty pair's two lists to at most `rows` rows each, under the build's bound, taken
-    /// at each list's first observer: the `MAX_DECL_OBSERVERS` a session's open resolved, written
-    /// over a pair where it lies, whose zero bytes are lists of the build's bound.
-    pub fn count_to(&mut self, rows: usize) {
-        self.on_decl.count_to(rows);
-        self.on_undecl.count_to(rows);
-    }
-}
-
 /// The rows of a [`DeclObserverPair`], each list's at the build's bound, what names, as a type, the
 /// rows its handle lends it ([`Storage::Lend`]). Of no policy: a list's row is a sink and its id.
 pub struct DeclObserverRows<D, U> {

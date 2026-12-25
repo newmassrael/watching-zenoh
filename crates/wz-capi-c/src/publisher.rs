@@ -555,7 +555,19 @@ impl PublisherState {
     /// its own goes where it is plain on its session: what its declaration decided.
     /// Read off the options every write of it starts from, as its row's facts keep them, which
     /// are the declaration's.
-    #[cfg(all(test, feature = "peer"))]
+    // The tests that call it are those of a lone peer and those of the simulated world.
+    #[cfg(all(
+        test,
+        feature = "peer",
+        any(
+            feature = "listen-in-background",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     pub(crate) fn keeps_plain(&self) -> bool {
         self.row().is_some_and(|(_, facts)| {
             goes_plain(
@@ -1601,8 +1613,8 @@ mod congestion_tests {
 /// delete is published with what they give its key, and a publisher is declared with it. Each
 /// case is one the Rust API preset is held to as well
 /// (`wz_open_plan::session_defaults::PUBLICATION_QOS_CASES`), on a peer and on a router.
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod publication_qos_tests {
     use std::ffi::CString;
 
@@ -1738,8 +1750,8 @@ mod publication_qos_tests {
 
 /// A publisher of the registry is declared through the session's engine, and what it took there
 /// is let go of there.
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod engine_tests {
     use std::ffi::CString;
 

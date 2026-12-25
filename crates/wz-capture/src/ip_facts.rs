@@ -473,7 +473,7 @@ mod tests {
         file.extend(idb(None, None));
         file.extend(shb);
         file.extend(idb(Some("wlan1"), None));
-        let got = crate::pcapng::interface_descriptions(&file);
+        let got = crate::pcapng::interfaces_walked(&file);
         let named =
             |section, id, name: Option<&str>, ts_offset| crate::pcapng::InterfaceDescription {
                 section,
@@ -492,7 +492,7 @@ mod tests {
                 named(1, 0, Some("wlan1"), 0),
             ]
         );
-        assert!(crate::pcapng::interface_descriptions(b"not a capture").is_empty());
+        assert!(crate::pcapng::interfaces_walked(b"not a capture").is_empty());
     }
 
     /// Ethernet, an optional 802.1Q tag, and IPv4 of `ttl` around a TCP

@@ -15,7 +15,8 @@ use wz_capi_c::abi::{
 use wz_capi_c::bytes::{z_bytes_copy_from_str, z_bytes_len};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-use wz_capi_c::put::z_put;
+use wz_capi_c::publisher::{z_congestion_control_t, Z_CONGESTION_CONTROL_DROP};
+use wz_capi_c::put::{z_put, z_put_options_default, z_put_options_t};
 use wz_capi_c::result::{ZResult, Z_OK};
 use wz_capi_c::sample::z_sample_payload;
 use wz_capi_c::session::{info_locators, z_open, z_session_loan};
@@ -203,6 +204,16 @@ impl Drop for Subscriber {
 
 /// Put `len` bytes on `key` from `session`.
 pub(crate) fn put(session: &z_owned_session_t, key: &str, len: usize) {
+    put_under(session, key, len, Z_CONGESTION_CONTROL_DROP);
+}
+
+/// [`put`], and what becomes of it while the link is behind.
+pub(crate) fn put_under(
+    session: &z_owned_session_t,
+    key: &str,
+    len: usize,
+    congestion: z_congestion_control_t,
+) {
     let (name, text) = (
         CString::new(key).unwrap(),
         CString::new("p".repeat(len)).unwrap(),
@@ -213,11 +224,14 @@ pub(crate) fn put(session: &z_owned_session_t, key: &str, len: usize) {
         assert_eq!(z_view_keyexpr_from_str(&mut view, name.as_ptr()), Z_OK);
         let mut payload: z_owned_bytes_t = std::mem::zeroed();
         assert_eq!(z_bytes_copy_from_str(&mut payload, text.as_ptr()), Z_OK);
+        let mut options: z_put_options_t = std::mem::zeroed();
+        z_put_options_default(&mut options);
+        options.congestion_control = congestion;
         let answered = z_put(
             z_session_loan(session),
             z_view_keyexpr_loan(&view),
             (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
-            std::ptr::null_mut(),
+            &mut options,
         );
         assert_eq!(answered, Z_OK, "a put on {key}");
     }

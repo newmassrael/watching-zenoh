@@ -439,6 +439,8 @@ mod owned_rule;
 // The registry of the doors of every owned type, which the test of the one rule after a move walks.
 #[cfg(test)]
 mod owned_rows;
+#[cfg(test)]
+mod zext_headers;
 // The doors of the additional features (end-to-end protection, instance keys, the replay cache, the
 // message catalog) are a layer over this core that names it only through its C
 // ABI and the extension interface (`ext_interface`). The default build links them into this library.

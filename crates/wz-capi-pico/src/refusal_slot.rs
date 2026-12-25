@@ -29,8 +29,33 @@ pub(crate) unsafe fn clear_refusal(out: *mut z_owned_string_t) {
     z_internal_string_null(out);
 }
 
+/// Tell the caller's refusal by `rule`, a sentence of the image, when it gave a slot for one: a
+/// string that describes the sentence where it lies. It takes no block, so a refusal is told when
+/// the pools have none left, and one thread may tell what another drops: neither touches them.
+///
+/// # Safety
+/// `out` is null or writable for a `z_owned_string_t`.
+#[cfg(any(
+    feature = "segment-sender",
+    feature = "e2e-sender",
+    feature = "message-payload",
+    feature = "transfer-endpoint",
+    feature = "replay-cache",
+    all(
+        feature = "message-catalog",
+        any(feature = "e2e-receiver", feature = "e2e-supervision")
+    )
+))]
+pub(crate) unsafe fn tell_refusal(out: *mut z_owned_string_t, rule: &'static core::ffi::CStr) {
+    // A null slot is refused and nothing else is.
+    let _ =
+        crate::bytes::z_string_from_str(out, rule.as_ptr().cast_mut(), None, core::ptr::null_mut());
+}
+
 /// Write `text` as the caller's refusal, when it gave a slot for one: a string the core's
-/// `z_string_*` made, which the program drops with them.
+/// `z_string_*` made, which the program drops with them. It is for what the program wrote and a
+/// handle was to be made of, whose place and names a fixed sentence cannot tell; a call on a handle
+/// tells its refusal by `tell_refusal`.
 ///
 /// A string's bytes lie in a block of the process's pools, the largest of which holds a message
 /// and not any text: a reason that quotes what the program wrote (a name of kilobytes in a JSON
@@ -130,6 +155,39 @@ mod tests {
             assert_eq!(taken(&mut slot), None);
             write_refusal(core::ptr::null_mut(), "nowhere");
             clear_refusal(core::ptr::null_mut());
+        }
+    }
+
+    /// A sentence of the image is told where it lies, to a slot that is given one, and dropping it
+    /// leaves the sentence. Turned red by telling a copy of it.
+    #[test]
+    #[cfg(any(
+        feature = "segment-sender",
+        feature = "e2e-sender",
+        feature = "message-payload",
+        feature = "transfer-endpoint",
+        feature = "replay-cache",
+        all(
+            feature = "message-catalog",
+            any(feature = "e2e-receiver", feature = "e2e-supervision")
+        )
+    ))]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
+    fn a_sentence_of_the_image_is_told_where_it_lies() {
+        let rule = c"the rule that refuses";
+        // SAFETY: as above.
+        unsafe {
+            let mut slot: z_owned_string_t = core::mem::zeroed();
+            for _ in 0..2 {
+                tell_refusal(&mut slot, rule);
+                assert_eq!(z_string_data(z_string_loan(&slot)), rule.as_ptr());
+                assert_eq!(taken(&mut slot).as_deref(), Some("the rule that refuses"));
+            }
+            tell_refusal(core::ptr::null_mut(), rule);
         }
     }
 

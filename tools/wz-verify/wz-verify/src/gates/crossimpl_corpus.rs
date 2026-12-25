@@ -984,21 +984,67 @@ fn impl_methods(code: &str, type_name: &str) -> BTreeSet<String> {
     names
 }
 
+/// The file `#[path = ".."] mod <module>;` names in `parent`, the `mod.rs` or `main.rs` that
+/// declares it, or none where `parent` states no path for the module. Read from the raw text, as
+/// [`strip_code`] blanks the string the path is; an attribute in a comment is none. A stated path
+/// whose file is missing is a failure: the compiler reads no other file for it.
+fn declared_elsewhere(
+    corpus: &Corpus,
+    parent: &str,
+    module: &str,
+) -> Result<Option<String>, String> {
+    let Ok(Some(raw)) = corpus.text(parent) else {
+        return Ok(None);
+    };
+    let declaration = Re::new(
+        &format!(
+            r#"^[ \t]*#\[path\s*=\s*"([^"]+)"\s*\]\s*(?:(?:#\[[^\]]*\]|//[^\n]*)\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+{}\s*;"#,
+            pyre::escape(module)
+        ),
+        pyre::M,
+    );
+    let Some(declared) = declaration.search(raw) else {
+        return Ok(None);
+    };
+    let target = py::normpath(&py::join(&py::dirname(parent), declared.g(1)));
+    if corpus.file(&target).is_none() {
+        return Err(format!(
+            "crossimpl_corpus: {} declares `mod {module};` at {}, and no file is there.",
+            shown(corpus, parent),
+            declared.g(1)
+        ));
+    }
+    Ok(Some(target))
+}
+
+/// The file of `module`, a child of the module whose `mod.rs` or `main.rs` `dir` holds: where
+/// its declaration there says by `#[path]`, or beside that file.
+fn module_in(corpus: &Corpus, dir: &str, module: &str) -> Result<Option<String>, String> {
+    for parent in ["mod.rs", "main.rs"] {
+        let declared = declared_elsewhere(corpus, &py::join(dir, parent), module)?;
+        if declared.is_some() {
+            return Ok(declared);
+        }
+    }
+    Ok([
+        py::join(dir, &format!("{module}.rs")),
+        py::join(&py::join(dir, module), "mod.rs"),
+    ]
+    .into_iter()
+    .find(|candidate| corpus.file(candidate).is_some()))
+}
+
 /// The file `use super::<module>` names from `path`, or the file `use crate::<module>` names:
 /// a module of the test target's root, the nearest directory above `path` that holds a
-/// `main.rs`, below the `tests` directory.
+/// `main.rs`, below the `tests` directory. Either is where its parent's `#[path]` puts it, if
+/// that states one.
 fn sibling_path(corpus: &Corpus, path: &str, anchor: &str, module: &str) -> Result<String, String> {
     if anchor == "crate" {
         let mut dir = py::dirname(path);
         loop {
             if corpus.file(&py::join(&dir, "main.rs")).is_some() {
-                for candidate in [
-                    py::join(&dir, &format!("{module}.rs")),
-                    py::join(&py::join(&dir, module), "mod.rs"),
-                ] {
-                    if corpus.file(&candidate).is_some() {
-                        return Ok(candidate);
-                    }
+                if let Some(found) = module_in(corpus, &dir, module)? {
+                    return Ok(found);
                 }
                 break;
             }
@@ -1015,18 +1061,12 @@ fn sibling_path(corpus: &Corpus, path: &str, anchor: &str, module: &str) -> Resu
             shown(corpus, path)
         ));
     }
-    let parent = py::dirname(path);
-    for candidate in [
-        py::join(&parent, &format!("{module}.rs")),
-        py::join(&py::join(&parent, module), "mod.rs"),
-    ] {
-        if corpus.file(&candidate).is_some() {
-            return Ok(candidate);
-        }
+    if let Some(found) = module_in(corpus, &py::dirname(path), module)? {
+        return Ok(found);
     }
     Err(format!(
         "crossimpl_corpus: {} imports `super::{module}`, which is neither {module}.rs nor \
-         {module}/mod.rs beside it. Teach _sibling_path the module layout it uses -- do not let \
+         {module}/mod.rs beside it, nor at a `#[path]` its parent states. Teach _sibling_path the module layout it uses -- do not let \
          the import go unread.",
         shown(corpus, path)
     ))
@@ -1502,6 +1542,60 @@ fn selftest(corpus: &Corpus) -> Result<Report, String> {
             repr_dict(&got_alias),
             repr_dict(&want_alias)
         ));
+    }
+
+    // Red if a module its parent puts elsewhere by `#[path]` is not followed there, whichever of
+    // `mod.rs` and `main.rs` declares it, if a commented-out attribute is read as one, or if a
+    // path with no file behind it is passed over for the file beside it.
+    let stated = "#[path = \"../elsewhere/sib.rs\"]\n#[allow(dead_code)]\npub(crate) mod sib;\n";
+    let user_path = "fixture/files/user.rs";
+    for parent in ["fixture/files/mod.rs", "fixture/files/main.rs"] {
+        let declares = format!("mod user;\n{stated}");
+        let elsewhere = Corpus::in_memory([
+            (parent, declares.as_str()),
+            ("fixture/elsewhere/sib.rs", SELFTEST_SIBLING),
+            (user_path, SELFTEST_IMPORTER),
+        ]);
+        let scanned = scan_files(
+            &elsewhere,
+            &[user_path.to_string()],
+            &by_helper,
+            &pkgs_by_helper,
+        )?;
+        let mut got: Vec<(String, Vec<&str>)> = scanned[0]
+            .tests
+            .iter()
+            .map(|t| (t.name.clone(), t.classes.iter().copied().collect()))
+            .collect();
+        got.sort();
+        if got != want_sorted {
+            ok = false;
+            report.err(format!(
+                "SELFTEST a module at a path {} states: {got:?}; expected {want_sorted:?}",
+                py::basename(parent)
+            ));
+        }
+    }
+    let commented = format!("// {}", stated.replace('\n', "\n// "));
+    let gone = stated.replace("elsewhere/", "gone/");
+    for (what, declares, refused) in [
+        ("a commented-out path", commented.as_str(), false),
+        ("a path with no file", gone.as_str(), true),
+    ] {
+        let beside = Corpus::in_memory([
+            ("fixture/files/mod.rs", declares),
+            ("fixture/files/sib.rs", "pub fn nothing_here() {}\n"),
+            (user_path, SELFTEST_IMPORTER),
+        ]);
+        let read = sibling_path(&beside, user_path, "super", "sib");
+        let held = match &read {
+            Ok(path) => !refused && path == "fixture/files/sib.rs",
+            Err(why) => refused && why.contains("no file is there"),
+        };
+        if !held {
+            ok = false;
+            report.err(format!("SELFTEST {what}: read as {read:?}"));
+        }
     }
 
     // Red if `use crate::<module>` is not followed to the module beside its test target's

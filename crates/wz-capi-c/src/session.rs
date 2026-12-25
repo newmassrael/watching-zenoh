@@ -63,8 +63,9 @@ mod udp_mtu {
     pub(crate) const ZENOH_UDP_MTU: u16 = 8_192;
 }
 
-// A session's open for the doors' tests, which listens: a build's with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// A session's open for the doors' tests: a peer with nothing to open, which only a build of the
+// `listen-in-background` policy starts alone.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 pub(crate) mod quiet_peer;
 
 // The engine's half of the session (`lib.rs` refuses a build without it).

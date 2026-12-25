@@ -1043,8 +1043,6 @@ impl ChainSlots {
             // A chain's row holds nothing until its owner writes its item.
             let row = NoneRow {
                 size: stride,
-                #[cfg(feature = "alloc")]
-                align: ARENA_ALIGN,
                 write_none: write_nothing,
             };
             // SAFETY: the head's columns and where they lie (the invariant), of rows of `stride`
@@ -1250,9 +1248,74 @@ impl RowLayout for Flat {
     }
 }
 
-/// The rows of a column kept in pages, the place of each page listed at `pages`: the pages of an
-/// on-use table (`on_use::PagedRows`) and of a growable one (`Chunked`), which double from one
-/// row to a full page of memory (`on_use::page_of`), as many rows to a full page as fit, read off
+/// The bytes a page of a paged column ([`Paged`]) holds at most: one page of the system's memory.
+#[cfg(feature = "alloc")]
+const PAGE_BYTES: usize = 4096;
+
+/// The exponent of [`PAGE_BYTES`], a power of two.
+#[cfg(feature = "alloc")]
+const PAGE_SHIFT: u32 = {
+    assert!(PAGE_BYTES.is_power_of_two());
+    PAGE_BYTES.trailing_zeros()
+};
+
+/// How many rows of `size` bytes, a byte at least, a full page of a paged column holds, as a power
+/// of two's exponent: the most that fit in [`PAGE_BYTES`], and one for a row as large or larger,
+/// so a place's page and its place in it are read off its bits ([`page_of`]).
+#[cfg(feature = "alloc")]
+#[inline(always)]
+const fn page_shift(size: usize) -> u32 {
+    // The power of two under `PAGE_BYTES / size` is the page's exponent less the bits of `size`
+    // rounded up to a power of two, the log of `2 * size - 1`: no division and no test of zero
+    // (the `| 1`, which changes no odd number), as a body handed a row's bytes at run time reads
+    // it at every row it finds.
+    let bits = (size.wrapping_mul(2).wrapping_sub(1) | 1).ilog2();
+    PAGE_SHIFT.saturating_sub(bits)
+}
+
+/// The page the row `at` of a paged column lies in, and its place in that page, full pages of
+/// `1 << shift` rows: the page `page` holds `1 << min(page, shift)` rows ([`page_size`]).
+///
+/// Counted from one, the rows before a page that doubles the one before it are one less than a
+/// power of two, so a row's page is the log of its count and its place the bits under that power;
+/// past the pages that double, every page is full, and a row's page is read off the bits above a
+/// full page's. No division and no table, as a row is found at every read of a table.
+#[cfg(feature = "alloc")]
+#[inline(always)]
+const fn page_of(at: usize, shift: u32) -> (usize, usize) {
+    let counted = at.wrapping_add(1);
+    // The `| 1` changes no log of a count of one or more, and spares the test of zero.
+    let log = (counted | 1).ilog2();
+    let bits = if log < shift { log } else { shift };
+    let page = (bits as usize).wrapping_add((counted >> shift).saturating_sub(1));
+    (page, counted & (1_usize << bits).wrapping_sub(1))
+}
+
+/// [`page_of`] for rows of `size` bytes, a byte at least, its full page [`page_shift`]'s: out of
+/// line, the one body every read of a paged column finds a row's page by, so a read is a call
+/// where the page's math would be written out at each.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+fn locate_row(at: usize, size: usize) -> (usize, usize) {
+    page_of(at, page_shift(size))
+}
+
+/// The rows the page `page` of a paged column holds, full pages of `1 << shift` rows: one in
+/// the first, twice the one before in each after it, up to a full page.
+#[cfg(feature = "alloc")]
+#[inline(always)]
+const fn page_size(page: usize, shift: u32) -> usize {
+    1_usize
+        << if page < shift as usize {
+            page as u32
+        } else {
+            shift
+        }
+}
+
+/// The rows of a column kept in pages, the place of each page listed at `pages`: the pages of a
+/// growable table (`Chunked`), which double from one
+/// row to a full page of memory (`page_of`), as many rows to a full page as fit, read off
 /// the bytes of a row every body that finds a row is handed. So a paged column's rows are found by
 /// the place of its list alone, a word, as a flat column's are by the place of its first row, and
 /// a row's place is its page's, loaded from the list, and its own in that page, read off its index.
@@ -1276,7 +1339,7 @@ impl Paged {
     /// # Safety
     /// `at` is a place the column has made, and `stride` its rows' bytes.
     unsafe fn run_of(self, at: usize, stride: usize) -> (NonNull<u8>, usize) {
-        let (page, slot) = crate::on_use::locate_row(at, stride);
+        let (page, slot) = locate_row(at, stride);
         // SAFETY: the caller's: the page of a place made was made and its place is listed.
         (unsafe { self.pages.as_ptr().add(page).read() }, slot)
     }
@@ -1313,12 +1376,12 @@ impl RowLayout for Paged {
 #[cfg(feature = "alloc")]
 #[inline(never)]
 unsafe fn place_over_pages(rows: Paged, slots: usize, at: usize, stride: usize) -> Option<usize> {
-    let shift = crate::on_use::page_shift(stride);
+    let shift = page_shift(stride);
     let (mut first, mut page) = (0_usize, 0_usize);
     while first < slots {
         // SAFETY: the caller's: a page holding a place made was made and is listed.
         let base = unsafe { rows.pages.as_ptr().add(page).read() };
-        let page_rows = crate::on_use::page_size(page, shift);
+        let page_rows = page_size(page, shift);
         let run = slots.wrapping_sub(first).min(page_rows);
         if let Some(place) = place_in(base.as_ptr(), run, at, stride) {
             return Some(first.wrapping_add(place));
@@ -1603,13 +1666,6 @@ pub trait RowColumn<T> {
 
     /// Where the rows lie, to read and change through.
     fn rows_at_mut(&mut self) -> Self::Layout;
-
-    /// The place of the column as one of the on-use policy (`on_use::PagedRows`), apart from its
-    /// rows' type, where it is one, so one body grows every table by its rows' size. `None` for a
-    /// column that grows by its own type.
-    fn first_use_rows(&mut self) -> Option<NonNull<u8>> {
-        None
-    }
 }
 
 // A sequence of a policy that never moves an element to make room: a fixed buffer, or what it was
@@ -1645,54 +1701,8 @@ impl<T, const N: usize, P: SeqsGrow> RowColumn<T> for BoundedVec<T, N, P> {
     }
 }
 
-// The on-use policy's rows: pages taken as a row first reaches each, read through their list.
-#[cfg(feature = "alloc")]
-impl<T, const N: usize> RowColumn<T> for crate::on_use::PagedRows<T, N> {
-    const ROWS_STAY_APART: bool = true;
-
-    fn empty() -> Self {
-        Self::counted(N)
-    }
-
-    fn has_room(&self) -> bool {
-        self.len() < self.count()
-    }
-
-    fn room_for_one(&mut self) -> bool {
-        crate::on_use::PagedRows::room_for_one(self)
-    }
-
-    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        crate::on_use::PagedRows::push(self, value)
-    }
-
-    type Layout = Paged;
-
-    fn rows_at(&self) -> Paged {
-        paged_at(self.list())
-    }
-
-    fn rows_at_mut(&mut self) -> Paged {
-        self.rows_at()
-    }
-
-    fn first_use_rows(&mut self) -> Option<NonNull<u8>> {
-        Some(NonNull::from(self).cast())
-    }
-}
-
-/// Where the rows of an on-use column whose list is `list` lie: none before the list is taken,
-/// when no slot was made.
-#[cfg(feature = "alloc")]
-fn paged_at(list: Option<NonNull<NonNull<u8>>>) -> Paged {
-    match list {
-        Some(list) => Paged::at(list),
-        None => Paged::none(),
-    }
-}
-
-/// The rows of a table of the growable policy, kept in pages that are only ever added, laid out
-/// as an on-use table's are (`on_use::page_of`): one row in the first, twice the rows of the one
+/// The rows of a table of the growable policy, kept in pages that are only ever added
+/// (`page_of`): one row in the first, twice the rows of the one
 /// before in each after it, up to a full page of memory. A page once made is neither moved nor
 /// grown, so a row stays where it was put however many rows come after it, and the column has no
 /// bound but the allocator's. A holder that keeps a row's address (a key's declaration,
@@ -1720,13 +1730,13 @@ unsafe impl<T: Sync> Sync for Chunked<T> {}
 impl<T> Chunked<T> {
     /// The memory of the page `page`.
     fn page_layout(page: usize) -> Option<core::alloc::Layout> {
-        let shift = crate::on_use::page_shift(core::mem::size_of::<T>());
-        core::alloc::Layout::array::<T>(crate::on_use::page_size(page, shift)).ok()
+        let shift = page_shift(core::mem::size_of::<T>());
+        core::alloc::Layout::array::<T>(page_size(page, shift)).ok()
     }
 
     /// The place of the row at `at`, when its page was made.
     fn place(&self, at: usize) -> Option<NonNull<T>> {
-        let (page, slot) = crate::on_use::locate_row(at, core::mem::size_of::<T>());
+        let (page, slot) = locate_row(at, core::mem::size_of::<T>());
         let page = self.pages.get(page)?;
         // SAFETY: the page was made for the rows of its size, among which `at`'s place lies.
         Some(unsafe { page.add(slot) })
@@ -1767,7 +1777,7 @@ impl<T> RowColumn<T> for Chunked<T> {
     }
 
     fn room_for_one(&mut self) -> bool {
-        let (page, _) = crate::on_use::locate_row(self.len, core::mem::size_of::<T>());
+        let (page, _) = locate_row(self.len, core::mem::size_of::<T>());
         // Rows are put one after another, so the next row's page is a made one or the one after.
         if page < self.pages.len() {
             return true;
@@ -2083,14 +2093,6 @@ pub trait SlotColumns<C> {
         None
     }
 
-    /// The places of the metadata column and the rows' as columns of the on-use policy (a
-    /// `FirstUse` and a `PagedRows`), apart from the rows' type, where both are: what the one body
-    /// that adds a slot to every such table reads (`add_free_first_use_slot`). `None` for columns
-    /// of another policy.
-    fn first_use(&mut self) -> Option<[NonNull<u8>; 2]> {
-        None
-    }
-
     /// Drop every row the columns made, where it lies, the set lending `lend`, for columns whose
     /// rows their own drop does not reach (the lent and the region policies'); nothing for the
     /// others.
@@ -2114,14 +2116,6 @@ pub struct OwnSlots<C, const N: usize, P: Storage, R = BoundedVec<C, N, P>> {
 // SAFETY: both columns are sequences of a policy whose sequences are empty at all zero bytes
 // (`ZeroSeqs`), and the marker is no bytes.
 unsafe impl<C, const N: usize, P: ZeroSeqs> ZeroEmpty for OwnSlots<C, N, P> {}
-
-// SAFETY: the metadata column is a sequence of the on-use policy, empty at all zero bytes, the rows'
-// a paged column of no list (`ZeroEmpty`), and the marker is no bytes.
-#[cfg(feature = "alloc")]
-unsafe impl<C, const N: usize> ZeroEmpty
-    for OwnSlots<C, N, crate::bounded::OnUse, crate::on_use::PagedRows<C, N>>
-{
-}
 
 impl<C: SlotCell, const N: usize, P: SeqsGrow, R: RowColumn<C>> SlotColumns<C>
     for OwnSlots<C, N, P, R>
@@ -2171,10 +2165,6 @@ impl<C: SlotCell, const N: usize, P: SeqsGrow, R: RowColumn<C>> SlotColumns<C>
             return false;
         }
         self.rows.push(C::vacant()).is_ok() && self.meta.push(Meta::FREED).is_ok()
-    }
-
-    fn first_use(&mut self) -> Option<[NonNull<u8>; 2]> {
-        Some([self.meta.as_first_use()?, self.rows.first_use_rows()?])
     }
 }
 
@@ -2508,15 +2498,12 @@ unsafe fn hold_span_slot(
     }
 }
 
-/// What the bodies that add or take a slot for every table of a shape (`take_span_slot`,
-/// `add_free_first_use_slot`) read of its cells' type: one constant for each type ([`NoneRow::of`]),
-/// so a table hands them one address.
+/// What the body that takes a slot for every table whose set lends it its rows (`take_span_slot`)
+/// reads of its cells' type: one constant for each type ([`NoneRow::of`]), so a table hands it one
+/// address.
 struct NoneRow {
     /// The bytes of a cell ([`SlotCell`]), which are also the stride between two.
     size: usize,
-    /// The alignment of a cell, which a column of the on-use policy takes its cells at.
-    #[cfg(feature = "alloc")]
-    align: usize,
     /// The writer of a free slot's cell.
     write_none: unsafe fn(NonNull<u8>),
 }
@@ -2527,67 +2514,16 @@ impl NoneRow {
         const {
             &Self {
                 size: core::mem::size_of::<C>(),
-                #[cfg(feature = "alloc")]
-                align: core::mem::align_of::<C>(),
                 write_none: write_none::<C>,
             }
         }
     }
 }
 
-/// Add a free slot to a table of the on-use policy, whose metadata column takes its rows at its
-/// first value and whose rows' column takes each page as a row first reaches it
-/// (`on_use::PagedRows`), when it is under its limit and both columns have a place for one: its
-/// row's `None`
-/// written by `row`'s writer, its metadata a free slot's, put on the free list. The one body every
-/// such table adds a slot by, whatever its rows' type and bound, as `add_free_span_slot` is for
-/// the tables whose set lends them their rows. Both columns' room is made before either grows, so
-/// a column the allocator refuses its rows leaves the other as it was.
-///
-/// # Safety
-/// `meta` and `rows` are a table's columns ([`SlotColumns::first_use`]), of the build's bound `n`,
-/// reached by nothing else during the call, which hold `at` slots; its rows are `row`'s, of some
-/// bytes.
-#[cfg(feature = "alloc")]
-#[inline(never)]
-unsafe fn add_free_first_use_slot(
-    core: &mut Core,
-    [meta, rows]: [NonNull<u8>; 2],
-    at: usize,
-    n: usize,
-    row: &NoneRow,
-) {
-    use crate::on_use::{push_one_erased, push_one_paged, room_for_one_erased, room_for_one_paged};
-    // A slot's index is a `u16` counted from one: the place past the last has none.
-    if core.held >= core.limit() || at >= MAX_SLOTS {
-        return;
-    }
-    let meta_size = core::mem::size_of::<Meta>();
-    // SAFETY: the caller's contract; the metadata column's rows are `Meta`s, the rows' column is
-    // paged.
-    let room = unsafe {
-        room_for_one_erased(meta, n, meta_size, core::mem::align_of::<Meta>())
-            && room_for_one_paged(rows, n, row.size, row.align)
-    };
-    if !room {
-        return;
-    }
-    // SAFETY: room was made in both columns above and nothing put a value in either since; the
-    // writers write a whole `Option<T>` and a whole `Meta`.
-    let (first, slots) = unsafe {
-        push_one_paged(rows, row.size, row.write_none);
-        push_one_erased(meta, meta_size, write_freed)
-    };
-    // SAFETY: the metadata of the slots made, the one just added among them, reached through the
-    // table's mutable borrow alone.
-    let marks = unsafe { MarksMut::over(MarksAt::column(first.cast(), slots)) };
-    core.adopt(marks, at);
-}
-
 /// A slot of a table taken for one row, apart from the rows' type: the metadata of the slots made,
 /// the table's core, the slot's handle and the place of its row, which holds `None`. What
-/// [`Vacant`] holds, so the bodies that take a slot for every table of a shape
-/// ([`take_span_slot`], [`take_first_use_slot`]) hand back the table's `Vacant` but for its
+/// [`Vacant`] holds, so the body that takes a slot for every table whose set lends it its rows
+/// ([`take_span_slot`]) hands back the table's `Vacant` but for its
 /// type, which its typed face only names.
 struct RawVacant<'a> {
     marks: MarksMut<'a>,
@@ -2646,49 +2582,6 @@ unsafe fn take_span_slot<'a>(
     // SAFETY: the columns the set lends from `handle`, of rows of `row.size` bytes, which the
     // table's mutable borrow reaches alone.
     unsafe { take_at(core, cols.place(handle), row.size) }
-}
-
-/// Take a free slot for a row of a table of the on-use policy, one added first where none is free
-/// ([`add_free_first_use_slot`]): the one body every such table takes a slot for an insert by, as
-/// [`take_span_slot`] is for the tables whose set lends them their rows.
-///
-/// # Safety
-/// As [`add_free_first_use_slot`]'s, of the columns' `n`; the slot handed back borrows the
-/// columns for `'a`, as `core` is borrowed.
-#[cfg(feature = "alloc")]
-#[inline(never)]
-unsafe fn take_first_use_slot<'a>(
-    core: &'a mut Core,
-    cols: [NonNull<u8>; 2],
-    n: usize,
-    row: &NoneRow,
-) -> Option<RawVacant<'a>> {
-    use crate::on_use::{first_erased, pages_erased};
-    let [meta, rows] = cols;
-    if core.free == NIL {
-        // SAFETY: the caller's contract; the metadata column holds a value for each slot made.
-        unsafe { add_free_first_use_slot(core, cols, first_erased(meta).1, n, row) };
-    }
-    // SAFETY: the caller's contract, read after the slot was added.
-    let ((meta, slots), pages) = unsafe { (first_erased(meta), pages_erased(rows)) };
-    let at = SlotsAt {
-        // No slot made, no rows taken: the metadata is of no slot, read at no address.
-        marks: MarksAt::column(meta.map_or(NonNull::dangling(), NonNull::<u8>::cast), slots),
-        rows: paged_at(pages),
-    };
-    // SAFETY: the columns' places, of rows of `row.size` bytes, reached by the table's mutable
-    // borrow alone.
-    unsafe { take_at(core, at, row.size) }
-}
-
-/// Write a free slot's metadata at `at`.
-///
-/// # Safety
-/// `at` is valid for writes of a [`Meta`], aligned for it, and holds no value.
-#[cfg(feature = "alloc")]
-unsafe fn write_freed(at: NonNull<u8>) {
-    // SAFETY: the caller's contract.
-    unsafe { at.cast::<Meta>().as_ptr().write(Meta::FREED) }
 }
 
 /// Write the cell a free slot holds ([`SlotCell::vacant`]), its row `None`, at `at`.
@@ -2995,31 +2888,19 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
     /// added first where none is free ([`Self::lend_for_insert`]): `None`, nothing taken, when the
     /// table is at its bound or has no slot to add. The caller writes its row in the slot, built
     /// there, so no row is moved through a refusal. The slot is taken by one body for every table of
-    /// the region and the on-use policies, whatever its rows' type (`take_span_slot`,
-    /// `take_first_use_slot`): a body for each table type was the take's glue again, for tables
+    /// the region policy, whatever its rows' type (`take_span_slot`): a body for each table type was the take's glue again, for tables
     /// one caller inserts into.
     pub fn vacant_in(&mut self, lend: SlotsLend<T, N, P, H>) -> Option<Vacant<'_, K, T, H>> {
-        let raw = if let Some((cols, handle)) = self.cols.spans(lend) {
-            // SAFETY: the table's columns and what its set lends them; its rows are `Option<T>`s,
-            // which `NoneRow::of::<T>` describes.
-            unsafe { take_span_slot(&mut self.core, cols, handle, NoneRow::of::<RowCell<H, T>>()) }
-        } else {
-            #[cfg(feature = "alloc")]
-            if let Some(cols) = self.cols.first_use() {
-                // SAFETY: the table's columns, of the bound `N`; its rows are `Option<T>`s, which
-                // `NoneRow::of::<T>` describes.
-                let raw = unsafe {
-                    take_first_use_slot(&mut self.core, cols, N, NoneRow::of::<RowCell<H, T>>())
-                };
-                return Some(Vacant {
-                    raw: raw?,
-                    kind: PhantomData,
-                });
-            }
+        let Some((cols, handle)) = self.cols.spans(lend) else {
             return self.lend_for_insert(lend).into_vacant();
         };
+        // SAFETY: the table's columns and what its set lends them; its rows are `Option<T>`s,
+        // which `NoneRow::of::<T>` describes.
+        let raw = unsafe {
+            take_span_slot(&mut self.core, cols, handle, NoneRow::of::<RowCell<H, T>>())
+        }?;
         Some(Vacant {
-            raw: raw?,
+            raw,
             kind: PhantomData,
         })
     }
@@ -3037,16 +2918,6 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
             return;
         }
         let at = self.cols.slots();
-        #[cfg(feature = "alloc")]
-        if let Some(cols) = self.cols.first_use() {
-            // SAFETY: the table's columns, which hold `at` slots, of the bound `N`; its rows are
-            // `Option<T>`s, which `NoneRow::of::<T>` describes, of some bytes: a row type with no
-            // value would make a table nothing is put in.
-            unsafe {
-                add_free_first_use_slot(&mut self.core, cols, at, N, NoneRow::of::<RowCell<H, T>>())
-            };
-            return;
-        }
         // A slot's index is a `u16` counted from one: the place past the last has none.
         if self.core.held >= self.core.limit() || at >= MAX_SLOTS || !self.cols.grow(lend) {
             return;
@@ -3082,38 +2953,6 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> fmt::Debug for SlotMap<K, T,
             .field("len", &self.len())
             .field("capacity", &self.capacity())
             .finish()
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<K, T, const N: usize, H: SlotHead> SlotMap<K, T, N, crate::bounded::OnUse, H> {
-    /// A table of at most `rows` rows, held to the build's `N`, that takes no memory until its first
-    /// insert, then its metadata column's rows at once and its rows a page at a time as a row first
-    /// reaches each: what a session's open makes each of its tables with, from the limits it
-    /// resolved. [`Self::new`] makes one of `N`.
-    pub fn counted(rows: usize) -> Self {
-        Self {
-            cols: OwnSlots {
-                meta: BoundedVec::counted(rows),
-                rows: crate::on_use::PagedRows::counted(rows),
-                kind: PhantomData,
-            },
-            core: Core::new(rows.min(N)),
-            kind: PhantomData,
-        }
-    }
-
-    /// Hold a table that has taken no rows to at most `rows` rows, as [`Self::counted`] makes one:
-    /// what an open writes over a table where it lies, whose zero bytes are a table of `N`.
-    pub fn count_to(&mut self, rows: usize) {
-        self.cols.meta.count_to(rows);
-        self.cols.rows.count_to(rows);
-        self.limit_to(rows);
-    }
-
-    /// Whether the table took the memory of its rows.
-    pub fn holds_rows(&self) -> bool {
-        self.cols.meta.holds_rows() || self.cols.rows.holds_rows()
     }
 }
 

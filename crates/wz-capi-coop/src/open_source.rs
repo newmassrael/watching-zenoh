@@ -286,13 +286,7 @@ impl OpenEndpoints<'_> {
 /// Why an admitted text is not written ([`OpenEndpoints::write_into`]): none where the rows lie in
 /// the session's arena, whose plan counted them and which [`OpenEndpoints::admit`] admitted every
 /// text against.
-#[cfg(not(wz_on_use))]
 pub(crate) type Unwritten = core::convert::Infallible;
-
-/// Why an admitted text is not written ([`OpenEndpoints::write_into`]): the rows of its role are
-/// taken of the allocator at its first text, which had no room for them.
-#[cfg(wz_on_use)]
-pub(crate) type Unwritten = OpenError;
 
 /// Why `endpoint`'s row would not hold it ([`RowText::write`]): a text longer than a row, or one
 /// that states a value its reader refuses; `None` for a text its row holds.
@@ -424,10 +418,6 @@ fn write_text(
     });
     match written {
         Ok(_) => Ok(()),
-        #[cfg(wz_on_use)]
-        Err(EndpointTextRefused::NoMemory { bytes }) => {
-            Err(OpenError::Arena(ArenaRefused::NoMemory { bytes }))
-        }
         // A text too long for a row, or one past the rows, which `admit` refused before the open
         // took them.
         Err(why) => {
@@ -607,22 +597,18 @@ mod tests {
     use super::{EndpointRole, OpenEndpoints, RowText};
     use crate::arena::{ArenaLimit, ArenaRefused};
     use crate::engine::{EndpointAt, EndpointRefusal, OpenError, Refusal};
-    #[cfg(not(wz_on_use))]
     use alloc::boxed::Box;
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
-    #[cfg(not(wz_on_use))]
     use core::ptr::NonNull;
     use wz_runtime_coop::faces::EndpointTexts;
-    #[cfg(not(wz_on_use))]
     use wz_session_core::bounded::Arena;
     use wz_session_core::caps::MAX_LOCATOR_LEN;
     use wz_session_core::limit_binding::UnlentRows;
 
     /// The rows of a session lent `dials` rows to dial and `listens` to listen on, in a test's
     /// own memory, none written.
-    #[cfg(not(wz_on_use))]
     fn session_rows(dials: usize, listens: usize) -> EndpointTexts<crate::StatePolicy> {
         const BYTES: usize = 4096;
         #[repr(C, align(16))]
@@ -638,13 +624,6 @@ mod tests {
                 .lend(listens)
                 .expect("the memory holds the listen rows"),
         )
-    }
-
-    /// The rows of a session that names `dials` endpoints to dial and `listens` to listen on,
-    /// where the tables take their memory on use: counted to them, none taken or written.
-    #[cfg(wz_on_use)]
-    fn session_rows(dials: usize, listens: usize) -> EndpointTexts<crate::StatePolicy> {
-        EndpointTexts::counted(dials, listens)
     }
 
     /// Endpoints whose texts are `dial` and `listen`.
@@ -687,10 +666,7 @@ mod tests {
         );
         endpoints.admit(rows, judged)?;
         let mut texts = session_rows(rows.0, rows.1);
-        #[cfg(not(wz_on_use))]
         let Ok(()) = endpoints.write_into(&mut texts);
-        #[cfg(wz_on_use)]
-        endpoints.write_into(&mut texts)?;
         Ok(texts)
     }
 

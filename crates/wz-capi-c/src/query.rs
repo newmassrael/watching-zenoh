@@ -354,7 +354,11 @@ fn flush_one(
                         .map(wz_session_core::sample::EncodingHint::view),
                 )
                 .with_timestamp(timestamp.as_ref())
-                .with_source_info(source_info.as_ref())
+                .with_source_info(
+                    source_info
+                        .as_ref()
+                        .map(wz_session_core::sample::SourceInfo::view),
+                )
                 .with_attachment(attachment.as_deref())
                 .with_qos(express_over(express));
             #[cfg(all(
@@ -384,7 +388,11 @@ fn flush_one(
                 &keyexpr,
                 ReplyMeta::new()
                     .with_timestamp(timestamp.as_ref())
-                    .with_source_info(source_info.as_ref())
+                    .with_source_info(
+                        source_info
+                            .as_ref()
+                            .map(wz_session_core::sample::SourceInfo::view),
+                    )
                     .with_attachment(attachment.as_deref())
                     .with_qos(express_over(express)),
             )),
@@ -551,7 +559,9 @@ impl QueryMarshal {
                 crate::encoding::default_encoding,
                 wz_session_core::sample::EncodingHint::of,
             ),
-            source_info: query.source_info.cloned(),
+            source_info: query
+                .source_info
+                .map(wz_session_core::sample::SourceRef::to_info),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
             keyexpr: KeyexprState::new(query.keyexpr.to_owned()),
@@ -2467,7 +2477,7 @@ mod tests {
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     fn sourced(source_info: Option<&wz_session_core::sample::SourceInfo>) -> QueryRef<'_> {
         QueryRef {
-            source_info,
+            source_info: source_info.map(wz_session_core::sample::SourceInfo::view),
             ..QueryRef::new(11, "demo/**", wz_session_core::sample::QosLevel::DEFAULT)
         }
     }

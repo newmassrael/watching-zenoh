@@ -67,9 +67,6 @@ pub struct ScoutedGroup {
     params: ScoutParams,
     clock: TokioTime,
     tick_interval_ms: u64,
-    /// Bounded only by tests; production passes `None` and lets the scouting
-    /// window terminate the cycle.
-    max_iters: Option<usize>,
     /// The group this plan scouts, for [`ReconnectTargets::describe`].
     label: String,
 }
@@ -97,16 +94,8 @@ impl ScoutedGroup {
             params,
             clock,
             tick_interval_ms,
-            max_iters: None,
             label: label.into(),
         }
-    }
-
-    /// Bound the cycle's iteration count — the test guard. Production leaves it
-    /// `None`, exactly as the demo's own scouting loop does.
-    pub fn with_max_iters(mut self, max_iters: Option<usize>) -> Self {
-        self.max_iters = max_iters;
-        self
     }
 
     /// Narrow one Hello's advertised locator strings to the reconnectable
@@ -141,7 +130,7 @@ impl ReconnectTargets for ScoutedGroup {
                 &mut window,
                 &mut hellos,
                 &self.clock,
-                self.max_iters,
+                None,
                 self.tick_interval_ms,
             )
             .await;

@@ -52,8 +52,8 @@
 #     nothing, so "the leg passed" and "the leg ran" are different facts and only
 #     the second one is worth anything;
 #   * (`--census`) a test that only a feature build reaches and that no leg runs,
-#     no SKIPS row excuses and the landing has not filed as owed a leg
-#     (docs/test-legs/owed.toml, scripts/lib/leg_filter_gate.py).
+#     no SKIPS row excuses and the sources do not say is owed a leg
+#     (scripts/lib/leg_filter_gate.py --owed), whose list it leaves in the join's directory.
 #
 # ## Why the feature set is NAMED and `--all-features` is refused
 #
@@ -221,12 +221,6 @@ an Mbed TLS build's test, run by lane C1co tls handshake drop event"
 a test that starts the TLS library's memory once for its process, run by lane C1co tls memory tls_memory_door"
     "wz-capi-pico|the_library_starts_on_the_memory_a_program_provides|\
 a test that starts the TLS library's memory once for its process, run by lane C1co tls memory memory_provider_tls_door"
-    # A pico session in two multicast groups (`tests/it/files/session_groups_sockets.rs`, a module
-    # of the merged target `it`): `#[ignore]` for the multicast route it needs, so a leg of this
-    # table, which never passes `--ignored`, would run none of it. Layer M runs it with
-    # `--ignored` (`pico-session-groups`).
-    "wz-capi-pico|files::session_groups_sockets::a_session_in_two_groups_hears_each_and_the_groups_stay_apart|\
-a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
     # The C ABI's node beside a REAL zenohd (`tests/system/files/router_node_zenohd_interop.rs`, a
     # module of the target `wz_capi_c_system`, named by its path there; needs `router-node`; the last
     # three also need `advanced` and `group`): `#[ignore]` because it
@@ -394,6 +388,12 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     "wz-capi-pico|models::batched_round_trips_after_a_ping_held_past_its_timeout_come_back|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_whose_dials_are_refused_tears_down_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_whose_dial_is_never_answered_tears_down_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::an_open_its_peer_never_answers_fails_as_its_time_passes|\
 Layer C1mc's, in its part quick; a run of the model this table would run again"
@@ -994,6 +994,13 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
             rc=1
         fi
 
+        # Every test of the tree no leg runs, whatever is judged below: the lanes that give one its leg
+        # read this list (docs/agent-reference.md, "The tests owed a leg").
+        if ! python3 -I "$here/leg_filter_gate.py" --owed >"$dir/owed.txt"; then
+            echo "nondefault-tests: FAIL -- the tests owed a leg could not be read" >&2
+            rc=1
+        fi
+
         while read -r pkg tier; do
             [[ -n "$pkg" ]] || continue
             if [[ "$tier" == "excluded" ]]; then
@@ -1098,19 +1105,12 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
             cat "$tmp/cov" "$tmp/exc" | sort -u >"$tmp/claimed"
             comm -13 "$tmp/claimed" "$tmp/diff" >"$tmp/left"
 
-            # A test the landing filed as owed a leg (docs/test-legs/owed.toml) is counted and named
-            # as owed: the landing took its tree with it, and what is left for the census to say is a
-            # test nobody has named, which the reader of the sources did not see.
-            local owing=0
-            : >"$tmp/owed"
-            if [[ -s "$tmp/left" ]]; then
-                if ! python3 -I "$here/leg_filter_gate.py" --owed "$pkg" >"$tmp/owed.all"; then
-                    echo "nondefault-tests: FAIL -- the tests of $pkg owed a leg could not be read" >&2
-                    rc=1
-                fi
-                sort -u "$tmp/owed.all" | comm -12 - "$tmp/left" >"$tmp/owed"
-                owing="$(grep -c . <"$tmp/owed" || true)"
-            fi
+            # A test the sources say is owed a leg is counted and named as owed: no landing was refused
+            # for it, and what is left for the census to say is a test nobody has named, which the
+            # reader of the sources did not see.
+            local owing
+            awk -v p="$pkg" '$1 == p { print $2 }' "$dir/owed.txt" | sort -u | comm -12 - "$tmp/left" >"$tmp/owed"
+            owing="$(grep -c . <"$tmp/owed" || true)"
             comm -23 "$tmp/left" "$tmp/owed" >"$tmp/rest"
             remainder="$(grep -c . <"$tmp/rest" || true)"
 
@@ -1157,7 +1157,7 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
         done
 
         echo "  census: $crates_with crate(s) carry $total test(s) only a feature build reaches"
-        python3 -I "$here/leg_filter_gate.py" --owed || rc=1
+        echo "  census: $(grep -c . <"$dir/owed.txt" || true) test(s) of the tree are owed a leg ($dir/owed.txt)"
         return "$rc"
     }
 

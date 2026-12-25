@@ -843,11 +843,10 @@ fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
 
 /// An open asks its links' waits to keep what each handle its links may hold at once takes
 /// (`crate::arena::PlanShape::handles`: its links, its ports and the two sockets of each of its groups),
-/// once and before it dials, whether its tables are lent at the open or take their memory on use,
-/// so a link placed after the open takes nothing of the heap for its wait (on a Windows host, the
-/// slot its overlapped operation stands in). The CONTROL is the open refused at its dial, after the
-/// ask. Turned red by an open that asks for another count, asks twice or after it dials, or never
-/// asks.
+/// once and before it dials, so a link placed after the open takes nothing of the heap for its wait
+/// (on a Windows host, the slot its overlapped operation stands in). The CONTROL is the open
+/// refused at its dial, after the ask. Turned red by an open that asks for another count, asks
+/// twice or after it dials, or never asks.
 #[test]
 fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
     let handles = client_config()

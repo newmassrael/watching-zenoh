@@ -1246,3 +1246,75 @@ that build by the difference measured at `57d5640d7da`.
   lay on those chains, and it is taken back, so the 16 are to go with it (D). They are not measured since.
 - The same change is the 34 to 36 more an operation that sends once cost, and the 140 of a key declared for each
   neighbour (D).
+
+## 14. What a declaration made, written straight: DRX-13
+
+An operation that declares marks its rows owed to every face, finds the faces that owe, walks the tables for the rows it
+has just made, writes them, and takes the marks off. The rows and the faces are both known where the declaration is made.
+This step hands the rows to the writer, and marks only what a link did not take.
+
+### 14.1 Where it goes
+
+One token declared, the declaring session, two messages, one thread (M, main `f3acc11be02`; the walk less the 662 of
+13.4). "After" is an estimate until it is measured. The cells' "now" is `f590f49cf7d` (M), DRX-12's tip.
+
+| work | functions | now (M) | after (E) |
+|---|---|---:|---:|
+| marking every face and the rows | `owe_declared`, `note_owing`, `set_bit` | 207 | 25 |
+| finding the faces | `owing_changes`, `tell_owed_faces`, `first_bit_from` | 288 | 130 |
+| finding the rows | `next_untold`, `SpanCols::next` | 348 | 0 |
+| writing | `tell_owing`, `write_face` | 355 | 105 |
+| noting them told | `settle_owed`, `ToldRows::entry`, `hold_told_slot` | 345 | 345 |
+| sum | | 1,543 | 605 |
+
+| cell | reference | now | after (E) | if the rest costs 700 (E) |
+|---|---:|---:|---:|---:|
+| a token declared, the session that declares, many threads | 8,439 | 8,453 | 7,515 | 7,610 |
+| the same with a watcher standing | 8,439 | 8,565 | 7,627 | 7,722 |
+| a token declared, the session that declares, one thread | 7,127 | 7,931 | 6,993 | 7,088 |
+| the same with a watcher standing | 7,127 | 8,043 | 7,105 | 7,200, 73 over |
+
+The many-thread form also drops `owing_faces` and part of `write_told_decided`, 140 more (M less E). The reading of the
+two rows, `say_declared` 192, stays.
+
+### 14.2 What goes and what stays
+
+| body | goes | stays |
+|---|---|---|
+| `SessionTables::owe_declared` | the call each declaration makes | the mark, of the faces that did not take a row |
+| `SessionTables::tell_again` | its mark of every face | the row told to no face from there on |
+| `ToldRows::owed_between` | the field and the step between a declaration's two rows (13) | the span |
+| `write_owed` | the key and the entity of a debt handed as one, its second walk | the walk of the debts, a retraction and its key's as one |
+| `Replays::announce` | the mark, and a client's own write of it | the hand of the row to the operation's rows |
+| `Legs::whole`, `Plan::whole` | the fields, which the operation's rows hold | |
+| `tell_owing` | its own offer of a change to a link | a replay's turn, and the answer to a refusal |
+| `tell_owed_faces`, `write_told_decided` | their run where no face is left owing | the debts of the faces that have some |
+
+The one new body, `Replays::tell_made`, tells the rows; it offers a change to a link by the function `tell_owing` offers one
+by. A debt's key and entity go in two frames, as zenoh-pico sends them always, and its walk reads the rows between the two
+again, the 662 of 13.4: a declaration that met a link with no room, or a place another send held, pays both.
+
+### 14.3 The five cases
+
+A face is written straight where it is up, its replay is done and it is owed nothing. Every other face has the rows
+marked, as before this step, under the same take.
+
+| case | what holds |
+|---|---|
+| one face of several refuses | Each face's answer is its own bit: those that took a row are told it, the one with no room is marked, and a refusal is answered as a debt's is. |
+| a declaration made in a callback | The callback holds nothing of the session, and the link's place is tried and not waited for, as now. A place its own thread holds leaves the rows marked. |
+| another thread's send stands ahead | The place is held, so the rows are marked under the take, and the face's word says so before the lock is let go of. The holder, or this operation once the place is free, writes the debts in their order. A later declaration finds the face owing and is marked behind them. |
+| closing | A face that is not up is written nothing and is marked. The next link starts from a told set emptied. |
+| a replay after a link comes back | The face's replay is under way, so the rows are marked, and the replay's turn tells them among the rest. |
+
+**A link that ends in between.** A row is told to a face only after its link took it, and what was not taken is marked,
+both before the session's lock is let go of. A link's end empties the face's told set under that lock, so no row stays
+told over a link that is gone, and none is left neither told nor marked.
+
+**The peak.** The operation's rows are 40 bytes in the frame of the call that declares (D: four rows of eight and the one
+that fails whole; 48 where an open takes a plan), and a plan's whole marks go. The writer's own frame stands where
+`tell_owing`'s stood, one frame above the link's write, and calls it no deeper. Below 64 bytes more (E); the peak measured
+decides.
+
+**A refusal that takes the declaration back** (a client's) is found under the take in both forms, and is answered to the
+operation as the plan's write answered it.

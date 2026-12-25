@@ -9,7 +9,7 @@
 //! does meanwhile (the writer takes a frame, a second sender pushes), and is woken, no time having
 //! passed, if that turn notified the variable it waits on. A turn that did not leaves it waiting,
 //! as a lost wake-up does. With no turn left nobody acts, so the wait's whole limit passes at once
-//! and it ends as timed out. [`super::now`] is the clock those waits move and nothing else does,
+//! and it ends as timed out. [`now`] is the clock those waits move and nothing else does,
 //! so what a wait is worth is exact.
 //!
 //! Without a [`Waits`] the clock is the runtime's, which stands still under a paused one, and a
@@ -93,8 +93,8 @@ fn clock() -> Instant {
     tokio::time::Instant::now().into_std()
 }
 
-/// [`super::now`] in a build of the tests.
-pub(super) fn now() -> Instant {
+/// The clock a wait's deadline is reckoned on, in a build of the tests.
+pub(crate) fn now() -> Instant {
     STATE
         .with(|state| state.borrow().as_ref().map(|state| state.now))
         .unwrap_or_else(clock)

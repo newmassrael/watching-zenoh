@@ -1,7 +1,8 @@
 title = "a get written once into its row by one door, run by the row its wait found"
 design = "docs/size/steps/get.md"
 section = "10"
-status = "not-started"
+status = "folded"
+into = ["GET-S1", "GET-S2", "GET-S4", "GET-S4b", "GET-S4c"]
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
@@ -14,4 +15,7 @@ owner = "get-1222"
 # Steps: GET-S1, GET-S1b and GET-S3 (entry), GET-S2 and GET-S4 (register), GET-X (executor,
 # through l3-W2 and RD-1-P2), GET-T (send, through LC-7's send_on_place). The read and the decode
 # are the receive-decode lane's.
-deletes = ["get::state_defaults, stated_by's QueryAsk, write_query, lend_value, COMPOSED", "querier ask_into's copy into QueryAsk", "wz_capi_coop GetAsked", "PendingGetAsk as the issue's copy", "GetSend's request cells", "Session::issue_order and ask_legs as two bodies", "settle_pass and end_pass on a wake of one row", "step_owed's tests the wait's answer decides"]
+# Closed (get.md 10.11): the five steps landed are the replacement. What was left of it is given up
+# or another row's: GET-S1b, GET-S3 and GET-S5 move no losing cell, GET-X is l3-W2's and PC-4's,
+# GET-T is LC-7's send_on_place. What this row named and still stands is the one body of its work.
+deletes = ["wz_capi_coop GetAsked", "Session::issue_order and ask_legs as two bodies", "the door's QueryAsk beside the order", "get::COMPOSED, the build's composition stated beside QueryParts::composed", "the defaults written into a get whose options or querier state each of them"]

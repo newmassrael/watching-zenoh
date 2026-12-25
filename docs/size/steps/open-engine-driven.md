@@ -338,14 +338,33 @@ The cells read **M** at f3acc11be025; the switch's column is a count over them a
 | cell | is **M** | the reference **M** | over | ST-8j4, ST-8j5 | the switch (OE-4) **E** | then |
 |---|---:|---:|---:|---:|---:|---|
 | `open/call` s2, single-threaded | 63,926 | 27,044 | 36,882 | 0 | 30,532 | lost by 3,488 |
-| `open/start` s2, single-threaded | 38,140 | 19,402 | 18,738 | 0 | 4,746 | won, if all of what moves lies in this phase |
-| `open/start` s1, single-threaded | 70,677 | 12,927 | 57,750 | 0 | no count: its stages are not read | open |
+| `open/start` s2, single-threaded | 38,140 | 19,402 | 18,738 | 0 | 4,746 | lost, a different promise; to be judged with the switch on |
+| `open/start` s1, single-threaded | 70,677 | 12,927 | 57,750 | 0 | below | lost, a different promise; to be judged with the switch on |
 | `open/prepare` s2, single-threaded | 28,040 | 10,716 | 17,324 | 0 | 28,040 | lost by 17,324 |
 | `open/prepare` s2, multi-threaded | 28,492 | 14,556 | 13,936 | 0 | 28,492 | lost by 13,936 |
 
 - The switch's column takes off the 33,394 of section 7.1, read at 673a74dc849: 21,381 of the
   handshake and 12,013 of the declarations sent. Steps landed since may have made it smaller, and
   the cell is then higher by as much.
+- **`open/start` compares two promises.** The reference starts its own task in the call and returns;
+  its dial, its handshake and its declarations are that task's, later. Ours returns with the session
+  up. No step is taken to win it by doing less: the returning open answers it, and the two are
+  compared with that switch on. Waiting opens are compared with waiting opens, up to the session
+  being up **M** (ea55cee4d65):
+
+  | cell, up to the session being up | ours | the reference |
+  |---|---:|---:|
+  | `open/start-up` s1 | 68,346 | 919,383 |
+  | `open/start-up` s2 | 44,261 | 143,101 |
+  | `open/up` s1 | 85,118 | 2,246,280 |
+  | `open/up` s2 | 70,299 | 150,506 |
+
+- What the call may still do under the switch, read by stage at 711fe75e13b **M**: s1 opens its port,
+  2,609, and begins its dial, 996; s2 begins its dial, 3,123, and takes the dial's answer, 499. With
+  the shell of the call both stay under the reference's 12,927 and 19,402 **E**. Everything else of
+  the 68,117 and 37,783 is the engine's step's: for s1 the session's turns 13,842, the program's steps
+  10,986, the declarations received 8,690, the read turns 7,904, the handshake 7,520, the wait 6,187
+  and the declarations sent 4,942.
 - The start's win is not the open's. `open/prepare` and `open/start` of s2 are 32,786 together under
   the switch against the reference's 30,118, still over: what is left lies in the prepare.
 - **No step of this replacement moves `open/prepare`**; the pools, the config and the tables of

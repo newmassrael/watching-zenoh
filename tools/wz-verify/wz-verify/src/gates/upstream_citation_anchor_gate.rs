@@ -2025,6 +2025,7 @@ fn form_tallies(files: &[(String, Own)], from: usize, to: usize) -> Tallies {
         held: held(files, |own| own.forms[at]),
         repair: REWRITE.to_string(),
         summed: true,
+        ..Tally::default()
     };
     (from..to)
         .map(|at| (FORMS[at].to_string(), of(at)))
@@ -2059,6 +2060,7 @@ fn rust_tallies(files: &[(String, Own)], own_dirs: &HashSet<String>) -> Tallies 
             held,
             repair,
             summed: true,
+            ..Tally::default()
         };
         out.insert(format!("root-less `{seg}`"), tally);
     }
@@ -2086,6 +2088,7 @@ fn tree_tallies(
         held: held(files, foreign),
         repair: REWRITE.to_string(),
         summed: true,
+        ..Tally::default()
     };
     out.insert("foreign basename line-form".to_string(), foreign);
     out

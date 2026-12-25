@@ -37,6 +37,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("scripts/**", ".githooks/**", ".github/workflows/**", ".github/actions/**")}
+
 ROOT = Path(__file__).resolve().parents[2]
 #: The tracked paths read, as `git ls-files` pathspecs.
 SCOPE = ("scripts", ".githooks", ".github/workflows", ".github/actions")

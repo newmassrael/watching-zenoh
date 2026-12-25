@@ -5,7 +5,7 @@ status = "branch"
 branch = "alloc-open-1223"
 change = "Ie7d7dcc64a58b94f8a03042c1bf04606f757b19d"
 families = ["heap"]
-cases = ["pico-client-coop-nostd-on-use", "pico-peer-coop-on-use"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
 owner = "alloc-open-1223"
 # Step 1 of 2 of ALLOC-open. The estimate is pdef's text, read off the client's two moments
 # (section 5); nostd, api and ship take the at-open form already and are 0.

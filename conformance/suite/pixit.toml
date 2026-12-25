@@ -69,7 +69,7 @@ distinct_from = "X-TEST-LINK-INTERFACE"
 
 [[item]]
 id = "X-IUT-BATCH-UNICAST"
-question = "Which batch size, in bytes, is the implementation configured to state in its Init?"
+question = "Which batch size, in bytes, does the implementation state in its Init on the test link, configured as it is in this environment?"
 answer = "integer"
 unit = "byte"
 

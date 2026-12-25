@@ -25,6 +25,8 @@
 //! The protection's frame for a segment is checked once, when the sender is
 //! made: the length field must hold the length of the largest segment's frame.
 
+use core::ffi::CStr;
+
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
@@ -121,6 +123,20 @@ pub enum SendRefused {
         /// The bytes given.
         have: usize,
     },
+}
+
+impl SendRefused {
+    /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
+    /// door tells it and takes no memory for it.
+    pub fn sentence(&self) -> &'static CStr {
+        match self {
+            Self::Segment(why) => why.sentence(),
+            Self::CountersShort { .. } => {
+                c"the message takes more frames than the protection's stream may still protect"
+            }
+            Self::AreaShort { .. } => c"the area is shorter than a segment and its frame",
+        }
+    }
 }
 
 wz_session_core::nested_pieces!(SendRefused);
