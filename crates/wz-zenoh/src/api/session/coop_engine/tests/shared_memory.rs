@@ -21,14 +21,14 @@
 //! Shared memory between two sessions of the cooperative engine: what each end reads as a buffer of
 //! shared memory and what as its bytes. The sessions meet in the simulated world
 //! (`crate::api::sim_world`); the segments are the host's, and the watchdog that gives up on a buffer its
-//! holders stopped confirming, which counts on the host's clock, stands still.
+//! holders stopped confirming, which counts on the host's clock, watches none of the world's.
 
 use std::sync::{mpsc, Arc, Mutex};
 
 use zenoh_core::Wait;
 use zenoh_shm::api::client_storage::ShmClientStorage;
 use zenoh_shm::api::protocol_implementations::posix::posix_shm_provider_backend::PosixShmProviderBackend;
-use zenoh_shm::api::provider::shm_provider::{ShmProvider, ShmProviderBuilder};
+use zenoh_shm::api::provider::shm_provider::ShmProvider;
 
 use super::two_peers::told;
 use crate::api::bytes::ZBytes;
@@ -57,7 +57,6 @@ struct Linked {
 
 impl Linked {
     fn over(enabled: bool, optimization: &str) -> Self {
-        zenoh_shm::watchdog::stand_still();
         let world = World::new();
         let stated = |end: &str| {
             Config::from_json5(&format!(
@@ -90,9 +89,7 @@ impl Linked {
             world,
             listener,
             dialler,
-            provider: ShmProviderBuilder::default_backend(1usize << 16)
-                .wait()
-                .expect("a provider"),
+            provider: World::shm_provider(1 << 16),
         }
     }
 
@@ -169,6 +166,19 @@ fn plain(size: usize) -> Vec<u8> {
 
 /// The document's threshold at which a large plain message is copied here.
 const THRESHOLD: &str = "message_size_threshold: 1024";
+
+/// The watchdog of the process watches no buffer of a world's: neither those a session of it sends
+/// from its own provider nor those of a provider the world gives a test. Turned red by a session of
+/// a world, or a provider of its, left to the host's clock.
+#[test]
+fn no_provider_of_a_world_is_watched_by_the_hosts_clock() {
+    let linked = Linked::over(true, "");
+    assert!(!linked.provider.is_watched(), "the test's own");
+    for session in [&linked.listener, &linked.dialler] {
+        let provider = session.get_shm_provider().into_option();
+        assert!(!provider.expect("it is made").is_watched(), "a session's");
+    }
+}
 
 /// A get whose value is a buffer of shared memory reaches the queryable of the other session as one,
 /// and the reply it answers with in a buffer reaches the getter as one, each way across the link, the

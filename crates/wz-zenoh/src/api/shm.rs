@@ -525,14 +525,60 @@ mod lazy {
 
     use crate::net::runtime::ShmProviderState;
 
-    type Made = Option<Arc<ShmProvider<PosixShmProviderBackend>>>;
+    type Provider = ShmProvider<PosixShmProviderBackend>;
+    type Made = Option<Arc<Provider>>;
+
+    /// Where the session of a provider was opened. The buffers of a session of a simulated world are
+    /// left to that world, and the watchdog, which counts on the host's clock, gives up on none.
+    #[derive(Clone, Copy)]
+    struct Home {
+        #[cfg(all(
+            any(test, feature = "test-support"),
+            feature = "app-transport",
+            feature = "program-driver",
+            feature = "time-base",
+            not(feature = "engine-tokio")
+        ))]
+        in_a_world: bool,
+    }
+
+    impl Home {
+        /// The home of the session this thread is opening.
+        fn of_the_open() -> Self {
+            Self {
+                #[cfg(all(
+                    any(test, feature = "test-support"),
+                    feature = "app-transport",
+                    feature = "program-driver",
+                    feature = "time-base",
+                    not(feature = "engine-tokio")
+                ))]
+                in_a_world: crate::api::sim_world::is_opening(),
+            }
+        }
+
+        /// `provider` as a session of this home has it.
+        fn settle(self, provider: Provider) -> Provider {
+            #[cfg(all(
+                any(test, feature = "test-support"),
+                feature = "app-transport",
+                feature = "program-driver",
+                feature = "time-base",
+                not(feature = "engine-tokio")
+            ))]
+            if self.in_a_world {
+                return provider.unwatched();
+            }
+            provider
+        }
+    }
 
     enum Stage {
         /// Not asked for yet: the size of the pool to make.
         Enabled(NonZeroUsize),
         /// Being made.
         Initializing(flume::Receiver<Made>),
-        Ready(Arc<ShmProvider<PosixShmProviderBackend>>),
+        Ready(Arc<Provider>),
         /// Could not be made; it stays so.
         Error,
     }
@@ -547,6 +593,7 @@ mod lazy {
     /// in the stage, where the next ask finds it whoever waited, and tells each who waits.
     struct Making {
         size: usize,
+        home: Home,
         stage: Arc<Mutex<Stage>>,
         told: flume::Sender<Made>,
     }
@@ -554,7 +601,7 @@ mod lazy {
     impl Making {
         fn run(self) {
             let made = match ShmProviderBuilder::default_backend(self.size).wait() {
-                Ok(provider) => Some(Arc::new(provider)),
+                Ok(provider) => Some(Arc::new(self.home.settle(provider))),
                 Err(error) => {
                     tracing::error!("Error creating lazy ShmProvider: {error}");
                     None
@@ -592,6 +639,7 @@ mod lazy {
     /// The provider of a session, lazily made.
     pub(crate) struct LazyShmProvider {
         stage: Arc<Mutex<Stage>>,
+        home: Home,
     }
 
     impl std::fmt::Debug for LazyShmProvider {
@@ -604,6 +652,7 @@ mod lazy {
         pub(crate) fn new(pool_size: NonZeroUsize) -> Self {
             Self {
                 stage: Arc::new(Mutex::new(Stage::Enabled(pool_size))),
+                home: Home::of_the_open(),
             }
         }
 
@@ -642,6 +691,7 @@ mod lazy {
             drop(stage);
             let making = Making {
                 size,
+                home: self.home,
                 stage: Arc::clone(&self.stage),
                 told,
             };
@@ -771,6 +821,14 @@ mod lazy {
             assert!(waiter.wait().is_none());
             let found = provider.state();
             assert!(matches!(found, ShmProviderState::Error), "{found:?}");
+        }
+
+        /// A session opened outside a world has its buffers watched by the process's watchdog, in a
+        /// build that has the world too. Turned red by a provider left unwatched by the build alone.
+        #[test]
+        fn the_watchdog_watches_the_provider_of_a_session_outside_a_world() {
+            let made = of_pool(1 << 20).made_here().into_option();
+            assert!(made.expect("it is made").is_watched());
         }
 
         /// The thread an ask starts makes the provider with nothing else asked of it. Turned red by

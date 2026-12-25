@@ -64,7 +64,7 @@ from typing import Callable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inventory_edits  # noqa: E402
-from held_counts import NO_BASE, Counts, tallied  # noqa: E402
+from tree_counts import NO_BASE, Counts, Keep, anew, tallied  # noqa: E402
 
 #: The store, whose inventory `counted` reads of a tree that is not on disk.
 STORE = "docs/.atomic/workspace.atomic.json"
@@ -281,9 +281,14 @@ def cited(rows: list[dict], now: dict[str, set[str]]) -> Iterator[tuple[dict, re
             yield row, m, now.get(m.group(1)) or set()
 
 
-def counted(tree) -> Counts:
+def counted(tree, keep: Keep = anew) -> Counts:
     """What a landing of `tree` (`git_tree.py`) is held to: the ambiguous citations of each row, the
-    inventory read as the filing of the edits the tree carries leaves it."""
+    inventory read as the filing of the edits the tree carries leaves it. One part, of the whole tree: a
+    row cites any file, and each path is one a citation may end."""
+    return keep(tree, "", ("",), lambda: _counts_of(tree))
+
+
+def _counts_of(tree) -> Counts:
     store = tree.text(STORE)
     entries = json.loads(store).get("inventory_entries") if store is not None else None
     if not isinstance(entries, dict) or not entries:
