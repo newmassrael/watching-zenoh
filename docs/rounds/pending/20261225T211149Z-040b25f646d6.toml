@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz-capi-pico: the tests of a session's links on the host no longer depend on how fast the host runs
+The round trips over tls, dtls, quic, serial, unixpipe and ws each waited for a sample, or for an open to be refused, for a stated while, and picked a port by letting it go and binding it again. A busy host could fail them with nothing wrong in the library.
+
+Their sessions now run on a time the test holds, which stands still unless the test moves it, so no lease and no handshake of theirs ends because the host stood still. A test keeps the port it listens on from the first moment, and waits for what the other end does with no limit of its own. A dial that ends only when its own budget does, a dtls dial of another key, runs while the time passes.
+
+They are in the place of the tests whose subject is the host, tests/system. The one that reads the process's event log and the one that states the runtime's limits are executables of their own there.
+'''
+changes = '''
+- wz-host-test-support: a port kept while a listener of the test binds it, and a datagram socket's port read by its address
+- wz-capi-pico tests/system: six files of links and their shared sessions, two executables; tests/link_roundtrip and the system tests' port reader are gone
+- the lanes C1bm and C1co and five legs of the non-default forms name time-base
+- 17 rows of removed.toml: the same tests under the new target
+'''
+verification = '''
+- wz-capi-pico tests/system in the form of all the links: 40 passed, 0 failed, 5 ignored
+- the same files over Mbed TLS alone: 16 passed; over rustls: 14 passed; quic: 1; the event of a dropped handshake: 2; the clock's bound: 1
+- wz-host-test-support, the two new tests: 2 passed
+- five faults put in by hand (the payload, the key, the name check, the peer's name, the word for a stall): 20 of the moved tests fail
+- clippy of both crates, all targets, warnings denied, in the forms touched: exit 0
+'''
+carry = '''
+- fifteen test modules of the three C ABI crates still read a clock or let threads race
+'''
