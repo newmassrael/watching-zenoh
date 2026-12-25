@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of the pico C ABI's contiguous view was red in the forms with the unstable API. The door empties the view when it refuses a payload of more than one piece, so a program that reads the view after a refusal reads no bytes, as every refused maker of this ABI leaves a null value and as the zenoh-c door of the same name does. zenoh-pico leaves the view as the program had it, which its header calls uninitialised memory. The test still held the view to its old content; it now holds it to the emptied one, start and length.
+'''
+changes = '''
+- Hold a refused contiguous view to no bytes and a null start.
+'''
+verification = '''
+- wz-capi-pico with unstable-api, the library's tests of bytes, slices, strings, keys and refusals: 270 passed.
+- clippy of wz-capi-pico with unstable-api, all targets: rc 0. No other form was run.
+- land_preflight.py --tip: rc 0.
+'''
+carry = '''
+- none
+'''
