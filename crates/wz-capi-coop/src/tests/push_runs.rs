@@ -488,19 +488,22 @@ fn texts(texts: impl IntoIterator<Item = String>) -> Vec<&'static str> {
 }
 
 /// Keys named by ids that take turns are each read with the session held once, and then handed with no
-/// take of it, as many as the names a link's read keeps (`KeptNames`); past those, a key whose name
-/// was put out is read under the lock again, as each is where the names' texts are longer than their
-/// room together. Every Push is heard on its own key whichever way it went. The CONTROL is that each
-/// was handed as a repeat. Red on a link that knows the last key alone, on a name read off
-/// another's place or text, and on a take for a key told.
+/// take of it, as many as the names a link's read keeps (`KeptNames`), where the links are read side by
+/// side; past those, a key whose name was put out is read under the lock again, as each is where the
+/// names' texts are longer than their room together. Every Push is heard on its own key whichever way it
+/// went. The CONTROL is that each was handed as a repeat. Red on a link that knows the last key alone, on
+/// a name read off another's place or text, and on a take for a key told.
 #[cfg(feature = "std")]
 #[test]
 fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
     const NAMES: usize = 16;
-    let short = texts((1..=NAMES + 1).map(|at| format!("demo/{at}")));
+    let numbered = |ids: &[u16]| -> Vec<(u16, &'static str)> {
+        let named = ids.iter().map(|id| format!("demo/{id}"));
+        ids.iter().copied().zip(texts(named)).collect()
+    };
     let long = texts((1..=4).map(|at| format!("demo/{at}{}", "l".repeat(74))));
-    let ids: Vec<(u16, &'static str)> = (1u16..).zip(short).chain((101u16..).zip(long)).collect();
-    let named = |at: u16| ids.iter().find(|(id, _)| *id == at).expect("declared").1;
+    let all: Vec<u16> = (1..=NAMES as u16).collect();
+    let past = NAMES as u16 + 1;
     let apart = |takes: usize, elsewhere: usize| {
         if cfg!(wz_pushes_apart) {
             takes
@@ -508,49 +511,70 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             elsewhere
         }
     };
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let heard = Heard::default();
-        hear(&engine, &heard, b'a', "demo/**");
-        let count = || heard.lock().unwrap().len();
-        for (id, text) in &ids {
-            router.send(Command::DeclareKeyexpr(*id, text));
-        }
-        router.send(Command::PushBatch("demo/z", 2));
-        sim.reads_until(&engine, "the first two", || count() == 2);
-        let all: Vec<u16> = (1..=NAMES as u16).collect();
-        let past = NAMES as u16 + 1;
-        for (keys, takes, why) in [
-            (all.clone(), NAMES, "each is told"),
-            (all, apart(0, NAMES), "each is known"),
+    // What a peer declares, which is no more than one peer may, and the frames it sends.
+    let peers = [
+        (
+            numbered(&all),
+            vec![
+                (all.clone(), NAMES, "each is told"),
+                (all.clone(), apart(0, NAMES), "each is known"),
+            ],
+        ),
+        (
             // The one past them shares the place of the first.
-            (
-                vec![1, past, 1, past],
-                apart(3, 4),
-                "two put each other out",
-            ),
-            (vec![2, 3, 2, 3], apart(0, 4), "the others stand"),
-            (vec![101, 102, 103, 104], 4, "the long ones are told"),
-            (vec![101, 102, 103, 104], 4, "no room holds the four"),
-            (vec![103, 104, 103, 104], apart(0, 4), "two of them fit"),
-        ] {
-            let before = count();
-            let n = keys.len();
-            let frame = keys.iter().map(|id| (*id, None)).collect();
-            let sent = (Command::PushNamed(frame), n);
-            let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, sent);
-            assert_eq!(ran, n, "CONTROL: each is a repeat: {why}");
-            assert_eq!(took, takes, "{why}");
-            let told: Vec<_> = keys
-                .iter()
-                .zip(0u8..)
-                .map(|(id, place)| (b'a', named(*id).to_owned(), vec![place]))
-                .collect();
-            assert_eq!(heard.lock().unwrap()[before..], told, "{why}");
-        }
-    });
+            numbered(&[1, 2, 3, past]),
+            vec![
+                (vec![1, 2, 3], 3, "the three are told"),
+                (
+                    vec![1, past, 1, past],
+                    apart(3, 4),
+                    "two put each other out",
+                ),
+                (vec![2, 3, 2, 3], apart(0, 4), "the others stand"),
+            ],
+        ),
+        (
+            (1..).zip(long).collect(),
+            vec![
+                (vec![1, 2, 3, 4], 4, "the long ones are told"),
+                (vec![1, 2, 3, 4], 4, "no room holds the four"),
+                (vec![3, 4, 3, 4], apart(0, 4), "two of them fit"),
+            ],
+        ),
+    ];
+    for (ids, frames) in &peers {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let heard = Heard::default();
+            hear(&engine, &heard, b'a', "demo/**");
+            let count = || heard.lock().unwrap().len();
+            for (id, text) in ids {
+                router.send(Command::DeclareKeyexpr(*id, text));
+            }
+            router.send(Command::PushBatch("demo/z", 2));
+            sim.reads_until(&engine, "the first two", || count() == 2);
+            for (keys, takes, why) in frames {
+                let before = count();
+                let n = keys.len();
+                let frame = keys.iter().map(|id| (*id, None)).collect();
+                let sent = (Command::PushNamed(frame), n);
+                let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, sent);
+                assert_eq!(ran, n, "CONTROL: each is a repeat: {why}");
+                assert_eq!(took, *takes, "{why}");
+                let told: Vec<_> = keys
+                    .iter()
+                    .zip(0u8..)
+                    .map(|(id, place)| {
+                        let (_, text) = ids.iter().find(|(at, _)| at == id).expect("declared");
+                        (b'a', (*text).to_owned(), vec![place])
+                    })
+                    .collect();
+                assert_eq!(heard.lock().unwrap()[before..], told, "{why}");
+            }
+        });
+    }
 }
 
 /// What the kept names of a peer's ids stand on changes between two frames that name the same ids: a

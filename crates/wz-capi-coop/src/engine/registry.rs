@@ -2836,21 +2836,22 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             .lend_in_place_apart(tables, record, key, &mut came.0)
     }
 
-    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, `came`
-    /// written as there: for a Push known by its bytes but for its key (`repeats`). `None` where the
-    /// read of the whole Push is to say what becomes of it.
+    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, told to
+    /// `told` where it lies, `came` written as there: for a Push known by its bytes but for its key
+    /// (`repeats`). What `told` answers; `None` where the read of the whole Push is to say what becomes
+    /// of it.
     #[cfg(wz_push_runs)]
-    pub(super) fn push_key<'r>(
+    pub(super) fn push_key<R>(
         &mut self,
         face: HeldFace,
-        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'r>,
-        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
         came: &mut PushCame,
-    ) -> Option<&'r str> {
+        told: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
         let (set, tables) = self.push_face(face, came)?;
         set.peer
             .subscribers_mut()
-            .key_in_place(tables, parts, key, &mut came.0)
+            .key_in_place(tables, parts, &mut came.0, told)
     }
 
     /// The face `face`, looked up once for a Push of it, and the tables its key is read against and
