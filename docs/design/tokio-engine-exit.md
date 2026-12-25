@@ -1675,10 +1675,11 @@ to it.
    and peer swap of T6 does not wait for the router.
    - Amended (owner, 2026-12-25): a build that has moved, and whose package reaches the tokio engine
      no more, has no engine to go back to, so holding it for a reading undoes nothing. Such a build
-     fails on a cell read and not won, and not on one that was not measured. A cell not measured is
-     then a named open debt, neither won nor `unread`, and one that names no debt still fails.
-   - A build that has not moved keeps the rule as it was: an unmeasured cell holds it. Today these are
-     the Rust API and the demo.
+     fails on a cell it loses alone, one whose whole interval is on the tokio engine's side of 1. A
+     cell it ties is named, counted as no win and no failure. A cell not measured is a named open
+     debt, neither won nor `unread`, and one that names no debt still fails.
+   - A build that has not moved keeps the rule as it was: a tied cell and an unmeasured one hold it.
+     Today these are the Rust API and the demo.
    - What a debt asks is whether the cooperative router beats upstream's, as the tokio engine is
      going: each names its row of `deploy/ap_superiority.json`, the debt that row is owed to, and
      the physical cores its reading needs. They are fan-out to 16, throughput and CPU per message (5

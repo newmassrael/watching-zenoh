@@ -13,10 +13,11 @@ less than its boots can tell from noise, is not won, and the swap waits. If the 
 router does not win every cell, its swap waits for the router's thread-per-core step; the client
 and peer swap does not wait for the router.
 
-A build already moved whose package reaches the tokio engine no more has no engine to go back to, and
-is judged on what was read: a cell lost fails it, and a cell not measured is an open debt named in
-the table, neither won nor `unread` (owner, 2026-12-25, the same decision). The table marks such a
-build `moved`; every other build is held by a cell not measured, whatever debt it names.
+A build already moved whose package reaches the tokio engine no more has no engine to go back to,
+and is judged on what was read: a cell lost fails it, a cell tied is named, not won and no failure, and
+a cell not measured is an open debt named in the table, neither won nor `unread` (owner,
+2026-12-25, the same decision). The table marks such a build `moved`; every other build is held by a
+tied cell and by one not measured, whatever debt it names.
 
 ## What winning a cell is
 
@@ -133,7 +134,8 @@ turns on activates it. Otherwise it is on the cooperative engine.
     an unmeasured cell whose debt is not the one its row of
     deploy/ap_superiority.json is owed to                          FAIL
     a build on the cooperative engine whose swap has a cell the
-    cooperative engine does not win                                FAIL
+    cooperative engine does not win: one it loses for a moved
+    build, and one it ties as well for any other                   FAIL
     a zenoh-c size case in no swap, or in two                      FAIL
     a case that turns on router-node in a swap not marked router   FAIL
     a beside build whose partner is not a plain case of its swap   FAIL
@@ -147,7 +149,8 @@ turns on activates it. Otherwise it is on the cooperative engine.
     a malformed table                                              FAIL
     a swap whose builds are all still on the tokio engine          its state printed: WINNING
                                                                    (every cell won), LOSING (the
-                                                                   cells not won, named),
+                                                                   cells lost, named), TIED (none
+                                                                   lost, the tied ones named),
                                                                    NOT-MEASURED or UNREAD (every
                                                                    cell read is won, the cells no
                                                                    machine can read named)
@@ -344,15 +347,16 @@ def measured_cell(where: str, row: Mapping) -> None:
 
 
 def cell_state(row: Mapping) -> str:
-    """`unread`, `unmeasured`, `won` or `lost`: the interval of the cooperative engine's ratio to
+    """`unread`, `unmeasured`, `won`, `tied` or `lost`: the interval of the cooperative engine's ratio to
     the tokio engine's, by decision D1. A figure better when higher is read as its inverse, a cost, so
-    that one verdict judges both: the cell is won only when the whole interval is past 1."""
+    that one verdict judges both: the cell is won only when the whole interval is past 1, lost only when
+    all of it is on the other side, and tied where it holds 1."""
     if row["interval"] is None:
         return "unread" if UNREAD in row else "unmeasured"
     low, high = (float(v) for v in row["interval"])
     if row["better"] == "higher":
         low, high = 1.0 / high, 1.0 / low
-    return "won" if kit_compare.verdict_interval(low, high) == "WIN" else "lost"
+    return {"WIN": "won", "TIE": "tied", "LOSS": "lost"}[kit_compare.verdict_interval(low, high)]
 
 
 def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
@@ -369,6 +373,7 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
     for name, swap in table["swaps"].items():
         states = {cell: cell_state(row) for cell, row in swap["cells"].items()}
         lost = sorted(c for c, s in states.items() if s == "lost")
+        tied = sorted(c for c, s in states.items() if s == "tied")
         unmeasured = sorted(c for c, s in states.items() if s == "unmeasured")
         unread = sorted(c for c, s in states.items() if s == "unread")
         on_coop = []
@@ -392,7 +397,7 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
                     # A twin moves no default, so the cells do not judge it; its partner does.
                     fails.extend(f"FAIL swap {name}: {line}" for line in beside_findings(
                         label, build, spec["beside"], plain, cases, engine_of,
-                        not lost and not unmeasured))
+                        not lost and not tied and not unmeasured))
                     continue
             else:
                 label = spec["package"]
@@ -420,9 +425,10 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
             if owed(row):
                 fails.extend(f"FAIL swap {name}: cell {cell} {line}"
                              for line in debt_findings(row[UNMEASURED], upstream))
-        if on_coop:
-            for cell in lost:
-                fails.append(f"FAIL swap {name}: {', '.join(on_coop)} on the cooperative engine "
+        for cell in sorted(lost + tied):
+            held = [b for b in on_coop if cell in lost or b not in moved]
+            if held:
+                fails.append(f"FAIL swap {name}: {', '.join(held)} on the cooperative engine "
                              f"with cell {cell} not won from the tokio engine")
         marked = {cell: row[LOSES] for cell, row in swap["cells"].items() if LOSES in row}
         for cell in sorted(marked):
@@ -431,8 +437,11 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
                              f"{marked[cell]['paid_by']}) and the reading wins it: the mark is "
                              "stale")
         state = ("LOSING " + ", ".join(lost) if lost
+                 else "TIED " + ", ".join(tied) if tied
                  else "NOT-MEASURED " + ", ".join(unmeasured) if unmeasured
                  else "UNREAD " + ", ".join(unread) if unread else "WINNING")
+        if lost and tied:
+            state += f"; tied, so not won: {', '.join(tied)}"
         state += "".join(f"; unread, so neither won nor lost: {cell} ({swap['cells'][cell][UNREAD]['why']})"
                          for cell in unread)
         state += "".join(f"; marked losing, paid by {paid_by} ({why}): {', '.join(cells)}"
@@ -749,14 +758,14 @@ def selftest() -> int:
 
     # The edges of a win: only the whole interval on the cooperative side wins a cell.
     fails, notes = client_state(_cell("higher", 100.0, 100.0, (0.97, 1.03)))
-    expect("equal medians are not a win: LOSING, and a moved build fails",
-           any("cell c not won" in f for f in fails) and any("LOSING c" in n for n in notes))
+    expect("equal medians are not a win: TIED, and a build on the cooperative engine fails",
+           any("cell c not won" in f for f in fails) and any("TIED c" in n for n in notes))
     fails, notes = client_state(_cell("higher", 100.0, 101.0, (0.99, 1.03)))
-    expect("a lead whose interval holds 1 is inside the noise: LOSING",
-           any("cell c not won" in f for f in fails) and any("LOSING c" in n for n in notes))
+    expect("a lead whose interval holds 1 is inside the noise: TIED",
+           any("cell c not won" in f for f in fails) and any("TIED c" in n for n in notes))
     fails, notes = client_state(_cell("lower", 10.0, 9.9, (0.97, 1.01)))
-    expect("a lower figure whose interval holds 1 is not a win either: LOSING",
-           any("cell c not won" in f for f in fails) and any("LOSING c" in n for n in notes))
+    expect("a lower figure whose interval holds 1 is not a win either: TIED",
+           any("cell c not won" in f for f in fails) and any("TIED c" in n for n in notes))
     fails, _ = client_state(_cell("higher", 100.0, 102.0, (1.0, 1.04)))
     expect("an interval that reaches 1 exactly is not past it", fails != [])
     fails, _ = client_state(_cell("lower", 10.0, 9.0, (0.85, 1.0)))
@@ -804,7 +813,7 @@ def selftest() -> int:
     inside = _table({"thr": _marked(_cell("higher", 100.0, 101.0, (0.99, 1.03)))}, {"fan-out": _cell()})
     fails, notes = run(inside)
     expect("a mark on a cell whose interval holds 1 stands: not won, so not stale",
-           fails == [] and any("LOSING thr; marked losing" in n for n in notes))
+           fails == [] and any("TIED thr; marked losing" in n for n in notes))
     # A cell no machine can read: it holds no swap back, and no swap is won with it.
     no_machine = _table({"thr": _cell("higher", 100.0, 110.0, (1.05, 1.15)),
                          "wide": _unread(_cell())},
@@ -868,6 +877,20 @@ def selftest() -> int:
            fails == [] and any("swap router" in n and "NOT-MEASURED wide; open debt debt-behind, "
                                "neither won nor lost: wide (against router/wide, 9 physical cores)"
                                in n and "UNREAD" not in n and "WINNING" not in n for n in notes))
+    even = _cell("higher", 100.0, 101.0, (0.98, 1.02))
+    fails, notes = moved_run({"fan-out": even, "wide": _cell("higher", 100.0, 120.0, (1.1, 1.3))})
+    expect("a moved build is not failed by a cell it ties, which is named and is not won",
+           fails == [] and any("swap router" in n and "TIED fan-out" in n and "WINNING" not in n
+                               for n in notes))
+    fails, notes = moved_run({"fan-out": even, "wide": _cell("higher", 100.0, 50.0, (0.45, 0.55))})
+    expect("beside a tied cell a moved build fails on the lost one alone, and both are named",
+           fails == ["FAIL swap router: capic-router-node on the cooperative engine with cell "
+                     "wide not won from the tokio engine"]
+           and any("LOSING wide; tied, so not won: fan-out" in n for n in notes))
+    fails, _ = run(gone({"fan-out": even}), coop=both)
+    expect("of a moved build and another on the same swap, a tie holds the other alone",
+           fails == ["FAIL swap router: capic-router-node-coop on the cooperative engine with cell "
+                     "fan-out not won from the tokio engine"])
     fails, _ = moved_run({"fan-out": _cell("higher", 100.0, 120.0, (1.1, 1.3)), "wide": _cell()})
     expect("a moved build fails on a cell not measured that names no debt",
            fails == ["FAIL swap router: capic-router-node on the cooperative engine with cell "
