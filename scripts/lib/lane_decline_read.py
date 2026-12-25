@@ -178,7 +178,8 @@ TEST_SETS_BLOCK = re.compile(rf"^(?:{re.escape(test_legs.RAN)}|{re.escape(test_l
 NOWORK_EXIT = 5
 
 # What a lane's leg ledger says of each leg as it begins and as it ends (`_runci_legs_say`). It says so
-# of a leg that declined too, so it is no evidence of work.
+# of a leg that declined too, so it is no evidence of work; nor is the heading a ledger at a width sets over what a leg
+# wrote (`leg_words.LEG_WROTE`).
 LEG_LINE = re.compile(rf"^runci legs (?:{'|'.join(leg_words.LEG_WORDS)}): ")
 
 # The decline vocabulary. One token, because that is what run-ci.sh actually
@@ -212,10 +213,10 @@ class ReadError(RuntimeError):
 
 def lane_lines(slice_text: str) -> list[str]:
     """The lane's own lines: the runner's framing and test-sets block and the ledger's word of each
-    leg removed, blank lines dropped."""
+    leg and its headings removed, blank lines dropped."""
     out = []
     for line in slice_text.splitlines():
-        if FRAMING.match(line) or TEST_SETS_BLOCK.match(line) or LEG_LINE.match(line):
+        if FRAMING.match(line) or TEST_SETS_BLOCK.match(line) or LEG_LINE.match(line) or leg_words.LEG_WROTE.match(line):
             continue
         if not line.strip():
             continue
@@ -478,6 +479,8 @@ CASES = [
         "runci legs began: Qz a\n  Qz SKIP (Zephyr venv absent: /nope)\nrunci legs declined: Qz a\n",
         "DECLINED",
     ),
+    ("declined_under_a_heading", "  Qz leg a wrote:\n  Qz SKIP (Zephyr venv absent: /nope)\n", "DECLINED"),
+    ("worked_under_a_heading", "  Qz leg a wrote:\n  gate: OK (3 things)\n", "WORKED"),
 ]
 
 

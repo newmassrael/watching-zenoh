@@ -249,8 +249,10 @@ impl<'a> SharedCarrier<'a> {
 /// on the face by the alias's id: a Put that names the alias again is routed by them without its
 /// key being looked up by its text, as upstream reaches the route of a Put through the resource
 /// its mapping names (`zenoh/src/net/routing/dispatcher/face.rs` @
-/// `Mapping::Sender => self.remote_mappings.get(prefixid),`). The face is given an empty one
-/// whenever its aliases change, so a leg is only ever kept for the key its alias names now.
+/// `Mapping::Sender => self.remote_mappings.get(prefixid),`). The legs are the face's at run time and
+/// its aliases a version's of the tables, so the legs held are those of one count of the aliases'
+/// changes ([`NamedAlias`]): a leg is served and kept only for the key its alias names in the tables
+/// the Put is routed by.
 ///
 /// A leg is kept with the memo of the client routes it was read from, and served only while the
 /// tables hold that same memo: every change that can move the leg (a subscriber of the region
@@ -261,13 +263,32 @@ impl<'a> SharedCarrier<'a> {
 ///
 /// Only the face's own thread routes its Puts, so the lock is not contended.
 pub(super) struct AliasRoutes<L: RouterEngine> {
-    legs: L::Lock<hashbrown::HashMap<u64, Vec<AliasLeg<L>>>>,
+    kept: L::Lock<KeptLegs<L>>,
+}
+
+/// The legs an [`AliasRoutes`] holds.
+struct KeptLegs<L: RouterEngine> {
+    /// The count of the changes the aliases of these legs are of.
+    aliases_changed: u64,
+    by_alias: hashbrown::HashMap<u64, Vec<AliasLeg<L>>>,
+}
+
+/// An alias a Put named, as the tables the Put is routed by hold it.
+#[derive(Clone, Copy)]
+pub(super) struct NamedAlias {
+    /// The key the face's alias table holds it under.
+    pub(super) id: u64,
+    /// How often the face's aliases had changed in those tables.
+    pub(super) aliases_changed: u64,
 }
 
 impl<L: RouterEngine> Default for AliasRoutes<L> {
     fn default() -> Self {
         Self {
-            legs: L::mutex(hashbrown::HashMap::default()),
+            kept: L::mutex(KeptLegs {
+                aliases_changed: 0,
+                by_alias: hashbrown::HashMap::new(),
+            }),
         }
     }
 }
@@ -280,15 +301,19 @@ struct AliasLeg<L: RouterEngine> {
 }
 
 impl<L: RouterEngine> AliasRoutes<L> {
-    /// The leg of `region` kept for the alias `id`, when it was read from `memo`.
+    /// The leg of `region` kept for `alias`, when it was read from `memo`.
     pub(super) fn get(
         &self,
-        id: u64,
+        alias: NamedAlias,
         region: Region,
         memo: &Arc<HeldClientRoutes<L>>,
     ) -> Option<Arc<[FaceSeat]>> {
-        L::with(&self.legs, |legs| {
-            legs.get(&id)?
+        L::with(&self.kept, |kept| {
+            if kept.aliases_changed != alias.aliases_changed {
+                return None;
+            }
+            kept.by_alias
+                .get(&alias.id)?
                 .iter()
                 .find(|leg| {
                     leg.region == region && std::ptr::eq(leg.memo.as_ptr(), Arc::as_ptr(memo))
@@ -297,11 +322,12 @@ impl<L: RouterEngine> AliasRoutes<L> {
         })
     }
 
-    /// Keep `route`, read from `memo`, as the leg of `region` for the alias `id`, in place of the
-    /// one it held for that region.
+    /// Keep `route`, read from `memo`, as the leg of `region` for `alias`, in place of the one it
+    /// held for that region. The legs of aliases that changed since go; one of tables older than the
+    /// legs held is not kept.
     pub(super) fn keep(
         &self,
-        id: u64,
+        alias: NamedAlias,
         region: Region,
         memo: &Arc<HeldClientRoutes<L>>,
         route: &Arc<[FaceSeat]>,
@@ -311,8 +337,15 @@ impl<L: RouterEngine> AliasRoutes<L> {
             memo: Arc::downgrade(memo),
             route: Arc::clone(route),
         };
-        L::with(&self.legs, |legs| {
-            let legs = legs.entry(id).or_default();
+        L::with(&self.kept, |kept| {
+            if kept.aliases_changed > alias.aliases_changed {
+                return;
+            }
+            if kept.aliases_changed < alias.aliases_changed {
+                kept.by_alias.clear();
+                kept.aliases_changed = alias.aliases_changed;
+            }
+            let legs = kept.by_alias.entry(alias.id).or_default();
             match legs.iter_mut().find(|held| held.region == region) {
                 Some(held) => *held = leg,
                 None => legs.push(leg),
@@ -455,36 +488,72 @@ mod tests {
     #[test]
     fn an_alias_leg_is_served_only_with_the_memo_it_was_read_from() {
         let routes = AliasRoutes::<TestLocks>::default();
+        let alias = |id| NamedAlias {
+            id,
+            aliases_changed: 0,
+        };
         let memo = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
         let other = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
         let first: Arc<[FaceSeat]> = Arc::from([]);
         let second: Arc<[FaceSeat]> = Arc::from([]);
         assert!(
-            routes.get(5, Region::Local, &memo).is_none(),
+            routes.get(alias(5), Region::Local, &memo).is_none(),
             "nothing kept"
         );
-        routes.keep(5, Region::Local, &memo, &first);
-        let served = routes.get(5, Region::Local, &memo).expect("the leg kept");
+        routes.keep(alias(5), Region::Local, &memo, &first);
+        let served = routes
+            .get(alias(5), Region::Local, &memo)
+            .expect("the leg kept");
         assert!(Arc::ptr_eq(&served, &first));
         assert!(
-            routes.get(5, Region::Local, &other).is_none(),
+            routes.get(alias(5), Region::Local, &other).is_none(),
             "another memo"
         );
         assert!(
-            routes.get(5, NORTH_REGION, &memo).is_none(),
+            routes.get(alias(5), NORTH_REGION, &memo).is_none(),
             "another region"
         );
         assert!(
-            routes.get(6, Region::Local, &memo).is_none(),
+            routes.get(alias(6), Region::Local, &memo).is_none(),
             "another alias"
         );
-        routes.keep(5, Region::Local, &other, &second);
+        routes.keep(alias(5), Region::Local, &other, &second);
         assert!(
-            routes.get(5, Region::Local, &memo).is_none(),
+            routes.get(alias(5), Region::Local, &memo).is_none(),
             "the leg read from the memo before was replaced"
         );
-        let served = routes.get(5, Region::Local, &other).expect("the leg kept");
+        let served = routes
+            .get(alias(5), Region::Local, &other)
+            .expect("the leg kept");
         assert!(Arc::ptr_eq(&served, &second));
+    }
+
+    /// Once a face's aliases changed, no leg kept before is served: the alias may name another key.
+    /// A Put routed by the tables before the change is served by none of the legs kept since, and
+    /// keeps none among them. Turned red by legs served or kept with no look at the count.
+    #[test]
+    fn a_leg_is_of_the_aliases_as_the_tables_held_them() {
+        let routes = AliasRoutes::<TestLocks>::default();
+        let memo = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
+        let alias = |aliases_changed| NamedAlias {
+            id: 5,
+            aliases_changed,
+        };
+        let get = |changed| routes.get(alias(changed), Region::Local, &memo);
+        let (first, second): (Arc<[FaceSeat]>, Arc<[FaceSeat]>) = (Arc::from([]), Arc::from([]));
+        routes.keep(alias(1), Region::Local, &memo, &first);
+        assert!(get(1).is_some_and(|leg| Arc::ptr_eq(&leg, &first)));
+        assert!(get(2).is_none(), "the aliases changed since it was kept");
+        routes.keep(alias(2), Region::Local, &memo, &second);
+        routes.keep(alias(1), Region::Local, &memo, &first);
+        assert!(
+            get(1).is_none(),
+            "the tables before the change are not served"
+        );
+        assert!(
+            get(2).is_some_and(|leg| Arc::ptr_eq(&leg, &second)),
+            "nor is their leg kept in place of one kept since"
+        );
     }
 
     /// The carrier is encoded on the first ask and on no other, and what every ask is handed is
