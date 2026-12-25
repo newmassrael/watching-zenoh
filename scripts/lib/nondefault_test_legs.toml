@@ -5839,9 +5839,11 @@
 "wz-capi-pico:files::local_delivery::threads:::4281a391 time-base" = ""
 
 # The same in a library with the handles threads share (`files::ext_handles_across_threads`): what a
-# call of one costs, and a put of copied bytes, which pays nothing for them.
+# call of one costs, and a put of copied bytes, which pays nothing for them. A time asked for a put
+# is the node clock's (`advanced`).
 "wz-capi-pico:files::locked_instructions:::677870c2" = "wz-capi-pico|lane|files::locked_instructions::|"
 "wz-capi-pico:files::locked_instructions:::677870c2 -default" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 advanced" = ""
 "wz-capi-pico:files::locked_instructions:::677870c2 app-transport" = ""
 "wz-capi-pico:files::locked_instructions:::677870c2 config-drive" = ""
 "wz-capi-pico:files::locked_instructions:::677870c2 e2e-receiver" = ""

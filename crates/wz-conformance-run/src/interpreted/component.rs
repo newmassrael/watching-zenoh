@@ -11,8 +11,8 @@ use sce_rust_runtime::saved_state::StateRefusal;
 use sce_rust_runtime::test::{ComponentContext, ComponentMachine, Verdict};
 use wz_conformance_suite::ats::guard_duration;
 
-use super::codec_named;
 use super::expression::{Expression, Held, Kind, Names, Place, Scalar, Taken, MESSAGE};
+use super::record_named;
 use super::source::{attribute, elements, only, required, Node, Source};
 use super::template::Template;
 use super::value::{message, Datum, Enum, Type};
@@ -153,7 +153,7 @@ impl Component {
                 }
                 "codec" => {
                     let codec = source.imported(alias, "codec")?;
-                    let record = codec_named(codec.name()?)?.record();
+                    let record = record_named(codec.name()?)?;
                     for tags in Type::Record(record).tags() {
                         if component.enums.iter().all(|(name, _)| *name != tags.name) {
                             component.enums.push((tags.name.clone(), tags));
@@ -334,7 +334,7 @@ impl Reading<'_> {
         // The record of the message, for the content of a branch that says which it takes.
         let names = match &on {
             Event::Message(_, Some(bound)) => {
-                let record = codec_named(&bound.template.record)?.record();
+                let record = record_named(&bound.template.record)?;
                 self.names().with(MESSAGE, Type::Record(record))?
             }
             _ => self.names(),

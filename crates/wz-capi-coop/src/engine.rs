@@ -70,10 +70,10 @@ use wz_session_core::filter_verdicts::FilterWays;
 /// kept by a take, under the session's lock, and read by a put with nothing of the session taken.
 #[cfg(wz_prepared_puts)]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
+use wz_session_core::filter_verdicts::FilterVerdicts;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
-type Kept = wz_session_core::filter_verdicts::Kept<{ crate::arena::FACE_SLOT_WORDS }>;
-use wz_session_core::filter_verdicts::FilterVerdicts;
+use wz_session_core::filter_verdicts::Kept;
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_catalogue::KeyCatalogue;
@@ -5218,18 +5218,22 @@ struct RoomTable {
 }
 
 impl RoomTable {
-    /// The table over `places`, every place free, each one written now where the open laid it out.
-    fn over(mut places: RoomPlaces) -> Self {
-        while places.push(None).is_ok() {}
+    /// The table over `places`, every place free and none written.
+    const fn over(places: RoomPlaces) -> Self {
         Self { places, mark: 0 }
     }
 
-    /// The place `at`, for its face to take or to free; `None` past the table.
-    fn row(&mut self, at: usize) -> Option<&mut Option<RoomPlace>> {
+    /// The place `at`, for its face to take, the free ones before it that no face took yet written
+    /// first; `None` past the table.
+    fn place_to_take(&mut self, at: usize) -> Option<&mut Option<RoomPlace>> {
+        while self.places.len() <= at {
+            self.places.push(None).ok()?;
+        }
         self.places.get_mut(at)
     }
 
-    /// The place `at` as it stands: `None` past the table, and a free place as `Some(None)`.
+    /// The place `at` as it stands: a free place as `Some(None)`, and `None` past the last a face
+    /// ever took, where every place is free.
     #[cfg(all(
         feature = "push",
         any(
@@ -5242,9 +5246,9 @@ impl RoomTable {
         self.places.get(at).copied()
     }
 
-    /// Each place a face holds now. The walk is over the table's own places, as many as its
-    /// storage holds, so it is one body whatever the build's bound of faces, where a walk of the
-    /// bound's places was compiled to the bound.
+    /// Each place a face holds now. The walk is over the places a face ever took, so it is one body
+    /// whatever the build's bound of faces, where a walk of the bound's places was compiled to the
+    /// bound.
     #[cfg(any(
         all(wz_send_waits, not(wz_one_link), any(wz_held_waits, wz_behind_waiters)),
         all(
@@ -5833,7 +5837,7 @@ impl<W: LinkWaits> LinkRooms<W> {
         let mut guard = lock(&self.rooms);
         let rooms = &mut *guard;
         let mark = rooms.mark.wrapping_add(1);
-        let Some(place) = rooms.row(at) else {
+        let Some(place) = rooms.place_to_take(at) else {
             return;
         };
         #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
@@ -5866,7 +5870,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// place is free.
     pub(crate) fn forget(&self, at: usize) {
         let mut rooms = lock(&self.rooms);
-        if let Some(place) = rooms.row(at) {
+        if let Some(place) = rooms.places.get_mut(at) {
             *place = None;
         }
         #[cfg(wz_behind_waiters)]
@@ -6118,7 +6122,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// The place `at` of the table, read under the lock, which goes before the caller waits on
-    /// what it names: `None` past the table, and a free place as `Some(None)`.
+    /// what it names ([`RoomTable::place`]).
     #[cfg(all(feature = "push", wz_held_waits))]
     fn room_at(&self, at: usize) -> Option<Option<RoomPlace>> {
         lock(&self.rooms).place(at)
@@ -14820,6 +14824,8 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     published: push::published::ListRows<CoopSubscriber<Abi>>,
     #[cfg(wz_plans)]
     plans: plan::PlanRows,
+    #[cfg(wz_owners)]
+    marks: owners::MarkRows,
     #[cfg(all(
         not(any(feature = "listen", feature = "group")),
         feature = "reassembly-router"
@@ -16264,6 +16270,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 published: engine_rows.published,
                 #[cfg(wz_plans)]
                 plans: engine_rows.plans,
+                #[cfg(wz_owners)]
+                marks: engine_rows.marks,
                 #[cfg(all(
                     not(any(feature = "listen", feature = "group")),
                     feature = "reassembly-router"
@@ -16310,6 +16318,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             published,
             #[cfg(wz_plans)]
             plans,
+            #[cfg(wz_owners)]
+            marks,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
@@ -16575,7 +16585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
-            addr_of_mut!((*at).owners).write(owners::Owners::new());
+            addr_of_mut!((*at).owners).write(owners::Owners::new(marks));
             #[cfg(feature = "link-tasks")]
             addr_of_mut!((*at).paths).write(paths);
             #[cfg(all(

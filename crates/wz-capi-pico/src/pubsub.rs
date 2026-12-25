@@ -2225,8 +2225,8 @@ pub(crate) struct LiveSettings {
 /// until it is let go ([`WriteFilter::filled`]).
 #[must_use]
 struct Filled<'h> {
-    /// The publisher's levels, read with what the body took of it.
-    levels: QosLevels,
+    /// The publisher's word, read with what the body took of it, whose levels the write rides by.
+    bits: PublisherBits,
     /// The retry of each of its writes, none for a publisher that retries none.
     #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
@@ -2256,7 +2256,7 @@ impl Filled<'_> {
         if let Some(body) = place.take() {
             body.lay_under(opts);
         }
-        self.levels.apply(opts);
+        self.bits.levels().apply(opts);
         #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
         {
             opts.admission_retry = opts.admission_retry.or(self.retry);
@@ -2383,20 +2383,16 @@ impl PublisherBits {
         records || timestamps
     }
 
-    /// How a write of the publisher these are read of rides: by what `stated` states over its
-    /// levels, `levels` where its body was read with some and else these bits', and as the plan does
-    /// where it states none and these say nothing more, no level read. A change of
-    /// its settings may store new levels before a write that carries more is sent, which then rides
-    /// by those its body was read with; `None` for one of a build whose writes state none, which is
-    /// sent with options.
-    fn own_levels(
-        self,
-        levels: Option<QosLevels>,
-        stated: Option<&WriteStatements>,
-    ) -> Option<OwnLevels> {
-        let levels = || levels.unwrap_or_else(|| self.levels());
-        match stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(levels)) {
-            own if own.get().is_none() && self.says_more() => OwnLevels::by(levels()),
+    /// How a write of the publisher these are read of rides: by what `stated` states over the
+    /// levels of these, or of `read` where its body was read with that word, and as the plan does
+    /// where it states none and these say nothing more. The levels are handed on in the bits they
+    /// lie in, no level read out of them. A change of its settings may store new levels before a
+    /// write that carries more is sent, which then rides by those its body was read with; `None` for
+    /// one of a build whose writes state none, which is sent with options.
+    fn own_levels(self, read: Option<Self>, stated: Option<&WriteStatements>) -> Option<OwnLevels> {
+        let Self(bits) = read.unwrap_or(self);
+        match stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(bits)) {
+            own if own.bits().is_none() && self.says_more() => OwnLevels::by(bits),
             own => Some(own),
         }
     }
@@ -2533,7 +2529,7 @@ impl WriteFilter {
             place.get_or_insert(const { WriteBody::of_kind(SampleKind::Put) }),
         )?;
         Ok(Filled {
-            levels: bits.levels(),
+            bits,
             #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
             retry: crate::publish_retry::retry_of(sends.retry),
             #[cfg(feature = "publisher-settings")]
@@ -2634,7 +2630,7 @@ impl WriteFilter {
         if let Some(facts) = self.facts(engine).filter(|_| bare) {
             let bits = PublisherBits(facts.word().load(Ordering::Relaxed));
             let kind = place.as_ref().map_or(SampleKind::Put, |body| body.kind);
-            let (mut levels, mut retries) = (None, false);
+            let (mut read, mut retries) = (None, false);
             if bits.fills(kind) {
                 // A write its filter holds back, for which no plan stands, is made no body.
                 let planned = engine.may_be_kept(self.id());
@@ -2652,9 +2648,9 @@ impl WriteFilter {
                     Ok(whole) => filled.insert(whole),
                     Err(code) => return refused(code),
                 };
-                (levels, retries) = (Some(whole.levels), whole.retries());
+                (read, retries) = (Some(whole.bits), whole.retries());
             }
-            let levels = bits.own_levels(levels, stated);
+            let levels = bits.own_levels(read, stated);
             if let Some(levels) = levels.filter(|_| !retries) {
                 own = Some((
                     facts,
