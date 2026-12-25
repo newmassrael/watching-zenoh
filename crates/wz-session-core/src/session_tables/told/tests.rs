@@ -2207,3 +2207,34 @@ fn a_tokens_word_finds_all_its_slot_says_in_one_look() {
     let found = none.standing_token(word).expect("the token stands");
     assert!(found.told.is_empty(), "tables that keep no told sets");
 }
+
+/// What a token's row keeps of where it stands is answered at the told set and the links' count it
+/// was read at and at no other of either, and before anything is kept none is, whatever is asked; told
+/// sets of more than a word keep nothing. Turned red by a note that compares one of the two alone, or
+/// one whose empty form is a set or a count that may be asked of it.
+#[cfg(all(feature = "link-sets", target_pointer_width = "64"))]
+#[test]
+fn what_a_token_keeps_of_where_it_stands_is_answered_where_it_was_read_alone() {
+    let faces = |at: usize| {
+        let mut faces = FaceBits::<1>::NONE;
+        assert!(faces.set(at));
+        faces
+    };
+    let note = StandsAs::default();
+    for links in [0, 1] {
+        assert_eq!(note.kept(&FaceBits::<1>::NONE, links), None, "never kept");
+        assert_eq!(note.kept(&faces(0), links), None, "never kept");
+    }
+    note.keep(&faces(0), 3, 1 << 32);
+    assert_eq!(note.kept(&faces(0), 3), Some(1 << 32));
+    assert_eq!(note.kept(&faces(0), 4), None, "a link moved");
+    assert_eq!(note.kept(&faces(1), 3), None, "told to another face");
+    assert_eq!(note.kept(&FaceBits::<1>::NONE, 3), None, "told to none");
+    note.keep(&faces(1), 4, 1);
+    assert_eq!(note.kept(&faces(1), 4), Some(1), "kept anew");
+    assert_eq!(note.kept(&faces(0), 3), None, "the one before is gone");
+
+    let wide = StandsAs::default();
+    wide.keep(&FaceBits::<2>::EVERY, 3, 1);
+    assert_eq!(wide.kept(&FaceBits::<2>::EVERY, 3), None, "two words");
+}

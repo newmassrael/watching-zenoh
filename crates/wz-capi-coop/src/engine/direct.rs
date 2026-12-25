@@ -2364,6 +2364,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
     }
 
+    /// The Request `asked` holds, handed on, and the place back in the sink (`Self::hand_asked`).
+    // Out of line, as the answer's: what either keeps would stand under the callbacks of the other.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn hand_request_at(&mut self, asked: &'a mut AskPlace) {
+        asked.hand_request(self);
+        self.asked = Some(asked);
+    }
+
+    /// The answer `asked` holds, a reply or the end of a request's replies, as
+    /// `Self::hand_request_at` hands a Request.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn hand_answer_at(&mut self, asked: &'a mut AskPlace) {
+        asked.hand_answer(self);
+        self.asked = Some(asked);
+    }
+
     /// A Request, under `held`: its query read under the session's lock and handed to each
     /// queryable it reaches with the lock let go of, its Final owed after (`queries`). A Request no
     /// queryable is handed sends what its dispatch owes; one the lent
@@ -2750,8 +2768,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn hand_asked(&mut self) {
         if let Some(asked) = self.asked.take() {
-            asked.hand(self);
-            self.asked = Some(asked);
+            if asked.holds_answer() {
+                self.hand_answer_at(asked);
+            } else {
+                self.hand_request_at(asked);
+            }
         }
     }
 
@@ -13542,17 +13563,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.due.due_word_us()
     }
 
-    /// Owe the session's bookkeeping at its next look (`Ledger::owe`), under one hold: what a test
-    /// of the word moves (`tests::listen_host`, `std`).
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
-    ))]
+    /// Owe the session's bookkeeping at its next step whatever the time (`Ledger::owe`), under one
+    /// hold: what a test of who serves it moves.
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn owe_bookkeeping(&self) {
         self.lock().0.engine.ledger.owe();
     }

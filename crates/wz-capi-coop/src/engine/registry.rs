@@ -512,7 +512,8 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        wz_session_core::reply::lend_response(record, spaces, room)
+        // A build that answers queries takes each reply as what it says (`DirectSink::takes_asks`).
+        wz_session_core::reply::lend_response(record, spaces, room, cfg!(feature = "queryable"))
     }
 
     /// The owned projection of the Response `record` lends, which the lent form does not

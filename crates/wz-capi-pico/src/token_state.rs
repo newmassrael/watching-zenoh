@@ -85,12 +85,16 @@ const UNTOLD: zext_liveliness_token_state_t = zext_liveliness_token_state_t {
 /// where the token stands. Owed somewhere is opening, whatever is told elsewhere; told nowhere and
 /// owed nowhere is pending.
 fn token_state_of(state: wz_capi_port::TokenState) -> zext_liveliness_token_state_t {
+    // Both answers are made and one is taken, so the phase costs the read no branch.
+    let unowed = if (state.told != 0) | state.told_unnamed {
+        ZEXT_TOKEN_ACTIVE
+    } else {
+        ZEXT_TOKEN_PENDING
+    };
     let phase = if state.owed {
         ZEXT_TOKEN_OPENING
-    } else if state.told == 0 && !state.told_unnamed {
-        ZEXT_TOKEN_PENDING
     } else {
-        ZEXT_TOKEN_ACTIVE
+        unowed
     };
     zext_liveliness_token_state_t {
         phase,
