@@ -3148,13 +3148,13 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.plain_params_by(None)
     }
 
-    /// The facts a write that states the levels `own` is sent the plain way from: plain where the
-    /// entity's writes are, and sent by those levels, or by the entity's ([`Self::plain_params`])
-    /// where it states none.
+    /// The facts a write that states the levels of the bits `own` ([`QosLevels::to_bits`]) is sent
+    /// the plain way from: plain where the entity's writes are, and sent by those levels, or by the
+    /// entity's ([`Self::plain_params`]) where it states none.
     #[cfg(feature = "alloc")]
     pub fn plain_params_by(
         &self,
-        own: Option<QosLevels>,
+        own: Option<u32>,
     ) -> Option<crate::publish_options::PlainPutParams> {
         self.plain.get()?;
         let word = || {
@@ -3163,7 +3163,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
                 .word()
                 .load(core::sync::atomic::Ordering::Relaxed)
         };
-        QosLevels::plain_params_in(own.map_or_else(word, QosLevels::to_bits))
+        QosLevels::plain_params_in(own.unwrap_or_else(word))
     }
 
     /// Whether the session's own entities count.

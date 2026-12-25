@@ -13272,13 +13272,17 @@ fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
     };
     assert_ne!(own.plain_params(), levels.plain_params(), "CONTROL: apart");
     assert_eq!(
-        row.plain_params_by(Some(own)),
+        row.plain_params_by(Some(own.to_bits())),
         own.plain_params(),
         "the levels a write states"
     );
     tables.keep_write_filter_plain(filter, None);
     assert_eq!(row.plain_params(), None, "the general way");
-    assert_eq!(row.plain_params_by(Some(own)), None, "whatever it states");
+    assert_eq!(
+        row.plain_params_by(Some(own.to_bits())),
+        None,
+        "whatever it states"
+    );
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
