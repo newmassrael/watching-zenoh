@@ -79,7 +79,7 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
 
 /// How many replies the tables hold, of every get, read through what their set lends the hold.
 #[cfg(feature = "storage-profile")]
-fn rows_held(tables: &mut Tables) -> usize {
+fn rows_held<P: Storage>(tables: &mut SessionTables<Calls, P>) -> usize {
     let lend = tables.held_lend();
     tables.held.lend(lend).len()
 }
