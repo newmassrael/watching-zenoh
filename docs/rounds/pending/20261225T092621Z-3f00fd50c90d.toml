@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The capability model is the declaration, and no crate keeps a third copy of it.
+
+The configuration tool held the tokio engine's manifest as the model under both C ABIs: a third hand-kept copy of the capability graph, in a crate that is being removed. Moving that copy into the cooperative engine would have added 102 features with no code behind them, since about half the capabilities are doors of an ABI alone.
+
+The declaration is now the model itself. The two ABI crates' manifests are held to it edge by edge, as before. The Rust API opens its sessions straight on the engine, with no ABI crate between, so what each of its features turns on of the engine is now held to the implications the declaration states, as far as the engine has a feature for them. Nothing held that before, and it found one gap: the gate of an advanced publisher's links kept room for the node of each message's link while the engine was built without naming one.
+'''
+changes = '''
+- scripts/lib/wz_config.py: straight_engine_findings judges the Rust API's features against the declared implications; the core entry of MANIFESTS, the core branch of check_manifest and the original_feats rule of check_policy_carriers are deleted
+- crates/wz-zenoh/Cargo.toml: link-history-gate turns on the cooperative engine's advanced and link-peer
+- deploy/wz-config.toml: three upstream switches are anchored in the cooperative engine and its host links; docs/design/tokio-engine-exit.md records step 8 as done
+- the selftest arm of an over-wide environment names the capabilities it adds, since the weak edge it leaned on left the Rust API's manifest
+'''
+verification = '''
+- wz_config.py --check exit 0; --selftest 1092 of 1092 arms, the new ones covering the refused and the allowed shapes; neutral_basis_gate.py --check exit 0
+- the new rule refused the Rust API's manifest before its fix, naming advanced and link-peer
+- clippy, warnings denied, all targets, exit 0: zenoh with every feature and zenoh-ext with every feature (two listed forms), zenoh on the cooperative engine alone with link-history-gate
+- tests by name: zenoh-ext link_gate, 3 ran and passed, on the tokio engine
+- 18 static and ported gates exit 0; the door's preflight on the tip merged onto main 88ee2783a700 exit 0, naming two arms red on main itself
+- not run: the gate's behaviour on the cooperative engine through the Rust API, which has no test of it; whole suites; Windows; size, since no measured image names the changed feature
+'''
+carry = '''
+- none
+'''
