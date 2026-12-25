@@ -608,7 +608,9 @@ impl wz_capi_port::SessionApi for SharedSession {
         // A bare write rides as the plain way the session's filter entry keeps, which its send
         // reads where it decides how it waits.
         match write {
-            FilteredWrite::Bare(_) => {
+            // Its kept way carries a payload alone and rides by the entity's levels alone.
+            FilteredWrite::Bare(_, own) if !own.is_none() => FilteredPut::NotPlain,
+            FilteredWrite::Bare(..) => {
                 // A link that names keys its own way is sent no bare write the plain way.
                 #[cfg(feature = "shared-key-ids")]
                 if SharedSession::names_keys_by_link(self) {
@@ -652,7 +654,11 @@ impl wz_capi_port::SessionApi for SharedSession {
         let query = match &order.of {
             wz_capi_port::GetOf::Query(query) => query,
             #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+            wz_capi_port::GetOf::Tokens {
+                timeout_ms, told, ..
+            } => {
+                // The fan of a snapshot asks every face of the set, and addresses none.
+                wz_capi_port::StatementNotHonoured::of_tokens(order.of.tokens_node())?;
                 return self.liveliness_get_on_port(
                     order.keyexpr,
                     order.wire,

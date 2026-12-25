@@ -17,11 +17,12 @@ use wz_capi_port::{
     EngineHolder, EntityRow, FilterId, ListenerAsk, PortCallbacks, QueryRow, QueryableSink,
     SessionApi, Tick, Ticker, WireKey,
 };
+use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::QueryRef;
 
 use super::{heartbeat_publish_options, AdvancedPublisherError, PublisherBlock, PublisherPlan};
-use crate::advanced_cache::CacheStore;
+use crate::advanced_cache::{CacheStore, TimeGrammar};
 
 /// The `@adv` entities of one advanced publisher on the engine `H` holds, retracted when this is
 /// dropped in the reference library's order
@@ -147,15 +148,17 @@ where
     // One handler for the queryable, kept in its row: a reply goes out on the query's own face, by
     // the row of the call. The engine is reached weakly: the queryable lives in it, and a strong
     // hold would keep it standing through its own declaration.
-    let answer = store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64);
+    let answer = store.answering(TimeGrammar(wz_session_core::time_range::core_float));
     let reach = H::downgrade(engine);
     let sink = QueryableSink::shared(
         move |query: &QueryRef<'_>, row: QueryRow, queryable: wz_capi_port::QblId| {
             // An engine that is gone answers nothing.
             if let Some(engine) = H::upgrade(&reach) {
+                // The "now" of the query's `_time` range, by the clock the samples are stamped by.
+                let now = engine.wall_ntp64().unwrap_or_else(wall_clock_ntp64);
                 let _ =
                     wz_capi_port::answer_as(&*engine, row, query.keyexpr, queryable, &mut |out| {
-                        answer(query, out)
+                        answer(now, query, out)
                     });
             }
         },

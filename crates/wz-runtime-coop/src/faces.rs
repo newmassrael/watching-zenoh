@@ -1450,6 +1450,20 @@ const READ_UNREST: u32 = READ_HOLDS_INPUT
     | READ_WAITS_FOR_PLACE;
 
 impl ReadFacts {
+    /// What the read tells of an established link that is waited on for its input alone, no Close
+    /// staged and none come: what a step that took the input its link held leaves of a link whose
+    /// session it did not move ([`SiteFacts::tells_standing`]).
+    pub const STANDING: Self = Self {
+        established: true,
+        holds_input: false,
+        waits_for_buffer: false,
+        waits_for_place: false,
+        waits_for_room: false,
+        reads_stopped: false,
+        close_word: 0,
+        peer_closed: false,
+    };
+
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
     /// whose session is `established` and staged the Close its word `close_word` names
     /// (`CloseReason::word_of`).
@@ -1778,6 +1792,13 @@ impl SiteFacts {
             was: self.read.load(Ordering::Acquire),
             now: facts.word(),
         }
+    }
+
+    /// Whether the read last told [`ReadFacts::STANDING`]: a step that leaves the link so again has
+    /// nothing to tell.
+    #[inline(always)]
+    pub fn tells_standing(&self) -> bool {
+        self.read.load(Ordering::Acquire) == READ_ESTABLISHED
     }
 
     /// Tell the facts of the turn `step` ([`Self::step`]), as [`Self::tell`] tells them: a turn
@@ -3062,21 +3083,6 @@ impl DialEndpoint {
         DialEndpoint::Listed(row)
     }
 
-    /// What a dial holds of the endpoint beside its face's life's row ([`DialNamed`]): the text
-    /// of one named apart, nothing for the session's own.
-    pub fn into_named(self) -> DialNamed {
-        #[cfg(feature = "listen")]
-        if let DialEndpoint::Named(text, node) = self {
-            return DialNamed {
-                text: Some(text),
-                node,
-            };
-        }
-        #[cfg(not(feature = "listen"))]
-        let DialEndpoint::Listed(_) = self;
-        DialNamed::default()
-    }
-
     /// The endpoint's text, read in `texts`, the session's; a row past the last reads empty.
     pub fn text<'a, P: Storage>(&'a self, texts: &'a EndpointTexts<P>) -> &'a str {
         match self {
@@ -3133,6 +3139,16 @@ impl DialNamed {
             node: Some(node),
         }
     }
+
+    /// Which endpoint a refusal of the dial names: the one named apart from the session's, or
+    /// else the session's own in `row`, the row its face's life dials.
+    fn refused_at(&self, row: usize) -> EndpointAt {
+        #[cfg(feature = "listen")]
+        if self.text.is_some() {
+            return EndpointAt::Named;
+        }
+        EndpointAt::Dial(row)
+    }
 }
 
 /// A face's dial under way: what it holds of the endpoint it dials beside its face's life's row
@@ -3142,18 +3158,6 @@ impl DialNamed {
 pub struct Dial<D> {
     named: DialNamed,
     begun: Begun<D>,
-}
-
-/// How a dial is asked ([`Dial::answer_on`]).
-#[derive(Clone, Copy)]
-pub enum DialAsk {
-    /// For the first time: it is begun over the stack named, and asked once where it lies.
-    First(DialOver),
-    /// Under way; `late` when the address it is under way to has had its time.
-    Again {
-        /// Whether the address's time passed.
-        late: bool,
-    },
 }
 
 impl<D> Dial<D> {
@@ -3230,24 +3234,23 @@ impl<D> Dial<D> {
         answer.map(|()| made)
     }
 
-    /// Ask the dial, begun first where `ask` says so ([`DialAsk::First`]): the link it made, held as
-    /// `hold` holds one, the refusal, or `None` while it is under way. A refusal passes the dial to
-    /// the next address of its host on `links` while one is left, and so does an address whose
-    /// time passed with no answer: the dial is then under way again, `None` is answered, and the
-    /// next address is asked at the next step, as a dial just begun is. The refusal of the last
-    /// address tried is the dial's, and its time the dial's own. A link made is answered as it
-    /// comes. Each address is begun as an address of the endpoint the dial reaches: the one it
-    /// names apart, or the session's own to dial in `row` of `texts` ([`Self::endpoint_text`]).
-    // The one body a dial is begun, asked and passed on by where it lies in its face's row, so no
-    // part of a dial is moved between the three. One place serves the dial's own link and one an
-    // address passed to makes at once: a refused dial wrote nothing in it.
+    /// Ask the dial, once begun: the link it made, held as `hold` holds one, the refusal, or `None`
+    /// while it is under way. A refusal passes the dial to the next address of its host on `links`
+    /// while one is left, and so does an address whose time passed with no answer (`late`): the
+    /// dial is then under way again, `None` is answered, and the next address is asked at the next
+    /// step, as a dial just begun is. The refusal of the last address tried is the dial's, and its
+    /// time the dial's own. A link made is answered as it comes. Each address is begun as an
+    /// address of the endpoint the dial reaches: the one it names apart, or the session's own to
+    /// dial in `row` of `texts` ([`Self::endpoint_text`]).
+    // One place serves the dial's own link and one an address passed to makes at once: a refused
+    // dial wrote nothing in it.
     pub fn answer_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
         &mut self,
         links: &L,
         hold: &mut H,
         row: usize,
         texts: &EndpointTexts<Q>,
-        ask: DialAsk,
+        late: bool,
     ) -> DialAnswer<H::Made, Refusal>
     where
         L: SessionLinks<N, Dial = D>,
@@ -3256,18 +3259,6 @@ impl<D> Dial<D> {
         let peer = dial_peer(&self.named, row, texts);
         let begun = &mut self.begun;
         let opened = hold.open(&links.link_cells(), |place| {
-            let late = match ask {
-                DialAsk::First(over) => {
-                    if let Err(why) = over.begin::<N, L>(peer, links, begun, place) {
-                        return Ok((false, Some(why)));
-                    }
-                    if begun.pending.is_none() {
-                        return Ok((true, None));
-                    }
-                    false
-                }
-                DialAsk::Again { late } => late,
-            };
             let Some(pending) = &mut begun.pending else {
                 return Ok((false, None));
             };
@@ -4232,8 +4223,9 @@ impl<
         self.moves
     }
 
-    /// Count one reach of a face or a port to change it ([`Self::moves`]).
-    fn moved(&mut self) {
+    /// Count one reach of a face or a port to change it ([`Self::moves`]): an owner that reached a
+    /// face uncounted, and left it something a reader of the count follows, says so here.
+    pub fn moved(&mut self) {
         self.moves = self.moves.wrapping_add(1);
     }
 
@@ -4897,8 +4889,18 @@ impl<
         place
             .dial
             .put(Dial::named(DialNamed::default(), Begun::default()));
-        // The life counts the dial's time from the report this call answers.
-        let answered = self.answer_dial(place, 0, Some(over), texts, hold);
+        // The dial is begun in this frame and asked and settled in others, so the stack's open runs
+        // under none of what its answer is read or placed by.
+        let row = place.life.endpoint_row();
+        let begun = place
+            .dial
+            .as_mut()
+            .map(|dial| dial.begin_on::<N, L, Q, H>(&self.links, hold, row, texts, over));
+        let answered = match begun {
+            Some(Ok(Some(made))) => self.settle_dial(place, Ok(made)),
+            Some(Err(why)) => self.settle_dial(place, Err(why)),
+            Some(Ok(None)) | None => self.answer_dial(place, None, texts, hold),
+        };
         answered.unwrap_or(LinkInput::DialPending)
     }
 
@@ -5014,7 +5016,7 @@ impl<
         // A row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {
-            if let Some(input) = self.answer_dial(place, now_us, None, texts, hold) {
+            if let Some(input) = self.answer_dial(place, Some(now_us), texts, hold) {
                 return FaceRead {
                     role,
                     input,
@@ -5053,23 +5055,20 @@ impl<
         }
     }
 
-    /// Ask the dial in `row` once over these links ([`Dial::answer_on`]), where it lies, begun first
-    /// over the stack `first` names where the call is a dial's first (`Self::dial`), and place what the network answered: the link it made held in the row for its handshake
-    /// ([`PeerLink::hold_made`]), or why it refused kept in the row
-    /// ([`wz_session_core::face_table::FaceUp::keep`]), named by
-    /// the endpoint the dial reached, the session's own its face's life dials unless the dial names
-    /// one apart; the dial let go of and the face holding no link. The input its life takes;
-    /// `None` while the network has not answered, and for a row that holds no dial. `texts` are the session's endpoints, which
-    /// a refused address's next is begun as an address of. Out of line and cold: a dial asked as
-    /// it is begun and one under way at a read of its face take their answer in this one body, and
-    /// no read once a link is made reaches it.
+    /// Ask the dial in `row` once over these links ([`Dial::answer_on`]), where it lies, and settle
+    /// what the network answered ([`Self::settle_dial`]): the input the face's life takes, `None`
+    /// while the network has not answered, and for a row that holds no dial. `now_us` is the time
+    /// of a read of the face, and none for the ask a dial's beginning makes (`Self::dial`), whose
+    /// time the life counts from that ask's report. `texts` are the session's endpoints, which a
+    /// refused address's next is begun as an address of. Out of line and cold: a dial asked as it
+    /// is begun and one under way at a read of its face are asked in this one body, and no read
+    /// once a link is made reaches it.
     #[cold]
     #[inline(never)]
     fn answer_dial<Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &mut self,
         row: &mut PeerLocked<K>,
-        now_us: u64,
-        first: Option<DialOver>,
+        now_us: Option<u64>,
         texts: &EndpointTexts<Q>,
         hold: &mut H,
     ) -> Option<LinkInput> {
@@ -5077,33 +5076,56 @@ impl<
         // on the links while its face is held.
         let links = &self.links;
         let endpoint_row = row.life.endpoint_row();
-        let ask = first.map_or_else(
-            || DialAsk::Again {
-                late: row.life.dial_deadline().is_some_and(|at| now_us >= at),
-            },
-            DialAsk::First,
-        );
+        let late = now_us
+            .zip(row.life.dial_deadline())
+            .is_some_and(|(now, at)| now >= at);
         let dial = row.dial.as_mut()?;
         let left = dial.begun.walk.left();
-        let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts, ask);
-        // Each address of a host is given the time the first was, which the life counts from the
-        // report of the dial's first ask.
-        if first.is_none() && answer.is_none() && dial.begun.walk.left() != left {
-            row.life.dial_passed(now_us);
-        }
-        let answer = answer?;
-        // Taken from the dial in hand, not looked up in the row again: a second look would keep
-        // a path, never taken, that lets go of the answer.
-        let endpoint = dial.take_endpoint(endpoint_row);
-        Dial::let_go_in(&mut row.dial);
-        end_dialing(&mut row.link);
-        let input = match answer {
+        let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts, late);
+        let Some(answer) = answer else {
+            // Each address of a host is given the time the first was, which the life counts from
+            // the report of the dial's first ask.
+            if let Some(now) = now_us.filter(|_| dial.begun.walk.left() != left) {
+                row.life.dial_passed(now);
+            }
+            return None;
+        };
+        self.settle_dial(row, answer)
+    }
+
+    /// Place what the network answered the dial in `row`: the link it made held in the row for its
+    /// handshake ([`PeerLink::hold_made`]), or why it refused kept in the row
+    /// ([`wz_session_core::face_table::FaceUp::keep`]), named by the endpoint the dial reached, the
+    /// session's own its face's life dials unless the dial names one apart; the dial let go of and
+    /// the face holding no link. The input the face's life takes; `None` for a row that holds no
+    /// dial.
+    // Out of line, after the ask returned: what the row keeps of an answer (the text an endpoint
+    // named apart is written in) lies in no frame a stack's open runs under. The text is moved for
+    // a link made alone, once, from the dial to the row: a refusal is named by its row.
+    #[cold]
+    #[inline(never)]
+    fn settle_dial(
+        &mut self,
+        row: &mut PeerLocked<K>,
+        answer: Result<K::MadeBy, Refusal>,
+    ) -> Option<LinkInput> {
+        let dial = row.dial.as_mut()?;
+        // Only an answered dial changes the face: a read that finds it as it was moves nothing,
+        // so a session whose faces are settled stays settled across its reads.
+        self.moved();
+        Some(match answer {
             Ok(opened) => {
-                K::hold_made(row, opened, endpoint.into_named());
+                let named = core::mem::take(&mut dial.named);
+                Dial::let_go_in(&mut row.dial);
+                end_dialing(&mut row.link);
+                K::hold_made(row, opened, named);
                 LinkInput::DialMade
             }
             Err(why) => {
-                row.up.keep(EndpointAt::from(&endpoint), why);
+                let at = dial.named.refused_at(row.life.endpoint_row());
+                Dial::let_go_in(&mut row.dial);
+                end_dialing(&mut row.link);
+                row.up.keep(at, why);
                 // A refusal no retry answers ends the open's retry, where a link of these links'
                 // kind can meet one at all.
                 if N::MEMORY_REFUSES && !why.retries() {
@@ -5111,11 +5133,7 @@ impl<
                 }
                 LinkInput::DialRefused
             }
-        };
-        // Only an answered dial changes the face: a read that finds it as it was moves nothing,
-        // so a session whose faces are settled stays settled across its reads.
-        self.moved();
-        Some(input)
+        })
     }
 
     /// What the node a face reached makes of what was read of its link (`read`: its input, and
@@ -5744,7 +5762,7 @@ mod tests {
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc, CellRef};
     use crate::session_drive::{
-        BodyPlace, DialBegun, DynLink, HeapBody, InCell, LinkListener, Locator,
+        BodyPlace, DynLink, HeapBody, InCell, KeepDial, LinkListener, Locator,
     };
     use crate::{ClockSource, CoopLocalSet, CoopRuntime};
     use wz_session_core::driver_loop::DriverOutcome;
@@ -7201,7 +7219,7 @@ mod tests {
             &mut InCell,
             0,
             &texts_of(NAMED),
-            DialAsk::Again { late: false },
+            false,
         )
     }
 
@@ -7253,18 +7271,20 @@ mod tests {
             &self,
             to: Locator,
             peer: crate::stream_link::DialPeer<'_>,
+            keep: impl KeepDial<Answer>,
             place: &mut dyn BodyPlace<HeapBody>,
-        ) -> Result<DialBegun<Answer>, LinkOpenError> {
+        ) -> Result<(), LinkOpenError> {
             self.peers.borrow_mut().push(peer.endpoint().into());
             self.rows.borrow_mut().push(peer.row());
-            self.begin_initiator_in(to, place)
+            self.begin_initiator_in(to, keep, place)
         }
 
         fn begin_initiator_in(
             &self,
             to: Locator,
+            keep: impl KeepDial<Answer>,
             _: &mut dyn BodyPlace<HeapBody>,
-        ) -> Result<DialBegun<Answer>, LinkOpenError> {
+        ) -> Result<(), LinkOpenError> {
             let at = to.as_ip().expect("an IP locator").at;
             self.dialled.borrow_mut().push(at);
             let says = self
@@ -7273,13 +7293,11 @@ mod tests {
                 .find(|(answered, _)| answered.ip() == at.ip())
                 .map(|(_, says)| *says);
             match says {
-                Some(Says::Refused) => Ok(DialBegun::Pending(Answer(
-                    Some(Err(LinkOpenError::Refused)),
-                    None,
-                ))),
-                Some(Says::UnderWay) => Ok(DialBegun::Pending(Answer(None, None))),
-                Some(Says::RefusedAtOnce) | None => Err(LinkOpenError::Unsupported),
+                Some(Says::Refused) => keep.keep(Answer(Some(Err(LinkOpenError::Refused)), None)),
+                Some(Says::UnderWay) => keep.keep(Answer(None, None)),
+                Some(Says::RefusedAtOnce) | None => return Err(LinkOpenError::Unsupported),
             }
+            Ok(())
         }
     }
 
@@ -7381,6 +7399,36 @@ mod tests {
         assert_eq!(over.gives_up_dial(), Some(0), "the last address's time");
     }
 
+    /// The ask a dial's beginning makes counts no address's time: the life counts it from that
+    /// ask's report, and what its row says before is another dial's. Turned red by a first ask that
+    /// reads the row's deadline (`LinkSupervisor::dial`), which would pass over an address just
+    /// begun.
+    #[test]
+    fn a_dial_just_begun_is_not_late_by_the_time_of_the_one_before() {
+        let (v6, v4) = loopbacks();
+        let hosts = Hosts::new(&[(v6, Says::UnderWay), (v4, Says::UnderWay)]);
+        let face = TestFace {
+            id: 100,
+            link: Link::Idle,
+            life: life_in(&[LinkInput::Open]),
+        };
+        let mut faces: Supervised<Hosts, TestFace> =
+            Supervised::new(hosts, face, 1, 2).expect("the heap holds two waits");
+        faces.texts = texts_of(NAMED);
+        let life = faces.face_mut(0).expect("the dial role's face").test_life();
+        life.input(LinkInput::DialPending, 0);
+        life.hold_dial_until(0);
+        assert_eq!(life.dial_deadline(), Some(0), "CONTROL: the time is over");
+        assert_eq!(faces.dial(0), LinkInput::DialPending);
+        assert_eq!(*faces.links.links().dialled.borrow(), vec![v6]);
+        assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::Tick);
+        assert_eq!(
+            *faces.links.links().dialled.borrow(),
+            vec![v6, v4],
+            "a read of the face counts it"
+        );
+    }
+
     /// Every address of a host is begun as an address of the endpoint dialled, the one a refusal
     /// under way passes to as the first, so a secure channel checks each by the name written and
     /// makes it of that endpoint's material: the endpoint is read from the session's row the dial
@@ -7402,13 +7450,7 @@ mod tests {
         assert_eq!(texts.write_dial(TLS), Ok(0));
         assert_eq!(texts.write_dial(TLS), Ok(1));
         assert!(dial
-            .answer_on::<OneTask, Hosts, OnUse, InCell>(
-                &hosts,
-                &mut InCell,
-                1,
-                &texts,
-                DialAsk::Again { late: false },
-            )
+            .answer_on::<OneTask, Hosts, OnUse, InCell>(&hosts, &mut InCell, 1, &texts, false,)
             .is_none());
         assert_eq!(*hosts.dialled.borrow(), vec![v6, v4]);
         assert_eq!(*hosts.peers.borrow(), [TLS, TLS]);
@@ -10304,8 +10346,9 @@ mod tests {
 
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
     /// of it and read as the reason that word names, and a word told over another replaces it
-    /// whole. Turned red by a word that shares a bit between two facts, or a Close word cut or
-    /// moved in the read's word.
+    /// whole. The one word that says a link stands says it of no other facts. Turned red by a word
+    /// that shares a bit between two facts, a Close word cut or moved in the read's word, or a
+    /// `tells_standing` that reads one bit of it.
     #[test]
     fn a_reads_word_holds_every_fact_it_was_told() {
         let facts = SiteFacts::new();
@@ -10329,6 +10372,11 @@ mod tests {
                 facts.tell(told);
                 assert_eq!(facts.read(), told);
                 assert_eq!(facts.read().close_reason(), reason, "{reason:?}");
+                assert_eq!(
+                    facts.tells_standing(),
+                    told == ReadFacts::STANDING,
+                    "{told:?}"
+                );
             }
         }
         facts.tell(ReadFacts::default());
@@ -11811,25 +11859,25 @@ mod tests {
     }
 
     /// The endpoint a dial reaches is the session's own in the row its face's life dials, unless
-    /// the dial names one apart (with `listen`), and what a dial holds of an endpoint is that
-    /// name alone, with the node a dial for a node names. Turned red by a named endpoint read as
-    /// the life's row, a row kept in what the dial holds, or the node dropped on the way.
+    /// the dial names one apart (with `listen`), with the node a dial for a node names, and a
+    /// refusal names that same endpoint. Turned red by a named endpoint read as the life's row,
+    /// or the node dropped on the way.
     #[test]
     fn a_dials_endpoint_is_its_lifes_row_unless_it_names_one_apart() {
         assert_eq!(
             DialEndpoint::of(2, DialNamed::default()),
             DialEndpoint::Listed(2)
         );
-        assert_eq!(DialEndpoint::Listed(2).into_named(), DialNamed::default());
+        assert_eq!(DialNamed::default().refused_at(2), EndpointAt::Dial(2));
         #[cfg(feature = "listen")]
         {
             let text = LocatorText::try_from("tcp/1.2.3.4:1").expect("a row");
             let named = DialNamed::apart(text.clone());
+            assert_eq!(named.refused_at(2), EndpointAt::Named);
             assert_eq!(
                 DialEndpoint::of(2, named.clone()),
                 DialEndpoint::Named(text.clone(), None)
             );
-            assert_eq!(DialEndpoint::Named(text.clone(), None).into_named(), named);
             assert_eq!(
                 DialEndpoint::of(2, named).node(),
                 None,
@@ -11840,9 +11888,7 @@ mod tests {
             let endpoint = DialEndpoint::of(2, for_node.clone());
             assert_eq!(endpoint, DialEndpoint::Named(text, Some(node)));
             assert_eq!(endpoint.node(), Some(node), "the node goes with the text");
-            assert_eq!(endpoint.into_named(), for_node);
             assert_eq!(DialEndpoint::Listed(2).node(), None);
-            assert_eq!(DialEndpoint::Port(1).into_named(), DialNamed::default());
         }
     }
 

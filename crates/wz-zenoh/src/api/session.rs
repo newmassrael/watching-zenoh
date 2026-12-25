@@ -1265,6 +1265,11 @@ impl Engine {
         }
     }
 
+    /// The wall clock's time the session's own clock tells: none, as this engine's is the host's.
+    fn wall_time(&self) -> Option<uhlc::NTP64> {
+        None
+    }
+
     /// The locators the session's listeners got, without the loopback ones, as words.
     #[cfg(any(feature = "unstable", feature = "internal"))]
     fn listen_locators(&self) -> Vec<String> {
@@ -2077,10 +2082,10 @@ impl Engine {
                             &wz_capi_port::GetOrder::plain(
                                 key,
                                 wire,
-                                wz_capi_port::GetOf::Tokens {
+                                wz_capi_port::GetOf::tokens(
                                     timeout_ms,
-                                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
-                                },
+                                    wz_session_core::reply_sink::DeadlineTold::Reply,
+                                ),
                             ),
                             token,
                             reply,
@@ -2203,6 +2208,10 @@ impl Engine {
     }
 
     fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
+        match *self {}
+    }
+
+    fn wall_time(&self) -> Option<uhlc::NTP64> {
         match *self {}
     }
 
@@ -2475,6 +2484,11 @@ impl Engine {
 
     fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
         self.coop().node_timestamp()
+    }
+
+    /// The wall clock's time the session's own clock tells (`SessionApi::wall_ntp64`).
+    fn wall_time(&self) -> Option<uhlc::NTP64> {
+        self.coop().wall_time()
     }
 
     /// The engine's node clock, lent while the engine stands ([`NodeHlc::over_coop`]); `None`
@@ -5613,11 +5627,14 @@ impl Session {
         match self.0.engine.node_timestamp() {
             Some(timestamp) => timestamp,
             None => {
-                // The node holds no clock: the time of the system, with the id of the session.
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .into();
+                // The node holds no clock: the time of the system, with the id of the session. A
+                // session of a simulated world has that world's in its place.
+                let now = self.0.engine.wall_time().unwrap_or_else(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .into()
+                });
                 Timestamp::new(now, self.zid().into())
             }
         }

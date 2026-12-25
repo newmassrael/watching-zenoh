@@ -555,6 +555,9 @@ pub enum ArenaPart {
     /// The place of the claim of each face a read that leads a pass claims
     /// ([`ArenaPlan::lay_claims`]).
     FaceClaims,
+    /// The rows of the engine's own tables, which no open writes ([`ArenaPlan::lay_engine_rows`]).
+    #[cfg(wz_rows_apart)]
+    EngineRows,
     /// The cell of the session's entropy source ([`ArenaPlan::lay_entropy`]).
     #[cfg(not(wz_on_use))]
     EntropyCell,
@@ -611,6 +614,8 @@ impl ArenaPart {
             | Self::PeerInterestPool => true,
             #[cfg(wz_links_lent)]
             Self::LinkBufferRoom => true,
+            #[cfg(wz_rows_apart)]
+            Self::EngineRows => true,
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => true,
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -688,6 +693,8 @@ impl ArenaPart {
             Self::LinkAdmissionState => (c"link admission", c""),
             Self::LinkAdmissionRows => (c"link admission rows", LINK_BASIS),
             Self::FaceClaims => (c"face claims", c"MAX_FACES + 1"),
+            #[cfg(wz_rows_apart)]
+            Self::EngineRows => (c"engine rows", c""),
             #[cfg(not(wz_on_use))]
             Self::EntropyCell => (c"entropy cell", c""),
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -838,6 +845,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + RUNTIME_ROWS
     + ADMISSION_ROWS
     + CLAIM_ROWS
+    + ENGINE_TABLE_ROWS
     + ENTROPY_ROWS
     + PROGRAM_QUEUE_ROWS
     + LINKS_WAKE_ROWS;
@@ -945,6 +953,9 @@ const ADMISSION_ROWS: usize = 2 * cfg!(all(feature = "link-admission", not(wz_on
 /// `wz_leaders`): none where no read leads one, nor where the tables take their memory on use,
 /// whose claims lie in an allocation of their own.
 const CLAIM_ROWS: usize = cfg!(all(wz_leaders, not(wz_on_use))) as usize;
+/// The rows of the engine's own tables, all of them one row of the plan
+/// (`ArenaPlan::lay_engine_rows`): none where each table holds its rows itself.
+const ENGINE_TABLE_ROWS: usize = cfg!(wz_rows_apart) as usize;
 /// The cell of the session's entropy source (`ArenaPlan::lay_entropy`): none where the tables take
 /// their memory on use, whose source lies in a cell of the heap.
 const ENTROPY_ROWS: usize = !cfg!(wz_on_use) as usize;
@@ -2575,6 +2586,9 @@ pub struct PlaceRows {
     /// Where it laid the places of the faces' claims out, [`claim_rows`] of them.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     claims_at: At,
+    /// Where it laid the rows of the engine's own tables out.
+    #[cfg(wz_rows_apart)]
+    engine_rows_at: At,
     /// Where it laid the entropy source's cell out.
     #[cfg(not(wz_on_use))]
     entropy_at: At,
@@ -2601,6 +2615,8 @@ impl PlaceRows {
         admission_rows_at: At::START,
         #[cfg(all(wz_leaders, not(wz_on_use)))]
         claims_at: At::START,
+        #[cfg(wz_rows_apart)]
+        engine_rows_at: At::BODY,
         #[cfg(not(wz_on_use))]
         entropy_at: At::START,
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -2653,6 +2669,12 @@ impl PlaceRows {
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     pub(crate) const fn claims_at(&self) -> At {
         self.claims_at
+    }
+
+    /// Where the plan laid the rows of the engine's own tables out.
+    #[cfg(wz_rows_apart)]
+    pub(crate) const fn engine_rows_at(&self) -> At {
+        self.engine_rows_at
     }
 
     /// Where the plan laid the cell of the session's entropy source out, of the bytes the engine
@@ -3864,7 +3886,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// How far into the arena the first receive buffer and the first transmit slot lie.
-    #[cfg(all(test, feature = "host-pages", wz_links_lent))]
+    #[cfg(all(test, feature = "std", feature = "host-pages", wz_links_lent))]
     pub(crate) fn link_buffers_at(&self) -> (usize, usize) {
         let links = LentByteCells::links_bytes(self.transport.links);
         (
@@ -3901,6 +3923,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     pub(crate) const fn lay_claims(&mut self, sets: usize, bytes: usize) {
         self.places.claims_at = self.put(ArenaPart::FaceClaims, claim_rows(sets), bytes);
+    }
+
+    /// Lay out the `bytes` of the rows of the engine's own tables (`engine::table_rows`), a constant
+    /// of the build, among what the open does not write. Laid out once, at the open, the plan not
+    /// settled: a refusal is kept for `Self::settled`.
+    #[cfg(wz_rows_apart)]
+    pub(crate) const fn lay_engine_rows(&mut self, bytes: usize) {
+        self.places.engine_rows_at = self.put(ArenaPart::EngineRows, 1, bytes);
     }
 
     /// Lay out the cell of `bytes` the session's entropy source lies in, which every link of the
@@ -7363,6 +7393,37 @@ mod tests {
             offset_of(&plan, ArenaPart::FaceClaims),
             Some(plan.places().claims_at())
         );
+    }
+
+    /// The rows of the engine's own tables are one row of the plan, of the bytes the engine states,
+    /// among what the open does not write. Turned red by a row of another size, one laid in the
+    /// head, or one the plan does not say where it laid.
+    #[cfg(wz_rows_apart)]
+    #[test]
+    fn a_plans_engine_rows_are_one_row_the_open_does_not_write() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let mut plan = ArenaPlan::planned(
+            PlanShape::dial_only(1, 2048, &policy),
+            &SessionLimits::defaults(),
+        )
+        .expect("the build's limits");
+        plan.lay_engine_rows(6400);
+        assert_eq!(plan.settled(), Ok(()));
+        let rows = plan
+            .rows()
+            .filter(|row| row.name == ArenaPart::EngineRows)
+            .collect::<alloc::vec::Vec<_>>();
+        assert_eq!(
+            rows,
+            [ArenaRow {
+                name: ArenaPart::EngineRows,
+                count: 1,
+                entry_bytes: 6400,
+            }]
+        );
+        let at = plan.places().engine_rows_at();
+        assert!(at.is_body(), "past the head, which the open writes");
+        assert_eq!(offset_of(&plan, ArenaPart::EngineRows), Some(at));
     }
 
     /// The links' wake is a row of the plan of its bytes, one place, which the plan says where it

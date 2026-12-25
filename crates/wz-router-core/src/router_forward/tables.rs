@@ -50,10 +50,14 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// north hat follows it: the router hat, the peer hat or the client hat
     /// (`docs/peer-region-hats.md`, sections 3 and 15).
     pub(super) node_mode: WhatAmI,
-    /// The keys every table of this router hashes a remote's key under (a keyexpr, an id a remote
-    /// gave), drawn once when the router is built: a remote that could compute the hashes could
-    /// fill one bucket. Held here so that a hat made later hashes as the others do.
-    pub(super) keys: RemoteKeyHasher,
+    /// The keys declared to the router, one tree every table of declarations stands on: the client
+    /// stores, the future interests and the ids of the mesh faces. A key is held once, whatever
+    /// the planes, the regions and the faces that name it. A table is read with it
+    /// ([`DeclaredRows::on`](crate::declared_rows::DeclaredRows::on)) and written through it.
+    ///
+    /// It holds the hasher every table hashes what a remote gave under (a keyexpr, an id), drawn
+    /// once when the router is built: a remote that could compute the hashes could fill one bucket.
+    pub(super) keys: Arc<KeyTree>,
     /// How this router's south is partitioned into subregions, and so which
     /// regions [`hats`](Self#structfield.hats) holds and which one each face lands in
     /// ([`FaceRouter::with_south_partition`]). `Auto` is the pin's preset
@@ -124,21 +128,6 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// derive every other contributor uses rather than through a parallel path, and
     /// self is still never stored in either mesh's table.
     pub(super) local_subscribers: Arc<Vec<HostedSubscriber<L>>>,
-    /// The token keys this node has advertised into each mesh region, which is what a retraction
-    /// withdraws. The token plane is the one that is filtered by the pin's inter-region filter,
-    /// whose answer moves with things no declaration changes (which neighbours are gateways of a
-    /// region, and the tree that routes a declaration): a node that advertised a token when it
-    /// was the only gateway it knew of, and then learned of a gateway with a larger zid, would
-    /// find "advertised before" false on the withdrawal if it recomputed it, and would leave its
-    /// copy alive in every node it told. Upstream keeps what it propagated (`local_tokens`) and
-    /// withdraws that; this is the same, by region. Only a writer of the tables records what it
-    /// advertised, so the map needs no lock of its own.
-    ///
-    /// It grows by one key per token a client holds, and every token declaration records into it,
-    /// so it lies in rows as the client stores do: a write under the snapshot value copies the
-    /// leaves it touches and not every key advertised before (`docs/router-table-snapshots.md` § 6.5).
-    #[cfg(feature = "routing-token-tables")]
-    pub(super) advertised_tokens: Arc<KeyexprIndex<Region>>,
     /// FUTURE-mode subscriber-interest store (R311y146) — which CLIENT faces
     /// declared a FUTURE (`f()`) subscriber `Interest`, and which
     /// `DeclareSubscriber`s wz has pushed back to them (zenoh's per-`FaceState`

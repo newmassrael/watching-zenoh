@@ -116,6 +116,8 @@ use crate::result::{
 };
 use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
 use crate::string_array::z_owned_string_array_t;
+#[cfg(feature = "link-accessors")]
+use crate::string_array::HeldArray;
 use crate::whatami::z_whatami_t;
 use crate::zid::z_id_t;
 
@@ -663,7 +665,7 @@ impl LinkReach {
     /// session that handed the link out while that link stands: an array of them, empty where the
     /// stack named none. The null array, as zenoh-pico's stub answers, where the stack could not
     /// say, for a member of a group, once the link went or another link came up at its place, once
-    /// the session closed, and when the heap refuses the array.
+    /// the session closed, and when the pools have no block for the array.
     fn interfaces(&self) -> z_owned_string_array_t {
         // SAFETY: what a link keeps was written from a handle of this process's engines
         // (`Self::of_row`), or is the null link's zero, which names no engine.
@@ -673,10 +675,10 @@ impl LinkReach {
             .and_then(|engine| {
                 engine.with_said_link(self.said, |said| {
                     said.interfaces.map(|names| {
-                        z_owned_string_array_t::of_copies(
+                        z_owned_string_array_t::or_null(HeldArray::of_copies(
                             names.len(),
                             names.iter().map(str::as_bytes),
-                        )
+                        ))
                     })
                 })
             })

@@ -42,13 +42,11 @@ FAILURE, not a pass.
 A citation nobody can resolve can never go red. `lib.rs:389` names 49 tracked
 files; there is no reading of it that a checker can verify, and it will keep
 looking like a fact forever. That is item 47's complaint wearing different
-clothes, and 104 citations are in that state.
+clothes, and 104 citations were in that state when this gate was written.
 
-Fixing 104 store reasons is not this round's work and would be a worse use of
-it than the ratchet: the count is BASELINED, and a push that raises it reds.
-Above the baseline is a citation this change made unverifiable; below it, the
-baseline moves down in the same commit. The baseline is DECLARED and the
-population is DERIVED, which is the split R2301 settled.
+They are counted, each under the row that holds it (`counted`), and a landing
+that raises main's count is refused (`held_counts.py`): that is a citation the
+landing made unverifiable. One tree alone says the number and holds it to nothing.
 """
 
 from __future__ import annotations
@@ -60,56 +58,16 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from typing import Callable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inventory_edits  # noqa: E402
+from held_counts import NO_BASE, Counts, tallied  # noqa: E402
 
-# DECLARED, not derived: how many citations currently name a path that matches
-# more than one tracked file. Lower it in the same commit that resolves one.
-#
-# `WZ_REASON_AMBIGUOUS_BASELINE` replaces the BASELINE and nothing else, so the
-# selftest's one-row fixtures can drive the other three rules without the
-# ratchet firing on a population of one. It cannot loosen a real run: the count
-# it is compared against is still derived from the inventory.
-#
-# R2333 — 104 -> 103, the same pre-existing move `depth_axis_census.py`'s
-# citation pins record and for the same cause: R2332 re-cited the
-# `transport-stats` atom's reason and moved neither ratchet. Both caught it on
-# the next run, which is the mechanism working; the baselines move here because
-# this is the commit that publishes that one.
-#
-# 103 -> 102 (ledger `Round 2418`), and this round ADOPTS the fall rather than
-# claiming it. The distinction is the whole of the note, because the failure
-# message above says "the baseline moves down in the same commit", which
-# presumes the commit is the one that resolved a citation. This one is not.
-#
-# ATTRIBUTED BY MEASUREMENT, not by proximity. The gate reads the inventory
-# through `mnemosyne-cli`, and it accepts a fixture (`WZ_REASON_INVENTORY`), so
-# the previous store could be scored directly: a fixture built from the
-# inventory at `e911d23c` — the tip before R2417 — yields the IDENTICAL row,
-# 948 citations / 348 unique / 102 ambiguous / 498 foreign. The fall therefore
-# predates R2417 and every commit in this session.
-#
-# R2417 WAS THE OBVIOUS SUSPECT AND WAS CLEARED. That round replaced the whole
-# `transport-multicast` reason and added nine anchored upstream citations, which
-# is exactly the shape that moved this ratchet at R2332. Scored with this file's
-# own `CITE` pattern against the suffix index, that atom's reason resolves 4
-# unique / 0 ambiguous / 0 foreign BEFORE and AFTER — it does not contribute to
-# this population at all, in either version.
-#
-# WHY IT COULD NOT BE SEEN. Layer C0 is fail-fast and was dying at leg 90 on
-# `depth_axis_census`; this gate is leg 110. R2417 repaired that census's pins,
-# C0 now reaches 110 of 156, and the first thing the twenty newly-reachable legs
-# did was surface this. That is the fail-fast lesson landing on its own author:
-# clearing the first red REPLACES the subject, and the next red appearing is not
-# a regression. Read `reached N of M`; the exit code was 1 on both sides.
-AMBIGUOUS_BASELINE = 102
-
-
-def ambiguous_baseline() -> int:
-    override = os.environ.get("WZ_REASON_AMBIGUOUS_BASELINE")
-    return int(override) if override else AMBIGUOUS_BASELINE
+#: The store, whose inventory `counted` reads of a tree that is not on disk.
+STORE = "docs/.atomic/workspace.atomic.json"
 
 # A file:line citation. The extensions are the ones the corpus actually uses;
 # widening the list widens the population, which is the safe direction.
@@ -190,7 +148,16 @@ def suffix_index(
 DERIVED_FROM_UPSTREAM = re.compile(r"Derived from zenoh[\w-]* \d")
 
 
-def family_derived(paths: list[str]) -> set[str]:
+def head_of(path: str) -> str | None:
+    """The first lines of a file of the checkout, or None where it is not one."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return "".join(line for _, line in zip(range(40), fh))
+    except OSError:
+        return None
+
+
+def family_derived(paths: list[str], head: Callable[[str], str | None] = head_of) -> set[str]:
     """The tracked files that are upstream's own files, carried under the family's names.
 
     R3699. A citation that names the end of a path of the family is, in every reason of this store, upstream's
@@ -205,12 +172,8 @@ def family_derived(paths: list[str]) -> set[str]:
     for path in paths:
         if not (path.startswith("crates/wz-zenoh") and path.endswith(".rs")):
             continue
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                head = "".join(line for _, line in zip(range(40), fh))
-        except OSError:
-            continue
-        if DERIVED_FROM_UPSTREAM.search(head):
+        text = head(path)
+        if text is not None and DERIVED_FROM_UPSTREAM.search(text):
             out.add(path)
     return out
 
@@ -310,6 +273,42 @@ def source_findings(
     return findings, graded
 
 
+def cited(rows: list[dict], now: dict[str, set[str]]) -> Iterator[tuple[dict, re.Match[str], set[str]]]:
+    """Each citation of the rows' reasons, its row and the tracked files its path names: two or more, and
+    it is ambiguous."""
+    for row in rows:
+        for m in CITE.finditer(row.get("reason") or ""):
+            yield row, m, now.get(m.group(1)) or set()
+
+
+def counted(tree) -> Counts:
+    """What a landing of `tree` (`git_tree.py`) is held to: the ambiguous citations of each row, the
+    inventory read as the filing of the edits the tree carries leaves it."""
+    store = tree.text(STORE)
+    entries = json.loads(store).get("inventory_entries") if store is not None else None
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError(f"{STORE} of the tree holds no `inventory_entries`")
+    rows = [{**entry, "id": entry_id} for entry_id, entry in entries.items()]
+    with tempfile.TemporaryDirectory(prefix="wz-reason-") as tmp:
+        for path in tree.glob(f"{inventory_edits.FOLDER}*{inventory_edits.SUFFIX}"):
+            into = Path(tmp, path)
+            into.parent.mkdir(parents=True, exist_ok=True)
+            into.write_bytes(tree.read(path) or b"")
+        rows, refused = inventory_edits.as_filed(rows, Path(tmp))
+        if refused:
+            raise ValueError(refused[0].removeprefix(f"{tmp}/"))
+    tracked = wz_paths(tree.paths())
+
+    def head(path: str) -> str | None:
+        text = tree.text(path)
+        return None if text is None else "\n".join(text.split("\n", 40)[:40])
+
+    now = suffix_index(tracked, family_derived(tracked, head))
+    return {"ambiguous citations": (
+        tallied(row["id"] for row, _, hits in cited(rows, now) if len(hits) > 1),
+        "write enough of the cited path that one tracked file ends with it")}
+
+
 def audit(root: Path = Path(".")) -> tuple[list[str], dict[str, int]]:
     rows, refused = filed_inventory(root)
     tracked = wz_paths(git_paths(["ls-files"]))
@@ -342,39 +341,37 @@ def audit(root: Path = Path(".")) -> tuple[list[str], dict[str, int]]:
     findings, graded = source_findings(rows, tracked, ever)
     findings = refused + findings
     counts = {"total": 0, "unique": 0, "ambiguous": 0, "foreign": 0, "sources": graded}
-    for row in rows:
-        for m in CITE.finditer(row.get("reason") or ""):
-            path, lo, hi = m.group(1), int(m.group(2)), m.group(3)
-            counts["total"] += 1
-            hits = now.get(path)
-            if not hits:
-                counts["foreign"] += 1
-                if path in ever:
-                    findings.append(
-                        f"{row['id']}: `{path}:{lo}` names a path this repository "
-                        f"HAD and no longer has. The reason has outlived the code "
-                        f"it cites -- re-read what it claims and re-cite it, or "
-                        f"drop the clause"
-                    )
-                continue
-            if len(hits) > 1:
-                counts["ambiguous"] += 1
-                continue
-            counts["unique"] += 1
-            real = next(iter(hits))
-            try:
-                with open(real, "rb") as fh:
-                    length = sum(1 for _ in fh)
-            except OSError as exc:
-                findings.append(f"{row['id']}: `{real}` is tracked but unreadable ({exc})")
-                continue
-            top = int(hi) if hi else lo
-            if top > length:
+    for row, m, hits in cited(rows, now):
+        path, lo, hi = m.group(1), int(m.group(2)), m.group(3)
+        counts["total"] += 1
+        if not hits:
+            counts["foreign"] += 1
+            if path in ever:
                 findings.append(
-                    f"{row['id']}: `{path}:{top}` points past the end of {real}, "
-                    f"which has {length} lines. The file survived and the line did "
-                    f"not -- re-read it and re-cite"
+                    f"{row['id']}: `{path}:{lo}` names a path this repository "
+                    f"HAD and no longer has. The reason has outlived the code "
+                    f"it cites -- re-read what it claims and re-cite it, or "
+                    f"drop the clause"
                 )
+            continue
+        if len(hits) > 1:
+            counts["ambiguous"] += 1
+            continue
+        counts["unique"] += 1
+        real = next(iter(hits))
+        try:
+            with open(real, "rb") as fh:
+                length = sum(1 for _ in fh)
+        except OSError as exc:
+            findings.append(f"{row['id']}: `{real}` is tracked but unreadable ({exc})")
+            continue
+        top = int(hi) if hi else lo
+        if top > length:
+            findings.append(
+                f"{row['id']}: `{path}:{top}` points past the end of {real}, "
+                f"which has {length} lines. The file survived and the line did "
+                f"not -- re-read it and re-cite"
+            )
     return findings, counts
 
 
@@ -430,29 +427,13 @@ def main() -> int:
         f"reason-citation: {counts['total']} citation(s) -- "
         f"{counts['unique']} resolve to one tracked file, "
         f"{counts['ambiguous']} ambiguous, {counts['foreign']} foreign to this tree; "
-        f"{counts['sources']} in-tree source path(s) graded"
+        f"{counts['sources']} in-tree source path(s) graded. {NO_BASE}"
     )
     if counts["sources"] < source_floor():
         findings.append(
             f"{counts['sources']} in-tree source path(s) graded, under the floor of "
             f"{source_floor()}: the reader of `source` lost its subject, and a "
             f"population of zero must not read as a pass"
-        )
-
-    baseline = ambiguous_baseline()
-    if counts["ambiguous"] > baseline:
-        findings.append(
-            f"{counts['ambiguous']} citation(s) name a path matching more than one "
-            f"tracked file, above the baseline of {baseline}. A citation nobody "
-            f"can resolve can never go red, which is the defect this gate is for. "
-            f"Write enough of the path to be unique -- do NOT raise the baseline"
-        )
-    elif counts["ambiguous"] < baseline:
-        findings.append(
-            f"{counts['ambiguous']} ambiguous citation(s), BELOW the baseline of "
-            f"{baseline}. Lower AMBIGUOUS_BASELINE to {counts['ambiguous']} in "
-            f"this same commit, or the ratchet stops holding the ground you just "
-            f"took"
         )
 
     if findings:
@@ -518,7 +499,7 @@ SELFTEST: tuple[tuple[str, list[dict], int, str | None], ...] = (
     (
         "a citation of upstream's file whose name a family file also ends is FOREIGN",
         # Written in two literals so that this line is not itself a root-less citation of upstream's
-        # file, which the anchor gate would count against its budget.
+        # file, which the anchor gate would count.
         [{"id": "fam-up", "reason": "see api/" "session.rs:1374"}],
         0,
         None,
@@ -552,14 +533,8 @@ SELFTEST: tuple[tuple[str, list[dict], int, str | None], ...] = (
     (
         "an ambiguous suffix is counted, never resolved",
         [{"id": "amb", "reason": "see lib.rs:1 and lib.rs:2"}],
-        1,
-        "above the baseline of 1",
-    ),
-    (
-        "the ratchet reds when the count FALLS below its baseline",
-        [{"id": "one", "reason": "see lib.rs:1"}],
-        1,
-        "BELOW the baseline",
+        0,
+        "2 ambiguous",
     ),
     # --- the `source` arm (open-debt item 674) ---
     (
@@ -595,7 +570,7 @@ SELFTEST: tuple[tuple[str, list[dict], int, str | None], ...] = (
     (
         "an upstream source is not this arm's to grade",
         # Written in two literals, as the family arm above is, so that this fixture is not itself a
-        # bare citation of upstream's file, which the anchor gate would count against its budget.
+        # bare citation of upstream's file, which the anchor gate would count.
         [{"id": "s-up", "reason": _LIVE, "source": "zenoh/src/net/routing/dispatcher/" "queries.rs"}],
         0,
         None,
@@ -614,18 +589,9 @@ SELFTEST_SOURCE_FLOOR = {
     "no in-tree source at all is a FAILURE under a floor of one": "1",
 }
 
-# Each arm declares the ambiguity baseline it is judged against, so the ratchet
-# is exercised in BOTH directions instead of being switched off for the others.
-SELFTEST_BASELINE = {
-    "an ambiguous suffix is counted, never resolved": "1",
-    "the ratchet reds when the count FALLS below its baseline": "2",
-}
-
-
 def edits_failures() -> list[str]:
     """What fails of the arms on a tree that carries edits of the inventory: `audit` itself, over one row
     whose citation is past the end of a live file."""
-    import tempfile
     from unittest import mock
 
     gone = "scripts/lib/debt_plane_census.py:999999"
@@ -658,17 +624,49 @@ def edits_failures() -> list[str]:
     return failed
 
 
-def selftest() -> int:
-    import tempfile
+def counted_failures() -> list[str]:
+    """What fails of the arms on what a landing is held to, of trees that are not on disk."""
+    import git_tree
 
-    failures = len(edits_failures())
+    def of(reasons: dict[str, str], more: dict[str, str]) -> dict[str, int] | None:
+        entries = {entry_id: {"status": "active", "reason": reason} for entry_id, reason in reasons.items()}
+        files = {STORE: json.dumps({"inventory_entries": entries}), **more}
+        try:
+            return counted(git_tree.MemoryTree(files))["ambiguous citations"][0]
+        except ValueError:
+            return None
+
+    # Handed in, so that no line here is itself a citation by a bare file name, which the anchor gate would count.
+    bare = "x.rs:{}".format
+    two = {"a/x.rs": "", "b/x.rs": ""}
+    family = {"a/x.rs": "", "crates/wz-zenoh/src/x.rs": "// Derived from zenoh 1.0.0\n"}
+    edit = {f"{inventory_edits.FOLDER}e{inventory_edits.SUFFIX}":
+            f"[[inventory_set]]\nid = \"r\"\nreason_old = '''{bare(1)}'''\nreason_new = '''a/{bare(1)}'''\n"}
+    arms = [
+        ("each row's ambiguous citations are counted", {"r": f"{bare(1)} and {bare(2)}", "s": f"a/{bare(1)}"}, two, {"r": 2}),
+        # Red when upstream's file of a name a family file carries is read as wz's.
+        ("a derived family file makes none ambiguous", {"r": bare(1)}, family, {}),
+        # Red when a landing that repairs one in an edit file is refused for it.
+        ("the edits the tree carries are read as filed", {"r": bare(1)}, {**two, **edit}, {}),
+        ("an edit the filing would refuse counts nothing", {"r": "nothing"}, {**two, **edit}, None),
+        ("a store with no inventory counts nothing", {}, two, None),
+    ]
+    failed: list[str] = []
+    for label, reasons, more, want in arms:
+        got = of(reasons, more)
+        print(f"  {'ok  ' if got == want else 'FAIL'}  {label}" + ("" if got == want else f": {got}"))
+        failed += [] if got == want else [label]
+    return failed
+
+
+def selftest() -> int:
+    failures = len(edits_failures()) + len(counted_failures())
     for label, rows, want_rc, want_text in SELFTEST:
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
             json.dump(rows, fh)
             fixture = fh.name
         env = dict(os.environ)
         env["WZ_REASON_INVENTORY"] = fixture
-        env["WZ_REASON_AMBIGUOUS_BASELINE"] = SELFTEST_BASELINE.get(label, "0")
         env["WZ_REASON_SOURCE_FLOOR"] = SELFTEST_SOURCE_FLOOR.get(label, "0")
         run = subprocess.run(
             [sys.executable, __file__], capture_output=True, text=True, env=env
@@ -684,7 +682,7 @@ def selftest() -> int:
             for line in got.splitlines():
                 print(f"        | {line}")
         os.unlink(fixture)
-    arms = len(SELFTEST) + 4
+    arms = len(SELFTEST) + 9
     print(f"reason-citation selftest: {arms - failures}/{arms} arm(s) pass")
     return 1 if failures else 0
 

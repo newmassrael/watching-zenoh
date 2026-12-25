@@ -11720,10 +11720,10 @@ mod face_up_order_tests {
                     ..wz_capi_port::GetOrder::plain(
                         "wz/link/live",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Tokens {
-                            timeout_ms: 1000,
-                            told: wz_session_core::reply_sink::DeadlineTold::Reply,
-                        },
+                        wz_capi_port::GetOf::tokens(
+                            1000,
+                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                        ),
                     )
                 },
                 None,
@@ -11739,6 +11739,27 @@ mod face_up_order_tests {
             asked(LinkRestriction::Any),
             Ok(2),
             "no set: every link is asked"
+        );
+        // Turned red by a node the fan of a snapshot drops, asking every link instead.
+        assert_eq!(
+            wz_capi_port::SessionApi::issue_get(
+                engine,
+                &wz_capi_port::GetOrder::plain(
+                    "wz/link/live",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 1000,
+                        told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                        target_peer: Some(SessionZid::from([0x02; 16])),
+                    },
+                ),
+                None,
+                wz_capi_port::ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
+            ),
+            Err(wz_capi_port::Refusal::NotHonoured(
+                wz_capi_port::StatementNotHonoured::TargetPeer
+            )),
+            "one node is refused by name, not widened"
         );
 
         let sink = wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {});

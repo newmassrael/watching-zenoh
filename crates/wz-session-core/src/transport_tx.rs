@@ -2883,6 +2883,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 droppable: deadline.droppable(),
                 #[cfg(feature = "link-loss-detail")]
                 control: on.control,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: on.pair,
             };
             // A lean message is a batch of its own, which leaves no frame open behind it.
             #[cfg(feature = "transport-lowlatency")]
@@ -2912,9 +2914,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         };
         let conduits = &self.tx.conduits;
         // A send that ends in its call is made under its transport's lock: no other sender is
-        // inside the conduit, and a flush that is lets go once it has written. A probe's one try
-        // is the first try of a take that tries until the lock is free.
-        let wait = R::SENDS_END_IN_CALL || matches!(take, ConduitTake::Wait);
+        // inside the conduit, and a flush that is lets go once it has written. It takes the
+        // conduit by the call that answers no refusal, so its build compiles no second try.
+        if R::SENDS_END_IN_CALL {
+            return conduits.with_conduit(on.priority, |batch| write(batch, &mut emit.deadline));
+        }
+        // A probe's one try is the first try of a take that tries until the lock is free.
+        let wait = matches!(take, ConduitTake::Wait);
         let held_drop = match take {
             ConduitTake::Try(held_drop) => Some(held_drop),
             _ => None,
@@ -3199,6 +3205,10 @@ pub struct OutboundMessage<'a> {
     /// stands, is the session's, which keeps it for the link that comes next, and no other message
     /// has a caller that waits for its answer.
     pub told: bool,
+    /// Whether its body lays out two messages of the session's, a key expression's beside the one
+    /// made on it (`SessionLinkActions::dispatch_beside`): both are lost with their frame.
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    pub pair: bool,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
 }
@@ -3228,6 +3238,8 @@ impl<'a> OutboundMessage<'a> {
             outbound,
             count: TxCount::new(class),
             told,
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            pair: false,
             body,
         }
     }
@@ -3724,6 +3736,8 @@ impl<R: SessionRuntime> GroupTx<R> {
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
                 control: message.conduit.priority == Priority::Control,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
@@ -5263,6 +5277,9 @@ pub(crate) struct PushOn {
     /// ([`crate::send_place::PlaceMessage`]).
     #[cfg(feature = "link-loss-detail")]
     pub(crate) control: bool,
+    /// The message's body lays out two ([`OutboundMessage::pair`]).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    pub(crate) pair: bool,
     /// The message is one of the lean transport: a batch of its own, no frame
     /// ([`crate::send_place::SendPlace::push_lean`]).
     #[cfg(feature = "transport-lowlatency")]

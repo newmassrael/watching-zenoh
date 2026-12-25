@@ -1750,7 +1750,8 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'verify-coverage/Vcov') }}
         run: bash scripts/run-ci.sh --layer Vcov
 
-      # Every run and not only a red one: each function no test reached is a test to write.
+      # Every run and not only a red one: each function no test reached is a test to write, and of a
+      # run with a unit that failed, the rows the units that passed write (scripts/verify.sh).
       - name: Upload the coverage summary and the functions no test reached
         if: always()
         uses: actions/upload-artifact@v4
@@ -1759,6 +1760,7 @@ jobs:
           path: |
             target/verify/coverage/summary.json
             target/verify/coverage/uncovered.txt
+            target/verify/coverage/rows-passed.txt
           if-no-files-found: ignore
 
       - name: Keep the run-ci logs of a failed lane

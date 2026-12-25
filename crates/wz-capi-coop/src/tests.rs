@@ -922,6 +922,10 @@ struct Seen {
     /// in the order they arrived.
     #[cfg(feature = "push")]
     push_keys: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// The QoS each Push the router was sent carried, the wire's default where it left the
+    /// extension out, in the order they arrived.
+    #[cfg(feature = "push")]
+    push_qos: Vec<wz_session_core::sample::QosLevel>,
     /// The id each Push the router was sent named its key by where no declaration of that id had
     /// reached the router before it, in the order they arrived: a put that overtook the
     /// declaration it names, which the router's peer cannot resolve.
@@ -1835,6 +1839,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.undeclared_pushes.push(id);
                         }
                         seen.push_keys.push((id, rest.map(str::to_owned)));
+                        seen.push_qos.push(
+                            wz_session_core::sample::extract_qos_in(
+                                wz_session_core::ext_view::walked(push.extensions.as_option()),
+                            )
+                            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
+                        );
                     }
                     #[cfg(all(feature = "push", feature = "keyexpr-declare-on-use"))]
                     if let Some(push) = record.push() {
@@ -2867,12 +2877,15 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
 /// A test's bare write, of an entity declared with a put's default options.
 #[cfg(feature = "push")]
 fn bare() -> wz_capi_port::FilteredWrite<'static> {
-    wz_capi_port::FilteredWrite::Bare(bare_facts())
+    wz_capi_port::FilteredWrite::Bare(
+        bare_facts(),
+        wz_session_core::publish_options::WriteOwn::NONE,
+    )
 }
 
 /// The facts of an entity declared with a put's default options.
 #[cfg(feature = "push")]
-fn bare_facts() -> &'static wz_session_core::session_tables::FilterFacts {
+pub(crate) fn bare_facts() -> &'static wz_session_core::session_tables::FilterFacts {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
@@ -2892,8 +2905,13 @@ trait DoorPut: SessionApi {
         payload: &[u8],
         write: wz_capi_port::FilteredWrite<'_>,
     ) -> FilteredPut {
-        if let wz_capi_port::FilteredWrite::Bare(facts) = write {
-            if let Some(sent) = self.publish_kept(filter, payload, facts) {
+        if let wz_capi_port::FilteredWrite::Bare(facts, own) = write {
+            let kept = if own.is_none() {
+                self.publish_kept(filter, payload, facts)
+            } else {
+                self.publish_kept_own(filter, &payload.into(), facts, &own)
+            };
+            if let Some(sent) = kept {
                 return FilteredPut::Sent(sent);
             }
         }
@@ -2927,12 +2945,27 @@ pub(crate) fn put_by_door(
     if let Some(sent) = session.publish_kept(filter, payload, facts) {
         return (FilteredPut::Sent(sent), false);
     }
-    match session.put_as_door(filter, payload, FilteredWrite::Bare(facts)) {
+    match session.put_as_door(
+        filter,
+        payload,
+        FilteredWrite::Bare(facts, wz_session_core::publish_options::WriteOwn::NONE),
+    ) {
         FilteredPut::NotPlain => (
             session.publish_filtered(filter, payload, FilteredWrite::Options(opts)),
             true,
         ),
         put => (put, false),
+    }
+}
+
+/// A write that brings `body` and rides by its entity's levels.
+#[cfg(all(feature = "push", wz_prepared_puts))]
+pub(crate) fn brings<'a>(
+    body: &'a wz_session_core::publish_options::WriteBody<'a>,
+) -> wz_session_core::publish_options::WriteOwn<'a> {
+    wz_session_core::publish_options::WriteOwn {
+        body: Some(body),
+        ..wz_session_core::publish_options::WriteOwn::NONE
     }
 }
 
@@ -8444,7 +8477,11 @@ mod program_order;
 mod routed_ping;
 // What a session tells its links of the policies of its links, and of the interfaces its process
 // lends a link.
-#[cfg(any(feature = "dial-address-reader", feature = "link-interfaces"))]
+#[cfg(any(
+    feature = "dial-address-reader",
+    feature = "handshake-sieve",
+    feature = "link-interfaces"
+))]
 mod link_policies;
 mod stated;
 

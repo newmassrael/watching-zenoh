@@ -3405,9 +3405,12 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             )),
         );
         sim.turns_to_rest();
-        let bare = FilteredWrite::Bare(crate::tests::facts_of(
-            wz_session_core::publish_options::QosLevels::of_plain(&params),
-        ));
+        let bare = FilteredWrite::Bare(
+            crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                &params,
+            )),
+            wz_session_core::publish_options::WriteOwn::NONE,
+        );
         let prepared = || listener.takes.prepared.load(Ordering::SeqCst);
         let ways = || listener.takes.ways.load(Ordering::SeqCst);
 
@@ -3553,9 +3556,12 @@ fn prepared_lane_of(seed: u64, faces: u8) {
         )),
     );
     sim.turns_to_rest();
-    let bare = FilteredWrite::Bare(crate::tests::facts_of(
-        wz_session_core::publish_options::QosLevels::of_plain(&params),
-    ));
+    let bare = FilteredWrite::Bare(
+        crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+            &params,
+        )),
+        wz_session_core::publish_options::WriteOwn::NONE,
+    );
     let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
     let takes = &listener.takes;
 
@@ -3797,9 +3803,12 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
             )),
         );
         sim.turns_to_rest();
-        let bare = FilteredWrite::Bare(crate::tests::facts_of(
-            wz_session_core::publish_options::QosLevels::of_plain(&params),
-        ));
+        let bare = FilteredWrite::Bare(
+            crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                &params,
+            )),
+            wz_session_core::publish_options::WriteOwn::NONE,
+        );
         let heard_each = || {
             let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
             each.sort_unstable();

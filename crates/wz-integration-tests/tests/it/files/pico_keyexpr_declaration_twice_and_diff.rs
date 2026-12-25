@@ -51,6 +51,7 @@ use wz_integration_tests::common::{
     spawn_on_ephemeral_port, wz_ap_demo_binary, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
     zenoh_pico_library_dir,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay};
 use wz_session_core::held_list::HeldList;
 use wz_session_core::inbound::InboundFrame;
@@ -1733,14 +1734,11 @@ fn entity_interests(lines: &[String]) -> Vec<(String, u8)> {
 /// bar the two things named below, each of which is asserted to be exactly as
 /// large as it is claimed to be.
 ///
-/// ## Two divergences, decided in section 7 of `docs/upstream-parity.md`
+/// Two things are each library's own, and the rest is one wire:
 ///
-/// Neither is reproduced: each is pico's filter keeping what its entity no
-/// longer needs or never counted.
-///
-/// 1. **A Query nothing answers is not sent.** A pico filter is opened by the
-///    declarations the session already holds, replayed WITHOUT regard to kind
-///    (`vendor/zenoh-pico/src/session/interest.c` @
+/// 1. **A Query nothing answers is not sent**, the cell `z_querier_get 0 scene-subscriber-alone`.
+///    A pico filter is opened by the declarations the session already holds, replayed WITHOUT
+///    regard to kind (`vendor/zenoh-pico/src/session/interest.c` @
 ///    `msg.type = _Z_INTEREST_MSG_TYPE_DECL_SUBSCRIBER;` beside
 ///    `_z_write_filter_callback`, which handles subscriber and queryable
 ///    declarations in one arm), so a subscriber the peer declared opens a
@@ -1751,12 +1749,14 @@ fn entity_interests(lines: &[String]) -> Vec<(String, u8)> {
 ///    and no queryable) stays unsent, and `z_querier_get_matching_status`,
 ///    which pico answers from the filter, reports no match. The get is answered
 ///    `Z_OK` with no reply either way.
-/// 2. **A peer's entity interests are retracted.** A pico peer that asked never
+/// 2. **A peer's entity interests are retracted**, the cell
+///    `z_publisher_drop 0 scene-peer-of-a-router` and the cell
+///    `z_querier_drop 0 scene-peer-of-a-router`. A pico peer that asked never
 ///    sends `Interest(Final)` for a publisher's or querier's interest
 ///    (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_remove_interest`, which
 ///    sends it for a client or multicast only), so a router keeps them until the
 ///    session closes. wz retracts them, as zenoh does in every mode. Only a
-///    router is asked, so the divergence is measured only where one exists.
+///    router is asked, so it is measured only where one exists.
 fn assert_a_peer_puts_the_same_wire_as_the_real_pico(topology: Topology) {
     let Arms { wz, reference, .. } = record_both_arms(topology, Program::Entities);
     let show = || {
@@ -1827,23 +1827,27 @@ fn assert_a_peer_puts_the_same_wire_as_the_real_pico(topology: Topology) {
         Topology::Client => unreachable!("the client leg is measured above"),
     }
 
-    // Divergence 1, pinned from both sides. The Query of the querier whose key
-    // no queryable holds goes out from the real library and does not from wz;
-    // the other querier's goes out from both.
+    // The Query of the querier whose key no queryable holds goes out from the
+    // real library and does not from wz; the other querier's goes out from both.
     let unmatched = request_on(&reference, "demo/kd/qry")
         .unwrap_or_else(|| panic!("no declaration of the first querier's key:\n{}", show()));
     let matched = request_on(&reference, "demo/kd/qry2")
         .unwrap_or_else(|| panic!("no declaration of the second querier's key:\n{}", show()));
     assert!(
-        reference.contains(&unmatched) && reference.contains(&matched),
-        "the REFERENCE arm should send both Queries: a peer's replay opens a \
-         querier's filter on a subscriber it already holds:\n{}",
+        reference.contains(&matched) && wz.contains(&matched),
+        "CONTROL: both arms send the matched querier's Query:\n{}",
         show()
     );
-    assert!(
-        wz.contains(&matched) && !wz.contains(&unmatched),
-        "wz should send the matched querier's Query and not the unmatched one's:\n{}",
-        show()
+    each_its_own(
+        &[JudgedCell::named("z_querier_get 0 scene-subscriber-alone")],
+        Answer {
+            said: reference.contains(&unmatched),
+            own: true,
+        },
+        Answer {
+            said: wz.contains(&unmatched),
+            own: false,
+        },
     );
     let mut expected: Vec<String> = reference.clone();
     expected.retain(|l| *l != unmatched);
@@ -1854,34 +1858,44 @@ fn assert_a_peer_puts_the_same_wire_as_the_real_pico(topology: Topology) {
         show()
     );
 
-    // Divergence 2, pinned from both sides. Take out of wz's list the Finals it
-    // sent for entity interests; what remains must be what the real library
-    // sent, and the real library sent none of them.
+    // The retractions of what a peer asked a router: take out of wz's list the
+    // Finals it sent for entity interests, and what remains must be what the
+    // real library sent, which sent none of them.
     let entity_finals: Vec<String> = entity_interests(&wz)
         .into_iter()
         .map(|(name, _)| format!("Interest (final) {name}"))
         .collect();
-    assert!(
-        entity_finals.iter().all(|l| !reference.contains(l)),
-        "the real pico retracted an entity interest, so a peer's Finals are no longer \
-         the divergence this leg claims:\n{}",
-        show()
-    );
+    let retracted = |lines: &[String]| lines.iter().filter(|l| entity_finals.contains(l)).count();
+    match topology {
+        Topology::PeerToRouter => each_its_own(
+            &[
+                JudgedCell::named("z_publisher_drop 0 scene-peer-of-a-router"),
+                JudgedCell::named("z_querier_drop 0 scene-peer-of-a-router"),
+            ],
+            Answer {
+                said: retracted(&reference),
+                own: 0,
+            },
+            Answer {
+                said: retracted(&wz),
+                own: asked.len(),
+            },
+        ),
+        Topology::PeerToPeer | Topology::Client => assert_eq!(
+            (retracted(&reference), retracted(&wz)),
+            (0, 0),
+            "nothing was asked, so nothing is retracted:\n{}",
+            show()
+        ),
+    }
     let mut observed: Vec<String> = wz.clone();
     observed.retain(|l| !entity_finals.contains(l));
-    assert_eq!(
-        wz.len() - observed.len(),
-        asked.len(),
-        "wz should retract exactly the entity interests the peer asked, no more and \
-         no fewer:\n{}",
-        show()
-    );
 
     // Everything else, whole and in wire order.
     assert_eq!(
         observed,
         expected,
-        "wz's wire differs from the real zenoh-pico's beyond the two pinned divergences \
+        "wz's wire differs from the real zenoh-pico's beyond the cells named above \
          for the same program.\n{}",
         show()
     );
@@ -1983,6 +1997,32 @@ fn a_key_declared_twice_is_one_id_with_two_holders_on_the_wire_as_in_the_real_pi
     );
 }
 
+/// wz's lines without the `Interest(Final)`s of a peer whose publishers asked a router `asked`
+/// Interests, in the `cells` that hold the real library to sending none
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `// Build the declare message to send on the wire (only needed in client mode or multicast transport)`)
+/// and wz to one for each, as zenoh does (section 7 of docs/upstream-parity.md): a retraction that
+/// goes missing, or one too many, fails here.
+fn without_what_a_peer_retracts(
+    cells: &[JudgedCell],
+    wz: Vec<String>,
+    reference: &[String],
+    asked: usize,
+) -> Vec<String> {
+    let retracts = |line: &&String| line.starts_with("Interest (final)");
+    each_its_own(
+        cells,
+        Answer {
+            said: reference.iter().filter(retracts).count(),
+            own: 0,
+        },
+        Answer {
+            said: wz.iter().filter(retracts).count(),
+            own: asked,
+        },
+    );
+    wz.into_iter().filter(|line| !retracts(&line)).collect()
+}
+
 /// The advanced publisher against the real pico in one topology. `asks` is the
 /// body an Interest of the plain publishers carries in it — `None` for a session
 /// that asks nothing.
@@ -2058,40 +2098,16 @@ fn assert_an_advanced_publisher_puts_the_same_wire_as_the_real_pico(
         reference.join("\n")
     );
 
-    // ⚠ ONE PINNED DIVERGENCE, in the topology where it exists and only there: a
-    // pico peer that asked a router never retracts its interests
-    // (`vendor/zenoh-pico/src/net/primitives.c` @ `// Build the declare message to
-    // send on the wire (only needed in client mode or multicast transport)` in
-    // `_z_remove_interest`), so the router keeps them until the session closes,
-    // where wz retracts them, as zenoh does (section 7 of docs/upstream-parity.md).
-    // The entity legs above pin it the same way. The count is what is pinned — one retraction per Interest asked — so a
-    // retraction that goes missing, or one too many, is still a finding.
-    let observed: Vec<String> = match topology {
-        Topology::PeerToRouter => {
-            assert_eq!(
-                reference
-                    .iter()
-                    .filter(|l| l.starts_with("Interest (final)"))
-                    .count(),
-                0,
-                "the real pico peer should retract no interest it asked a router for:\n{}",
-                reference.join("\n")
-            );
-            let retracted = wz
-                .iter()
-                .filter(|l| l.starts_with("Interest (final)"))
-                .count();
-            assert_eq!(
-                retracted,
-                4,
-                "wz should retract exactly the four interests the publishers asked:\n{}",
-                wz.join("\n")
-            );
-            wz.iter()
-                .filter(|l| !l.starts_with("Interest (final)"))
-                .cloned()
-                .collect()
-        }
+    // One retraction for each of the four Interests the publishers asked.
+    let observed = match topology {
+        Topology::PeerToRouter => without_what_a_peer_retracts(
+            &[JudgedCell::named(
+                "ze_undeclare_advanced_publisher 0 scene-peer-of-a-router",
+            )],
+            wz,
+            &reference,
+            4,
+        ),
         Topology::Client | Topology::PeerToPeer => wz,
     };
     assert_eq!(
@@ -2343,43 +2359,20 @@ fn assert_declared_publisher_options_are_sent_as_the_real_pico_sends_them(topolo
         "a put's own encoding does not change the QoS the publisher sends with"
     );
 
-    // ⚠ ONE PINNED DIVERGENCE, in the topology where it exists and only there, the
-    // same one the advanced publisher's leg pins: a pico peer that asked a router
-    // never retracts its interests (`vendor/zenoh-pico/src/net/primitives.c` @ `//
-    // Build the declare message to send on the wire (only needed in client mode or
-    // multicast transport)` in `_z_remove_interest`), where wz retracts them. The
-    // count is what is pinned, one retraction per Interest asked, so a retraction
-    // that goes missing or one too many is still a finding.
-    let observed: Vec<String> = match topology {
+    let observed = match topology {
         Topology::PeerToRouter => {
-            assert_eq!(
-                reference
-                    .iter()
-                    .filter(|l| l.starts_with("Interest (final)"))
-                    .count(),
-                0,
-                "the real pico peer should retract no interest it asked a router for:\n{}",
-                reference.join("\n")
-            );
             let asked = reference
                 .iter()
                 .filter(|l| l.starts_with("Interest hdr="))
                 .count();
-            assert!(asked > 0, "the reference asked the router for nothing");
-            let retracted = wz
-                .iter()
-                .filter(|l| l.starts_with("Interest (final)"))
-                .count();
-            assert_eq!(
-                retracted,
+            without_what_a_peer_retracts(
+                &[JudgedCell::named(
+                    "z_undeclare_publisher 0 scene-peer-of-a-router",
+                )],
+                wz,
+                &reference,
                 asked,
-                "wz should retract exactly the interests the publishers asked:\n{}",
-                wz.join("\n")
-            );
-            wz.iter()
-                .filter(|l| !l.starts_with("Interest (final)"))
-                .cloned()
-                .collect()
+            )
         }
         Topology::Client | Topology::PeerToPeer => wz,
     };

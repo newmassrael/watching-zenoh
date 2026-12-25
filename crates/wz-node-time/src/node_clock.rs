@@ -778,6 +778,36 @@ impl PlacedNodeHlc {
         }
     }
 
+    /// [`Self::for_node_bounded`] over `source`, as [`Self::for_node_over_source_by`] takes one:
+    /// for a creator that resolved the bound before it takes anything and whose session's clock
+    /// tells the wall clock's time itself.
+    #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
+    pub fn for_node_over_source_bounded(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
+        policy: &SessionPolicy,
+        bound: NodeClockBound,
+    ) -> Self {
+        #[cfg(feature = "time-hlc")]
+        {
+            Self::over_source_bounded(
+                zid,
+                whatami,
+                enabled,
+                NodeEpoch::own(source),
+                StandingHome::Own(alloc::boxed::Box::default()),
+                policy.clock_quality_stamping(),
+                bound.max_delta,
+            )
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            Self {}
+        }
+    }
+
     /// [`for_node_by`](Self::for_node_by) reading the time from `registry` instead of the
     /// process's own: the registered sources when there are any, the system clock when there are
     /// none. For a host that keeps its registry elsewhere, and for a test that must not share one.

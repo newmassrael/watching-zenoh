@@ -82,7 +82,7 @@ use crate::kept::KeptHold;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxRegion};
 use crate::session_drive::{
-    BodyPlace, DialBegun, IpLocator, LentRows, LinkHolds, LinkListener, LinkProto, LinkWait,
+    BodyPlace, IpLocator, KeepDial, LentRows, LinkHolds, LinkListener, LinkProto, LinkWait,
     LinkWaits, Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LOOK_US,
 };
 use crate::session_runtime::{LinksEntropy, NoEntropy};
@@ -126,6 +126,9 @@ use wait_turns as wait;
 /// session's read waits on its link (once a turn), and every thread that waits on the link (its
 /// read, a publisher waiting for room) is woken and looks again. The lock and the condition
 /// variable are the host's (`wz-host-sync`), with `std` or without, which take no memory either.
+/// They are the threads' (`RawLock`) in a build of one thread too: a program's thread that hands
+/// the transport bytes wakes a session's wait while a call of the library stands in it
+/// (`wz_session_core::app_transport`).
 #[cfg(any(unix, windows))]
 mod wait_parked {
     use crate::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -137,7 +140,8 @@ mod wait_parked {
     use core::task::{RawWaker, RawWakerVTable, Waker};
     use core::time::Duration;
 
-    use wz_host_sync::{Condvar, Mutex};
+    use wz_host_sync::in_place::{Condvar, Mutex};
+    use wz_host_sync::RawLock;
 
     /// The orders of the four accesses that keep a wake from passing a waiter by: the wake raises
     /// the count (`COUNT`) and then reads the waiters (`LOOK`); a waiter counts itself (`RAISE`)
@@ -172,8 +176,8 @@ mod wait_parked {
         wakes: AtomicU32,
         /// The waiters counted, in the bits below [`BESIDE`], and that bit.
         waiting: AtomicU32,
-        lock: Mutex<()>,
-        changed: Condvar,
+        lock: Mutex<(), RawLock>,
+        changed: Condvar<RawLock>,
         orders: PhantomData<O>,
     }
 
@@ -182,8 +186,8 @@ mod wait_parked {
             Self {
                 wakes: AtomicU32::new(0),
                 waiting: AtomicU32::new(0),
-                lock: Mutex::new(()),
-                changed: Condvar::new(),
+                lock: Mutex::const_new(RawLock::new(), ()),
+                changed: Condvar::over(),
                 orders: PhantomData,
             }
         }
@@ -244,7 +248,7 @@ mod wait_parked {
     struct LinkWake {
         gate: Gate,
         woken: AtomicBool,
-        beside: Mutex<Option<Waker>>,
+        beside: Mutex<Option<Waker>, RawLock>,
         beside_written: AtomicBool,
     }
 
@@ -253,7 +257,7 @@ mod wait_parked {
             Self {
                 gate: Gate::new(),
                 woken: AtomicBool::new(false),
-                beside: Mutex::new(None),
+                beside: Mutex::const_new(RawLock::new(), None),
                 beside_written: AtomicBool::new(false),
             }
         }
@@ -2448,23 +2452,25 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
 impl<N: CountKind, P: PlacedSockets, E> AppLinks<N, P, E> {
     /// Ask the program for the link a dial of `endpoint` opens, `to` being what the endpoint's
     /// text reads as, its buffers claimed first, so a session whose tables are full asks it for
-    /// none; they go back with an open that ends refused. Answered as the dial under way, made
-    /// here once: its caller's frame, which the program's open is under, holds no part of it apart.
+    /// none; they go back with an open that ends refused. The dial is made here once, where `keep`
+    /// keeps it: its caller's frame, which the program's open is under, holds no part of it.
     #[inline(never)]
     fn begin(
         &self,
         to: Locator,
         endpoint: &str,
-    ) -> Result<DialBegun<AppDial<N, P>>, LinkOpenError> {
+        keep: impl KeepDial<AppDial<N, P>>,
+    ) -> Result<(), LinkOpenError> {
         let (to, kind) = kind_at(to, AppLinkKind::StreamDial, AppLinkKind::Datagram)?;
         let buffers = self.lent.buffers(self.rx_of(to.proto), 0, 0)?;
         let held = begin_endpoint(&self.transport, &self.waits, kind, endpoint)?;
-        Ok(DialBegun::Pending(AppDial(PendingAppLink {
+        keep.keep(AppDial(PendingAppLink {
             asked: Some((held, buffers)),
             to,
             place: self.place,
             sockets: PhantomData,
-        })))
+        }));
+        Ok(())
     }
 }
 
@@ -2551,8 +2557,9 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         _: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         crate::session_drive::refuse_unread_endpoint(peer.endpoint())?;
         debug_assert!(
             matches!(
@@ -2563,7 +2570,7 @@ where
             ) || peer.endpoint().is_empty(),
             "a dial of these links begins at the address its endpoint names"
         );
-        self.begin(to, peer.endpoint())
+        self.begin(to, peer.endpoint(), keep)
     }
 
     // The program is asked for a port by the endpoint's own text, as it is for a dial.
@@ -2844,8 +2851,8 @@ mod tests {
         let written = "tcp/[2001:0db8::0001]:7447";
         assert_ne!(Locator::tcp(v6).to_string(), written, "CONTROL");
         let dial = |to: Locator, endpoint: &str| {
-            HeldDial::begin(&links.link_cells(), |place| {
-                links.begin_initiator_for(to, DialPeer::of(endpoint), place)
+            HeldDial::begin(&links.link_cells(), |keep, place| {
+                links.begin_initiator_for(to, DialPeer::of(endpoint), keep, place)
             })
         };
         let _dial = dial(Locator::tcp(v6), &alloc::format!("{written}#tout=5")).expect("a dial");
@@ -2993,8 +3000,8 @@ mod tests {
     {
         fn begin_initiator(&self, to: Locator) -> Result<BegunDial<N, P>, LinkOpenError> {
             let text = alloc::format!("{to}");
-            HeldDial::begin(&self.link_cells(), |place| {
-                self.begin_initiator_for(to, DialPeer::of(&text), place)
+            HeldDial::begin(&self.link_cells(), |keep, place| {
+                self.begin_initiator_for(to, DialPeer::of(&text), keep, place)
             })
         }
 
@@ -3004,11 +3011,13 @@ mod tests {
             to: Locator,
         ) -> Result<OpenedLink<AppPump<N, P>, N>, LinkOpenError> {
             BodyOf::<N, P>::made(&self.link_cells(), |place| {
-                let DialBegun::Pending(AppDial(PendingAppLink {
+                let mut dial = None;
+                self.begin(to, &alloc::format!("{to}"), |begun| dial = Some(begun))?;
+                let Some(AppDial(PendingAppLink {
                     asked: Some((held, buffers)),
                     to: ip,
                     ..
-                })) = self.begin(to, &alloc::format!("{to}"))?
+                })) = dial
                 else {
                     panic!("the program's links make no link in the call that asks for it");
                 };

@@ -30,12 +30,13 @@ type Own = StateLayout<FaceRec<Clock, Links, Abi>, Abi>;
 const PAGE: usize = 4096;
 
 /// The fields of the engine and of its half a test build alone has.
-const TEST_ONLY: [&str; 13] = [
+const TEST_ONLY: [&str; 14] = [
     "sites",
     "takes",
     "reach",
     "test_pool",
     "let_go_runs",
+    "verdict_writes",
     "due_readings",
     "services",
     "clock_reads",
@@ -341,6 +342,8 @@ fn print_the_parts_of_a_sessions_image() {
     half.push(("let_go_at", offset_of!(Half, let_go_at)));
     #[cfg(all(test, feature = "std"))]
     half.push(("let_go_runs", offset_of!(Half, let_go_runs)));
+    #[cfg(all(test, feature = "std"))]
+    half.push(("verdict_writes", offset_of!(Half, verdict_writes)));
     #[cfg(feature = "listen")]
     half.push(("besides", offset_of!(Half, besides)));
     #[cfg(feature = "lease-beside-read")]
@@ -424,6 +427,31 @@ fn print_the_parts_of_a_sessions_image() {
             ("router", offset_of!(Transport, router)),
         ],
     );
+}
+
+/// The engine's own tables keep their heads alone among the fields an open writes, whatever their
+/// rows come to: their rows are the arena's (`table_rows`). Turned red by a table that holds its
+/// rows again, or by one more pointer than its rows take.
+#[cfg(wz_rows_apart)]
+#[test]
+fn the_engines_own_tables_keep_their_heads_alone() {
+    let heads = [
+        #[cfg(feature = "ticker")]
+        ("tickers", size_of::<Tickers>()),
+        #[cfg(feature = "replay-cache")]
+        ("answered", size_of::<answered::Answered<Abi>>()),
+        #[cfg(wz_pushes_apart)]
+        (
+            "published",
+            size_of::<push::published::PublishedRows<CoopSubscriber<Abi>>>(),
+        ),
+        #[cfg(wz_plans)]
+        ("plans", size_of::<plan::PlanRoom>()),
+    ];
+    for (name, bytes) in heads {
+        std::println!("engine-table: {name} {bytes}");
+        assert!(bytes <= 160, "{name} takes {bytes} bytes of the engine");
+    }
 }
 
 /// The tables of a row for each write filter, which the open does not write, end the engine one
