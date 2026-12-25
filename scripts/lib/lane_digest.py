@@ -6735,9 +6735,12 @@ def _memory() -> str:
 #: the executed lines with a newline after them, so a name ends at a blank, a quote or an operator;
 #: and the words after it to the end of the command, which say the mode it runs in (`_selftest_alone`).
 _GATE_RUN = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?([a-z_][a-z0-9_]*)[\"']?"
-                       r"((?:[ \t]+[^\s;)|&<>]+)*)(?=[\s\"';)|&<>])")
+                       r"((?:[ \t]+[^\s;)|&<>`]+)*)(?=[\s\"';)|&<>`])")
 #: A run of a gate through the wrapper whose name a word computes: which gate runs is not read.
 _GATE_COMPUTED = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?\$")
+#: A command that links, copies, moves or removes the files its words name, up to its end or to a
+#: command put in one of them: it runs none of those files, the wrapper no more than another.
+_FILE_COMMAND = re.compile(_COMMAND_LEAD + r"(?:cp|ln|mv|rm)(?=[ \t])[^\n;&|()`]*", re.M)
 #: A run of another lane of the dispatch script, its path quoted or not.
 _RUNS_LANE = re.compile(r"run-ci\.sh[\"']?\s+--layer")
 #: The argv of a run of a gate's selftest alone, the one run a port may declare apart
@@ -6754,6 +6757,14 @@ _GATE_READS, _GATE_SELFTEST_READS = (
                r'outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};')
     for name in ("READS", "SELFTEST_READS"))
 _GATE_PATH = re.compile(r'"([^"\\\n]*)"')
+
+
+def _wrapper_runs(body: str) -> tuple[list[tuple[str, str]], str | None]:
+    """The runs of a gate through the wrapper in the executed lines `body`: (each gate's name and
+    the words after it, the first run whose name a word computes)."""
+    run = _FILE_COMMAND.sub(";", body)
+    computed = _GATE_COMPUTED.search(run)
+    return _GATE_RUN.findall(run + "\n"), computed and computed.group(0)
 
 
 def _selftest_alone(words: list[str]) -> bool:
@@ -7316,11 +7327,12 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.links[link] = gitlinks[link]
                 if why:
                     r.unresolved.append(_Unread(why, way, call.said))
-            for gate, words in _GATE_RUN.findall(body + "\n"):
+            gate_runs, computed_run = _wrapper_runs(body)
+            for gate, words in gate_runs:
                 _reach_gate(tree, gate, r, reading, _selftest_alone(words.split()))
-            if _GATE_COMPUTED.search(body):
+            if computed_run:
                 r.unresolved.append(_Unread("it runs a gate through the wrapper whose name a word computes", way,
-                                            _GATE_COMPUTED.search(body).group(0)))
+                                            computed_run))
             sourced = {p for m in _SOURCES.finditer(body)
                        for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used, whole)
@@ -12909,6 +12921,19 @@ def selftest() -> int:
                       'x=$(bash scripts/wz-verify.sh s --selftest)\n': [("s", True)],
                       'bash scripts/wz-verify.sh s "$mode"\n': [("s", False)]}
         got_runs = {line: [(g, _selftest_alone(w.split())) for g, w in _GATE_RUN.findall(line)] for line in shell_runs}
+        wrapped = {'ln -s -- "$a/wz-verify.sh" "$b"\n': ([], False), 'x || rm -f "$a/wz-verify.sh" "$b"\n': ([], False),
+                   'cp scripts/wz-verify.sh other\n': ([], False),
+                   'rm -f a; bash scripts/wz-verify.sh "$g"\n': ([], True),
+                   'bash scripts/wz-verify.sh g; rm -f "$b"\n': (["g"], False),
+                   'rm -f "$(bash scripts/wz-verify.sh "$g")"\n': ([], True),
+                   'rm -f `bash scripts/wz-verify.sh g`\n': (["g"], False),
+                   'mv a b && bash scripts/wz-verify.sh g\n': (["g"], False),
+                   'do_rm x "$a/wz-verify.sh" "$b"\n': ([], True)}
+        got_wrapped = {line: ([g for g, _ in _wrapper_runs(line)[0]], bool(_wrapper_runs(line)[1])) for line in wrapped}
+        # Red if a file a command moves is read as a gate's run, or a run beside such a command, or put
+        # in it, is not.
+        expect("a command that moves the wrapper runs no gate, and what stands beside it does", got_wrapped == wrapped,
+               got_wrapped)
         # Red if a shell line's run reads as the selftest alone where a word beside the mode (a
         # redirection's descriptor, another mode, an expansion) may run more, or not where it is.
         expect("a shell line's gate run is read with the mode its words run", got_runs == shell_runs, got_runs)
@@ -13319,20 +13344,23 @@ def selftest() -> int:
             '_f_leg() {\n    shift 2\n    "$@"\n}\n'
             'layer_y_gate() {\n    local gate\n    read -r gate\n    bash scripts/wz-verify.sh "$gate" --check || return 1\n}\n'
             'layer_q_quoted() {\n    bash "scripts/run-ci.sh" --layer C || return 1\n}\n'
+            'layer_u_linked() {\n    local at="$PWD/x"\n    ln -s -- "$PWD/scripts/wz-verify.sh" "$at/wz-verify.sh"\n'
+            '    rm -f -- "$at/wz-verify.sh" "$at/other"\n}\n'
             "run_layer T layer_t_toolchain || overall=1\n"
             "run_layer K layer_k_computed || overall=1\n"
             "run_layer F layer_f_forward || overall=1\n"
             "run_layer Y layer_y_gate || overall=1\n"
             "run_layer Q layer_q_quoted || overall=1\n"
+            "run_layer U layer_u_linked || overall=1\n"
             "run_layer C layer_c_app"))
     fw_lanes = (("T", "layer_t_toolchain"), ("K", "layer_k_computed"), ("F", "layer_f_forward"),
-                ("Y", "layer_y_gate"), ("Q", "layer_q_quoted"))
+                ("Y", "layer_y_gate"), ("Q", "layer_q_quoted"), ("U", "layer_u_linked"))
     fw_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{i}"\nfn = "{f}"\nclass = "D"\n' for i, f in fw_lanes)
     fw_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i, _ in fw_lanes)
     with Fixture() as fxw:
         wrev = fxw.commit({**FIXTURE, RUNCI: fw_runci, lane_decl.DECL_PATH: fw_decl, WORKFLOWS[0]: fw_ci,
                            "rustfmt.toml": "max_width = 100\n"}, lane_graph.FIXTURE_LINKS)
-        wrec = {lane: record(fxw.root, wrev, lane, env_reader=reader) for lane in ("C", "T", "K", "F", "Y", "Q")}
+        wrec = {lane: record(fxw.root, wrev, lane, env_reader=reader) for lane in ("C", "T", "K", "F", "Y", "Q", "U")}
         wfiles = {lane: {row[0] for row in rec["inputs"]["files"]} for lane, rec in wrec.items()}
         # Red if a wrapper of cargo itself, or what it forwards to, is read as a call of its own: every
         # lane of the script would be opaque.
@@ -13350,6 +13378,10 @@ def selftest() -> int:
                (wrec["F"]["opaque"], sorted(wfiles["F"])))
         # Red if a gate whose name a word computes is left out of the lane's inputs.
         expect("a gate a word names leaves its lane opaque", wrec["Y"]["opaque"] != [], wrec["Y"]["opaque"])
+        # Red if a file a command links or removes is read as one it runs: every lane that calls a
+        # script with such a line would be opaque.
+        expect("a lane that links and removes the wrapper runs no gate by it", wrec["U"]["opaque"] == [],
+               wrec["U"]["opaque"])
         # Red if a quoted path of the dispatch script hides a run of another lane.
         expect("a quoted run of another lane is read as one", wrec["Q"]["opaque"] != [], wrec["Q"]["opaque"])
     # A path a lane names that the path reader once read as no path: a directory written as a name
