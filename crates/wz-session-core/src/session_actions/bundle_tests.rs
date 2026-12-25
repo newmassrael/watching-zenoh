@@ -630,8 +630,9 @@ fn a_kernel_made_around_its_written_parameters_holds_them_as_a_value() {
     let mut kernel =
         core::mem::MaybeUninit::<super::SessionCore<PlainRuntime, StillClock>>::uninit();
     let mut half = core::mem::MaybeUninit::<super::LinkState<PlainRuntime>>::uninit();
+    let held = stated().held_by::<<PlainRuntime as SessionRuntime>::Settings>();
     // SAFETY: the kernel's place is this test's, holding nothing, and reached by nothing else.
-    let written = unsafe { super::SessionCore::params_place(kernel.as_mut_ptr()) }.write(stated());
+    let written = unsafe { super::SessionCore::params_place(kernel.as_mut_ptr()) }.write(held);
     let in_place = Actions::build_placed(
         <PlainRuntime as SessionRuntime>::place_link(sink()),
         written,
