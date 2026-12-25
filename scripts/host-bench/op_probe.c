@@ -69,6 +69,19 @@
 // is read by recv(2) alone, a group's or a client's in zenoh-pico, has no such event, and an open there closes at
 // once. An open whose read task came to no wait in REST_S seconds is a failed one (first_error=-1000).
 //
+// THE ANSWERS OF A HANDSHAKE. The peer's answer to each message of an open lay in the socket before the program's
+// thread looked for it in some opens and came after it in others, and a library that looks before it waits went round
+// once more in the second: two runs of one library read 2.18 and 2.44 waits an open. So while the program's thread is
+// in the open of an operation, and on the one connection it began there:
+//   * connect(2) of a socket that does not block returns, with EINPROGRESS, once the connection is made or refused;
+//   * recv(2) of a caller that does not block finds nothing until the thread waited for that answer, and then reads it;
+//   * poll(2) that waits for its input returns once the answer is there, however long it was to wait for, and one that
+//     only looks (a time of 0) finds no input before such a wait.
+// Each answer then costs the open one look that finds nothing, one wait and one read, whatever the host did, as over
+// a network, where an answer is never there at once. A read that blocks, zenoh-pico's in its handshake, is one call
+// either way and passes. The read task is no thread of this rule: nothing the peer sends is held from it, and heard=
+// says how many reads of it brought something in all the opens, 0 of a peer that declares nothing.
+//
 // The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT (for put-batched every
 // put of a window at its first put's start, the puts of a window following one another as a program that
 // batches makes them), and after the last the program sleeps to the end of SECONDS, so two runs of different
@@ -96,8 +109,8 @@
 //
 //   op_probe op=<OP> done=<operations that returned 0> failed=<that did not> late=<n> replies=<n>
 //            overrun_us=<how far past SECONDS the count ended, 0 within a slot>
-//            [first_error=<the code of the first that failed>] [peers_at_end=<the peers the session
-//            lists after the count>] [open_lead_ms=<how long before START the session was open, with -a>]
+//            [first_error=<the code of the first that failed>] [heard=<of open: the reads of a read task that
+//            brought something>] [peers_at_end=<the peers the session lists after the count>] [open_lead_ms=<how long before START the session was open, with -a>]
 //
 // or, for queryable, op_probe op=queryable answered=<queries answered> refused=<replies the library
 // refused> [in_window=<n>, with -a].
@@ -112,6 +125,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -122,8 +136,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -295,10 +311,75 @@ static void comes_to_rest(void) {
     (void)!write(rests, &one, sizeof one);
 }
 
+// The handshake of an open (see the header): whether the program's thread is in one, the connection it began there,
+// whether it waited for the answer it has not read yet, and the reads of another thread that brought something.
+#define NO_LINK (-1)
+static _Atomic int opening;
+static int link_opened = NO_LINK;
+static int waited;
+static _Atomic unsigned long heard;
+
+static int in_handshake(void) {
+    return atomic_load_explicit(&opening, memory_order_relaxed) && pthread_equal(pthread_self(), program);
+}
+
+// Waits until fd has one of events, or REST_S seconds.
+static void await_link(int fd, short events) {
+    struct pollfd link = {fd, events, 0};
+    const struct timespec most = {REST_S, 0};
+    (void)ppoll(&link, 1, &most, NULL);
+}
+
+int connect(int fd, const struct sockaddr *to, socklen_t length) {
+    int rc = (int)syscall(SYS_connect, fd, to, length);
+    if (!in_handshake()) return rc;
+    link_opened = fd;
+    waited = 0;
+    if ((fcntl(fd, F_GETFL) & O_NONBLOCK) == 0 || (rc != 0 && errno != EINPROGRESS)) return rc;
+    await_link(fd, POLLOUT);
+    errno = EINPROGRESS;
+    return -1;
+}
+
+ssize_t recv(int fd, void *room, size_t length, int flags) {
+    const int held = in_handshake() && fd == link_opened && (flags & MSG_DONTWAIT) != 0;
+    if (held && !waited) {
+        errno = EAGAIN;
+        return -1;
+    }
+    const ssize_t got = recvfrom(fd, room, length, flags, NULL, NULL);
+    if (held) {
+        // What one read left of an answer is read on with no wait of its own.
+        const int why = errno;
+        int left = 0;
+        waited = ioctl(fd, FIONREAD, &left) == 0 && left > 0;
+        errno = why;
+    } else if (got > 0 && !pthread_equal(pthread_self(), program)) {
+        atomic_fetch_add_explicit(&heard, 1, memory_order_relaxed);
+    }
+    return got;
+}
+
 int poll(struct pollfd *fds, nfds_t count, int timeout_ms) {
     comes_to_rest();
+    struct pollfd *unseen = NULL;
+    if (in_handshake() && !waited) {
+        for (nfds_t i = 0; i < count; i++) {
+            if (fds[i].fd != link_opened || (fds[i].events & POLLIN) == 0) continue;
+            if (timeout_ms == 0) {
+                unseen = &fds[i];
+                unseen->events &= (short)~POLLIN;
+            } else {
+                await_link(link_opened, POLLIN);
+                waited = 1;
+            }
+            break;
+        }
+    }
     const struct timespec most = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
-    return ppoll(fds, count, timeout_ms < 0 ? NULL : &most, NULL);
+    const int found = ppoll(fds, count, timeout_ms < 0 ? NULL : &most, NULL);
+    if (unseen != NULL) unseen->events |= POLLIN;
+    return found;
 }
 
 int select(int count, fd_set *restrict reads, fd_set *restrict writes, fd_set *restrict fails,
@@ -451,8 +532,13 @@ static int op_open(void) {
     z_owned_config_t config;
     if (make_config(&config) < 0) return -1;
     z_owned_session_t opened;
-    if (tells_rest) expect_rest();
+    link_opened = NO_LINK;
+    if (tells_rest) {
+        expect_rest();
+        atomic_store_explicit(&opening, 1, memory_order_relaxed);
+    }
     const z_result_t rc = z_open(&opened, z_move(config), NULL);
+    atomic_store_explicit(&opening, 0, memory_order_relaxed);
     if (rc < 0) return rc;
     const int rested = tells_rest ? await_rest(REST_S) : 0;
     z_drop(z_move(opened));
@@ -977,7 +1063,11 @@ int main(int argc, char **argv) {
     printf("op_probe op=%s done=%lu failed=%lu late=%lu replies=%lu overrun_us=%llu", op, done, failed, late,
            atomic_load_explicit(&replies, memory_order_relaxed), (unsigned long long)overrun_us);
     if (failed != 0) printf(" first_error=%d", first_error);
-    if (!opens) printf(" peers_at_end=%d", bench_members(z_loan(session)));
+    if (opens) {
+        printf(" heard=%lu", atomic_load_explicit(&heard, memory_order_relaxed));
+    } else {
+        printf(" peers_at_end=%d", bench_members(z_loan(session)));
+    }
     if (start_ns != 0 && !opens) {
         printf(" open_lead_ms=%llu", (unsigned long long)((start_ns - opened_ns) / 1000000ULL));
     }
