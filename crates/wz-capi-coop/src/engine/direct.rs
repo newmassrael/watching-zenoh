@@ -2739,8 +2739,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // The planes read a query off what it asks (`queries`) and a reply off what it says
-    // (`replies`), so the program is called under none of the view either was read by. A build with no queryable reads a publication's Request alone,
-    // off its view.
+    // (`replies`), so the program is called under none of the view either was read by. A build with
+    // no queryable reads a publication's Request alone, off its view.
     #[cfg(feature = "queryable")]
     fn takes_asks(&self) -> bool {
         true

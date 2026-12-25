@@ -2226,7 +2226,8 @@ const _: () = assert!(
 
 #[cfg(wz_asked_requests)]
 impl<'f> Asked<'f> {
-    /// What `record` asks, a Query of it not read yet (`RequestAsk::read_query`).
+    /// What `record` asks or says, a Query of it not read yet (`RequestAsk::read_query`), nor what
+    /// a reply says (`ReplyAsk::read_said`).
     #[inline(always)]
     fn of(record: &InPlaceRecord<'_, 'f>) -> Self {
         match record.record {
@@ -2235,10 +2236,7 @@ impl<'f> Asked<'f> {
                 record.effective_qos(),
             )),
             #[cfg(wz_asked_replies)]
-            RecordView::Response(read) => match crate::reply::ReplyAsk::of(read) {
-                Ok(Some(ask)) => Self::Reply(ask),
-                Ok(None) | Err(OwedToProjection) => Self::Viewed,
-            },
+            RecordView::Response(read) => Self::Reply(crate::reply::ReplyAsk::envelope(read)),
             #[cfg(wz_asked_replies)]
             RecordView::ResponseFinal(view) => Self::End(view.clone()),
             _ => Self::Viewed,
@@ -2379,13 +2377,23 @@ impl AskPlace {
             #[cfg(feature = "session-unicast")]
             kept,
         });
-        let by_view = match (&mut left.ask, record.request_read()) {
-            (Asked::Request(ask), Some(read)) => {
+        // Read where they lie, each kind's own arm.
+        let by_view = match (&mut left.ask, record.record) {
+            (Asked::Request(ask), RecordView::Request(read)) => {
                 ask.read_query(read);
                 cfg!(wz_request_publication) && !ask.carries_query()
             }
-            (Asked::Viewed, _) => true,
-            _ => false,
+            #[cfg(wz_asked_replies)]
+            (Asked::Reply(ask), RecordView::Response(read)) => {
+                let said = ask.read_said(read) == Ok(true);
+                if !said {
+                    left.ask = Asked::Viewed;
+                }
+                !said
+            }
+            #[cfg(wz_asked_replies)]
+            (Asked::End(_), _) => false,
+            _ => true,
         };
         let under_read = !leaves || by_view;
         #[cfg(feature = "multicast-declarations")]
@@ -2404,14 +2412,8 @@ impl AskPlace {
         if self.left {
             // SAFETY: a record lies in the room, which this place alone reaches.
             let left = unsafe { (*self.room.as_ptr()).left.assume_init_ref() };
-            // Each kind handed by a call of its own, whose record is of that kind alone, so the
-            // host's hand of each is compiled once and asks no kind.
-            #[cfg(wz_asked_replies)]
-            let said = match &left.ask {
-                Asked::Reply(ask) => Some(Ok(ask)),
-                Asked::Viewed => left.record.response_read().map(Err),
-                _ => None,
-            };
+            // A Request is handed by a call of its own, whose record is of that kind alone, so the
+            // host's hand of it asks no kind; what answers one by another.
             match &left.ask {
                 Asked::Request(ask) => {
                     let record = InPlaceRecord {
@@ -2428,15 +2430,18 @@ impl AskPlace {
                     sink.record(record);
                 }
                 #[cfg(wz_asked_replies)]
-                Asked::End(view) => sink.record(InPlaceRecord {
-                    record: RecordView::ResponseFinal(view),
-                    ..left.record
-                }),
-                #[cfg(wz_asked_replies)]
-                Asked::Reply(_) | Asked::Viewed => {
-                    if let Some(said) = said {
+                answer => {
+                    let said = match answer {
+                        Asked::Reply(ask) => Some(RecordView::Replied(Ok(ask))),
+                        Asked::End(view) => Some(RecordView::ResponseFinal(view)),
+                        _ => left
+                            .record
+                            .response_read()
+                            .map(|view| RecordView::Replied(Err(view))),
+                    };
+                    if let Some(record) = said {
                         sink.record(InPlaceRecord {
-                            record: RecordView::Replied(said),
+                            record,
                             ..left.record
                         });
                     }

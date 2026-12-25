@@ -102,9 +102,16 @@ impl<'f> ReplyAsk<'f> {
     ///
     /// The Response is read as its view, and what is read of its chains are the entries the view
     /// kept as its read decoded them: no chain is walked again.
-    pub(crate) fn of(read: &ResponseRead<'f>) -> Result<Option<Self>, OwedToProjection> {
+    fn of(read: &ResponseRead<'f>) -> Result<Option<Self>, OwedToProjection> {
+        let mut ask = Self::envelope(read);
+        Ok(ask.read_said(read)?.then_some(ask))
+    }
+
+    /// The id and the key of `read` ([`Self::of`]), what it says not read yet
+    /// ([`Self::read_said`]).
+    pub(crate) fn envelope(read: &ResponseRead<'f>) -> Self {
         let view = &read.view;
-        let mut ask = Self {
+        Self {
             rid: view.request_id,
             key: ViewedParts::of(&view.keyexpr.body),
             kind: ReplyKind::Err,
@@ -113,12 +120,21 @@ impl<'f> ReplyAsk<'f> {
             attachment: None,
             source_info: None,
             timestamp: None,
-            responder: crate::ext_view::kept_zbuf(
-                view.responder.as_option(),
-                crate::ext_header::network_eid::RESPONDER,
-            ),
-            qos: crate::sample::extract_qos_in(view.qos.as_option()),
-        };
+            responder: None,
+            qos: None,
+        }
+    }
+
+    /// Read what `read` says beside its envelope, written where the envelope lies, so a reader that
+    /// keeps the ask somewhere holds no second one of it. `false` for a body the owned path drops
+    /// ([`Self::of`]), of which nothing here is to be handed.
+    pub(crate) fn read_said(&mut self, read: &ResponseRead<'f>) -> Result<bool, OwedToProjection> {
+        let view = &read.view;
+        self.responder = crate::ext_view::kept_zbuf(
+            view.responder.as_option(),
+            crate::ext_header::network_eid::RESPONDER,
+        );
+        self.qos = crate::sample::extract_qos_in(view.qos.as_option());
         match &view.body {
             #[cfg(any(
                 feature = "pubsub-put",
@@ -126,8 +142,8 @@ impl<'f> ReplyAsk<'f> {
                 feature = "query-reply"
             ))]
             ResponseViewVariant::CodecZenohReply(reply) => {
-                if !ask.read_body(&reply.body)? {
-                    return Ok(None);
+                if !self.read_body(&reply.body)? {
+                    return Ok(false);
                 }
             }
             // A build that delivers no kind of reply drops each, as the owned path drops it.
@@ -136,18 +152,18 @@ impl<'f> ReplyAsk<'f> {
                 feature = "pubsub-delete",
                 feature = "query-reply"
             )))]
-            ResponseViewVariant::CodecZenohReply(_) => return Ok(None),
+            ResponseViewVariant::CodecZenohReply(_) => return Ok(false),
             ResponseViewVariant::CodecZenohErr(err) => {
-                ask.payload = err.payload.into_inner().as_slice();
-                ask.encoding = err.encoding.as_option().map(encoding_parts);
+                self.payload = err.payload.into_inner().as_slice();
+                self.encoding = err.encoding.as_option().map(encoding_parts);
             }
-            ResponseViewVariant::Default { .. } => return Ok(None),
+            ResponseViewVariant::Default { .. } => return Ok(false),
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if view.ts_stack.is_some() {
             return Err(OwedToProjection);
         }
-        Ok(Some(ask))
+        Ok(true)
     }
 
     /// Read the body of a Reply, its Put or its Del, as a publication's body is
