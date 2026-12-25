@@ -1356,3 +1356,35 @@ both ends in the room of one. A bit of the count says the ids do not climb.
 | an id of a chain whose ids do not climb | the walk | the walk |
 
 Memory: the head is as large as it was and a row's link is the one it had, so no table grows.
+
+### 15.2 The run
+
+The ids step leaves one walk: an id between the first row and the newest. A sample that names its key by an id looks
+that id up, so a peer that declared N keys and publishes on them in turn walks (N + 1) / 2 rows for a sample. Counted
+from the assembly of the api image, a lookup is 19 instructions for the first row, 2 more for the second on and 11 for
+each row walked.
+
+A peer counts its ids up and a pool hands its slots out in order, so the rows of a table start with a run: each row one
+slot and one id past the row before. The first row's slot notes how many rows follow it so. An id of the run is found by
+counting: its slot is as far past the first row's as its id is past that row's, and no row between is read.
+
+| keys a peer declared | a lookup before (counted) | a lookup by the run (E) |
+|---:|---:|---:|
+| 2 | 25.5 | 24 |
+| 4 | 37 | 24 |
+| 8 | 59 | 24 |
+| 14 | 92.5 | 24 |
+
+| case | what happens |
+|---|---|
+| a row bound one id and one slot past the run, the run being the whole table | the run is one longer |
+| a row bound past a gap, or in a slot another table's row lies before | the run stays, and the walk starts past it |
+| a row of the run taken out | the run ends before it; the first row taken out hands the rest on |
+| a pool that holds no row | its slots are handed out from the first again, so a table filled again is a run again |
+
+The note takes the word a slot map's slot counts its generations in. No handle names a slot of a chain, so a chain
+counts none; a chain's slot is read through a type of its own (`ChainRow`), which alone reads the word as a run.
+Memory: a slot is as large as it was, and a pool's head keeps the count of slots it touched in the span it had, whose
+bytes are rounded up to sixteen.
+
+What goes: the walk of the rows of a run, in `find_id` and in `place_of_id`; the one walk left starts past the run.
