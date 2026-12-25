@@ -404,6 +404,40 @@ By what the instructions do **M**, ours against the reference's:
 The first two rows are 32,656 of the call's 36,882. Its largest function is 1,562, so no one body
 closes the cell.
 
+### 7.4 The config an open reads, read once (OC)
+
+A single-threaded open of a second session spends 23,676 in `open/prepare` where the reference
+spends 10,713 **M** (336046410e4). The config's part of it is the same few values looked for and read
+again by each body that asks: fourteen lookups of a key and thirteen steps of a walk over the rows
+cost 921 **M** (7b92df0fe0d, two sessions), and most of those lookups are of keys the config does not
+hold. The scheme of one locator is read by the kind of the session, by the endpoint's judging and by
+the program's transport. The reading's answer is gathered in a frame and then moved to its place.
+
+| step | what | off, instructions **E** | what it deletes |
+|---|---|---:|---|
+| OC-1 | a word of the config's table says each key a value was written under, so a key not held is answered without a walk; the counts of rows and text share the word beside it | 700 | the walk of the rows in each body that looks a key up; the walk for the keys of an open's persistence and of TLS |
+| OC-2 | the reading's answer is built where the open keeps it | 110 | the move of the answer to its place |
+| OC-3 | the row of a locator says its scheme and where its address ends; the locators to dial are counted once | 600 | the scheme's reading in the kind's guess and the transport's, the count of the walk |
+| OC-4 | an insert reads its text once, for its form and its copy | 670 | the second pass over the text |
+| OC-5 | statements of links, the stated id and the persistence answer at once where nothing states them | 460 | the searches of what is not stated |
+| OC-6 | the statements beside the keys answer one bit where a config states none, in the reading and as the config goes | 350 | a question and a drop for each statement |
+
+- The bit of OC-6 is set by the one way to change those statements, so none can be stated and then
+  passed over.
+- What does not move: what is refused, its code and its order, all at the open and none at an insert;
+  a value of another key of a locator's bucket is still read as a locator, as zenoh-pico reads it; the
+  place `zp_config_get` lends stays while other keys are written.
+- A bit of the word is shared by several keys and is not taken back as a row goes: set, it says that a
+  row may hold the key, and the rows are then looked through as before.
+
+These steps do not win `open/call` of s2 under the release's profile. It reads 142,485 to the
+reference's 28,174 **M** (336046410e4, single-threaded, the reference's batch at 2,048), and 36,421 of
+it are outside the prepare: 26,544 of the start, and 9,877 of the call's last turn, which tells the
+scene's three declarations. With the prepare at nothing the cell is still lost.
+
+Built, OC-1: nostd -80, pdef -112, api -240, ship -96, static RAM 0 **M** (4eb19d380ae on
+65e96b64604). Its instructions are not measured yet.
+
 ## 8. The steps
 
 Each is one landing with its tests; the deltas of the images go to the step's file.
