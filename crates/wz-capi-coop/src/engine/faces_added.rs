@@ -10,6 +10,8 @@ use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::dial::Begun;
 use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::session_drive::InPlace;
+#[cfg(any(feature = "scout-autoconnect", all(wz_face_joins, feature = "gossip")))]
+use wz_session_core::credential_identity::canonical_zid;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
 use wz_session_core::link_life::{LinkInput, LinkPhase};
@@ -864,6 +866,65 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(refused(Refusal::TextTooLong));
         };
         self.dial_named(&mut guard.0, &named, node).map_err(refused)
+    }
+
+    /// Whether a link dialled at `locator` would give the node `zid` nothing the session does not
+    /// hold: a face holds the node, and the session holds one link to a peer, or the peer does, or
+    /// a link of the face carries the same priorities with the same reliability
+    /// (`SessionLinkActions::holds_link_as`). No count is asked: the end that takes a link counts
+    /// it (`DirectIo::join_held_face`), as upstream's does.
+    #[cfg(all(wz_face_joins, any(feature = "gossip", feature = "scout-autoconnect")))]
+    pub(super) fn repeats_link(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        zid: &[u8],
+        locator: &str,
+    ) -> bool {
+        let zid = canonical_zid(zid);
+        let held = core.faces.placed().find_map(|(at, place)| {
+            let peer = FaceRec::facts(place)?.peer.as_ref()?;
+            (canonical_zid(peer.as_slice()) == zid).then_some(at)
+        });
+        held.is_some_and(|at| {
+            core.engine.transport.peer_links.is_none() || self.face_takes_no_link(core, at, locator)
+        })
+    }
+
+    /// Whether a face opened at `locator` would give the session a link to the node `zid` it holds
+    /// none of and dials none of itself: what the autoconnect asks before each dial.
+    #[cfg(feature = "scout-autoconnect")]
+    pub(crate) fn wants_link(&self, zid: &[u8], locator: &str) -> bool {
+        let Some(live) = self.live() else {
+            return false;
+        };
+        let core = &live.0;
+        if core.engine.transport.endpoints.dials_locator(locator) {
+            return false;
+        }
+        #[cfg(wz_face_joins)]
+        let repeated = self.repeats_link(core, zid, locator);
+        #[cfg(not(wz_face_joins))]
+        let repeated = core.faces.placed().any(|(_, place)| {
+            FaceRec::facts(place)
+                .and_then(|facts| facts.peer.as_ref())
+                .is_some_and(|peer| canonical_zid(peer.as_slice()) == canonical_zid(zid))
+        });
+        !repeated
+    }
+
+    /// Whether the link the face `id` was dialled for is still being made or shaken hands on.
+    #[cfg(feature = "scout-autoconnect")]
+    pub(crate) fn dial_under_way(&self, id: FaceId) -> bool {
+        self.live().is_some_and(|live| {
+            live.0.faces.placed().any(|(_, place)| {
+                let phase = place.life.phase();
+                place.id == id
+                    && matches!(
+                        phase,
+                        LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
+                    )
+            })
+        })
     }
 
     /// [`AddedFaces::dial_named`] at the place the face is given, the face held by the read, which
