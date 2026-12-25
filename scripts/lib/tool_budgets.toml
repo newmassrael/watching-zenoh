@@ -1814,6 +1814,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."size_inputs.py"]
+mem_mb = 512
+where = "local"
+
+[tool."size_inputs.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."size_ledger_gate.py"]
 mem_mb = 4096
 where = "local"

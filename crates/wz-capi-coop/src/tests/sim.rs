@@ -463,6 +463,9 @@ struct NetState {
     /// again at (`Sim::fill_group_for`).
     #[cfg(feature = "group")]
     full_groups: BTreeMap<SocketAddr, u64>,
+    /// The hosts whose datagram sockets have no room for a datagram (`Sim::fill_datagrams_of`).
+    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    full_hosts: BTreeSet<IpAddr>,
     /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
     #[cfg(feature = "group")]
     sent_to_groups: BTreeMap<SocketAddr, usize>,
@@ -753,6 +756,12 @@ impl NetState {
     fn group_is_full(&self, group: SocketAddr) -> bool {
         let until = self.full_groups.get(&group);
         until.is_some_and(|&until| self.clock.now_us() < until)
+    }
+
+    /// Whether the datagram sockets of `host` are full (`Sim::fill_datagrams_of`).
+    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    fn host_is_full(&self, host: IpAddr) -> bool {
+        self.full_hosts.contains(&host)
     }
 
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
@@ -2760,7 +2769,8 @@ pub(super) enum SocketRefused {
             feature = "query",
             feature = "declaration-refusal-excludes",
             not(wz_told_at_once)
-        )
+        ),
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen")
     ))]
     Datagram(DatagramLoss),
 }
@@ -2869,6 +2879,10 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                 return Err(SocketRefused::Datagram(loss));
             }
         }
+        #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+        if self.net.state().host_is_full(self.local.ip()) {
+            return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
+        }
         self.net.deliver(self.local, to, bytes);
         Ok(())
     }
@@ -2900,7 +2914,8 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     feature = "query",
                     feature = "declaration-refusal-excludes",
                     not(wz_told_at_once)
-                )
+                ),
+                all(feature = "push", wz_atomic_tx, feature = "udp-listen")
             ))]
             SocketRefused::Datagram(loss) => Some(*loss),
         }
@@ -2914,11 +2929,18 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         false
     }
 
-    // Room its group has not is a wait that spends its whole bound and finds none, after what the
-    // test set beside it; asked with no bound, a look.
-    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+    // Room its group or its host has not is a wait that spends its whole bound and finds none, after
+    // what the test set beside it; asked with no bound, a look.
+    #[cfg(any(
+        all(feature = "group", feature = "multicast-send-hold"),
+        all(feature = "push", wz_atomic_tx)
+    ))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
-        let room = || self.net.state().has_room(WaitOn::Socket(self.id));
+        #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+        let full = || self.net.state().host_is_full(self.local.ip());
+        #[cfg(not(all(feature = "push", wz_atomic_tx, feature = "udp-listen")))]
+        let full = || false;
+        let room = || !full() && self.net.state().has_room(WaitOn::Socket(self.id));
         if room() {
             return (true, 0);
         }
@@ -5205,6 +5227,19 @@ impl Sim {
     ))]
     pub(super) fn owes_a_refusal(&self, host: IpAddr) -> bool {
         self.net.state().refused.contains_key(&host)
+    }
+
+    /// No datagram socket of `host` has room for a datagram until [`Self::drain_datagrams_of`], as
+    /// one whose send buffer is full.
+    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    pub(super) fn fill_datagrams_of(&self, host: IpAddr) {
+        self.net.state().full_hosts.insert(host);
+    }
+
+    /// Give the datagram sockets of `host` the room back [`Self::fill_datagrams_of`] took.
+    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    pub(super) fn drain_datagrams_of(&self, host: IpAddr) {
+        self.net.state().full_hosts.remove(&host);
     }
 
     /// For `us` of the world's clock from now no socket that sends to `group` has room for a

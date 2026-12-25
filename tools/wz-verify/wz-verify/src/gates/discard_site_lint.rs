@@ -542,7 +542,7 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/field_values.rs",
         "copy.held.retain(|h| {",
-        at("wz-capture/field_values.rs", "field_values_since", "render(&reading, ids, &ask, &fold.held, &judged)"),
+        at("wz-capture/field_values.rs", "field_values_since", "render(&reading, ids, &ask, fold, continued, &judged)"),
         "The values door gives up, in its fold and in each copy kept below it, the payloads of the rows a caller's cursor has passed: they were written to that caller under an earlier cursor, and the capture's own evidence (the rows, the census) is untouched. A cursor below the one last asked begins the walk again, so nothing a later call can ask for is lost.",
     ),
     (
@@ -714,15 +714,21 @@ pub const ALLOWED: &[Allowed] = &[
         "an exchange still open whose request's row no list holds any more (`forget_open`); the row was counted as lost when the ceiling took it, and a final that closes the exchange later names no request, as it would to a walk that began at the oldest row held",
     ),
     (
+        "wz-capture/agg.rs",
+        "table.retain(|_, history| {",
+        at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        "a key id that names nothing now and named nothing for any row still held (`KeyexprSpaces::forget_unread`): what it named was read by rows a ceiling took, and each was counted as lost when it was. An id that names something stays",
+    ),
+    (
         "wz-capture/ordered_fold.rs",
         "cuts.remove(1);",
-        at("wz-capture/ordered_fold.rs", "Resumable::advance_with", "stats.messages_folded += F::PLANES"),
+        at("wz-capture/ordered_fold.rs", "Resumable::advance", "stats.messages_folded += F::PLANES"),
         "a PLACE a copy of the fold would have been left at, past the number of copies kept. It holds nothing read from the capture: a message that arrives there goes on from an older copy, or from the first message, and what is folded again is counted in `messages_folded`",
     ),
     (
         "wz-capture/ordered_fold.rs",
         "kept.remove(1);",
-        at("wz-capture/ordered_fold.rs", "Resumable::advance_with", "stats.messages_folded += F::PLANES"),
+        at("wz-capture/ordered_fold.rs", "Resumable::advance", "stats.messages_folded += F::PLANES"),
         "a COPY of the fold past the number kept (the entry above, for the copies made): the fold it was copied from holds all it held, and the messages stay on their lists to be folded again",
     ),
     (

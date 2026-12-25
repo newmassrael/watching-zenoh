@@ -92,6 +92,11 @@ meeting once one of them is used up, so `deploy/*/Cargo.toml` of `cargo-locks` m
 through one of them, before `regen-codegen`: from 2026-12-25 every landing that carried a round
 generated the code again, 122 to 521 s each.
 
+And no action is keyed by the budgets of the tools (`budget_findings`). bx makes a product again when a
+file of its inputs moves, and what runs before it when one of theirs does: the table of every tool's memory
+was an input of most of them, so a row of one tool remade the locks, the generators after them, the
+generated code and the images of the size verdict. A tool in an action reads no budget (`tool_memory.hold`).
+
 And an action declares each manifest it is run by. The locks' actions resolve each lock by some
 (`cargo_locks.undeclared_findings`), and cargo, building the generators in the tree, opens those of every
 package the xtask leads to, the ones its crates' tests link among them (`cargo_findings`). bx refuses a run
@@ -165,6 +170,9 @@ XTASK_RUNS = tuple(f"bash scripts/build-xtask.sh {program} --product products/{p
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
 TRANSPORT_MODELS_RUN = f"bash {TRANSPORT_MODELS}"
+
+#: The memory budgets of the tools, which none reads in an action (tool_memory.hold).
+BUDGETS = "scripts/lib/tool_budgets.toml"
 
 #: The runs that have cargo build a workspace of the tree where it stands, and that workspace.
 CARGO_RUNS = dict.fromkeys(XTASK_RUNS, "xtask")
@@ -389,7 +397,15 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
 
 def order_findings(actions: dict, derive: list[str]) -> list[str]:
     """What the order bx puts the actions in has wrong, read of the declaration alone."""
-    return below_file_findings(actions, derive) + cycle_findings(actions)
+    return below_file_findings(actions, derive) + cycle_findings(actions) + budget_findings(actions)
+
+
+def budget_findings(actions: dict) -> list[str]:
+    """Each action whose inputs cover the budgets of the tools."""
+    return [f"[actions.{name}] inputs: {pattern!r} covers {BUDGETS}, which no tool reads in an action: a row of any "
+            "tool would make what it makes again, and all that is made after it. Name what the run reads"
+            for name, action in sorted(actions.items()) if isinstance(action, dict)
+            for pattern in action.get("inputs") or [] if covers(pattern, BUDGETS)]
 
 
 def below_file_findings(actions: dict, derive: list[str]) -> list[str]:
@@ -624,8 +640,8 @@ def selftest() -> int:
 
     # Red when an action that reads the network and has no key sits in another action's chain: the
     # landed red sheriff's shape, which every run of regen-codegen ran, or refused to serve.
-    regen = '[actions.regen]\nrun = "bash gen.sh"\ninputs = ["deploy/**", "scripts/**"]\noutputs = ["out/**"]\n'
-    sheriff = ('[actions.sheriff]\nrun = "python3 sheriff.py"\ninputs = ["scripts/lib/**"]\n'
+    regen = '[actions.regen]\nrun = "bash gen.sh"\ninputs = ["deploy/**", "gen.sh"]\noutputs = ["out/**"]\n'
+    sheriff = ('[actions.sheriff]\nrun = "python3 sheriff.py"\ninputs = ["scripts/lib/a.py"]\n'
                'outputs = ["deploy/red-lanes.json"]\n')
     filed = bx(exact).replace('outputs = [', 'when = ["docs/rounds/pending/*.toml"]\noutputs = [', 1)
     chained = check(filed + regen + sheriff, read, [])
@@ -659,6 +675,13 @@ def selftest() -> int:
     for pattern in ("deploy/**", "deploy/*", "deploy/*/**", "deploy/a-*/x.toml"):
         found = check(bx(exact).replace("outputs = [", "cache = true\noutputs = [", 1) + after.format(pattern), read, [])
         expect(f"the input {pattern} goes below no file", found == [], found)
+    # Red when a table every tool's row is in keys an action, by its name or by a pattern round it.
+    for pattern, want in ((BUDGETS, 1), ("scripts/lib/**", 1), ("scripts/lib/*.toml", 1), ("scripts/**", 1),
+                          ("scripts/lib/*.py", 0), ("scripts/lib/tool_memory.py", 0)):
+        found = budget_findings({"after": {"inputs": ["a", pattern]}, "none": {}})
+        expect(f"the input {pattern} covers {want} table of budgets", len(found) == want
+               and all(f.startswith(f"[actions.after] inputs: {pattern!r} covers") for f in found), found)
+
     # Red when the overlap reads two patterns as bx does not.
     expect("two patterns meet as bx reads them",
            may_overlap("backends/rust/*/Cargo.toml", "backends/rust/tests/Cargo.toml")

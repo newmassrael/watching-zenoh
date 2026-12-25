@@ -70,7 +70,7 @@ use core::hint::cold_path;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(any(feature = "listen", feature = "group", wz_leaders))]
 use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
 
@@ -804,6 +804,11 @@ type HeldSlot<'a, L, C, Abi> = RankedGuard<StateGuard<'a, Confined<RowRead<L, C,
 /// The read slot of a face's row, reached in the reader's seat.
 #[cfg(not(any(wz_leaders, test, debug_assertions)))]
 type HeldSlot<'a, L, C, Abi> = SeatSlot<'a, L, C, Abi>;
+
+/// One value for each face of a session, made as it becomes a node: a session of no more than eight
+/// takes nothing of the heap for it.
+#[cfg(feature = "router")]
+pub(super) type FewFaces<T> = wz_session_core::few::Few<T, 8>;
 
 /// The read slot of a face's row as the one reader of a session reaches it, in the reader's seat,
 /// with no take of its own (`Session::seat_slot`).
@@ -2417,6 +2422,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
     ) {
         self.begin_declare();
+        // Asked here and not in the callee, so a build that writes no log makes neither call.
+        const TELLS: bool = wz_session_core::dropped::DroppedLog::WRITES;
+        let refused = if TELLS {
+            super::dropped::refusals(core, self.records.face, declare)
+        } else {
+            None
+        };
         self.engine.dispatch_declare(
             core,
             &self.records,
@@ -2424,6 +2436,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness")]
             token,
         );
+        if TELLS {
+            super::dropped::tell_refused(
+                core,
+                self.records.face,
+                #[cfg(wz_group_senders)]
+                self.sender(),
+                declare,
+                refused,
+            );
+        }
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
@@ -2469,7 +2491,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let key = room.news.sample().keyexpr;
                 self.engine.hand_token(held, face, (interest_id, get), key);
             }
-            TokenLent::News => {
+            TokenLent::News {
+                #[cfg(feature = "advanced")]
+                missed,
+            } => {
                 // Read under the hold that bound the token or let go of it, so of two faces' news
                 // on one key one alone is the first or the last.
                 #[cfg(feature = "liveliness-to-self")]
@@ -2479,6 +2504,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     &room.news,
                     #[cfg(feature = "liveliness-to-self")]
                     holders,
+                    #[cfg(feature = "advanced")]
+                    missed,
                     false,
                 );
             }
@@ -2926,6 +2953,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn take_repeats(
         &mut self,
         rest: &[u8],
+        frame: wz_session_core::link::UnitFrame<'_>,
         reliable: bool,
         priority: wz_session_core::qos::Priority,
     ) -> usize {
@@ -2954,7 +2982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let link_joined = || false;
         let read = engine.hand_repeats(
             self.records.repeats,
-            rest,
+            (rest, frame),
             (self.records.face, reliable, priority),
             link_joined,
         );
@@ -4053,9 +4081,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .stepped(|pump| pump.take_input_now(peer, now_ms, most, sink))
     }
 
-    fn let_go(&mut self) {
+    fn let_go(&mut self, reads_on: bool) {
         // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.link() }.link().let_go_lent();
+        unsafe { self.rx.link() }.link().let_go_lent(reads_on);
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -4293,7 +4321,7 @@ type ReadyRows = wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WO
 #[cfg(any(feature = "listen", feature = "group"))]
 const _: () = assert!(crate::arena::MAX_FACE_SETS <= wz_runtime_coop::session_drive::FACE_ROWS);
 
-/// What a read's pass read with nothing of the session held (`Session::pass_reading`), the
+/// What a read's pass read with nothing of the session held (`Session::pass_at`), the
 /// rows its wait found ready aside, which the wait's end marked in the pump's set (`ReadyRows`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[derive(Clone, Copy)]
@@ -4709,12 +4737,13 @@ struct Returning {
 }
 
 /// What a read asks of the pass it leads (`Session::lead`).
-#[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+#[cfg(wz_leaders)]
 #[derive(Clone, Copy)]
 struct Lead {
     /// The longest the pass waits, in microseconds.
     most_us: u64,
     /// Whether the read task's read leads it.
+    #[cfg(any(feature = "listen", feature = "group"))]
     task: bool,
 }
 
@@ -10315,8 +10344,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session with one reader passes again (`Self::pump`); one whose run is over reads nothing
     /// (`Self::run_over`); any other read returns once its pass is done, as zenoh-pico's `zp_read`
     /// does. It stands up before the calls a pass left: one of them may close the session, whose
-    /// rows a close from outside a step lets go itself.
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    /// rows a close from outside a step lets go itself. One body whatever faces the session takes: where
+    /// the dial role's is the only one, the pass serves no entry of its own in the seat
+    /// (`Self::pass_books` serves it with the face's turn), and the read returns after one pass.
+    #[cfg(wz_leaders)]
     #[inline(never)]
     fn lead_read(
         &self,
@@ -10327,9 +10358,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What each pass's wait finds ready, written in place by the pass and lent to its turns,
         // and its claims, each in its face's place of the engine's room: made once for the read,
         // each pass clearing them.
+        #[cfg(any(feature = "listen", feature = "group"))]
         let mut ready = ReadyRows::none(0);
         let mut claims = Claims::new(&self.claim_room);
         // What each pass's own entry left to call (`Self::session_turn`).
+        #[cfg(any(feature = "listen", feature = "group"))]
         let mut left = SeatCalls::default();
         loop {
             let led = {
@@ -10344,13 +10377,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _inside = ReaderInside::enter(&self.takes);
                 let lead = Lead {
                     most_us,
+                    #[cfg(any(feature = "listen", feature = "group"))]
                     task: task.is_some(),
                 };
-                self.lead(&mut seat, lead, &mut ready, &mut claims, &mut left, at)
+                self.lead(
+                    &mut seat,
+                    lead,
+                    #[cfg(any(feature = "listen", feature = "group"))]
+                    &mut ready,
+                    &mut claims,
+                    #[cfg(any(feature = "listen", feature = "group"))]
+                    &mut left,
+                    at,
+                )
             };
             let (read, quiet) = match led {
-                ControlFlow::Continue((reading, quiet)) => {
-                    let read = self.step_lent(&mut claims, reading.with(&ready));
+                ControlFlow::Continue((_reading, quiet)) => {
+                    let read = self.step_lent(
+                        &mut claims,
+                        #[cfg(any(feature = "listen", feature = "group"))]
+                        _reading.with(&ready),
+                    );
                     self.give_back(&mut claims);
                     match read {
                         Ok(stepped) => (Ok(()), quiet && stepped),
@@ -10362,6 +10409,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Made once the read stood up and gave its claims back, so the next read leads while a
             // callback runs: a connection is taken whatever a callback does, as upstream's
             // acceptor runs beside the runtimes that make the calls.
+            #[cfg(any(feature = "listen", feature = "group"))]
             if let Some(started_ms) = self.make_seat_calls(core::mem::take(&mut left)) {
                 self.run_due_tickers(started_ms);
             }
@@ -10657,26 +10705,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn claim_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> bool {
-        pass.now_us >= face.words.read.due.life_us() || Self::look_unwaited(face) || {
-            let read = face.site.facts().read();
-            self.step_owed(face, pass, read, self.step_due(face, pass))
-        }
+        pass.now_us >= face.words.read.due.life_us()
+            || Self::look_unwaited(face)
+            || self.step_owed(face, pass).1
     }
 
     /// The turns of the faces a read claimed in the pass it led (`Self::lead`), made once it stood
     /// up, at the pass's reading `pass`, with no other read stepping any of them: each claimed
     /// face's slot is held from the claim to the give-back. Each face is turned by its one turn
     /// (`Self::row_turn`), whichever pass claimed it. Then the timers the turns moved settled, the
-    /// session's own entry served where the turns brought its due (`Self::serve_stepped`), and
+    /// session's own entry served where the turns brought its due (`Self::session_turn`), and
     /// what the faces read handed out. Whether every turn was a step with no look; `Err` where
-    /// the session ended or closed at a turn, the faces past it not turned.
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    /// the session ended or closed at a turn, the faces past it not turned. Where the dial role's face
+    /// is the only one, the pass's own entry is served first and makes the reading
+    /// (`Self::pass_books`), and its due jobs run after the turn; a read that claimed nothing turns
+    /// nothing.
+    #[cfg(wz_leaders)]
     #[inline(never)]
     fn step_lent(
         &self,
         claims: &mut Claims<'_, L, C, Abi>,
-        pass: QuietPass<'_>,
+        #[cfg(any(feature = "listen", feature = "group"))] pass: QuietPass<'_>,
     ) -> Result<bool, SessionClosed> {
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let (pass, jobs_due_ms) = match claims.is_empty() {
+            true => return Ok(true),
+            false => self.pass_books().ok_or(SessionClosed)?,
+        };
         let mut read = Ok(());
         let mut walk = RowWalk::new(
             #[cfg(feature = "group")]
@@ -10697,72 +10752,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "udp-listen")]
         self.walk_over();
+        #[cfg(any(feature = "listen", feature = "group"))]
         self.settle_pass();
         read?;
-        if !claims.is_empty() {
-            self.serve_stepped(walk.looked_us.unwrap_or(pass.now_us));
-        }
-        Ok(walk.looked_us.is_none())
-    }
-
-    /// The session's own entry after a read's turns of the faces it claimed (`Self::step_lent`),
-    /// at `now_us`, the reading they were turned at, where its due came by then
-    /// (`Self::session_due_us`): what the turns moved (a declaration a step read moves a count the
-    /// bookkeeping follows) is served by the read that moved it, as the end of a pass of one reader
-    /// serves it (`Self::end_pass`). The session's lock orders it with the seat's. A connection
-    /// waiting on a port is the seat's to take (`Self::accept_links`), by the pass that found the
-    /// port ready.
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
-    fn serve_stepped(&self, now_us: u64) {
-        if self.session_due_us() > now_us {
-            return;
-        }
-        let served = {
-            let Some(mut held) = self.live() else {
-                return;
-            };
-            let core = &mut held.0;
-            // The entries a wait keeps are the seat's, so its next pass is told to put them anew.
-            if core.engine.ledger.links_moved(core.seen().moves) {
-                self.waits_moved.store(true, Ordering::Release);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            let now_us = walk.looked_us.unwrap_or(pass.now_us);
+            if !claims.is_empty() && self.session_due_us() <= now_us {
+                self.session_turn(None, now_us, None)?;
             }
-            self.serve_session(core, now_us)
-        };
-        let jobs_due_ms = self.make_seat_calls(served.calls);
-        #[cfg(feature = "router")]
-        self.carry_router(served.router);
-        if let Some(started_ms) = jobs_due_ms {
-            self.run_due_tickers(started_ms);
+            Ok(walk.looked_us.is_none())
         }
-    }
-
-    /// A read that leads a pass of the dial role's row, the one row (`leader_seat`): as the read of
-    /// a session that takes faces leads (`Self::lead_read`), the row claimed before the wait, whose
-    /// dues its slot holds, and turned whole once the read stood up.
-    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-    #[inline(never)]
-    fn lead_read(
-        &self,
-        most_us: u64,
-        task: Option<usize>,
-        _at: &mut StepRead,
-    ) -> Result<(), StepRefused> {
-        let mut claims = Claims::new(&self.claim_room);
-        let led = {
-            let Some(mut seat) = self.sit_to_read(most_us) else {
-                return Err(self.reads_nothing());
-            };
-            if self.run_over(task) {
-                return Err(self.reads_nothing());
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        {
+            if let Some(started_ms) = jobs_due_ms {
+                self.run_due_tickers(started_ms);
             }
-            self.open_at_step();
-            #[cfg(test)]
-            let _inside = ReaderInside::enter(&self.takes);
-            self.lead(&mut seat, most_us, &mut claims)
-        };
-        let read = led.and_then(|()| self.step_lent(&mut claims));
-        self.give_back(&mut claims);
-        self.read_ends(None, read).map_err(StepRefused::from)
+            Ok(true)
+        }
     }
 
     /// The pass a read leads in the reader's seat where the dial role's face is the only face
@@ -10770,15 +10777,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// claimed by a try of its read slot where it is not lent, then the pump's one wait, on its
     /// input where it was claimed and on the session's alone where another read steps it, which
     /// leaves its rows with nothing told (`Self::one_face_wait`), so the pass takes the session for
-    /// its wait and its turn alone. `Err` where the session closed in the wait.
+    /// its wait and its turn alone. `Break` where the session closed in the wait; the read makes no
+    /// other pass.
     #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
     #[inline(always)]
     fn lead<'s>(
         &'s self,
         own: &mut ReaderOwn,
-        most_us: u64,
+        lead: Lead,
         claims: &mut Claims<'s, L, C, Abi>,
-    ) -> Result<(), SessionClosed> {
+        _at: &mut StepRead,
+    ) -> ControlFlow<Result<(), SessionClosed>, ((), bool)> {
         own.lent.fold(&self.returned);
         let dial = self.direct.dial();
         let held = if own.lent.holds(dial.at()) {
@@ -10794,36 +10803,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if held.is_none() {
             lent.lend(dial.at());
         }
-        self.one_face_wait(own, lent.rows(), most_us)?;
+        if let Err(closed) = self.one_face_wait(own, lent.rows(), lead.most_us) {
+            return ControlFlow::Break(Err(closed));
+        }
         if let Some(held) = held {
             if claims.push(Claim { face: dial, held }).is_ok() {
                 own.lent.lend(dial.at());
             }
         }
-        Ok(())
-    }
-
-    /// The turn of the dial role's face a read claimed in the pass it led (`Self::lead`), made
-    /// whole once it stood up (`Self::row_turn`) at the reading of the pass's own entry
-    /// (`Self::pass_books`), then what it read handed out and the jobs that entry found due run,
-    /// its slot held throughout. A read that claimed nothing turns nothing.
-    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-    #[inline(never)]
-    fn step_lent(&self, claims: &mut Claims<'_, L, C, Abi>) -> Result<(), SessionClosed> {
-        let Some(claim) = claims.iter_mut().next() else {
-            return Ok(());
-        };
-        let face: &DirectFace<L, C, Abi> = claim.face;
-        #[cfg(test)]
-        let _stepping = RowStepping::enter(&self.takes, face.at());
-        let Some((pass, jobs_due_ms)) = self.pass_books() else {
-            return Err(SessionClosed);
-        };
-        self.row_turn(face, &mut claim.held.0, &mut RowWalk::new(), &pass)?;
-        if let Some(started_ms) = jobs_due_ms {
-            self.run_due_tickers(started_ms);
-        }
-        Ok(())
+        ControlFlow::Continue(((), false))
     }
 
     /// Give back the rows of the faces a read claimed (`claims`) once their turns are done, each
@@ -11519,12 +11507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 pending = true;
                 continue;
             }
-            let pass = PassReading {
-                now_us,
-                now_ms: now_us.saturating_sub(self.epoch_us) / 1000,
-                every: false,
-                marked: false,
-            };
+            let pass = self.pass_at(now_us, false, false);
             #[cfg(test)]
             self.takes.owner_steps[0].fetch_add(1, Ordering::Release);
             let read = self.step_lent(&mut claims, pass.with(&ready));
@@ -12045,7 +12028,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// buffer `own` holds: the faces' rows and the session's entries in the seat
     /// (`Self::seat_wait`), for at most `most_us` microseconds, each face whose row is `lent` to
     /// another read's step passed over (`leader_seat`); then the pass's reading, made with nothing of the session held
-    /// (`Self::pass_reading`) at `now_us`: the clock as the wait was gathered, or as it ended where
+    /// (`Self::pass_at`) at `now_us`: the clock as the wait was gathered, or as it ended where
     /// one was made. `Break` with what the read answers where its rows are not turned
     /// (the session closed); `Continue` with what the wait leaves their turn, a value handed
     /// straight to it and kept by nothing.
@@ -12249,14 +12232,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own.waits.set(SessionWaits::DIALS_NAMED, false);
         // The pass's reading, made with nothing of the session held, as zenoh-pico's read task
         // reads its peers with no look at their leases. A session closed meanwhile turns no row.
-        let pass = match self.pass_reading(every, *now_us) {
-            Some(mut reading) => {
-                reading.marked = marked;
-                let ready: &ReadyRows = ready;
-                reading.with(ready)
-            }
-            None => return ControlFlow::Break(Err(SessionClosed)),
-        };
+        if self.closed.load(Ordering::Acquire) {
+            return ControlFlow::Break(Err(SessionClosed));
+        }
+        let ready: &ReadyRows = ready;
+        let pass = self.pass_at(*now_us, every, marked).with(ready);
         ControlFlow::Continue(Waited {
             pass,
             stands_us,
@@ -12405,10 +12385,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pass = match pass {
             Some(pass) => pass,
             None => {
-                let Some(reading) = self.pass_reading(false, self.due.now_us()) else {
+                if self.closed.load(Ordering::Acquire) {
                     return Err(SessionClosed);
-                };
-                made = reading.with(ready);
+                }
+                made = self.pass_at(self.due.now_us(), false, false).with(ready);
                 &made
             }
         };
@@ -12478,6 +12458,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if found || session_us <= pass.now_us {
             *stands = 0;
             self.session_turn(
+                #[cfg(wz_leaders)]
+                Some(own),
+                #[cfg(not(wz_leaders))]
                 own,
                 read_us.unwrap_or(pass.now_us),
                 #[cfg(wz_leaders)]
@@ -12530,40 +12513,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.due.due_us(self.epoch_us).unwrap_or(0)
     }
 
-    /// The session's own entry (`SessionDue`) at the end of a read's pass (`Self::end_pass`),
+    /// The session's own entry (`SessionDue`) at the end of a read's pass (`Self::end_pass`), or
+    /// after the turns of the faces a read claimed (`Self::step_lent`), which move its due too,
     /// under one take of the session's lock: the Scouts of the scouting group answered, where the
     /// reader's `own` marks that its wait found the group's input (`Self::mark_found`); then the
     /// session's bookkeeping where it is owed (`Self::serve_session`), at `now_us`, the pass's
     /// last reading of the clock. What the bookkeeping came to is carried out with the lock let go of: a lost link's tokens retracted, the
     /// connections that wait on the ports taken, first on those `own` marks found ready
     /// (`PortsFound`) and then on those asked at every step, the periodic jobs that are due run. The session's own work runs here, as its own
-    /// handler, and in no face's look. `Err` where a port's refusal ended the session. Out of
+    /// handler, and in no face's look. A read that stood up reaches nothing of the seat's (`own` is none): the ports,
+    /// the gossip's dials and the Scouts are the next seated pass's. `Err` where a port's refusal ended the session. Out of
     /// line: the end of every pass reaches it.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     fn session_turn(
         &self,
-        own: &mut ReaderOwn,
+        #[cfg(wz_leaders)] mut own: Option<&mut ReaderOwn>,
+        #[cfg(not(wz_leaders))] own: &mut ReaderOwn,
         now_us: u64,
         #[cfg(wz_leaders)] mut left: Option<&mut SeatCalls>,
     ) -> Result<(), SessionClosed> {
-        #[cfg(test)]
-        self.takes.session_turns.fetch_add(1, Ordering::Relaxed);
         let served = {
             let Some(mut held) = self.live() else {
                 return Ok(());
             };
             let core = &mut held.0;
+            #[cfg(wz_leaders)]
+            let seated = own.as_deref_mut();
+            #[cfg(not(wz_leaders))]
+            let seated = Some(&mut *own);
             // Read before the service settles the count. A peer's declaration moves no link, so a
             // message that declares has the next wait put nothing anew; a connection taken below
             // may, and a port let go of with it.
-            if core.engine.ledger.links_moved(core.seen().moves) {
-                own.links_moved();
-            }
-            #[cfg(feature = "scout-answer")]
-            {
-                core.answer_scouts(own.waits.any(SessionWaits::SCOUTS));
-                own.waits.set(SessionWaits::SCOUTS, false);
+            let moved = core.engine.ledger.links_moved(core.seen().moves);
+            if let Some(own) = seated {
+                #[cfg(test)]
+                self.takes.session_turns.fetch_add(1, Ordering::Relaxed);
+                if moved {
+                    own.links_moved();
+                }
+                #[cfg(feature = "scout-answer")]
+                {
+                    core.answer_scouts(own.waits.any(SessionWaits::SCOUTS));
+                    own.waits.set(SessionWaits::SCOUTS, false);
+                }
+            } else {
+                // The entries a wait keeps are the seat's, so its next pass is told to put them anew.
+                #[cfg(wz_leaders)]
+                if moved {
+                    self.waits_moved.store(true, Ordering::Release);
+                }
             }
             self.serve_session(core, now_us)
         };
@@ -12580,6 +12579,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_leaders))]
         let calls = Some(served.calls);
         let jobs_due_ms = calls.and_then(|calls| self.make_seat_calls(calls));
+        #[cfg(wz_leaders)]
+        let Some(own) = own
+        else {
+            #[cfg(feature = "router")]
+            self.carry_router(served.router);
+            if let Some(started_ms) = jobs_due_ms {
+                self.run_due_tickers(started_ms);
+            }
+            return Ok(());
+        };
         // Taken with no face's slot held: each connection's face is made in its row's place,
         // which is taken before the session's lock as every read of a face takes them.
         // The ports the pass's wait found ready are asked first, off the marks it left.
@@ -13252,22 +13261,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.words.read.due.life_us() == NEVER && face.site.facts().read().established
     }
 
-    /// The reading of a read's pass, made once its wait is over with nothing of the session held:
-    /// the session's clock at `now_us`, which every face's step in the pass is made at (`Self::row_turn`),
-    /// and whether `every` face is read as ready, the wait having waited on no entry; the faces it
-    /// found ready were marked as it ended (`Self::mark_found`). `None` once the session closed.
+    /// The reading of a pass at `now_us`, the session's clock, with nothing of the session held:
+    /// whether `every` face is read as ready, its wait having waited on no entry, and whether only
+    /// `marked` rows are turned.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn pass_reading(&self, every: bool, now_us: u64) -> Option<PassReading> {
-        if self.closed.load(Ordering::Acquire) {
-            return None;
-        }
-        // On the epoch the links' sessions measure on, as `CoopTime::ms_at` reads it.
-        Some(PassReading {
+    #[inline(always)]
+    fn pass_at(&self, now_us: u64, every: bool, marked: bool) -> PassReading {
+        PassReading {
             now_us,
+            // On the epoch the links' sessions measure on, as `CoopTime::ms_at` reads it.
             now_ms: now_us.saturating_sub(self.epoch_us) / 1000,
             every,
-            marked: false,
-        })
+            marked,
+        }
     }
 
     /// The pump's wait (`Self::pump_wait`), and a driven read's (`Self::driven_waits`), put in
@@ -14264,8 +14270,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Where the engine's threads read, the step is the body out of line (`Self::row_step`) and the
     /// look is made once it returned, so what a step reads by is not held under the calls a look
     /// makes, the deepest of a read.
-    #[cfg_attr(feature = "threads", inline(always))]
-    #[cfg_attr(not(feature = "threads"), inline(never))]
+    #[inline(always)]
     fn row_turn(
         &self,
         face: &DirectFace<L, C, Abi>,
@@ -14308,12 +14313,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (false, true)
         } else {
             cold_path();
-            let read = face.site.facts().read();
-            let due = self.step_due(face, pass);
-            (due, self.step_owed(face, pass, read, due))
+            self.step_owed(face, pass)
         };
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let (due, owed) = (self.step_due(face, pass), true);
+        let (due, owed) = self.step_owed(face, pass);
         // A step that ended the pump or moved the link's session is told the life at once, in the
         // read that made it, as zenoh-pico's read task closes the transport on the read that failed:
         // the walk answers so, off the word it read last, and a row that is not stepped is asked it.
@@ -14408,16 +14411,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.give_owner(face.at(), on)
     }
 
-    /// Whether `face`'s own time came by `pass`'s reading, its read slot held: its pump's due, or
-    /// its link's, which its row's word holds where faces may be many. A word that came is one
-    /// re-armed from elsewhere or a deadline to judge, which the step reads and holds again: it is
-    /// compared in its own unit, on the epoch the pass's reading is held on beside it.
+    /// Whether `face`'s own time came by `pass`'s reading, and whether the pass steps its pump, its read
+    /// slot held, with nothing of the session held. Its time is its pump's due, or its link's, which
+    /// its row's word holds where faces may be many: a word that came is one re-armed from elsewhere or
+    /// a deadline to judge, which the step reads and holds again, compared in its own unit on the epoch
+    /// the pass's reading is held on beside it. The step is owed where that time came; where the pass's
+    /// wait found the face's entry ready, or every face as ready; where the face gives no entry a wait
+    /// could find (a link that waits in its own loop, or none); and where its facts say its link holds
+    /// input already taken from its stack or waits for a buffer or for the holder of its place, or it
+    /// owes its stack a write. A chain staged in its Router is the pump's due (`Self::walk`). What the
+    /// caller holds is asked first, and what the wait's entry names last. Where the read keeps no
+    /// waits, every step is owed.
     #[inline(always)]
-    fn step_due(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> bool {
+    fn step_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> (bool, bool) {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let read = face.site.facts().read();
         let due = pass.now_us >= face.words.read.due.pump_us();
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let owed = true;
         #[cfg(any(feature = "listen", feature = "group"))]
         let due = due || wz_session_core::due_word::is_due(&face.words.due_word.0, pass.now_ms);
-        due
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let owed = {
+            let facts = face.site.facts();
+            #[cfg(wz_runtime_link_owes)]
+            let owes = || facts.owes_write();
+            #[cfg(not(wz_runtime_link_owes))]
+            let owes = || false;
+            due || pass.every
+                || pass.ready.contains(face.words.row)
+                || read.holds_input
+                || read.waits_for_buffer
+                || Self::waits_for_place(read)
+                || owes()
+                || facts.wait().is_none()
+        };
+        (due, owed)
     }
 
     /// Whether the link whose read told `read` waits for the holder of its face's place, which
@@ -14427,37 +14456,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn waits_for_place(read: ReadFacts) -> bool {
         cfg!(wz_place_waits) && read.waits_for_place
-    }
-
-    /// Whether a pass at `pass`'s reading steps `face`'s pump, its read slot held, with nothing of
-    /// the session held: the pass's wait found the face's entry ready, or every face as
-    /// ready; the face gives no entry of its own a wait could find (a link that waits in its own
-    /// loop, or none); its facts, `read`, say its link holds input already taken from its stack or
-    /// waits for a buffer or for the holder of its place, or it owes its stack a write; or its own
-    /// time came (`due`, `Self::step_due`). A chain staged in its Router is the pump's due (`Self::walk`). What the
-    /// caller holds is asked first, and what the wait's entry names last: a face the wait found
-    /// ready asks its row nothing.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(always)]
-    fn step_owed(
-        &self,
-        face: &DirectFace<L, C, Abi>,
-        pass: &QuietPass<'_>,
-        read: ReadFacts,
-        due: bool,
-    ) -> bool {
-        let facts = face.site.facts();
-        #[cfg(wz_runtime_link_owes)]
-        let owes = || facts.owes_write();
-        #[cfg(not(wz_runtime_link_owes))]
-        let owes = || false;
-        due || pass.every
-            || pass.ready.contains(face.words.row)
-            || read.holds_input
-            || read.waits_for_buffer
-            || Self::waits_for_place(read)
-            || owes()
-            || facts.wait().is_none()
     }
 
     /// Whether `face`'s row is owed a look that no entry of a wait and no time of its life bring:
@@ -14916,13 +14914,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn with_faces_lent<U>(
         &self,
         waits: bool,
-        f: impl FnOnce(&[&DirectFace<L, C, Abi>]) -> U,
+        f: impl FnOnce(&FewFaces<&DirectFace<L, C, Abi>>) -> U,
     ) -> Option<U> {
         #[cfg(test)]
         if !waits && self.takes.lends_no_slot.load(Ordering::Relaxed) {
             return None;
         }
-        let (mut faces, mut slots) = (Vec::new(), Vec::new());
+        let (mut faces, mut slots) = (FewFaces::default(), FewFaces::default());
         for face in self.turned() {
             #[cfg(wz_leaders)]
             let slot = if waits {
@@ -15568,7 +15566,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the transport sweeps its chains before it reads (`UnicastTransport::begin_input`). A pass
     /// between two fragments of one message then reads the face as it reads any other batch, with
     /// no look at the face's life for the chain the first fragment staged. The walk is `Due` where
-    /// the face's time came (`due`, `Self::step_due`) or something was asked of its session from
+    /// the face's time came (`due`, `Self::step_owed`) or something was asked of its session from
     /// outside, `Resume` otherwise, the row's Router lent to the receive for each unit it takes
     /// (`LinkRx`).
     fn walk(

@@ -158,9 +158,9 @@ jobs:
     env:
       WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
-      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","gate-tests","lane-digests","measurements","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-opcount","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","upper-testers","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream"]' }}
+      # Where the plan step wrote no outputs (a planner that did not plan) or the plan job did not
+      # pass, each job's guard runs it: no list of the jobs is kept here. A matrix has every row.
+      jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
       # The census's shards, read from the commit this run judges by a step of its own before the
@@ -199,8 +199,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
         # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
-        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
-        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # syntax) has the outputs it may have written emptied, so every job runs by its guard
+        # and each matrix has every row, and keeps a plan saying so for the record of the run's unjudged
         # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
         # parser and this fallback.
         run: |
@@ -316,7 +316,7 @@ jobs:
   verdict-legs:
     name: verdict-leg mutation gate (Layer C0mut, shard ${{ matrix.shard }}/4)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verdict-legs')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verdict-legs')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -535,7 +535,7 @@ jobs:
   nondefault:
     name: non-default feature census (Layer C1cn, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -710,7 +710,7 @@ jobs:
   nondefault-census-join:
     name: census verdict (Layer C1cn, the join of the census shards)
     needs: [plan, nondefault]
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-census-join')) && always() }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-census-join')) && always() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
@@ -792,7 +792,7 @@ jobs:
   nondefault-builds:
     name: non-default feature builds (Layer C1cn, the compile gate and the bundles)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-builds')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-builds')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
@@ -913,7 +913,7 @@ jobs:
   pinned-library:
     name: a pinning repository's C library, built by reference (Layer C1pl)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pinned-library')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pinned-library')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -979,7 +979,7 @@ jobs:
   pico-opcount:
     name: the instructions an operation of the pico library costs (Layers Irg, Irs and Ird)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-opcount')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-opcount')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1090,7 +1090,7 @@ jobs:
   pico-upstream-linux:
     name: zenoh-pico's programs on the host profile's Linux library (Layer Zpu)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux')) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -1196,7 +1196,7 @@ jobs:
   pico-windows-release:
     name: the host profiles' library for Windows, compiled and linked on Linux (Layers C1pw, C1pd)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
@@ -1281,7 +1281,7 @@ jobs:
   z8-upstream:
     name: upstream's tests against the patched graph (Layer Z8, shard ${{ matrix.shard }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'z8-upstream')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'z8-upstream')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     strategy:
@@ -1394,7 +1394,7 @@ jobs:
   z8-examples:
     name: upstream's examples against the patched graph (Layer Z8, examples)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'z8-examples')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'z8-examples')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     env:
@@ -1501,7 +1501,7 @@ jobs:
   dissect:
     name: passive-dissection feature set (Layer C1bn)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'dissect')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'dissect')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -1650,7 +1650,7 @@ jobs:
   verify-coverage:
     name: line and branch coverage (Layer Vcov)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-coverage')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-coverage')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -1721,7 +1721,7 @@ jobs:
   verify-tsan:
     name: ThreadSanitizer over the tests and the C programs (Layer Vtsan)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-tsan')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-tsan')) }}
     runs-on: ubuntu-22.04
     # zenoh-pico's tests against the package's library under the sanitizer build the router at its
     # pin, zenoh-pico and Mbed TLS besides the units and the C programs; not yet timed on a hosted
@@ -1822,7 +1822,7 @@ jobs:
   verify-asan:
     name: AddressSanitizer over the tests and the C programs (Layer Vasan)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-asan')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-asan')) }}
     runs-on: ubuntu-22.04
     # As verify-tsan's: zenoh-pico's tests and what they build over; not yet timed hosted.
     timeout-minutes: 180
@@ -1915,7 +1915,7 @@ jobs:
   verify-miri:
     name: the modules of unsafe code under Miri (Layer Vmiri, shard ${{ matrix.shard }}/2)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-miri')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-miri')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     strategy:
@@ -1971,7 +1971,7 @@ jobs:
   model-checks:
     name: the pico C ABI's sessions under the model checker (Layer C1mc)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'model-checks')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'model-checks')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -2016,7 +2016,7 @@ jobs:
   world-seeds:
     name: the simulated world under its seeds, twice, and under more (Layer C1det)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'world-seeds')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'world-seeds')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -2059,7 +2059,7 @@ jobs:
   measurements:
     name: the measurements, each run by itself (Layer Msr)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'measurements')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'measurements')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -2105,7 +2105,7 @@ jobs:
   offline-build:
     name: consumer bundles built offline (Layer C1ob)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'offline-build')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'offline-build')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -2270,7 +2270,7 @@ jobs:
   nondefault-legs:
     name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/12)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-legs')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-legs')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -2443,7 +2443,7 @@ jobs:
   each-feature:
     name: each feature alone (Layer C1ef, shard ${{ matrix.shard }}/16)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'each-feature')) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'each-feature')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     strategy:
@@ -2619,7 +2619,7 @@ jobs:
   reduced-docs:
     name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/18)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -2765,7 +2765,7 @@ jobs:
     needs: [plan, reduced-docs]
     # `always()`: a shard that went red above the ledger still wrote its file, and a
     # shard that wrote none must fail HERE, by name, rather than skip this job.
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs-settle')) && always() }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs-settle')) && always() }}
     runs-on: ubuntu-22.04
     # The gate is read by its binary, which this job builds cold before it settles.
     timeout-minutes: 30
@@ -2799,7 +2799,7 @@ jobs:
   preflight-lints:
     name: preflight lints (Layer 0)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'preflight-lints')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'preflight-lints')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -2964,7 +2964,7 @@ jobs:
   python-determinism:
     name: Python selftests run twice (Layer C0det)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'python-determinism')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'python-determinism')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -3054,7 +3054,7 @@ jobs:
   lane-digests:
     name: every declared lane's digest (Layer C0ld)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'lane-digests')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'lane-digests')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -3117,7 +3117,7 @@ jobs:
   gate-tests:
     name: the gates' tests, and each gate held to its reads (Layer C0wv)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-tests')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-tests')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -3182,7 +3182,7 @@ jobs:
   formal-models:
     name: formal models, judged by SCE's judge (Layer FM, shard ${{ matrix.shard }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'formal-models')) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'formal-models')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -3256,7 +3256,7 @@ jobs:
   capi-c-arms:
     name: §5.27 api-compat-c — the ABI arms and the second oracle (C1ce + arms gate)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms')) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms')) && !inputs.change }}
     runs-on: ubuntu-22.04
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -3801,7 +3801,7 @@ jobs:
   e2e-demo:
     name: demo-spawning router e2e lanes (Layers E3..E6u)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
@@ -4020,7 +4020,7 @@ jobs:
   e2e-demo-pico:
     name: demo-spawning pico e2e lane (Layer E)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo-pico')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo-pico')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 18
     steps:
@@ -4124,7 +4124,7 @@ jobs:
   upper-testers:
     name: the conformance suite's upper testers (Layer C1ut)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'upper-testers')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'upper-testers')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -4214,7 +4214,7 @@ jobs:
   e2e-router-scale:
     name: router-hat data-plane scaling and the wz mesh client (Layers E7s, E7m)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-router-scale')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-router-scale')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -4295,7 +4295,7 @@ jobs:
   portability:
     name: portability (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'portability')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'portability')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

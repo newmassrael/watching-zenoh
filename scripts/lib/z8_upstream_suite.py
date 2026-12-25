@@ -92,6 +92,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import census_shard_plan  # noqa: E402  (the one cost planner of the sharded lanes)
+import first_error  # noqa: E402
 import upstream_feature_census as ufc  # noqa: E402
 import z8_expectation_gate as gate  # noqa: E402
 
@@ -1607,9 +1608,9 @@ def run(
                 size, told = log.stat().st_size, True
 
 
-def first_errors(log: pathlib.Path, limit: int = 3) -> list[str]:
-    errs = [l.strip() for l in log.read_text(encoding="utf-8", errors="replace").splitlines() if l.startswith("error")]
-    return errs[:limit]
+def first_errors(log: pathlib.Path) -> list[str]:
+    """The compiler's first errors of a build's log, as many as a report keeps."""
+    return first_error.first_errors(log.read_text(encoding="utf-8", errors="replace"), 3)
 
 
 def failed_tests(log: pathlib.Path) -> list[str]:
