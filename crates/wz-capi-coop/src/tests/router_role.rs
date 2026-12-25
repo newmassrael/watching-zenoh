@@ -2334,7 +2334,7 @@ mod routed_queries {
         use wz_session_core::policy::{EntityTimestampOptIn, ReplyAutoTimestamp};
         use wz_session_core::query_sink::{ErrParts, ReplyMeta};
         use wz_session_core::sample::TimestampHint;
-        type Stamps = Arc<Mutex<Vec<(String, Option<Vec<u8>>)>>>;
+        type Stamps = Arc<wz_host_sync::Mutex<Vec<(String, Option<Vec<u8>>)>>>;
         let all = TimestampingEnabled::all(true);
         let (on, off) = (ReplyAutoTimestamp::On, ReplyAutoTimestamp::Off);
         let (opts_in, takes_part) = (EntityTimestampOptIn::On, EntityTimestampOptIn::Off);
@@ -2420,14 +2420,14 @@ mod routed_queries {
                                 _ => reply.keyexpr.rsplit('/').next().unwrap_or_default(),
                             };
                             let stamp = reply.timestamp.map(|stamp| stamp.zid.to_vec());
-                            into.lock().unwrap().push((name.to_owned(), stamp));
+                            into.lock().push((name.to_owned(), stamp));
                         }),
                     )
                     .expect("the engine asks a get");
-                    sim.turns_until("the five answers", || seen.lock().unwrap().len() == 5);
+                    sim.turns_until("the five answers", || seen.lock().len() == 5);
                     let own = stamps.then(|| wz_capi_port::SessionApi::zid(&*hub).to_vec());
                     assert_eq!(
-                        *seen.lock().unwrap(),
+                        *seen.lock(),
                         [
                             ("put".to_owned(), own.clone()),
                             ("del".to_owned(), own),

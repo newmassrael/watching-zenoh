@@ -4931,6 +4931,7 @@ mod alive {
     #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
     #[test]
     fn a_members_token_with_no_row_has_its_publishers_cache_asked_for() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         use wz_ext_pubsub::advanced_subscriber::{
             AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
         };
@@ -4947,7 +4948,7 @@ mod alive {
                 .open(&network, 2, member_config(2, GROUP).under(limits))
                 .expect("the second joins");
             members_know_each_other(&turns, &first, &second);
-            let asked = Arc::new(Mutex::new(0_usize));
+            let asked = Arc::new(AtomicUsize::new(0));
             let count = asked.clone();
             first
                 .declare_entity_on_wire(
@@ -4959,7 +4960,7 @@ mod alive {
                         false,
                         false,
                         crate::tests::answering(&first, move |_query, _out| {
-                            *count.lock().unwrap() += 1;
+                            count.fetch_add(1, SeqCst);
                         }),
                     ),
                 )
@@ -4969,7 +4970,7 @@ mod alive {
                 .with_history(HistoryConfig::new().detect_late_publishers());
             let _subscriber = EngineSubscriber::declare(&second, "demo/data", options, |_| {})
                 .expect("the subscriber declares on the cooperative engine");
-            let asks = || *asked.lock().unwrap();
+            let asks = || asked.load(SeqCst);
             turns.until("the startup get", || asks() == 1);
             let announce = |key: &str| {
                 first
