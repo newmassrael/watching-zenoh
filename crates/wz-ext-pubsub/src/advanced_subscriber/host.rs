@@ -1449,9 +1449,8 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
 
         // The startup get, after the live subscription, so a live sample that arrives during it
         // is held until the history is in.
-        // Refused out of the column's turn, it may have missed the word of room: asked once more
-        // in the turn, which that word waits for.
-        if history.is_some() && ask_owed_history(shared) {
+        // Owed since the part was made, it is asked for as any owed history is.
+        if history.is_some() {
             walk(shared.walker(), Entry::GetRoom { last: false });
         }
 
@@ -1669,20 +1668,24 @@ unsafe fn write_shared_part<E: SubscriberHost>(
             // The machine hands nothing on itself: its host's column hands its samples to the
             // application's callback and its holes to the listeners, both kept beside it.
             |cell, hold| {
-                State::write_in(
+                let state = State::write_in(
                     cell,
                     hold,
                     host_out(place),
                     options.recovery.is_some(),
-                    // The startup get, counted as an owed one is taken up (`ask_owed_history`).
-                    if history.is_some() { 2 } else { 0 },
+                    0,
                     history
                         .as_ref()
                         .and_then(|h| h.sample_depth)
                         .unwrap_or(usize::MAX),
                     period.is_some() && options.periodic_jobs.linked() == PeriodicJobs::PerSource,
                     options.contract,
-                )
+                );
+                // What is live is held back for the startup get from here on.
+                if history.is_some() {
+                    state.owe_history(false);
+                }
+                state
             },
             callbacks.on_sample,
             callbacks.scope,
@@ -1896,52 +1899,52 @@ fn ask<E: SubscriberHost>(
     }
 }
 
-/// Ask for a history on the key `on` names, under the bounds of the subscriber's history: one the
-/// engine has no row for is owed ([`State::owe_history`]) until it has.
+/// Ask for a history on the key `on` names, under the bounds of the subscriber's history. Whether
+/// it is owed now, as the engine has no row for its get ([`State::owe_history`], `counted` its
+/// own).
 ///
 /// # Safety
 /// As [`decide`]'s.
-unsafe fn ask_history<E: SubscriberHost>(shared: &Shared<E>, on: GetOn<'_>, finish: Finish) {
+// Out of line: a late publisher's, a link's and an owed history are asked for by this one body.
+#[inline(never)]
+unsafe fn ask_history<E: SubscriberHost>(
+    shared: &Shared<E>,
+    on: GetOn<'_>,
+    finish: Finish,
+    counted: bool,
+) -> bool {
     let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
-    if ask(shared, on, &parameters, finish) {
+    let refused = ask(shared, on, &parameters, finish);
+    if refused {
         // The refused get's end ran within the ask, and this walk holds the column's turn, so
         // nothing went on between that end and this.
         // SAFETY: the caller's.
-        unsafe { decide(shared, State::owe_history) };
+        unsafe { decide(shared, |state| state.owe_history(counted)) };
     }
+    refused
 }
 
-/// Ask for every publisher's history if it is owed and may be asked for now.
+/// Ask for every publisher's history if it is owed and may be asked for now, or, when `last`, end
+/// it as one no publisher answered: no row came in the time its get would have had. Of the two
+/// counts it is taken up with, the get's is given back by the get's end and the debt's here, after
+/// it, so nothing is let go of before it is known whether the get was taken.
 ///
 /// # Safety
 /// As [`decide`]'s.
-unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>) {
-    // SAFETY: the caller's.
-    if unsafe { decide(shared, State::takes_owed_history) } {
-        ask_owed_history(shared);
-    }
-}
-
-/// Ask for every publisher's history, counted twice as [`State::takes_owed_history`] counts it: the
-/// count that is not the get's is given back once the get was taken, whose end may have run
-/// already, and stays the debt's where it was refused. Whether it was. Asked in the column's turn or,
-/// as the startup get, out of it, so the state is reached through the column alone.
-// Out of line: the startup get and an owed one are this one body.
+// Out of line: a get's end, a late publisher with no row and the word of room come here.
 #[inline(never)]
-fn ask_owed_history<E: SubscriberHost>(shared: &Shared<E>) -> bool {
-    let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
-    if !ask(shared, GetOn::History, &parameters, Finish::History) {
+unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
+    // SAFETY: the caller's.
+    if !unsafe { decide(shared, State::takes_owed_history) } {
+        return;
+    }
+    if last {
         finish_get(shared, Finish::History);
-        return false;
+    // SAFETY: the caller's.
+    } else if unsafe { ask_history(shared, GetOn::History, Finish::History, true) } {
+        return;
     }
-    if let Some((engine, row)) = shared.walker() {
-        in_turn(&engine, row, |shared| {
-            // SAFETY: in the column's turn, no borrow of the state standing, as none stands across
-            // the ask this follows.
-            unsafe { decide(shared, State::owed_history_refused) };
-        });
-    }
-    true
+    finish_get(shared, Finish::History);
 }
 
 /// A late publisher's liveliness token, walked: on a `Put`, open a slot for the detected publisher
@@ -1975,7 +1978,7 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
                 Some(key) => {
                     let row = state.late_source(key, now);
                     if row.is_none() {
-                        state.owe_history();
+                        state.owe_history(false);
                     }
                     row.map(Finish::Source)
                 }
@@ -1991,14 +1994,14 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     };
     let Some(finish) = finish else {
         // SAFETY: the caller's.
-        return unsafe { pay_history(shared) };
+        return unsafe { pay_history(shared, false) };
     };
     let on = match &key {
         Some(SourceKey::Sequenced(source)) => GetOn::Source(source.zid(), source.eid()),
         _ => GetOn::Token(token.keyexpr),
     };
     // SAFETY: the caller's.
-    unsafe { ask_history(shared, on, finish) };
+    unsafe { ask_history(shared, on, finish, false) };
 }
 
 /// Mark the publisher `source` alive or gone, as its liveliness token says, for the sweep that
@@ -2115,19 +2118,10 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             unsafe { hand_run(shared, run, None) };
             // One owed while this get of every history was out is asked for now.
             // SAFETY: as above.
-            unsafe { pay_history(shared) };
+            unsafe { pay_history(shared, false) };
         }
         // SAFETY: as above.
-        Entry::GetRoom { last: false } => unsafe { pay_history(shared) },
-        // No row came in the time a get of the owed history would have had: it ends as one no
-        // publisher answered, each of the two counts it is taken up with given back.
-        Entry::GetRoom { last: true } => {
-            // SAFETY: as above.
-            if unsafe { decide(shared, State::takes_owed_history) } {
-                finish_get(shared, Finish::History);
-                finish_get(shared, Finish::History);
-            }
-        }
+        Entry::GetRoom { last } => unsafe { pay_history(shared, last) },
         Entry::Tick(job @ (Job::Periodic | Job::Source(_))) => {
             let mut from = 0;
             // Each get is asked with the state let go of, and the next read after it.

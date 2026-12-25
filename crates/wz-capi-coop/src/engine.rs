@@ -26298,7 +26298,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::walk_column`].
     // Walked in the column's turn with no lock of the session held; the row is held by a call
     // begun on it meanwhile.
+    // Out of line: a live sample's walk is its delivery's own (`Self::walk_turn`).
     #[cfg(feature = "advanced")]
+    #[inline(never)]
     pub(crate) fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         let call = {
             let Some(core) = self.live() else {

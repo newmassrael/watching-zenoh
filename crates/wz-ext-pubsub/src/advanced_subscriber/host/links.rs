@@ -165,7 +165,7 @@ unsafe fn ask_now<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket) {
         return;
     };
     // SAFETY: the caller's.
-    unsafe { ask_history(shared, GetOn::Peer(peer), Finish::Link(ticket)) };
+    unsafe { ask_history(shared, GetOn::Peer(peer), Finish::Link(ticket), false) };
 }
 
 /// `query` addressed to `peer` alone, over the link that reaches it: a node no link reaches is

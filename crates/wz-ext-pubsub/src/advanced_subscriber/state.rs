@@ -2671,10 +2671,12 @@ impl State {
     /// owed, however many publishers were passed over, numbered or not, since its key reaches each
     /// one's cache and a source that has a row takes nothing of its own again. Until that get ends
     /// the machine holds back what it holds back while one is out, so a history that comes late is
-    /// not older than what was delivered.
+    /// not older than what was delivered: the debt is counted once, by the call that makes it
+    /// unless `counted` says the count it was taken up with ([`Self::takes_owed_history`]) is
+    /// still held.
     #[cfg(feature = "engine-host")]
-    pub(super) fn owe_history(&mut self) {
-        if !core::mem::replace(&mut self.history_owed, true) {
+    pub(super) fn owe_history(&mut self, counted: bool) {
+        if !core::mem::replace(&mut self.history_owed, true) && !counted {
             self.global_pending_queries += 1;
         }
     }
@@ -2691,14 +2693,6 @@ impl State {
             self.global_pending_queries = 2;
         }
         takes
-    }
-
-    /// The get of the owed history found no row either: it stays owed, on the one count left of
-    /// the two its asking held.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn owed_history_refused(&mut self) {
-        self.owe_history();
-        self.global_pending_queries -= 1;
     }
 }
 
