@@ -387,7 +387,7 @@ pub(crate) static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_querier_t>(),
     declare: crate::door::Declare::Entity(QUERIER_FACTS),
-    background: false,
+    needs_block: true,
 };
 
 /// A querier's facts: pico declares its whole key
@@ -482,12 +482,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
-    crate::get::get_on_querier(
-        querier,
-        options,
-        crate::get::parameters_in(parameters, parameters_len),
-        callback,
-    )
+    crate::get::get_on_querier(querier, options, parameters, parameters_len, callback)
 }
 
 /// The handle of the querier `querier` names, for a get through it: a null pointer and a block

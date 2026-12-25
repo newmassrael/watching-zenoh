@@ -121,7 +121,7 @@ frame, so what a run of Pushes before it put off is done before its callback run
 walk handed it.
 
 The lend happens inside the link's lend of its unit, not after it, because most links keep
-nothing they read (`SessionDatagramLink::keeps_input` is false by default: a memory link, the
+nothing they read (`SessionDatagramLink::lend` says so of each unit by default: a memory link, the
 acceptor of a board, a fuzz feed, the simulator's links that keep nothing): once the link's lend
 returned, no turn can borrow their bytes again. Lending in the link's lend is one body for every
 link and every build, with no copy and no RAM.
@@ -1001,7 +1001,7 @@ every record, a Push's among them, which has no ask. It lies now at the end of t
 (`RowBody`): one room a row, which the holder of the row's read slot alone reaches, so two readers of two
 rows never share one and two of one row never run at once. A link holds 224 B more of heap for it.
 Nothing writes it before the link's first Query (`a_links_room_for_a_query_is_written_by_its_first_query`); the pages
-after an open are not read yet.
+after an open are below.
 
 The bytes S2Q-13 left owed are paid by what a query's arrival did twice:
 
@@ -1020,73 +1020,126 @@ Frames in pdef **M**, a reading of the machine code:
 | `DirectSink::hand_asked` | 680 | 584 |
 | `Session::pin_and_call` | 136 | 88 |
 
-A put's chain has the first and the last of them, a query's the first two. No stack is painted yet.
+A put's chain has the first and the last of them, a query's the first two.
+
+Painted at `89dfe61b691` beside `96fb4cd3be7` **M**, session 2 of the main scene, in bytes. The difference holds what the
+merged main brought too:
+
+| phase | two threads | | one thread | |
+| --- | ---: | ---: | ---: | ---: |
+| a query answered, the deepest | 6,008 | 5,704 | 5,288 | 4,968 |
+| open | 5,384 | 4,168 | 5,264 | 4,344 |
+| a put received | 5,464 | 5,144 | 4,584 | 4,248 |
+| recover | 5,464 | 5,144 | 5,072 | 4,248 |
+| declare | 4,008 | 3,960 | 3,848 | 3,832 |
+
+A query takes 27,630 instructions from 27,940 with two threads, 25,734 from 26,197 with one. The memory after an open
+is 164,288 B from 184,768, and 147,904 from 156,096.
 
 The images of the whole branch, S2Q-12 to S2Q-14 with the closing of links under them, against main
 `80bf85885ad` **M**: nostd +56, pdef +64, api +144, RAM 0. S2Q-13 read against `c1f7a59a090` nostd +72, pdef +480,
 api +544; the step's own figures in its row are the difference of the two, over two mains.
 
-### 9.11 S2Q-15: a Push and a Declare handed as a Query is, and the records walked after the take
+### 9.11 S2Q-15: one walk reads every record of a Frame, and is run once the take returned
 
-Not built. Written before it is, for what it is to prove. Frames are the measuring lane's, the form of
-two threads at `6ea73786120` **M**; what is to come of them is a difference of frames and no reading **E**.
+Step a is built, step b is not. Frames are the measuring lane's, the form of one thread at `a1389efb227` **M**;
+what is to come of them is a difference of frames and no reading **E**.
 
-A put received peaks at 5,288 B with two threads and 4,504 with one, against 2,344 and 1,688. Of the
-frames over its callback, five hold only how the bytes were read:
+A put received peaked at 4,248 B with one thread at S2Q-14 **M**, against 1,688. Of the frames over its callback,
+five hold only how the bytes were read:
 
 | frame | bytes | what of it the callback needs |
 | --- | ---: | --- |
 | `take_held` | 192 | nothing |
-| `StreamFlow::receive` | 336 | the bytes, which lie in the link's buffer |
+| `StreamFlow::receive` | 320 | the bytes, which lie in the link's buffer |
 | the call of a unit (`OnUnit`) | 368 | the Frame's channel, sequence number and priority |
 | `walk_behind_front` | 576 | nothing |
 | `lend_view` of the Push | 592 | the Push's view |
 
-**Where a repeat is told.** `RepeatSink::take_repeats` compares the bytes at the front of what is left of a
-Frame with the Pushes kept, before any record is decoded **R** (`walk_lent_repeats`, `LentWalk::take_front`).
-A Push with a timestamp, an encoding or an attachment is told by its bytes too. So a Push that comes to be
-decoded is not a repeat, and no flag says so: the step asks nothing new.
+**Step a, one walk.** The walk of a Frame stopped before each Request, one body read and handed it, and a loop over
+the two went on. The reason to stop was the Request's view, which lay under its queryable; since S2Q-7 and S2Q-9 a
+Query is handed after its read returned, so the walk can read it and hand it itself
+(`EachRecord::request_read`). The loop is gone and each record is read by one body.
 
-**Step a, in the walk of a Frame.** A Request is not decoded by the walk: the walk stops before it, one read
-decodes it, and it is handed once that read returned (`walk_lending_requests`, `lend_request`) **R**. A Push the
-host does not know and a Declare take the same way: 576 and 592 leave the chain of a Push. The loop reads
-on in the same take, so no record costs a stop of its link, which cost a query 404 to 430 instructions
-(9.6) **M**. Leaving each such record until the take returned, as a Query is left, would cost that for each
-one with a record behind it, and a run of Declares, handed under one hold of the session today, would
-take the session for each.
+**What fills `walk_behind_front`.** 576 is 520 of frame, 48 of saved registers and the return address. The sample a
+kept Push is compared with (`SampleRef`) takes 192 of it, a reader's cursor 64 twice, the key's view 56 and the
+records' hand 72. All but one cursor and the hand are `RepeatedPush::keep`'s, which reads a Push's bytes again after
+the walk handed it: it is a body of its own now, off every callback's chain. About 366 leave the walk **E**, for a
+Push and for a Declare alike. The frame of the speed build at this step is not read.
+
+**What a does not move.** `lend_view` of a Push keeps its 592. Handing a Push after its read, as a Query is, takes its
+view into the row: `PushRead` is 512 B against the 216 of the room a Query is left in, 296 more of heap for each link.
+It is left to the third step, which gives the view, the key's row and the sample one room.
+
+**The scenes that are over.** One thread, session 2, against 4,152, the chains read on main `57d5640d7da` **M**. The
+walk's frame is 592 there, so about 382 leave it, or 366 by the frame of `a1389efb227`; the smaller is taken:
+
+| scene, phase | peak **M** | with step a **E** | whose chain |
+| --- | ---: | ---: | --- |
+| watch, open | 4,424 | 4,424 | the open's (`place_in`, `state_input`), no frame of the receive in it |
+| second, open | 4,264 | 4,264 | the open's |
+| second, warm-reset | 4,280 | 3,914 | a put received, `walk_behind_front` in it |
+| built, warm-publisher-schema | 4,408 | 4,042 | a Declare received, if the chain listed is the peak's: its frames sum to 3,304, not 4,408 |
+
+So step a does not bring the cell under its limit: the open of the watch scene holds it (4,552 in the official run),
+and that is the open's lane to move. Of the receive it is enough for a put, and for a Declare if the chain is the one
+listed. Step b takes three frames more off the same chains, 928 at that main.
+
+**The library's code.** The release of two threads, functions both products have, `4b5e47a8740` against
+`57d5640d7da` **M**:
+
+| body | was | is | what it is |
+| --- | ---: | ---: | --- |
+| `DirectSink::walk_lent` | 9,162 | 167 | held the next two inlined |
+| `DirectSink::take_repeats` | in it | 4,939 | the repeats of a Frame's front |
+| `walk_behind_front` | in it | 2,555 | the walk of the records behind them |
+| `repeated_push::read_body` | none | 1,037 | new work: a repeat known by its body's header |
+| `walk_lending_requests` | 618 | 959 | the loop over the walk |
+
+The first three are one body in three parts, 1,501 less than it was; no old body stands beside them. The five together are
+123 less. Step a deletes the last, 959, whole; what the walk grows by for reading a Request is 165 in the pdef image and
+is not read in this library.
+
+**The images** of step a over main `57d5640d7da` **M**: nostd -544, pdef -816, api -816, RAM 0. `ship` is not read.
+
+| | lines of code added | deleted |
+| --- | ---: | ---: |
+| step a, product | 69 | 387 |
+| step a, tests | 93 | 88 |
+| step b, product | not counted | not counted |
+
+Step b is there for the 880 B, and deletes the wait of a Query for its take. Its lines are stated with the count of a
+burst, before it is written, and where it adds more than it deletes, why.
 
 **Step b, after the take.** The unit's call answers a Frame with where its records begin, and the face's
-read walks them once the take returned: 192, 336 and 368 leave the chain of every record, a repeated Push
+read walks them once the take returned: 192, 320 and 368 leave the chain of every record, a repeated Push
 among them, whose limit no other step reaches. Then no record waits by itself.
 
-**What is lent past the read.** The bytes lie in a buffer the link holds past its receive until the reader
-says it is done (`leave_lent`, `let_go_lent`), as they do for a Query since S2Q-11 **R**. The view borrows the
-bytes alone, not the frame it was decoded in, so it can be moved to the row's room (9.10), which one
-walk at a time reaches. Step a hands it before the walk reads on. Its size is not read yet: a view larger
-than a Query's ask, 224 B, is so much more heap in a row.
+The bytes lie in a buffer the link holds past its receive until the reader says it is done (`leave_lent`,
+`let_go_lent`), as they do for a Query since S2Q-11 **R**.
 
 **What has to be shown before it lands.**
 
 | to hold | by |
 | --- | --- |
 | records reach the host in the order of the wire, a repeat behind a new Push among them | a test over a batch of both |
-| a Push read is kept for its repeats with the bytes it had | the test of a repeat after a Push of the row's room |
 | a run of Declares takes the session once | the count of holds a Declare run has today |
 | a record that does not decode ends the link as it does now, those before it handed | the walk's error tests |
-| step b: the link goes on at the end of the records, which a Frame does not state | a batch with a transport message behind its Frame |
-| a burst of Frames in one read costs no more | the count of a burst; if it does, step b waits |
+| the link goes on at the end of the records, which a Frame does not state | a batch with a transport message behind its Frame |
+| a burst of Frames in one read costs no more | the count of a burst, first; if it does, step b waits |
 
 **The receive a query was asked once more.** S2Q-9 had a query's link asked to receive three times and not two; S2Q-10
 and S2Q-11 took that back (9.7), and step b keeps it so: the walk after the take tells the link where the
 records ended, and does not ask it to receive for that.
 
-**What goes.** Step a: the arms of a Push and a Declare in the walk of the other records, and `KnowsRepeats`'s count of
-them there. Step b: the wait of a Query for its take (`AskPlace::after_take`, `waits`), the stop of a walk inside a Frame at a
-Query, and the hand after each take (`hand_left`).
+**What goes with step b.** The wait of a Query for its take (`AskPlace::after_take`, `waits`), the stop of a walk inside
+a Frame at a Query, and the hand after each take (`hand_left`).
 
-**What it comes to.** With S2Q-14, two threads: 5,288 to about 2,970 **E**, over the limit by about 630. The rest is
-`hand_lent_push_held`, 1,024: the row a key is composed in, 264, and the sample, 176, which can lie in the row's room
-as well. No figure of one thread is summed: its chain has other frames.
+**The third step.** `hand_lent_push_held`, 1,024 with two threads: the row a key is composed in, 264, and the sample, 176,
+which can lie in one room of the row with the Push's view.
+
+**A query with a policy** took 294 instructions more at `705ac2c67ac`, as a plain query did (283). The plain query came
+back to where it was and that one did not; the cause is not read, and the cell is won.
 
 ## 10. After S2: a Request's view under its delivery
 
