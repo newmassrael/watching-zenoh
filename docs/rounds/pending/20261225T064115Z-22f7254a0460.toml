@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The reader of a lane's inputs says where it could not read. A lane or job whose cargo call it cannot read is keyed by the whole tree, and the reason used to name the shape of the call alone, so its reader had to guess which of a hundred scripts held it; two guesses were wrong, and a declaration was removed on the second. The reason now holds the file, the lines, and the way the reader came there: each text on it, and for a module the one name that leads on and the importer that asked for that name.
+'''
+changes = '''
+- scripts/lib/lane_digest.py: a cargo call keeps its words, a reading keeps the reading that led to it, and an opaque reason prints both.
+- scripts/lib/lane_digest.py: a module read for several importers' names at once is followed by the one name that reaches the call (`_asked_way`).
+'''
+verification = '''
+- lane_digest.py --selftest: 528 cases, four of them new (the line of a call, a call two scripts down, two importers of one module in both orders).
+- lane_digest.py --record C0s: one reason, scripts/pico-compare.sh:3840 by way of capi_library_build.own_plan and wz_package.fixture_findings.
+- land_preflight.py --tip: rc 0.
+'''
+carry = '''
+- The way found is a false one: a comprehension's variable named package is read as the module's function package. The reader is to know a name a function binds itself.
+'''
