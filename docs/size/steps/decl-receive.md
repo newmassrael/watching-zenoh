@@ -1465,3 +1465,36 @@ declared on counts one more.
 What goes: the count of the entities of the listeners' kind and the reading of what a filter is owed (`listeners_owed`).
 A build without the feature judges no such bound and holds none of this, so no cell of the default profiles moves by it.
 Memory: none.
+
+## 18. A row taken in one body: DRX-17
+
+Section 17 is the branch `drx-answer-fields-1226`'s.
+
+A row a peer's declaration takes is a slot of a chain table, which no handle names and whose cell its
+owner writes. It was taken by the body that takes a slot of a table with handles, so each take made a
+handle of the slot, a description of the cell and a place in it, and read none of them. Instructions of
+one row, counted along the path of a free slot in the `api` image of main `fa15374d30a`:
+
+| | before (M) | after (E) |
+|---|---:|---:|
+| `ChainSlots::take` | 24 | 28 |
+| `take_span_slot`, with the description | 36 | 0 |
+| `SpanCols::place` | 12 | 0 |
+| `RawSlots::take`, with the handle's word | 36 | 0 |
+| a row | 108 | 28 |
+
+The two steps the bodies share stay one each: a free slot off the list (`Core::take_free`), and a slot
+added after the last (`add_slot`), which the tables with handles wrap in theirs (`add_span_slot`).
+What goes: the cell's writer that writes nothing, and the stride a taker handed in, which the head
+already keeps. Memory: none.
+
+## 19. A declaration handed on in one frame: DRX-18
+
+- **The observer's entry.** An engine hands a Declare to the observer at one place, and the frame
+  between the two was a call, the registers it kept and the arguments again: about 50 of the 246 the
+  two bodies ran for a watcher's own key (E, counted there). It is written into its caller.
+- **A kept key's block.** The walk of the key arena asked each block of its kind and of its length. Both
+  lie in one word, one over the other, so one compare asks both: about 5 of the 22 a block (E).
+
+Not measured. A stack bound reads the two frames as one: what runs beside the observer in the caller,
+the lending of a token, now stands on both.
