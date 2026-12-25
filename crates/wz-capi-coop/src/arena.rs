@@ -5542,12 +5542,40 @@ pub trait ArenaMemory: Sync {
         None
     }
 
+    /// Whether a program uses its session's block again as the session's last holder lets go of it,
+    /// told of the release by nothing else or promised it then: such a holder waits for the peers
+    /// of a closed session's links, where any other leaves the session to the reads of the program's
+    /// other sessions (`wz_runtime_coop::reading_out`). `false` unless the memory says so, by
+    /// [`goes_back_at_the_drop!`](crate::goes_back_at_the_drop).
+    #[cfg(wz_reads_out_beside)]
+    fn goes_back_at_the_drop(&self) -> bool {
+        false
+    }
+
     /// Give back what [`Self::reserve`] gave.
     ///
     /// # Safety
     /// `base` is what [`Self::reserve`] gave for `layout`, it is given back once, and nothing
     /// uses it after.
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout);
+}
+
+/// The method `ArenaMemory::goes_back_at_the_drop` of a memory outside this crate, which a build
+/// whose sessions never outlast their last holder has not: the trait's, or nothing.
+#[cfg(wz_reads_out_beside)]
+#[macro_export]
+macro_rules! goes_back_at_the_drop {
+    ($method:item) => {
+        $method
+    };
+}
+
+/// The method `ArenaMemory::goes_back_at_the_drop` of a memory outside this crate, which a build
+/// whose sessions never outlast their last holder has not: the trait's, or nothing.
+#[cfg(not(wz_reads_out_beside))]
+#[macro_export]
+macro_rules! goes_back_at_the_drop {
+    ($method:item) => {};
 }
 
 /// The allocator, asked once for the whole arena and given it back when the session is let go:

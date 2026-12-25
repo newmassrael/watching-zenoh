@@ -111,7 +111,7 @@ enum Heard {
 }
 
 /// How many bytes written to `link` the program's host has not acknowledged.
-fn unacknowledged(link: &TcpStream) -> libc::c_int {
+pub fn unacknowledged(link: &TcpStream) -> libc::c_int {
     let mut queued: libc::c_int = 0;
     // SAFETY: the descriptor is the link's, open while the link is borrowed, and the ioctl writes
     // one int into the place it is given.
@@ -121,7 +121,7 @@ fn unacknowledged(link: &TcpStream) -> libc::c_int {
 }
 
 /// All that is left of the stream of `link`, up to its end or its reset.
-fn read_to_its_end(link: &mut TcpStream) -> Vec<u8> {
+pub fn read_to_its_end(link: &mut TcpStream) -> Vec<u8> {
     link.set_nonblocking(true).expect("a link that is asked");
     let mut stream = Vec::new();
     let mut some = [0; 1024];
@@ -141,7 +141,7 @@ fn read_to_its_end(link: &mut TcpStream) -> Vec<u8> {
 }
 
 /// Wait for the program to print `line`; one that ends without it fails here with what it said.
-fn says(program: &mut ChildGuard, capture: &mut File, line: &str) {
+pub fn says(program: &mut ChildGuard, capture: &mut File, line: &str) {
     until(format!("the program's {line:?}, or its end"), || {
         // Asked before its words are read: what an ended program printed is all there.
         let ended = program

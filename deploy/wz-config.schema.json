@@ -1380,7 +1380,7 @@
               "x-zext-wire": "visible"
             },
             "link-activation": {
-              "description": "When a session whose read task does not start with its open opens its links: its listeners, its groups and its dials.",
+              "description": "When a session opens its links: its listeners, its groups and its dials.",
               "enum": [
                 "at-open",
                 "at-first-run"
