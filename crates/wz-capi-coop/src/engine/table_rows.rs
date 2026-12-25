@@ -242,6 +242,10 @@ mod tests {
         #[cfg(wz_pushes_apart)]
         let [first, second] = rows.published;
         let spans: &[(usize, usize)] = &[
+            #[cfg(wz_owes_answers)]
+            span(rows.owed.rows),
+            #[cfg(wz_owes_answers)]
+            span(rows.owed.bytes),
             #[cfg(feature = "ticker")]
             span(rows.jobs),
             #[cfg(feature = "replay-cache")]
