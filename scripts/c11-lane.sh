@@ -249,6 +249,8 @@ chart_features() {
 import os
 import sys
 import xml.etree.ElementTree as ET
+sys.path.insert(0, "scripts/lib")
+from sce_feature_model import condition_names
 SCE = "{http://sce.dev/ext}"
 models, read = set(), set()
 for path in sys.argv[1:]:
@@ -258,7 +260,8 @@ for path in sys.argv[1:]:
         continue
     models.update(os.path.normpath(os.path.join(os.path.dirname(path), src)) for src in imported)
     for node in root.iter():
-        read.update((node.get(SCE + "requires") or "").split())
+        if node.get(SCE + "requires") is not None:
+            read.update(condition_names(node.get(SCE + "requires")))
 if not models:
     sys.exit(0)
 if len(models) > 1:

@@ -69,6 +69,7 @@
 use core::fmt;
 use core::ops::ControlFlow;
 
+use crate::id_order::IdOrder;
 use crate::keyexpr_canon::KeyexprRefusal;
 use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
 #[cfg(feature = "shared-key-ids")]
@@ -507,7 +508,7 @@ pub struct LimitSet {
 /// found in. The build's is [`BUILD_POLICIES`], and a test makes one of a policy no build has.
 struct PolicyTable<'t> {
     rows: &'t [PolicyEntry; POLICY_COUNT],
-    by_id: [u8; POLICY_COUNT],
+    by_id: IdOrder<POLICY_COUNT>,
 }
 
 /// [`POLICIES`] with their order.
@@ -523,16 +524,21 @@ impl<'t> PolicyTable<'t> {
 
     /// The place of the policy whose id's bytes are `id`.
     fn place(&self, id: &[u8]) -> Option<usize> {
-        PolicyEntry::place_by(&self.by_id, self.rows, id)
+        PolicyEntry::place_by(self.by_id.of_length(id.len()), self.rows, id)
     }
 }
 
 /// The places of [`SESSION_LIMITS`] in the order of their ids.
-static SESSION_LIMITS_BY_ID: [u8; SESSION_LIMIT_COUNT] = LimitEntry::order_by_id(&SESSION_LIMITS);
+static SESSION_LIMITS_BY_ID: IdOrder<SESSION_LIMIT_COUNT> =
+    LimitEntry::order_by_id(&SESSION_LIMITS);
 
 /// The place in [`SESSION_LIMITS`] of the limit whose id is `id`.
 fn session_limit(id: &str) -> Option<usize> {
-    LimitEntry::place_by(&SESSION_LIMITS_BY_ID, &SESSION_LIMITS, id)
+    LimitEntry::place_by(
+        SESSION_LIMITS_BY_ID.of_length(id.len()),
+        &SESSION_LIMITS,
+        id,
+    )
 }
 
 /// How many words keep a bit for each limit of [`SESSION_LIMITS`].

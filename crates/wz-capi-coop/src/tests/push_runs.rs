@@ -957,10 +957,26 @@ const fn plain(payload: &'static [u8]) -> Said {
     }
 }
 
+/// Whether the bodies of two Pushes begin alike: the same header (put or deletion, a time or none, an
+/// encoding or none, a source or an attachment or neither) and, where no time comes between, the same
+/// encoding behind it.
+fn begin_alike(one: &Said, other: &Said) -> bool {
+    let header = |said: &Said| {
+        (
+            said.payload.is_some(),
+            said.time.is_some(),
+            said.encoding.is_some(),
+            said.source.is_some() || said.attachment.is_some(),
+        )
+    };
+    header(one) == header(other) && (one.time.is_some() || one.encoding == other.encoding)
+}
+
 /// Hold the Pushes of `frame` on one key to being heard as what each says, by a session that kept
-/// the first of them before: in one frame, all of them repeats in one delivery; then each in a frame
-/// of its own, a repeat as well; then in one frame again, whichever was the last. What `more` answers
-/// of the session is sent behind them in each frame.
+/// the first of them before: in one frame, all of them repeats, in one delivery for those that follow
+/// each other and begin alike ([`begin_alike`]); then each in a frame of its own, a repeat as well;
+/// then in one frame again, whichever was the last. What `more` answers of the session is sent behind
+/// them in each frame.
 fn heard_as_repeats(frame: &'static [Said], more: impl Fn(&IpEngine) -> Vec<Said>) {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1006,21 +1022,29 @@ fn heard_as_repeats(frame: &'static [Said], more: impl Fn(&IpEngine) -> Vec<Said
             (repeats(&engine) - before.0, deliveries() - before.1)
         };
         let frame = [frame, &more(&engine)].concat();
+        let turns = frame
+            .windows(2)
+            .filter(|pair| !begin_alike(&pair[0], &pair[1]))
+            .count();
+        assert!(
+            (1..frame.len() - 1).contains(&turns),
+            "CONTROL: some begin alike and some do not"
+        );
         assert_eq!(send(&frame[..1]), (0, 0), "the first is read and kept");
-        assert_eq!(send(&frame), (frame.len(), 1), "{frame:?}");
+        assert_eq!(send(&frame), (frame.len(), 1 + turns), "{frame:?}");
         for said in &frame {
             assert_eq!(send(core::slice::from_ref(said)), (1, 1), "{said:?}");
         }
-        assert_eq!(send(&frame), (frame.len(), 1), "{frame:?}");
+        assert_eq!(send(&frame), (frame.len(), 1 + turns), "{frame:?}");
     });
 }
 
-/// The Pushes of one frame are handed in one delivery, each with its own time, encoding, source and
-/// attachment, whichever of them it says: what one says is not left in the next. Turned red by a
-/// delivery made for each Push that says a part or says another than the last, by one read whole for
-/// it, and by a part of the sample before handed again.
+/// The Pushes of one frame are handed each with its own time, encoding, source and attachment,
+/// whichever of them it says: what one says is not left in the next. Turned red by a delivery made for
+/// each Push that begins as the one before it, by one read whole for a part it says, and by a part of
+/// the sample before handed again.
 #[test]
-fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
+fn the_pushes_of_a_frame_are_handed_each_with_the_parts_it_says() {
     const SCHEMA: Option<(u32, Option<&[u8]>)> = Some((13, Some(b"xy")));
     const NODE: &[u8] = &[0x52; 3];
     const fn said(sn: u32, time: Option<u64>, attachment: Option<&'static [u8]>) -> Said {
@@ -1071,7 +1095,7 @@ fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
 
 /// Pushes of one publisher whose encoding changes with each message, or comes and goes, are repeats
 /// of one kept Push, each handed with its own encoding. Turned red by a Push read whole for its
-/// encoding, by a delivery for each encoding, and by one encoding handed for another.
+/// encoding, by a delivery for each Push of one encoding, and by one encoding handed for another.
 #[test]
 fn a_publishers_changing_encodings_repeat_one_kept_push() {
     const fn said(packed: u32, schema: Option<&'static [u8]>) -> Said {
@@ -1100,8 +1124,8 @@ fn a_publishers_changing_encodings_repeat_one_kept_push() {
 /// the number it says: two that take turns, one of a shorter zid, some that say no source between
 /// them, and one that says the session's own, which the engine hands on as it hands every other
 /// (its reads are not told who the session is: one that is must ask it of a repeat too, before this
-/// is changed). Turned red by a Push read whole for its source, by a delivery for each node, and by
-/// a source of the Push before handed again.
+/// is changed). Turned red by a Push read whole for its source, by a delivery for each node of those
+/// that follow each other, and by a source of the Push before handed again.
 #[test]
 fn nodes_that_publish_on_one_key_repeat_one_kept_push() {
     const fn from(zid: &'static [u8], sn: u32) -> Said {
@@ -1133,8 +1157,9 @@ fn nodes_that_publish_on_one_key_repeat_one_kept_push() {
 }
 
 /// The puts and the deletions of a key repeat one kept Push, each handed as what it is with the time
-/// and the source it says. Turned red by either read whole for it, by a delivery for each turn, and
-/// by a deletion handed as a put or with the payload of the one before.
+/// and the source it says. Turned red by either read whole for it, by a delivery for each of the
+/// deletions that follow each other, and by a deletion handed as a put or with the payload of the one
+/// before.
 #[test]
 fn the_puts_and_deletions_of_a_key_repeat_one_kept_push() {
     const DELETION: Said = Said {
