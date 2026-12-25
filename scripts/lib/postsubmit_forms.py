@@ -24,8 +24,8 @@ bx starts a turn of each set of `[land] after` of bx.toml after each landing by 
 4.6h). A turn holds no landing back: its units ask for the fleet's lowest band. A plan says which units one judges, at the
 commit `BX_LAND_TIP`, over what bx knows of each unit of its set (the file `BX_LAND_KNOWN`).
 
-One turn of a set runs at a time, and the next starts at the newest landing: those between are read with it. The two sets
-do not wait for each other.
+One turn of a set runs at a time, and the next starts at the newest landing: those between are read with it. The sets
+do not wait for each other: these two, and that of the counts (`perf_landings.py --count-plan`).
 
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved, so that main's tip is
 answered for in minutes while the forms' turn runs for hours. A lane is one of them when a landing can break it and nothing else on the way of that
@@ -55,7 +55,7 @@ fails and says both numbers, and the next derivation under it has one that passe
 
 ## A red after a landing
 
-bx's record on the remote is the one place it is kept, of both sets and of any other `[land] after` names, so every clone
+bx's record on the remote is the one place it is kept, of these sets and of any other `[land] after` names, so every clone
 reads the same. `--show`, which land.sh prints at the end of a submission and in `--status`, says of each red unit what it
 printed last and the landings that may have broken it, each with its items and their branches: who repairs it is one of
 those. Which landings they are is bx's to say: those after the last pass up to the first failure, which it narrows by asking
@@ -111,6 +111,7 @@ EXIT_OK, EXIT_USAGE = 0, 2
 #: The sets, as bx.toml names them: the two planned here, and the one perf_landings.py plans.
 LANES_SET, SET = "postsubmit-lanes", "postsubmit-forms"
 COUNTS_SET = "postsubmit-counts"
+SETS = (LANES_SET, COUNTS_SET, SET)
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0", "C0s", "C0wv")
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
@@ -595,7 +596,7 @@ def show(root: Path, doc: dict, chain: list[tuple[str, int]], now: float) -> lis
         return [f"RED: what was judged after main's landings was not read ({why})"]
     turns, reds = after["turns"], after["red"]
     came, items = landed(turns), {item["seq"]: item for item in doc.get("items") or []}
-    out = [f"RED: {hole}" for name in dict.fromkeys([LANES_SET, SET, *(t["set"] for t in turns)]) for hole in holes(name, turns, chain, now)]
+    out = [f"RED: {hole}" for name in dict.fromkeys([*SETS, *(t["set"] for t in turns)]) for hole in holes(name, turns, chain, now)]
     gone = [red for red in reds if chain and dropped(root, red, chain[0][0])]
     for red in reds:
         if red not in gone:
@@ -712,11 +713,11 @@ def selftest() -> int:
             told = holes(SET, [turn(filed, **end), turn(filed)], chain, late)
             expect(f"the last turn that ended is red where it left a unit without a verdict: {want}", len(told) == 1 and told[0].endswith(want), told)
         expect("a red answer is an answer", holes(SET, [turn(filed, asked=1, failed=["a"])], chain, late) == [])
-        both = [turn(filed, name, asked=1, passed=1) for name in (LANES_SET, SET)]
+        both = [turn(filed, name, asked=1, passed=1) for name in SETS]
         doc = {"items": [], "after": {"turns": list(both), "red": []}}
         expect("with nothing red one line says so", len(show(root, doc, chain, late)) == 1 and not show(root, doc, chain, late)[0].startswith("RED"))
         doc["after"]["turns"].append(turn(filed, "another-set", asked=1, why="x"))
-        expect("each set judged after a landing is said, not these two alone", "another-set" in show(root, doc, chain, late)[0])
+        expect("each set judged after a landing is said, not these alone", "another-set" in show(root, doc, chain, late)[0])
         doc["after"]["red"].append({"set": "another-set", "unit": "C0:x", "since": {"commit": filed}, "between": [], "green": {"commit": one}})
         expect("and its red units", any("RED: C0:x" in x for x in show(root, doc, chain, late)))
         # Red if a unit nothing asks for any more is a red of main for ever, or if one main has is taken for such a unit.
@@ -733,7 +734,7 @@ def selftest() -> int:
         expect("they are counted and not said to be red", [x.split()[1] for x in told if x.startswith("RED: ")][:len(stands)] == [u for _, u in stands]
                and told[-1].startswith("3 unit(s) red once") and not any("gone" in x for x in told[:-1]), told)
         expect("a set no turn was taken of is red", show(root, {"after": {"turns": [], "red": []}}, chain, 0.0)
-               == [f"RED: no turn of {name} was taken" for name in (LANES_SET, SET)])
+               == [f"RED: no turn of {name} was taken" for name in SETS])
         git(root, "update-ref", f"refs/remotes/{preflight.REMOTE}/{preflight.TARGET}", filed)
         for queue, want in (((None, "bx ended 2"), "was not read (bx ended 2)"), (({"after": None, "unread": {"the sets": "no ref"}}, ""), "the sets: no ref"),
                             (({}, ""), "it holds none"), (({"after": {}}, ""), "does not read"), (({"after": {"turns": both, "red": []}}, ""), "is red;")):
