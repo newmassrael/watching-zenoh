@@ -1195,6 +1195,58 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
     assert!(owed_to(&tables, 0).is_some());
 }
 
+/// What a face's peer holds is read whole, by the row it was told: the retraction it is owed still,
+/// and each row that stands. The CONTROLS are the row declared since, which no peer holds yet, and
+/// the face that was told nothing. Turned red by `each_told_to` reading the rows of every face, by
+/// one that hands a row the face was not told, or by one that passes over the rows that went.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn what_a_peer_holds_is_read_with_what_it_is_owed_still() {
+    let mut tables = faces_up();
+    let key = declare_key(&mut tables, "demo/held");
+    let stands = subscribe(&mut tables, "demo/held/a");
+    let goes = subscribe(&mut tables, "demo/held/b");
+    let filter = declare_filter(&mut tables, "demo/held/c");
+    tell_all(&mut tables, 0);
+    retract(&mut tables, &goes);
+    subscribe(&mut tables, "demo/held/d");
+    let held = |tables: &Tables, at: usize| {
+        let mut rows = std::vec::Vec::new();
+        tables.each_told_to::<Said<'_>>(at, &mut |row, said| {
+            rows.push((row, std::format!("{said:?}")));
+        });
+        rows
+    };
+    let said = |said: Said<'_>| std::format!("{said:?}");
+    assert_eq!(
+        held(&tables, 0),
+        [
+            (
+                sub_row(&goes),
+                said(Said::EntityGone(DeclaredKind::Subscriber, goes.id))
+            ),
+            (
+                DeclaredRow::of(key.handle),
+                said(Said::Keyexpr(key.id, "demo/held"))
+            ),
+            (
+                sub_row(&stands),
+                said(Said::Entity(
+                    DeclaredKind::Subscriber,
+                    stands.id,
+                    Some("demo/held/a"),
+                    false
+                ))
+            ),
+            (
+                DeclaredRow::of(filter.handle),
+                said(Said::Interest(filter.id, "demo/held/c"))
+            ),
+        ]
+    );
+    assert_eq!(held(&tables, 1), [], "CONTROL: a face told nothing");
+}
+
 /// The faces marked owed are stepped through lowest first: a change of the declarations marks
 /// every face that came up and no other, a face found owed nothing is passed over, and a face marked alone is found again.
 /// Tables that keep nothing of it mark none. CONTROL: the mark of every face names face 0 first.
