@@ -1498,3 +1498,35 @@ already keeps. Memory: none.
 
 Not measured. A stack bound reads the two frames as one: what runs beside the observer in the caller,
 the lending of a token, now stands on both.
+
+## 20. A refusal said by the dispatch: DRX-19
+
+A build that writes a log tells of a declaration its peer's rows refused. The engine learnt it by reading the rows' count
+of refusals before the dispatch and again after it, finding the face, the kind and the table each time; the lending of a
+token read it twice more. The rows know as they refuse, so the dispatch now answers it, beside whether the declaration
+moved what the write filters read: two bits of one byte (`DeclareCame`), handed up the calls that handed up the one.
+
+| a declaration received | before (M, fa15374d30a) | after (E) |
+|---|---:|---:|
+| of a key, a subscriber or a queryable | 24 | 4 |
+| of a token | 106 | 16 |
+
+What goes: `dropped::refusals`, both readings of `DirectSink::declare` and both of `lend_token`. A build that writes no log
+read no count in the engine and holds what it held. Memory: none.
+
+## 21. A whole key answered, and a row bound, in one call: DRX-20
+
+Three calls that a received declaration made for an answer its caller held (instructions counted along the path in the
+`pdef` image of main `fa15374d30a`):
+
+| | before (M) | what it did | after (E) |
+|---|---:|---|---:|
+| `resolve_rows` of a key the frame holds whole | 30 | kept its registers to find the id 0 | 0 |
+| `bind_place` behind `bind_lent_place`, its one caller there | 17 | handed the same arguments on | 0 |
+| `walk_past` of a table whose rows are one run | 24 | found no row after the run | 0 |
+
+The first is a step of every declaration on a whole key, the other two of every row bound; an unbind of an id past the
+run saves the last. The whole key is answered at the seven places the resolver is written into, which each hold the test
+once. A table of rows whose ids do not follow one another walks as before.
+
+Not taken: the walk of the key arena beside a new key (`KeySpace::kept`), which two bodies call. Memory: none.
