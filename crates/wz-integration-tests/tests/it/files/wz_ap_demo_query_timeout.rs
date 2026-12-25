@@ -129,10 +129,8 @@ fn times_out(engine: &Engine) {
 
     // Step 1: spawn the silent peer. It accepts the initiator's TCP,
     // completes the session handshake, stays transport-alive, and never
-    // answers the inbound Query — because it has no response plane to
-    // answer WITH (see its Cargo.toml; the header explains why that
-    // distinction is load-bearing). It takes no --key: it answers nothing,
-    // so it needs to be told nothing.
+    // answers the inbound Query, which it keeps. It takes no --key: it
+    // answers nothing, so it needs to be told nothing.
     let acceptor_stderr_capture = tempfile::tempfile().expect("tempfile for acceptor stderr");
     let acceptor_stderr_writer = acceptor_stderr_capture
         .try_clone()
