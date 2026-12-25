@@ -2599,7 +2599,7 @@ where
         at: Locator,
         endpoint: &str,
     ) -> Result<AppListener<N, P>, LinkOpenError> {
-        crate::stream_link::refuse_stated_buffers(endpoint)?;
+        crate::stream_link::refuse_stated_options(endpoint)?;
         let (at, kind) = kind_at(at, AppLinkKind::StreamListen, AppLinkKind::DatagramListen)?;
         Ok(AppListener {
             port: begin_endpoint(&self.transport, &self.waits, kind, endpoint)?.opened()?,
@@ -2895,6 +2895,18 @@ mod tests {
             dial(Locator::udp(PEER), "udp/192.0.2.9:7447#iface=lo"),
             Err(LinkOpenError::Unsupported)
         ));
+        #[cfg(feature = "link-socket-place")]
+        for key in ["iface=lo", "bind=192.0.2.1:0", "dscp=8"] {
+            let placed = alloc::format!("tcp/192.0.2.9:7447#{key}");
+            assert!(matches!(
+                dial(Locator::tcp(PEER), &placed),
+                Err(LinkOpenError::Unsupported)
+            ));
+            assert!(matches!(
+                links.open_listener_for(Locator::tcp(PEER), &placed),
+                Err(LinkOpenError::Unsupported)
+            ));
+        }
         #[cfg(feature = "stream-socket-buffers")]
         {
             let sized = "tcp/192.0.2.9:7447#so_rcvbuf=4096";

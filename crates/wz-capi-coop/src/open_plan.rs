@@ -1436,12 +1436,15 @@ mod tests {
             PlannedOpen::of(plan, choices()).err()
         };
         assert_eq!(
-            refused(&["tcp/127.0.0.1:7447#iface=lo"]),
-            Some(PlanNotOpened::EndpointKey("iface"))
+            refused(&["quic/127.0.0.1:7447#initial_mtu=1300"]),
+            Some(PlanNotOpened::EndpointKey("initial_mtu"))
         );
         assert_eq!(
-            refused(&["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448#dscp=4"]),
-            Some(PlanNotOpened::EndpointKey("dscp"))
+            refused(&[
+                "tcp/127.0.0.1:7447",
+                "quic/127.0.0.1:7448#segmentation_offload=false"
+            ]),
+            Some(PlanNotOpened::EndpointKey("segmentation_offload"))
         );
     }
 
@@ -1472,8 +1475,8 @@ mod tests {
             "CONTROL"
         );
         assert_eq!(
-            listened("tcp/127.0.0.1:0#bind=127.0.0.1:0"),
-            Err(PlanNotOpened::EndpointKey("bind"))
+            listened("quic/127.0.0.1:0#initial_mtu=1300"),
+            Err(PlanNotOpened::EndpointKey("initial_mtu"))
         );
     }
 

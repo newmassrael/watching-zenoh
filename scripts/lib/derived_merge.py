@@ -1842,7 +1842,8 @@ def hook_modules(root: pathlib.Path) -> list[str]:
 
 def _input_files(root: pathlib.Path, pattern: str) -> Iterator[str]:
     """Each file under `root` a pattern of an action's inputs covers, by its path there: walked from
-    the part of the pattern before its first wildcard, git's own directories left out."""
+    the part of the pattern before its first wildcard, into no directory the pattern's next part does not
+    match, git's own directories left out."""
     parts = pattern.split("/")
     static: list[str] = []
     for part in parts:
@@ -1855,7 +1856,12 @@ def _input_files(root: pathlib.Path, pattern: str) -> Iterator[str]:
             yield "/".join(static)
         return
     for here, dirs, names in os.walk(base):
-        dirs[:] = [d for d in dirs if d != ".git" and d != "__pycache__"]
+        # The part a directory below here stands for: none once the pattern ended, whose match covers what
+        # is under it, or from its first `**` on, which any directory may be.
+        ahead = parts[:parts.index("**")] if "**" in parts else parts
+        depth = len(static) + len(pathlib.Path(here).relative_to(base).parts)
+        fits = glob_regex(ahead[depth]) if depth < len(ahead) else None
+        dirs[:] = [d for d in dirs if d != ".git" and d != "__pycache__" and (fits is None or fits.fullmatch(d))]
         for name in names:
             rel = pathlib.Path(here, name).relative_to(root).as_posix()
             if name != ".git" and _covered([pattern], rel):
@@ -2819,6 +2825,18 @@ def selftest() -> int:
         found = generation_findings(other_bx, top, both)
         expect("a [land] that does not derive the generated files is a finding",
                len(found) == 1 and "does not name " + GENERATE_ACTION in found[0], found)
+
+    with in_scratch("inputs") as top:
+        for rel in ("a/b/c.txt", "a/b/d/c.txt", "a/x/c.txt", "a/c.txt", "e/a/b/c.txt", "a/.git/c.txt"):
+            (top / rel).parent.mkdir(parents=True, exist_ok=True)
+            (top / rel).write_text(rel, encoding="utf-8")
+        listed = {pattern: sorted(_input_files(top, pattern))
+                  for pattern in ("a/*/c.txt", "a/b*", "a/**/c.txt", "a/?/d", "a/x", "a/c.txt", "a/z/*")}
+        # Red if the walk leaves out a directory a pattern reaches: below its match, or below its `**`.
+        expect("an input pattern lists what it covers, below its match and below its double star too",
+               listed == {"a/*/c.txt": ["a/b/c.txt", "a/x/c.txt"], "a/b*": ["a/b/c.txt", "a/b/d/c.txt"],
+                          "a/**/c.txt": ["a/b/c.txt", "a/b/d/c.txt", "a/c.txt", "a/x/c.txt"],
+                          "a/?/d": ["a/b/d/c.txt"], "a/x": ["a/x/c.txt"], "a/c.txt": ["a/c.txt"], "a/z/*": []}, listed)
 
     # The landing's derive as bx runs a kept action, on this tree: a copy that holds its inputs alone.
     if (ROOT / "vendor" / "zenoh-pico" / "include" / "zenoh-pico" / "config.h.in").is_file():

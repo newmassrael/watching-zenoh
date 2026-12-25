@@ -25,3 +25,6 @@ toml = { workspace = true }
 # The grammar of the Rust sources a gate reads as syntax, with the lines of its spans.
 syn = { workspace = true }
 proc-macro2 = { workspace = true }
+
+[build-dependencies]
+sha1_smol = { workspace = true }
