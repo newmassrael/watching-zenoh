@@ -8656,6 +8656,74 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7688": {
+      "decision_summary": "Acknowledge a buffer of shared memory to the link that brought it, and count a buffer sent as a reply",
+      "changes_bullets": [
+        "A node that routes acknowledges each buffer it reads to the face it came from, where it acknowledged none and the sender kept every buffer for the life of its link",
+        "A buffer that came in on a second link of one peer is acknowledged on that link's own counters, where the first link's were lowered",
+        "A reply that is a buffer is counted against its link's handoff before it leaves and given back where it does not leave, where the asker lowered a counter that never counted it",
+        "A leg of the session core runs the staged replies in a build without session slots, which no leg compiled"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features: the routed, the shared-memory and the joined-link tests pass, 10 on the merged tip and 36 before the merge; the joined-link and the routed tests failed before the fix",
+        "wz-session-core: the staged replies of the new leg 9 passed, the handoff's own tests 4 passed",
+        "clippy with warnings denied: wz-session-core and wz-capi-coop with all features and in their legs' forms, wz-runtime-tokio with all features"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7689": {
+      "decision_summary": "- wz: what the tests of the tokio engine's C crate asserted has a test in the cooperative engine\nThe crate that drives the C libraries' sessions on the tokio engine is to be deleted with that engine, and 264 of its tests judge behaviour a program can see. Each was read against the cooperative engine's tests by what it asserts and not by its name. 165 have a pair, 57 have a new test, 39 judge the tokio engine's own workings and go with it, and three wait for the owner of what they judge.\n\nThe new tests run in the simulated world, whose clock moves as the test moves it. Two threads that walk one column are tried in every order by the model checker instead of raced on the host.",
+      "changes_bullets": [
+        "wz-capi-coop: tests of the read task's one start and stop, of a column walked from inside its own walk and by two threads, of a close under a kept query, of an owner's get under a token, and of tokens and liveliness gets on a set of links",
+        "wz-capi-coop: tests of a write filter beside a group, of a get that asks no group joined in zenoh's dialect, of a matching listener under a declaration pushed on accept, and of a key id of the receiver's space",
+        "wz-router-core: four tests of a routed token's end, answer and reuse",
+        "wz-capi-port: a group session's transmit window is read back",
+        "nondefault_test_legs: two legs more, each in a build another leg makes"
+      ],
+      "verification_bullets": [
+        "the new tests of wz-capi-coop: 40 and 38 tests ran in the two legs' forms, 0 failed",
+        "wz-router-core with router: 4 ran, 0 failed; wz-capi-port: 1 ran, 0 failed",
+        "each new test was seen to fail with the behaviour it names taken out of the product",
+        "clippy, all targets, warnings denied: wz-capi-coop in its default form and in the widest of these tests, wz-router-core with router, wz-capi-port: exit 0",
+        "the static gates and the door's judgement of the tip: exit 0",
+        "no product code is changed; no image was measured",
+        "not run: the layers"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a bound on the gets a session holds is one number for every ABI in the cooperative engine and two in the tokio engine; one test waits for the design of the get",
+        "the all-or-none put of a session in a group is not built in the cooperative engine; two tests wait for it",
+        "the tokio-backed crate is deleted after the server library no longer uses its engine"
+      ]
+    },
+    "Round 7690": {
+      "decision_summary": "wz's zenoh-c library sends what the options of an advanced publication state: `ze_advanced_publisher_put` its encoding, attachment and timestamp, `ze_advanced_publisher_delete` its timestamp. The put took the attachment and threw it away, never took the encoding it was moved, so a program that moved one in lost it and leaked it, and neither read the timestamp. A comment held the delete's silence to be faithful, citing zenoh-pico, whose advanced publisher writes its own stamp over the caller's; the preset here is zenoh-c, and the publisher beneath it lets the caller's timestamp replace its stamp (`zenoh-ext/src/advanced_publisher.rs` @ `builder: self.builder.timestamp(timestamp),`). The door now takes the three from the options and hands them to the publisher both ABIs share, which already sent them for the pico library; a publication that states no timestamp keeps the publisher's stamp, and the source info stays the publisher's number. The library was also built without the features that write an encoding and an attachment of an advanced put, so it would have kept them for its cache and sent neither; `advanced` turns both on. The conformance case TP-PUSH-4 found this on the wire, and it lands with version 5 of the test management protocol.",
+      "changes_bullets": [
+        "crates/wz-capi-c: ze_advanced_publisher_put sends the options' encoding, attachment and timestamp, ze_advanced_publisher_delete its timestamp",
+        "crates/wz-capi-c/Cargo.toml: advanced turns on the encoding and the attachment of wz-ext-pubsub",
+        "deleted: the comment that called the dropped timestamp faithful, and the put, chunk put and delete of AdvPubState that carried no options"
+      ],
+      "verification_bullets": [
+        "wz-capi-c with advanced and the simulated world: 22 unit tests pass, the new one reads encoding, attachment and timestamp back off a put and the timestamp off a delete, and the publisher's own stamp where none is stated",
+        "the new test failed first with the encoding and the attachment missing, before the two features were on",
+        "clippy with all targets of wz-capi-c: default, advanced without the unstable API, advanced with shared memory, and advanced in the simulated world, no warning"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ze_declare_advanced_publisher reads none of publisher_options (encoding, congestion control, priority, express, reliability, allowed destination) and not publisher_detection_metadata",
+        "ze_declare_advanced_subscriber reads no allowed_origin of its subscriber_options",
+        "TP-PUSH-4 on the wire comes with version 5 of the test management protocol"
+      ]
     }
   },
   "inventory_entries": {

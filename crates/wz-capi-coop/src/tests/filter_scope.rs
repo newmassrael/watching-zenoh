@@ -780,6 +780,68 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
     });
 }
 
+/// Beside a link whose peer declared nothing, a group no filter asks is sent a filtered put under
+/// `link`, and the link is not: the group's place says nothing of a face. Under `session`, the
+/// CONTROL, the filter's one answer sends it to both. Turned red by a face let in by the group no
+/// filter asks, or a group held back by what the link's peer did not declare
+/// (`FilterMatch::group`, `FilterMatch::takes`).
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+#[test]
+fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::world_group::{open_member_under, GROUP_AT};
+
+    each_seed(|seed| {
+        for (scope, on_the_link) in [(WriteFilterScope::Link, 0), (WriteFilterScope::Session, 1)] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                |policy| {
+                    policy
+                        .select_write_filter_scope(scope)
+                        .expect("the test build keeps every value of write-filter-scope");
+                },
+            );
+            let filter = engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            sim.rest(&engine);
+            let before = (router.seen(|s| s.pushes), sim.sent_to_group(GROUP_AT));
+            let put = engine.publish_filtered(
+                filter,
+                b"x",
+                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "{scope:?}: {put:?}"
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                (
+                    router.seen(|s| s.pushes) - before.0,
+                    sim.sent_to_group(GROUP_AT) - before.1
+                ),
+                (on_the_link, 1),
+                "{scope:?}: (link, group) puts"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// The groups: members of one in-memory group, stepped by the turns of [`Turns`].
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod groups {
