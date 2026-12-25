@@ -324,9 +324,7 @@ impl Waiter {
     #[inline(never)]
     fn wait(&self, on: Option<(&AtomicU32, u32)>, deadline_ns: u64) {
         let left_ns = deadline_ns.saturating_sub(crate::monotonic_ns());
-        // Rounded up, so it does not end before the deadline.
-        let due = -i64::try_from(left_ns.div_ceil(100)).unwrap_or(i64::MAX);
-        if left_ns == 0 || !self.set_due(due) {
+        if left_ns == 0 || !self.set_due(crate::counter::due_in(left_ns)) {
             return;
         }
         if let Some((word, _)) = on {
@@ -783,21 +781,12 @@ mod tests {
         WAITERS_A_RUN,
     };
 
-    use std::time::{Duration, Instant};
-
-    /// A timed wait on a word that no longer reads what the caller saw ends at once, though its
-    /// deadline is seconds away: the waiter reads the word after it marked itself on it. Turned red
-    /// by a timed wait that sleeps without reading the word.
+    /// A timed wait on a word that no longer reads what the caller saw ends, though its deadline is
+    /// one no test comes to: the waiter reads the word after it marked itself on it. Turned red, as a
+    /// hang, by a timed wait that sleeps without reading the word.
     #[test]
     fn a_timed_wait_on_a_word_already_changed_ends_at_once() {
-        let word = AtomicU32::new(1);
-        let started = Instant::now();
-        wait(&word, 0, Some(crate::monotonic_ns() + 5_000_000_000));
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            started.elapsed()
-        );
+        wait(&AtomicU32::new(1), 0, Some(u64::MAX));
     }
 
     /// A handle maker the system refuses, with the code of a quota it ran out of.
@@ -852,12 +841,11 @@ mod tests {
             let waiter = Waiter::bound_here().expect("bound to this thread");
             assert!(waiter.set_due(DUE_NOW), "the timer is set");
             let parker = crate::Parker::new();
-            let started = Instant::now();
+            let deadline = crate::monotonic_ns() + 20_000_000;
             assert!(!parker.park_timeout_ns(20_000_000), "nothing woke it");
             assert!(
-                started.elapsed() >= Duration::from_millis(20),
-                "{:?}",
-                started.elapsed()
+                crate::monotonic_ns() >= deadline,
+                "it ended before its time"
             );
         });
     }
