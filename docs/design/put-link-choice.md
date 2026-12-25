@@ -1124,3 +1124,40 @@ the features the package's one-thread library of a peer is built with; the progr
 LC-K is 471 of the 740 and 70 of the 312: the asks of a write read beside its kept plan. The steps after
 it are 269 and 242, each a body written in place of another. No body stood for a middle step alone: every
 name they made is called.
+
+### 12.8 LC-K9, LC-K10: a kept plan under a key-id dictionary and a filter for each peer
+
+A publisher's put is sent from its kept plan only where one stands, and two deployments never had one: a
+session that names its keys by the ids of a dictionary its peers share, and one that sends each put to the
+peers that declared a match alone (`write-filter-scope = link`). A session with both decided every put
+anew: who is reached, by a walk of each peer's subscribers, and how the key is named, by a search of the
+dictionary for each link.
+
+**The name is the links' (LC-K9).** The plan was kept where every link named the key as the session does,
+which a dictionary's id is not. It is now the name the first link the put goes to gives the key, kept
+where every other such link gives the same: the session's declaration its peer was told, the dictionary's
+id and an id of the build's key table are one case. A link the put does not go to is not asked. The head is
+made of that name as the plan is kept, so the filter's row keeps none.
+
+**Who is reached is the plan's (LC-K10).** A kept put already held the faces its take found, and every
+kept put is forgotten as a peer declares, retracts or ends its first declarations, as a link moves and as
+a filter is lifted (`Declarations::write_verdicts_at`). The filter for each peer stood outside that by one
+condition (`FilterMatch::stands_kept`), which is deleted: a filtered put and one that goes to every face
+take the same way.
+
+**A refusal is kept too.** Links that name a key apart, or by no one id, keep no plan, and each put asked
+them all again. The answer stands as long as the links do, so it is marked beside the kept puts
+(`HeldPuts::name_apart`) and forgotten with them. A link that could not be asked, or owes its peer the
+key's declaration, is not marked: the next put finds it otherwise.
+
+| cells of 57 of a gathered put that lose | threads | one thread |
+|---|---:|---:|
+| the dictionary and the filter for each peer | 37 to 1 | 56 to 1 |
+| each key declared, and the filter for each peer | 36 to 1 | 38 to 1 |
+| neither | 0 to 0 | 0 to 0 |
+
+Sixteen gathered puts with both, threads: 74,155 to 18,331 instructions, and to four peers 195,806 to
+50,366. Over `11ab118b5ea`, at `4ab71116b5a`. The cell that still loses is `put-gathered-fan-publisher-to`,
+a publisher declared to one node: its puts are decided anew under every form, 131,681 against 101,467
+with threads and 130,105 against 81,658 in one, and with neither they rose by 272 and 432. **RAM:** one bit
+a filter's row in a build that keeps puts.
