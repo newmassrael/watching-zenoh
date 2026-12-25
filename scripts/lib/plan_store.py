@@ -55,7 +55,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import CHECKOUT, artifact  # noqa: E402
@@ -80,8 +80,10 @@ TAG_TEXT = ("Signature: 8a477f597d28d172789f06886806bc55\n"
 #: The bytes a store may hold, by store; a store not named here holds `DEFAULT_LIMIT`. The
 #: analyses are the large records (a reader's change starts a new set of them), so they hold most.
 #: The receipts of scripts/size-verdict.sh, a directory of their own (`bounded`), grew by up to
-#: 1.4 GB a day in December 2026: their limit holds the last two days.
-LIMITS = {"lane-digest/analyses": 2 << 30, "size-receipts": 2 << 30}
+#: 1.4 GB a day in December 2026: their limit holds the last two days. An entry of the test fixtures
+#: (scripts/lib/fixtures.py, which lets go of directories by `let_go`) is 60 to 130 MB, and one a day
+#: was made: theirs holds about the last ten.
+LIMITS = {"lane-digest/analyses": 2 << 30, "size-receipts": 2 << 30, "fixtures": 1 << 30}
 DEFAULT_LIMIT = 512 << 20
 #: `<LIMIT_ENV><NAME>` moves the limit of one store: NAME is the store's name upper-cased with
 #: every other character `_` (`lane-digest/analyses` is `LANE_DIGEST_ANALYSES`), the value a
@@ -354,13 +356,7 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
                 total += _bytes(st)
                 if path not in spared:
                     records.append((st.st_mtime_ns, _bytes(st), path))
-        if total > limit:
-            goal = int(limit * LOW_WATER)
-            for mtime, size, path in sorted(records):
-                if total <= goal:
-                    break
-                if _unlink(path, mtime):
-                    total -= size
+        total = let_go(records, total, limit, _unlink)
         for d in sorted(dirs, key=len, reverse=True):
             try:
                 os.rmdir(d)
@@ -374,6 +370,20 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
         except OSError:
             pass
         return total
+
+
+def let_go(records: list[tuple[int, int, str]], total: int, limit: int, remove: Callable[[str, int], bool]) -> int:
+    """What a store of `total` bytes holds once `remove` took its least recently used `records` (when
+    each was used, its bytes, its path), while it holds more than `limit`, down to `LOW_WATER` of it.
+    `remove` is given the path and the time, and says whether it is gone."""
+    if total > limit:
+        goal = int(limit * LOW_WATER)
+        for used, size, path in sorted(records):
+            if total <= goal:
+                break
+            if remove(path, used):
+                total -= size
+    return total
 
 
 def _unlink(path: str, mtime_ns: int) -> bool:

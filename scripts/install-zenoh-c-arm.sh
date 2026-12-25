@@ -77,6 +77,10 @@ BUILD="$WZ_ARTIFACTS/target/zenoh-c-$ARM-build"
 
 say() { printf '[install-zenoh-c-arm %s] %s\n' "$ARM" "$*"; }
 
+# Neither outlives the run: the install is all a consumer reads, the next run starts both over, and a
+# fixture entry keeps only what a consumer reads. The build alone is 3 GB.
+trap 'rm -rf "$SRC" "$BUILD"' EXIT
+
 # ─── the VERSION an install carries, and the version its SOURCE says ─────────
 #
 # R2256 (open-debt item 594). The already-installed check below verified the
@@ -160,7 +164,7 @@ if [[ -f "$PREFIX/include/zenoh.h" && -f "$PREFIX/lib/libzenohc.so" ]]; then
         say "FAIL: $PREFIX is a $inst build and $REF is at $want. Moving the"
         say "      source pin does not move an installed artifact, so this"
         say "      prefix would answer for the wrong upstream. Remove it and"
-        say "      re-run:  rm -rf $PREFIX $BUILD $SRC"
+        say "      re-run:  rm -rf $PREFIX"
         exit 1
     fi
     say "already installed at $PREFIX (verified: $got, $inst)"

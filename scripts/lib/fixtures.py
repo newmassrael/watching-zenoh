@@ -22,7 +22,9 @@ from the same source. docs/design/test-fixtures.md says what replaced that; this
   in place, under a lock of its key, by the recipe run with WZ_ARTIFACT_ROOT at the entry, and
   is complete when its marker holds its key; the marker is written last, so an entry a build
   left unfinished is never read and is started over by the next build of that key. Built in
-  place and never moved, because a CMake build records its own absolute paths.
+  place and never moved, because a CMake build records its own absolute paths. A build that adds an
+  entry lets go of those used least recently past the store's limit (`trim`): a key no tree asks for
+  any more is asked for by none again, and one let go is built again.
 * ENSURE: compute the key, build the entry when the store does not hold it, and link each
   product into the tree (the artifact root, scripts/lib/artifact-root.sh) at the path the
   consumers already read. A fixture that cannot be made is an error with its reason, which the
@@ -54,6 +56,7 @@ from typing import Protocol
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_root  # noqa: E402
 import oracle_store  # noqa: E402
+import plan_store  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 #: The checkout this file belongs to.
@@ -70,6 +73,11 @@ KEY_LEN = 16
 COMPLETE = ".fixture-complete"
 #: The manifest the key is the digest of, kept in the entry to explain it.
 MANIFEST = "fixture.json"
+#: The name of the store's limit in `plan_store.LIMITS`.
+LIMIT = "fixtures"
+#: An entry used within this many seconds is not let go of: a test may be reading it through its tree's
+#: links, which hold no lock. An unfinished one is not either, since its build may still run.
+IN_USE_SECS = 86400
 #: The variables a recipe sees besides those its fixture names.
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
 FIELDS = ("name", "store", "requires", "recipe", "inputs", "sources", "tools", "env", "passes",
@@ -813,6 +821,67 @@ def _unreachable(name: str, network: str) -> str:
             f"in the {network} network, which reaches nothing past its stack: {where}")
 
 
+def _bytes_of(entry: Path) -> int:
+    total = 0
+    for top, _, names in os.walk(entry):
+        for name in names:
+            try:
+                st = os.lstat(os.path.join(top, name))
+            except OSError:
+                continue
+            total += st.st_size if getattr(st, "st_blocks", None) is None else st.st_blocks * 512
+    return total
+
+
+def _used_ns(entry: Path) -> int | None:
+    """When `entry` was last used: its marker's time, or for one no build finished its manifest's."""
+    for name in (COMPLETE, MANIFEST):
+        try:
+            return (entry / name).stat().st_mtime_ns
+        except OSError:
+            continue
+    return None
+
+
+def trim(root: Path, now_ns: int, limit: int) -> list[str]:
+    """Let go of the entries of the store at `root` used least recently while it holds more than `limit`
+    bytes (`plan_store.let_go`), and of those a build left unfinished; none in use (`IN_USE_SECS`) or whose
+    lock is held. The entries removed. `now_ns` is of the clock that dated the entries."""
+    removed: list[str] = []
+
+    def remove(path: str, used: int) -> bool:
+        entry = Path(path)
+        with oracle_store.tried(entry.with_name(f"{entry.name}.lock")) as free:
+            if not free or _used_ns(entry) != used:
+                return False
+            # Renamed first, so what is half removed is no entry: a tree that asks for the key builds it.
+            gone = entry.with_name(f".gone.{entry.name}")
+            if gone.exists():
+                _rmtree(gone)
+            os.replace(entry, gone)
+        _rmtree(gone)
+        removed.append(f"{entry.parent.name}/{entry.name}")
+        return True
+
+    records, total = [], 0
+    for entry in sorted(root.glob("*/*")):
+        if not entry.is_dir():
+            continue
+        if entry.name.startswith(".gone."):
+            _rmtree(entry)
+            continue
+        size, used = _bytes_of(entry), _used_ns(entry)
+        total += size
+        if used is None or now_ns - used < IN_USE_SECS * 10**9:
+            continue
+        if not (entry / COMPLETE).exists() and remove(str(entry), used):
+            total -= size
+            continue
+        records.append((used, size, str(entry)))
+    plan_store.let_go(records, total, limit, remove)
+    return removed
+
+
 def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, host: Host,
                 fixtures: dict[str, Fixture]) -> Path:
     if fx.store in SELF_KEPT:
@@ -830,10 +899,18 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, 
         else:
             build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out,
                   host, fixtures)
+            try:
+                gone = trim(store_root(environ), (entry / COMPLETE).stat().st_mtime_ns,
+                            plan_store.limit_of(LIMIT, environ))
+            except OSError as e:
+                log(f"fixtures: the store was not trimmed: {e}")
+            else:
+                if gone:
+                    log(f"fixtures: let go of {', '.join(gone)}, used least recently")
         linked = materialize(fx, entry, checkout, environ, host)
         if linked:
             log(f"fixtures: linked {len(linked)} product(s) of {fx.name} into the tree")
-        # The marker's time is the entry's last use, for a prune to read.
+        # The marker's time is the entry's last use, which `trim` reads.
         os.utime(entry / COMPLETE)
     return entry
 
@@ -1087,6 +1164,54 @@ def selftest() -> int:
         expect(ensure("fx", host, other, env, other / "fixtures.toml", log=messages.append, out=quiet)
                == entry and n_runs() == 1, "a second tree with equal inputs built again")
 
+        # Red if the store grows past its limit, or lets go of an entry in use, of one another process holds, or of
+        # one used after another it keeps; or if what no build finished, or no trim finished removing, stays.
+        shelf = base / "shelf"
+        day = IN_USE_SECS * 10**9
+        now = 40 * day
+
+        def shelved(name: str, days: float, marker: str = COMPLETE) -> Path:
+            made_entry = shelf / name
+            (made_entry / "target").mkdir(parents=True)
+            (made_entry / "target" / "b").write_bytes(b"x" * 40000)
+            (made_entry / marker).write_text("k")
+            os.utime(made_entry / marker, ns=(now - int(days * day), now - int(days * day)))
+            return made_entry
+
+        def left() -> list[str]:
+            return sorted(p.relative_to(shelf).as_posix() for p in shelf.glob("*/*") if p.is_dir())
+
+        for name, days in (("a/k1", 9), ("a/k2", 3), ("b/k3", 20), ("b/k4", 5), ("a/k5", 0.5)):
+            shelved(name, days)
+        shelved("a/dead", 2, MANIFEST)
+        shelved("a/building", 0.1, MANIFEST)
+        shelved("a/.gone.k0", 30)
+        each = _bytes_of(shelf / "a/k1")
+        everything = trim(shelf, now, 100 * each)
+        expect(everything == ["a/dead"] and left() == ["a/building", "a/k1", "a/k2", "a/k5", "b/k3", "b/k4"],
+               f"under its limit the store let go of {everything} and holds {left()}")
+        with oracle_store.locked(shelf / "b" / "k3.lock", "", messages.append, host.wait):
+            gone = trim(shelf, now, 5 * each)
+        expect(gone == ["a/k1", "b/k4"] and left() == ["a/building", "a/k2", "a/k5", "b/k3"],
+               f"past its limit the store let go of {gone} and holds {left()}")
+        # A test that takes an entry after it was listed marks it used: red if it is let go of all the same.
+        choose = plan_store.let_go
+
+        def used_since(records, total, limit, remove):
+            os.utime(shelf / "b" / "k3" / COMPLETE, ns=(now, now))
+            return choose(records, total, limit, remove)
+
+        plan_store.let_go = used_since
+        try:
+            gone = trim(shelf, now, 2 * each)
+        finally:
+            plan_store.let_go = choose
+        expect(gone == ["a/k2"] and (shelf / "b" / "k3").is_dir(), f"an entry used since it was listed went: {gone}")
+        shelved("a/k2", 3)
+        os.utime(shelf / "b" / "k3" / COMPLETE, ns=(now - 20 * day, now - 20 * day))
+        expect(trim(shelf, now, 0) == ["b/k3", "a/k2"] and left() == ["a/building", "a/k5"],
+               f"with no room the store holds {left()}, which are not the entries in use")
+
         # An artifact root is honoured: the link is under it, nothing in the tree.
         root = base / "artifacts"
         tree2 = base / "tree2"
@@ -1165,6 +1290,17 @@ def selftest() -> int:
         except FixtureError:
             pass
         expect(n_runs() == before + 1, "an unfinished entry was taken for a built one")
+
+        # A build that adds an entry trims.
+        grown = {**env, "WZ_ORACLE_STORE": str(base / "grown"), plan_store.LIMIT_ENV + "FIXTURES": "1"}
+        old_entry = go(grown)
+        os.utime(old_entry / COMPLETE, (1000, 1000))
+        (tree / "recipe-input.txt").write_text("grown\n")
+        new_entry = go(grown)
+        expect(new_entry.is_dir() and not old_entry.exists() and "let go of" in messages[-2] + messages[-1],
+               f"a build past the limit kept the entry used least recently: {messages[-3:]}")
+        (tree / "recipe-input.txt").write_text("two\n")
+        go(env)
 
         # A recipe that exits 0 without a declared product has failed, by name.
         try:
