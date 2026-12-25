@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test behind a non-default feature is owed a leg, and one that no leg selects is a row of docs/test-legs/owed.toml. A test of a build WITHOUT a feature was taken as met by any build, so one that no build held was named by nothing: the night's census builds each package with its defaults and with every feature, and neither holds it. The C ABI's tests that a build without a link refuses its endpoint are such ones.
+
+The gate now asks of a leg that the feature is off in its build. To say so truly of the lanes it reads their calls as they are made: a loop over the lane forms is a call for each form, a variable of one value is its value, and WZ_TEST_ARGS is the file the statement before it names. It reads them with the reader the lanes' keys are made by.
+'''
+changes = '''
+- leg_filter_gate: a test that asks for a feature to be off is owed a leg whose build leaves it off
+- leg_filter_gate: run-ci.sh's calls are read with their lane forms, their constants, their test file and their skips; a call with a filter the shell computes is taken to run no test
+- leg_filter_gate: a call in a loop selects nothing where it does in no form of the loop
+- bx.toml: the action that writes the owed table names the tables of lane forms and the modules of the lanes' reader among its inputs
+- Layer C1bt states its two feature builds on its calls, not through a function of one argument
+'''
+verification = '''
+- leg_filter_gate --selftest: 38 cases, four of them new
+- leg_filter_gate --check on this tree: every filter selects a test; filters it cannot read 102; tests no leg selects 175, of which 51 have no row yet, and two rows whose tests a leg turned out to run. The landing writes these rows, so the check is red on the branch and is to be green on the landed tree
+- On an earlier main the action's command, run in a copy that holds its declared inputs alone, wrote the table
+- Of the C ABI's rows, the default build was read to have on every feature they ask off, so no call of the default set holds them
+- The static gates run by hand exit 0
+- Not run: leg_filter_gate --range and the check of the lanes' plans, which the hook refuses here; Layer C1bt; Layer C0s
+'''
+carry = '''
+- The 51 tests are named and still run nowhere: each needs a leg that leaves its feature off
+- Five calls are read without the features of their build, and a test one of them alone would run is named as owed
+'''
