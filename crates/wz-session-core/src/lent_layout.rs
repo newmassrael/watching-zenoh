@@ -227,6 +227,15 @@ impl<'w> Layout<'w> {
     /// and its message's number ([`Self::source`]): `[(zid_len - 1) << 4 | zid | VLE(number)...]`.
     /// The length is counted from the parts first, so the body is laid out where it goes. The
     /// caller has checked that `zid` is 1 to 16 bytes.
+    // Out of line where a source is written too: a replier's body and three messages' share it.
+    #[cfg_attr(
+        any(
+            feature = "pubsub-source-info",
+            feature = "query-source-info",
+            feature = "reply-source-info"
+        ),
+        inline(never)
+    )]
     pub fn identity(&mut self, zid: &[u8], numbers: &[u32]) {
         let mut len = len_of(zid.len()).saturating_add(1);
         for number in numbers {
