@@ -19732,8 +19732,11 @@ impl SnapshotField {
     }
 
     /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.
-    pub(crate) fn held_at(self) -> HeldAt {
-        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)
+    pub(crate) const fn held_at(self) -> HeldAt {
+        match HELD_AT.split_at_checked(self as usize) {
+            Some((_, [held, ..])) => *held,
+            _ => HeldAt::NONE,
+        }
     }
 }
 

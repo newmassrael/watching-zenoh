@@ -1854,7 +1854,7 @@ mod tests {
         let mut stated = Stated::OPENING;
         assert_eq!(
             crate::session::resolve_open(state, stated.at()),
-            Ok(crate::session::opening_policy())
+            Ok(&crate::session::OPENING_POLICY)
         );
         assert_eq!(stated, expected);
     }
@@ -1880,7 +1880,7 @@ mod tests {
             let mut stated = Stated::OPENING;
             assert_eq!(
                 crate::session::resolve_open(state, stated.at()),
-                Ok(crate::session::opening_policy()),
+                Ok(&crate::session::OPENING_POLICY),
                 "{text}"
             );
             assert_eq!(stated, Stated::OPENING, "{text}");
