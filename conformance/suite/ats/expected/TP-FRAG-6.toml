@@ -1,0 +1,35 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "pass"
+wz-pico = "pass"
+zenoh = "fail"
+wz-zenoh = "pass"
+zenoh-c = "fail"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh", "zenoh-c"]
+text = '''
+zenoh takes the next sequence number of the channel after each Fragment it writes, the last of a
+message included, and begins the next message with another: the number after a message in Fragments
+is of nothing. zenoh-c is on the same transport. wz's libraries send the number the rule gives.
+'''
+sources = [
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `fragment.sn = tch.sn.get();`',
+]
+
+[faults]
+CountsFragments = "fail"
+NumbersFromOther = "fail"
+NumbersPastLast = "fail"
+RepeatsNumber = "fail"
+OpensPastLast = "fail"
+IgnoresSize = "inconc"
+SendsNothing = "inconc"
+GivesNoSample = "inconc"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

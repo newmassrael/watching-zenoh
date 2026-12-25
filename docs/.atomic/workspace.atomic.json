@@ -10229,6 +10229,63 @@
       "carry_forward_bullets": [
         "The images that keep no told set grew by 60 to 1,320 bytes, and what grew them is not named yet; they are held to zero at the finished replacement. The pages a session holds are not read again."
       ]
+    },
+    "Round 7762": {
+      "decision_summary": "Four cases more ask of Fragments. TP-FRAG-6 reads the numbers of the Fragments an implementation sends: each takes the next number of its channel, and the message after the last one goes on from there. zenoh and zenoh-c skip one number after each fragmented message; wz's three libraries and zenoh-pico do not. TP-FRAG-7 to 9 ask of the markers of the first Fragment and of the drop: which Fragment is marked, that a receiver reads past a marker where no patch was agreed, and that it drops a message whose first Fragment came unmarked where the patch was. B-FRAG-3 said that a sender without the patch marks nothing. Every implementation marks its first Fragment whatever was agreed, the pinned upstream among them, so the requirement is now the receiver's rule, and its issue names the line.",
+      "changes_bullets": [
+        "TP-FRAG-6 to 9: cases, components, configurations, expected verdicts, and the records of wz's zenoh-c library and zenoh-pico.",
+        "B-FRAG-3: what a receiver does with the markers without the patch, in place of what a sender does.",
+        "unasked.toml: the rows of B-SN-1 \"or a Fragment\" and of B-FRAG-3 go; one says that no Join carries the patch.",
+        "Four faults of the made implementation: it counts Fragments, heeds markers, marks every one, marks none.",
+        "answers/wz.toml: why the pico build answers no Interest."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 73 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: 2 passed, made at the tip two steps on, which holds the same four cases.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No case reads the patch in a Join.",
+        "The numbers of the two channels of one priority are asked; those of each priority wait for a case that states a QoS."
+      ]
+    },
+    "Round 7763": {
+      "decision_summary": "Layer Bc reads which features the statecharts ask for from their conditions, and cut a condition at its blanks, so all(a, b) gave the name all(a, and the lane stopped on a feature nobody declares. The condition is read by its grammar now, a name or all or any of conditions, in one reader beside the feature model, and a text of another shape is refused.",
+      "changes_bullets": [
+        "scripts/lib/sce_feature_model.py: the reader of a condition's names, with arms of its selftest",
+        "scripts/c11-lane.sh: the lane's features come from that reader",
+        "tools/wz-verify/retired-scripts.tsv: the digest of the script whose gate is a port"
+      ],
+      "verification_bullets": [
+        "sce_feature_model.py --selftest: exit 0",
+        "the lane's reading of the tree's charts, run alone: 10 features, exit 0",
+        "the static gates and the four gates of tools/wz-verify a lane runs, and the preflight of the tip onto main: exit 0",
+        "the lane itself was not run here; the turn after the landing answers it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "nothing"
+      ]
+    },
+    "Round 7764": {
+      "decision_summary": "A row that cannot be read again without its bodies was emptied whole by the byte ceiling, its declarations with it, so an id it had declared anew went on under the key it had before and the messages after it were read under a wrong key. Such a row now keeps its declarations: they have no body, and what the rows after it are read by is what they said. Its other records still go.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/passive.rs: PassiveFrame::let_go_of_body keeps the Declare records and their spans, of a batch and of a joined message. crates/wz-capture/src/let_go_tests.rs: one test, a frame batched behind an Init on a group link, which no list entry stands for."
+      ],
+      "verification_bullets": [
+        "Red first, on the code before: seven messages sent as demo/b were counted under demo/a, eight in all, with nothing unresolved. The test asserts beforehand that the row exists, that its Init is no message of the link, and that its bytes went. After the fix 476 named wz-capture tests passed, and 170 passive tests of wz-session-core passed on the same session-core source; both before the last merge of main. After it clippy is clean for wz-session-core (default, all features, and two leg forms, one without the declaration codec) and wz-capture (all features, and no default feature with all targets). Not run: the images' sizes, the C consumer."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: the kept declarations are not bounded in bytes and not counted. One is 328 bytes and its key, so a 64 KB batch of undeclares let go of this way holds about 7.16 MB, bounded by the number of rows alone. The next item moves them to the history beside the list and empties the row again. An alias whose base another link declared is still unresolved for a reader that begins after both rows went."
+      ]
     }
   },
   "inventory_entries": {

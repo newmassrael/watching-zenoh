@@ -348,7 +348,7 @@ then = "The first sample the UT indicates is the Frame's."
 [[purpose]]
 id = "TP-FRAG-3"
 asks = [
-    { of = "B-FRAG-3", words = ["The first and drop markers ... Init or Join."] },
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "and drops what ... the drop marker."] },
     { of = "B-FRAG-2", words = ["The Fragment extensions", "first id 0x2 ... drop id 0x3 unit with M = 0."] },
     { of = "B-FRAG-1", words = ["and Z.", "the extensions when Z is set"] },
     { of = "B-INIT-4", words = ["The Init extensions, every one with M = 0", "patch id 0x7 64-bit integer"] },
@@ -379,7 +379,7 @@ id = "TP-FRAG-5"
 asks = [
     { of = "B-FRAG-5", words = ["A receiver ... drops the message", "and the session goes on."] },
     { of = "B-FRAG-4", words = ["the bytes of consecutive Fragments"] },
-    { of = "B-FRAG-3", words = ["The first and drop markers ... Init or Join."] },
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "A receiver begins a message there"] },
 ]
 configuration = "CF-UC-IUT-DIALS"
 selection = "T-PATCH"
@@ -387,6 +387,52 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
 when = "The LT sends the first two Fragments of a Push on a/b, the first with the first marker, and leaves out the last, whose sequence number it passes over; then another Push in Fragments, the first with the first marker."
 then = "The UT indicates the sample of the second Push, whole, and none of the first."
+
+[[purpose]]
+id = "TP-FRAG-6"
+asks = [
+    { of = "B-SN-1", words = ["On each channel ... on the same channel, and 0 after the largest."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, and a batch size of 512 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts 2000 bytes on a/b with congestion control block, again and again, each time once the LT has read the last Fragment of the put before."
+then = "Each Frame and each Fragment the LT reads on a channel is of the number after the one before it, whichever of the two that was, and a Fragment is of 0 after 127."
+
+[[purpose]]
+id = "TP-FRAG-7"
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "the first Fragment ... has the first marker."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SESSION-PUT"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and whose InitAck states a batch size of 512 bytes."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block."
+then = "The first of the Fragments the LT reads has the first marker, and none after it."
+
+[[purpose]]
+id = "TP-FRAG-8"
+asks = [
+    { of = "B-FRAG-3", words = ["On any other session ... either marker."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in three Fragments, the first two with the first marker and the last with the drop marker, then a Frame with another Push."
+then = "The UT indicates the sample of each Push, the first whole."
+
+[[purpose]]
+id = "TP-FRAG-9"
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "A receiver begins a message there alone,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in three Fragments with no marker, then another Push in three Fragments, the first with the first marker, then a Frame with a third."
+then = "The UT indicates the samples of the second and the third Push, and none of the first."
 
 [[purpose]]
 id = "TP-JOIN-1"
