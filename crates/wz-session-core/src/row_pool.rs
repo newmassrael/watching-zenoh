@@ -306,7 +306,7 @@ impl RawRows {
         if self.len() >= bound {
             return None;
         }
-        let at = pool.take(shape.slot_bytes)?;
+        let at = pool.take()?;
         if let (Some(last), Some(first)) = (last, self.first_row()) {
             pool.set_next(last, Some(at));
             let held = self.len;
@@ -2208,14 +2208,14 @@ mod tests {
     fn a_pool_reuses_the_last_slot_given_back_before_an_untouched_one() {
         let pool = pool_of::<Seq<u32>>(3).pool;
         // A row of `Seq<u32>` is four bytes.
-        assert_eq!(pool.take(4), Some(0));
-        assert_eq!(pool.take(4), Some(1));
+        assert_eq!(pool.take(), Some(0));
+        assert_eq!(pool.take(), Some(1));
         // SAFETY: slot 0 is held, its row holds no item (none was written), and no chain links it.
         unsafe { pool.release(0) };
         assert_eq!(pool.counts().untouched, 1);
-        assert_eq!(pool.take(4), Some(0), "the slot given back, again");
-        assert_eq!(pool.take(4), Some(2), "then the untouched one");
-        assert_eq!(pool.take(4), None);
+        assert_eq!(pool.take(), Some(0), "the slot given back, again");
+        assert_eq!(pool.take(), Some(2), "then the untouched one");
+        assert_eq!(pool.take(), None);
         let counts = pool.counts();
         assert_eq!(
             (counts.used, counts.peak, counts.untouched, counts.refused),
