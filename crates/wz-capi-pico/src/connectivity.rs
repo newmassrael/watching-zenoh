@@ -4562,6 +4562,10 @@ mod listener_door_tests {
     /// `z_info_transports` telling the two alike.
     #[test]
     fn the_transports_of_no_session_are_refused_and_the_closure_let_go() {
+        unsafe extern "C" fn count(_: *mut z_loaned_transport_t, context: *mut c_void) {
+            // SAFETY: the context is the test's count, standing for the call.
+            unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+        }
         // SAFETY: a zeroed loan holds no session; the closure is moved in and its count outlives
         // the calls.
         unsafe {
@@ -4574,7 +4578,7 @@ mod listener_door_tests {
                 let mut closure: z_owned_closure_transport_t = core::mem::zeroed();
                 let context = core::ptr::from_ref(&calls).cast_mut().cast::<c_void>();
                 assert_eq!(
-                    z_closure_transport(&mut closure, Some(count_transport), None, context),
+                    z_closure_transport(&mut closure, Some(count), None, context),
                     Z_OK
                 );
                 let moved = z_closure_transport_move(&mut closure);
