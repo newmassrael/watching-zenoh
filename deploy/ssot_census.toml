@@ -3012,6 +3012,7 @@ count = 2
 bytes = 585
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capi-coop/src/engine/direct.rs:7350",
   "crates/wz-capture/src/fields_json.rs:3933",
