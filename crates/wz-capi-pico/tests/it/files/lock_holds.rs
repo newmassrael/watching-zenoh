@@ -31,9 +31,10 @@ use std::collections::BTreeMap;
 use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, PUTS};
 use crate::streams::delivering;
 
-/// The most holds one put may cost its sender: what it costs in every form the legs build this file
-/// in. A change that takes a hold off the path lowers it; one that adds a hold is red here.
-const MOST_PER_PUT: usize = 8;
+/// The most holds one put may cost its sender: what it costs in the widest form, and no less than in
+/// each form the legs build this file in. A change that takes a hold off the path lowers it; one
+/// that adds a hold is red here.
+const MOST_PER_PUT: usize = 4;
 
 /// Whose holds let go of on this thread are counted.
 #[derive(Clone, Copy, PartialEq)]
@@ -186,10 +187,11 @@ mod get {
     use crate::streams::Streams;
     use crate::world::{Node, World, TURN_MS};
 
-    /// The most holds one get may cost the two sessions: what it costs in every form the legs
-    /// build this file in. A change that takes a hold off the path lowers it; one that adds a
-    /// hold is red here.
-    pub(super) const MOST_PER_GET: usize = 46;
+    /// The most holds one get may cost the two sessions: what it costs in the widest form, whose
+    /// sends read the link's QoS and its key form under the session's facts, and no less than in
+    /// each form the legs build this file in. A change that takes a hold off the path lowers it;
+    /// one that adds a hold is red here.
+    pub(super) const MOST_PER_GET: usize = 43;
 
     /// The key the queryable answers on and the get asks.
     const KEY: &CStr = c"demo/get/holds";
