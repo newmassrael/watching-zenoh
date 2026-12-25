@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A dictionary's list is known by its bytes and read into place once
+'''
+changes = '''
+- A document that states the live dictionary's list again shares it unread
+- A list that departs from it is read from the first entry that differs
+- Each entry is put at its place in both orders as it is read, with no sort
+- The keys of a dictionary lie in one text, the list where it is no wider than keys held apart
+- A link's key ids take no memory once it is open
+- A session declares a dictionary key under the dictionary's own id
+- LINK_NOTED_REQUESTS is the rows a link holds and a larger one is refused at the open
+'''
+verification = '''
+- Read, departed, reordered, escaped, wide and over-deep lists each have a test
+- Six faults put in the reader turned nine tests red
+- Tests of session-core, coop, capi-core and capi-pico that read key ids pass
+- nostd was unchanged one merge before this tip; the other three images were still being measured when the round was filed
+'''
+carry = '''
+- The instructions of an open from a second document are to be measured
+'''

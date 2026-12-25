@@ -15992,7 +15992,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn withholds_retraction(&self, mapping_id: crate::wire_id::ExprId) -> bool {
         #[cfg(feature = "shared-key-ids")]
         {
-            self.with_facts(|facts| facts.link_keys.withholds_retraction(mapping_id))
+            self.with_facts(|facts| {
+                let to_router = facts.handshake.peer_whatami == Some(0);
+                facts.link_keys.withholds_retraction(mapping_id, to_router)
+            })
         }
         #[cfg(not(feature = "shared-key-ids"))]
         {
@@ -17287,7 +17290,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Hand this link what it knows of the key ids every node of the deployment shares: the
     /// dictionary, when there is one, and the link's key-wire form. An id the dictionary holds is
     /// then one this node may name a key by with no declaration of its own, and the node
-    /// declares no key expression under it (the engine allocates its ids past the dictionary's).
+    /// declares no other key under it ([`crate::session_tables::OwnIds`]).
     /// Installed before the link carries anything; a second install replaces the first and
     /// forgets the queries the first kept.
     #[cfg(feature = "key-wire-forms")]
