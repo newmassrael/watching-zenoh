@@ -10713,6 +10713,97 @@
       "carry_forward_bullets": [
         "the reason of a red gate of the asked unit has no room in the line the queue keeps where seven are red"
       ]
+    },
+    "Round 7784": {
+      "decision_summary": "Repay four gates that were red on main: artifact root, discard sites, prose names and the change fixture",
+      "changes_bullets": [
+        "wz-codegen-build names the artifact root on its own before it joins the release directory, so the artifact root gate reads the path as one under the root",
+        "the artifact root gate, the discard gate and the prose name gate judge a change by its text: a discard row is keyed by the text of the counting line, and by its item only where that text stands more than once",
+        "the prose name gate drops the row of a name the tree no longer carries",
+        "the completeness gate tells a layer no run of which was ever recorded from a record that lost a test; both are still refused",
+        "a gate's first finding is told with its place in the file",
+        "the change gates fixture gives its new gate a main block, since the reach gate counts a module only where it runs as a program",
+        "the discard gate's test counts the row main added for key ids"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify --bin wz-verify with the names completeness_gate, prose_named_identifier, artifact_root_lint and discard_site_lint: 36 passed, 4 ignored",
+        "clippy of wz-verify and of wz-codegen-build with all targets and warnings denied: clean",
+        "the selftests of gate_turn.py and change-gates.sh pass, the second as the landing door ran it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the completeness gate stays red for a layer until a run of it that passed is recorded",
+        "the landing door does not yet ask the completeness gate and the prose name gate; that is an item of its own"
+      ]
+    },
+    "Round 7785": {
+      "decision_summary": "The open of a session reads its config's values several times over. A config's values are now lists, one for each of zenoh-pico's sixteen buckets, from the value inserted last back, so a key is found from its bucket's head and a replaced value's row is written again where it is. The word of keys the last step added said only that a row may hold a key: a held key still paid a walk back over every row, in a body of its own, which gave back 264 of what the word saved. The word and that walk are gone. An open over a program's transport reads no locator again where the endpoints' own reading found each a tcp one it takes, a link's carrier is read without the whole statement it lies in, and a text the caller hands is told ASCII a word at a time.",
+      "changes_bullets": [
+        "wz-capi-pico config: ConfigEntries keeps the head of each bucket and each row names the row before it; a row is 8 bytes and not 12, so a config of 32 rows is 116 bytes smaller",
+        "deleted in wz-capi-pico config: the word of the keys (keys, key_bit, may_hold, may_hold_any), the walk back over every row (rows_to, rows_to_last), the bucket search of the walk (Walk) and the copy of the rows after a replaced one; insert_each takes and frees rows by the same lists",
+        "wz-capi-pico session: ReadEndpoints says whether every endpoint is a tcp one the reading takes, and the transport's judgement of the locators runs only where one is not; what is refused, its code and its order stay",
+        "wz-session-core link_settings: LinkStatements::carrier_of, which wz-capi-pico and wz-runtime-coop ask in place of the whole statement",
+        "wz-capi-pico abi: text_of tells ASCII a word at a time before it reads UTF-8",
+        "docs/size/steps/open-engine-driven.md 7.4: OC-3 and OC-5 are split into the halves built and those left, OC-7 is new, and what OC-1 took is measured"
+      ],
+      "verification_bullets": [
+        "on e04440d8fa325a613916a45640fc31e8b67ce6e5 land_preflight.py --tip rc 0; on a634948cc463804fd7fd52f1f0f19a0a866d9e78, whose code is the same, 14 static gates and 4 wz-verify gates rc 0",
+        "tests by name, wz-capi-pico: 78 default; 5 with config-document; 132 with config-document, listen-set, tls-mbedtls and unstable-api; 70 with app-transport, link-settings and listen-set; 275 with app-transport and link-settings, before the lists; wz-session-core link_settings: 34",
+        "clippy rc 0: wz-capi-pico with app-transport and link-settings, with listen-set and tls-mbedtls, and the single-thread host form of Layer C1bf; wz-session-core with link-settings and link-times; wz-runtime-coop with link-settings",
+        "size at 6ec2025c153 over d3999379911, before the ASCII check was made smaller: nostd +224, pdef +272, api +352 bytes, of which that check was 230 in each, RAM 0; ship and the tip itself are not measured",
+        "instructions are not measured; the estimates of the design sum to about 985 off a second session's prepare"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OC-2, OC-3b, OC-5b and OC-6 of the design's section 7.4.",
+        "the images of the tip and the instructions of the four steps, read after the landing."
+      ]
+    },
+    "Round 7786": {
+      "decision_summary": "Every door of the pico C ABI consumes what is moved to it, on each refusal. The rule was set by an earlier change; every door that takes a moved value was read against it, and these still left one with the caller: a publisher's and a querier's declaration with no handle to write (the encoding in the options), an advanced publisher's on any refusal before its session was read, and the lending door's own (the same encoding), an open for a start it does not name (each declaration's closure) and any refused open (the encoding in a publisher's options), the finish of a writer and of a serializer with no output (the value itself), and the link listeners' and the links query's with no closure or handle (the transport, which owns no memory).",
+      "changes_bullets": [
+        "crates/wz-capi-pico door.rs: the one refusal before a kind is asked takes the encoding the row's facts place in the options",
+        "advanced.rs, history_storage.rs: the encoding is taken first, by one function both doors call",
+        "open_declared.rs: a start is judged beside the array, so its refusal lets go of the elements as every other does; a publisher let go of gives its encoding back",
+        "serde.rs, connectivity.rs: the value is taken before the refusal",
+        "zext/links.h, zext/session.h: the two contracts that said otherwise"
+      ],
+      "verification_bullets": [
+        "Five tests, one for each group, failed before the change and pass after it, with advanced-lent-storage, open-declared and link-event-cause: 132 passed, 0 failed in the seven modules touched",
+        "clippy, all targets, warnings denied: exit 0 for wz-capi-pico by default and with those three and link-history-gate",
+        "land_preflight.py --tip: rc 0",
+        "Not run: Layer E, the shipped forms of each platform"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "An options struct whose stated size the library cannot read is not read, so what is moved inside it stays the program's; the contracts say so.",
+        "The zenoh-c ABI crate was not read against the rule."
+      ]
+    },
+    "Round 7787": {
+      "decision_summary": "Every test that starts an io_uring ring is run by the one lane that asks its machine for a ring. The wide leg of the runtime built them too and ran them on machines whose kernel refuses the call, where they failed as if the code had; it now names them and leaves them to that lane, and raises no limit for them. The verdict of the upstream suite names the tests that failed beside the count that fell below its row.",
+      "changes_bullets": [
+        "scripts/lib/nondefault-tests-gate.sh: 31 ring tests handed to Layer C1br, the leg's provisioning deleted.",
+        "scripts/run-ci.sh: C1br builds TLS too, which the expiring link's witness is compiled under.",
+        "scripts/lib/z8_expectation_gate.py and its port: a file below its row is said with its failed tests.",
+        "scripts/lib/z8_upstream_suite.py: a row names its failed tests whole, and counts the ones left out.",
+        "docs/rounds/pending: the debt of an open the program turns, whose connect phase nothing bounds."
+      ],
+      "verification_bullets": [
+        "Selftests of z8_expectation_gate and z8_upstream_suite: exit 0; the port's 8 tests and the retired script gate's 6 passed. In the fleet's sandbox io_uring_setup answers ENOSYS: C1br's selection run there without its probe failed each ring test on that and passed the ones that start none, so no ring test was seen green, the added TLS witness included. Clippy of wz-verify and of wz-runtime-tokio with runtime-tokio-uring,transport-link-tls: exit 0. 18 static gates: exit 0. The door's --tip on the branch merged with main: rc 0. The C1br lane and the wide leg were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A machine of the fleet has no ring, so C1br declines there and the hosted run alone runs these tests. Two tests of wz-verify are red on main: change_refuses_a_new_gate_no_lane_runs and discard_site_lint_allowed_list_is_well_formed (56 rows, 55 stated)."
+      ]
     }
   },
   "inventory_entries": {
@@ -11889,6 +11980,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED (fixed, 2026-11-27): every member of gate 2z of .githooks/pre-push (round_fed_gates) passes on the tree that closes this. The cause the earlier text left unread: the hook runs gate 2z only in the extended sweep, exiting 0 before it unless WZ_PREPUSH_EXTENDED=1 (`.githooks/pre-push` @ `if [[ \"${WZ_PREPUSH_EXTENDED:-0}\" != \"1\" ]]; then`), so the queue integrator never reaches it and hosted Layer C0 alone grades its members, whose red an ack row lets a push past. That is a choice of the owner's (pre-push defers to hosted CI), so a member another landing breaks stays red until a round reads Layer C0. At 568c90f50 eighteen members failed; sixteen were repaid at their causes (gate readers, pins, citations, witnesses, an entity id read as upstream reads it), nondefault_feature_legs by the fix-legs branch, and silent_skip at its cause: the test build keeps every policy value (`policy-selection`, the crate's dev-dependency) and grows its tables, so the five wz-capi-pico refusal tests returned early in every lane. Each now asserts what such a build does instead (the resolution admits the statement, or the build bounds no table), and Layer C1pc runs the five over a build whose policies keep their defaults alone and whose tables are fixed, where each reads its refusal."
+    },
+    "debt-program-turned-open-has-no-connect-bound": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-26; not a defect of the opens the runtime turns). An open the runtime turns ends its connect phase at the configured `connect/timeout_ms`: its start window holds the phase's deadline and answers a connect timeout. A session the PROGRAM turns, by its own steps or through a driver it holds, has no start window, so nothing reads that deadline and the connect phase lasts as long as the program keeps stepping. TARGET SHAPE, one state machine: the first step arms the connect phase's deadline on the session's clock, and each step reads it and answers the same failure the window answers; the window then reads that one deadline and keeps none of its own. PAY AFTER the tokio engine is removed. DONE WHEN a simulated-world test turns an open by hand against a peer that never answers, passes the bound, and reads the same failure the runtime-turned open gives."
     },
     "debt-quic-endpoint-tls-keys": {
       "status": "active",
