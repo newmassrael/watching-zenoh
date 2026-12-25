@@ -443,6 +443,16 @@ found current, and a bin unit's program, are not taken as built tests.
 Residue: a cargo outside `run-tests` that runs a test of the very unit a leg
 built is not covered by the run lock.
 
+### The tests owed a leg
+
+Each test no leg runs, as the last night's census read it, a line each (`<package> <test> asks
+<features>`): the newest artifact `tests-owed-a-leg` of `nightly.yml`.
+
+```
+id=$(gh api "repos/{owner}/{repo}/actions/artifacts?name=tests-owed-a-leg&per_page=1" --jq '.artifacts[0].id')
+gh api "repos/{owner}/{repo}/actions/artifacts/$id/zip" > owed.zip && unzip -p owed.zip
+```
+
 ### Oracles a machine builds once (the oracle store)
 
 `$WZ_ORACLE_STORE`, else `$XDG_CACHE_HOME/watching-zenoh/oracles`, else

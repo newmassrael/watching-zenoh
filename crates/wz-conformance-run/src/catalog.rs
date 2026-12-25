@@ -518,13 +518,13 @@ fn links_of(needs: &CaseNeeds, lower: &[LowerComponent]) -> Result<Vec<LinkEntry
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use wz_conformance_suite::{answer, AnswerFile, Catalogue, Statement};
 
     use super::*;
 
     /// The answers of a default build of one ABI family.
-    fn pics(abi: &str) -> Pics {
+    pub(crate) fn pics(abi: &str) -> Pics {
         let suite = Suite::committed().unwrap();
         let statement = Statement::defaults(&Catalogue::committed().unwrap(), abi);
         answer(
@@ -543,7 +543,7 @@ mod tests {
     }
 
     /// An environment that answers what every case reads of a pico-family build.
-    fn environment() -> Pixit {
+    pub(crate) fn environment() -> Pixit {
         pixit(&[(LT_LOCATORS, "tcp/127.0.0.1:7447")])
     }
 

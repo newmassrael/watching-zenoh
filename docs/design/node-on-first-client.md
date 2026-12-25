@@ -257,9 +257,6 @@ Shown by `tests/peer_open_memory.rs`, which lists the resident pages of the aren
 same resident bytes, asserted and not only printed. This holds where the arena's pages come fresh
 and said zero; an ABI whose memory is not said zero writes it at the open.
 
-**Builds that take tables on use** (`wz_on_use`) take each of these at its first row, as their
-session tables do; nothing is reserved for them and the rule is theirs, not this note's.
-
 ### 6.1 A destination with no room
 
 Which messages stop their source, and for how long, is upstream's rule:

@@ -244,9 +244,8 @@ session-slot = ["session-unicast", "reassembly-slots", "wz-session-core/session-
 # carry no second kind of datagram link, and so does one that listens on `tcp/` alone (`listen`
 # does not bring it). The links it listens with are the session shell's
 # (`ip_stack`, `udp_link`), compiled with `session-unicast`, so it asks for that too. A port keeps
-# its peers and their datagrams in what the session gives the links' ports, of the kind the links
-# count by (`link_cells::CountKind::Ports`): the rows and the slots it lent, or the heap's memory
-# counted to what it stated; links given nothing open no port.
+# its peers and their datagrams in the rows and the slots the session lent the links' ports; links
+# lent nothing open no port.
 udp-listen = ["alloc", "session-unicast"]
 
 # A link's buffers as upstream's transmission pipeline and receive pool hold them

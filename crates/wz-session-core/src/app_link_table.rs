@@ -1709,18 +1709,33 @@ pub enum FurtherQueues {
     Taken(&'static dyn LinkQueueMemory),
 }
 
-/// Storage a session lends its transport's table for the rows of its links: `bare` rows holding no
-/// queue, for the session's listeners, which carry no bytes, and `rows` holding the queue of one
-/// link held to `queue` each ([`Self::row_bytes`]). A link the session opens or listens on takes
+/// The rows a session lends its links, as [`LentQueues`] is laid out for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueRows {
+    /// The rows that hold the queue of one link each.
+    pub rows: usize,
+    /// The rows that hold none, for the session's listeners, which carry no bytes.
+    pub bare: usize,
+    /// The bound each queue holds.
+    pub queue: Quota,
+}
+
+impl QueueRows {
+    /// `rows` rows of queues held to `queue` and `bare` rows of none.
+    pub const fn of(rows: usize, bare: usize, queue: Quota) -> Self {
+        Self { rows, bare, queue }
+    }
+}
+
+/// Storage a session lends its transport's table for the rows of its links ([`QueueRows`]), each
+/// queue as long as [`Self::row_bytes`]. A link the session opens or listens on takes
 /// nothing of the heap. The queues lie past the rows ([`Self::over`]), or apart from them, where
 /// a session writes the rows on other pages than the queues ([`Self::parted`]). Laid out with the
 /// session's other tables, where a page of it no link writes stays unwritten: the lend writes the
 /// head of the rows alone.
 pub struct LentQueues {
     base: NonNull<u8>,
-    rows: usize,
-    bare: usize,
-    queue: Quota,
+    links: QueueRows,
     /// Where the queues lie, for a storage that has them apart from its rows.
     parted: Option<rows::Parted>,
 }
@@ -1743,14 +1758,13 @@ impl LentQueues {
         rx_capacity(AppLinkKind::DatagramAccepted, queue)
     }
 
-    /// The bytes of storage that lends `rows` rows of queues held to `queue` and `bare` rows of
-    /// none, the queues past the rows: the head that links them into a table, the rows, then the
+    /// The bytes of storage that lends the rows `links` counts, the queues past the rows: the head that links them into a table, the rows, then the
     /// queues. `0` for no row and for a queue of no bound, which lend none; `None` past the
     /// address space, or for a queue longer than the head counts.
-    pub const fn bytes(rows: usize, bare: usize, queue: Quota) -> Option<usize> {
+    pub const fn bytes(links: QueueRows) -> Option<usize> {
         let (Some(at), Some(queues)) = (
-            Self::rows_bytes(rows::Run::ROWS_AT, rows, bare, queue),
-            rows.checked_mul(Self::row_bytes(queue)),
+            Self::rows_bytes(rows::Run::ROWS_AT, links),
+            links.rows.checked_mul(Self::row_bytes(links.queue)),
         ) else {
             return None;
         };
@@ -1762,19 +1776,19 @@ impl LentQueues {
 
     /// [`Self::bytes`] of a storage whose queues are apart from its rows ([`Self::parted`]), which
     /// holds the head and the rows alone.
-    pub const fn parted_bytes(rows: usize, bare: usize, queue: Quota) -> Option<usize> {
-        Self::rows_bytes(rows::Run::PARTED_ROWS_AT, rows, bare, queue)
+    pub const fn parted_bytes(links: QueueRows) -> Option<usize> {
+        Self::rows_bytes(rows::Run::PARTED_ROWS_AT, links)
     }
 
     /// The bytes of a head of `head` bytes and the rows after it, as [`Self::bytes`] counts them.
-    const fn rows_bytes(head: usize, rows: usize, bare: usize, queue: Quota) -> Option<usize> {
-        let Some(slots) = rows.checked_add(bare) else {
+    const fn rows_bytes(head: usize, links: QueueRows) -> Option<usize> {
+        let Some(slots) = links.rows.checked_add(links.bare) else {
             return None;
         };
-        if slots == 0 || Self::row_bytes(queue) == 0 {
+        if slots == 0 || Self::row_bytes(links.queue) == 0 {
             return Some(0);
         }
-        if Self::row_bytes(queue) > u32::MAX as usize {
+        if Self::row_bytes(links.queue) > u32::MAX as usize {
             return None;
         }
         match slots.checked_mul(core::mem::size_of::<Row>()) {
@@ -1783,21 +1797,18 @@ impl LentQueues {
         }
     }
 
-    /// `rows` rows of queues held to `queue` and `bare` rows of none, from `base`, the queues past
-    /// the rows.
+    /// The rows `links` counts, from `base`, the queues past the rows.
     ///
     /// # Safety
     /// `base` is aligned to [`crate::bounded::ARENA_ALIGN`] and reaches [`Self::bytes`] of
-    /// `rows`, `bare` and `queue` bytes, valid for reads and writes, the queues among them
+    /// `links`, valid for reads and writes, the queues among them
     /// written (an arena's zeroed span is), which nothing reaches but the one table they are lent
     /// to from then until they are withdrawn: for a session, as long as what it keeps the storage
     /// by is held ([`Self::kept_by`]).
-    pub const unsafe fn over(base: NonNull<u8>, rows: usize, bare: usize, queue: Quota) -> Self {
+    pub const unsafe fn over(base: NonNull<u8>, links: QueueRows) -> Self {
         Self {
             base,
-            rows,
-            bare,
-            queue,
+            links,
             parted: None,
         }
     }
@@ -1807,21 +1818,17 @@ impl LentQueues {
     ///
     /// # Safety
     /// As [`Self::over`], `base` reaching [`Self::parted_bytes`] of the rows, `first`
-    /// [`Self::row_bytes`], and a [`FurtherQueues::Here`] as many for each of `rows` past the
+    /// [`Self::row_bytes`], and a [`FurtherQueues::Here`] as many for each queue past the
     /// first.
     pub const unsafe fn parted(
         base: NonNull<u8>,
-        rows: usize,
-        bare: usize,
-        queue: Quota,
+        links: QueueRows,
         first: NonNull<u8>,
         further: FurtherQueues,
     ) -> Self {
         Self {
             base,
-            rows,
-            bare,
-            queue,
+            links,
             parted: Some(rows::Parted { first, further }),
         }
     }
@@ -1836,32 +1843,22 @@ impl LentQueues {
         KeptQueues { queues: self, hold }
     }
 
-    /// How many rows of queues the storage holds.
-    pub const fn rows(&self) -> usize {
-        self.rows
-    }
-
-    /// How many rows of no queue the storage holds.
-    pub const fn bare(&self) -> usize {
-        self.bare
-    }
-
-    /// The bound each row of queues holds.
-    pub const fn queue(&self) -> Quota {
-        self.queue
+    /// The rows the storage holds.
+    pub const fn links(&self) -> QueueRows {
+        self.links
     }
 
     /// Where the rows and their queues lie, as a run states them: no row for a queue of no bound.
     /// Rows past what a place's index holds are not laid.
     fn laid(&self) -> rows::RowsLaid {
-        let queue = Self::row_bytes(self.queue);
+        let queue = Self::row_bytes(self.links.queue);
         let slots = match queue {
             0 => 0,
-            _ => self.rows.saturating_add(self.bare),
+            _ => self.links.rows.saturating_add(self.links.bare),
         };
         rows::RowsLaid {
             len: u16::try_from(slots).unwrap_or(u16::MAX),
-            bare: u16::try_from(self.bare).unwrap_or(u16::MAX),
+            bare: u16::try_from(self.links.bare).unwrap_or(u16::MAX),
             queue: queue as u32,
         }
     }
@@ -1889,7 +1886,8 @@ pub(crate) struct TestSpan {
 impl TestSpan {
     /// A span of `rows` rows of queues held to `queue` and `bare` rows of none, and its lend.
     pub(crate) fn lend(rows: usize, bare: usize, queue: Quota) -> (Self, LentQueues) {
-        let bytes = LentQueues::bytes(rows, bare, queue).expect("within the address space");
+        let links = QueueRows::of(rows, bare, queue);
+        let bytes = LentQueues::bytes(links).expect("within the address space");
         let queues = rows * LentQueues::row_bytes(queue);
         let layout =
             core::alloc::Layout::from_size_align(bytes.max(1), crate::bounded::ARENA_ALIGN)
@@ -1899,7 +1897,7 @@ impl TestSpan {
         let queues = (bytes - queues, queues);
         // SAFETY: the span is aligned to an arena's, of the bytes the lend reaches, zero, and
         // reached through the table it is lent to while the span lives.
-        let lent = unsafe { LentQueues::over(base, rows, bare, queue) };
+        let lent = unsafe { LentQueues::over(base, links) };
         (
             Self {
                 base,
@@ -1919,11 +1917,11 @@ impl TestSpan {
         queue: Quota,
         memory: Option<&'static dyn LinkQueueMemory>,
     ) -> (Self, LentQueues) {
+        let links = QueueRows::of(rows, bare, queue);
         let align = crate::bounded::ARENA_ALIGN;
         let len = LentQueues::row_bytes(queue);
         let head = len.next_multiple_of(align);
-        let past =
-            head + LentQueues::parted_bytes(rows, bare, queue).expect("within the address space");
+        let past = head + LentQueues::parted_bytes(links).expect("within the address space");
         let layout =
             core::alloc::Layout::from_size_align(past + (rows - 1) * len, align).expect("a layout");
         // SAFETY: the layout is of at least one byte.
@@ -1940,7 +1938,7 @@ impl TestSpan {
                 Some(memory) => FurtherQueues::Taken(memory),
                 None => FurtherQueues::Here(base.add(past)),
             };
-            LentQueues::parted(base.add(head), rows, bare, queue, base, further)
+            LentQueues::parted(base.add(head), links, base, further)
         };
         (span, lent)
     }
@@ -5851,13 +5849,20 @@ mod tests {
             assert!(rx_capacity(kind, queue) <= row, "{kind:?}");
         }
         assert_eq!(
-            LentQueues::bytes(2, 1, queue),
+            LentQueues::bytes(QueueRows::of(2, 1, queue)),
             Some(rows::Run::ROWS_AT + 3 * core::mem::size_of::<Row>() + 2 * row)
         );
-        assert_eq!(LentQueues::bytes(0, 0, queue), Some(0), "no row");
-        assert_eq!(LentQueues::bytes(usize::MAX, 1, queue), None);
+        assert_eq!(
+            LentQueues::bytes(QueueRows::of(0, 0, queue)),
+            Some(0),
+            "no row"
+        );
+        assert_eq!(LentQueues::bytes(QueueRows::of(usize::MAX, 1, queue)), None);
         assert_eq!(LentQueues::row_bytes(Quota::UNBOUNDED), 0);
-        assert_eq!(LentQueues::bytes(2, 1, Quota::UNBOUNDED), Some(0));
+        assert_eq!(
+            LentQueues::bytes(QueueRows::of(2, 1, Quota::UNBOUNDED)),
+            Some(0)
+        );
         let (_storage, queues) = lent_storage(2, 0, Quota::UNBOUNDED);
         assert_eq!(queues.laid().len, 0, "no row of no bound");
         let mut alone = Alone::new();

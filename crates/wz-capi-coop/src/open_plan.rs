@@ -3037,6 +3037,25 @@ mod tests {
         );
     }
 
+    /// A build without `interceptors` refuses a document that states a size limit, with the code
+    /// it refuses an access control with. Turned red by a build that states the size limits in
+    /// what it carries without carrying them.
+    #[cfg(not(feature = "interceptors"))]
+    #[test]
+    fn a_build_without_the_interceptors_refuses_a_document_that_states_a_size_limit() {
+        assert_eq!(
+            plan(
+                r#"{ mode: "client",
+                     low_pass_filter: [ { messages: ["put"], key_exprs: ["a/**"],
+                                          size_limit: 4 } ] }"#,
+                Some("client"),
+                ROUTER,
+            )
+            .err(),
+            Some(OpenRefusal::Security)
+        );
+    }
+
     /// A document's `timestamping` becomes the config's clock ask: the roles it enables, the
     /// runtime limits the plan resolved, and no bound of its own, so `UHLC_MAX_DELTA_MS` moves the
     /// bound as it moves zenoh's runtime's. A document that states none asks for zenoh's default

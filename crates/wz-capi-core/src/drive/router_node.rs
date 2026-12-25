@@ -62,10 +62,6 @@ pub struct RouterState {
     shutdown: Arc<Notify>,
     stop: Arc<AtomicBool>,
     driver: StdMutex<Option<JoinHandle<()>>>,
-    /// State of the ABI that holds the node, which the core cannot name (zenoh-c's shared-memory
-    /// provider is one): the one place the shim attaches it, as it does on a
-    /// [`SessionState`](super::SessionState). Set once, right after the open.
-    abi_extension: wz_platform::os::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
     /// What the node's own session applies itself above its faces, as the open was told
     /// ([`OpenStance::session_defaults`]).
     session_defaults: crate::session_defaults::SessionDefaults,
@@ -98,17 +94,6 @@ impl RouterState {
         &self.session_limits
     }
 
-    /// Attach this ABI's per-node state. Once: a second call is refused and returns the value it
-    /// was handed, so a shim cannot silently replace state a live handle already reads.
-    pub fn set_abi_extension<E: std::any::Any + Send + Sync>(&self, ext: E) -> Result<(), E> {
-        self.abi_extension.set_with(ext, |ext| Box::new(ext))
-    }
-
-    /// This ABI's per-node state, if the shim attached one of type `E`.
-    pub fn abi_extension<E: std::any::Any>(&self) -> Option<&E> {
-        self.abi_extension.get()?.downcast_ref::<E>()
-    }
-
     /// The identity the node announces, as its wire form.
     pub fn zid(&self) -> &SessionZid {
         &self.zid
@@ -125,12 +110,6 @@ impl RouterState {
     /// configuration states, shared and never copied.
     pub fn node_hlc(&self) -> wz_runtime_tokio::node_clock::NodeHlc {
         self.forwarder.node_hlc()
-    }
-
-    /// The data plane [`Self::forwarder`] is, counted: what a declaration made on the node holds
-    /// so that it can be withdrawn after the session that made it has been let go of.
-    pub fn shared_forwarder(&self) -> RouterForwarder {
-        self.forwarder.clone()
     }
 
     /// Declare a liveliness token of the node on `keyexpr` under `id`, the entity id its declarer
@@ -396,17 +375,6 @@ pub(crate) struct RouterKept {
 }
 
 impl RouterQueryHolder {
-    /// Keep the query the handler this thread is inside of was handed. Outside a handler, or for
-    /// a node that has gone, there is nothing to keep and the query is answered with nothing.
-    pub fn hold_current(&self) -> RouterHeld {
-        RouterHeld {
-            held: self
-                .forwarder
-                .upgrade()
-                .and_then(|forwarder| forwarder.hold_current_query()),
-        }
-    }
-
     /// Whether the node has been closed.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
@@ -433,21 +401,6 @@ impl RouterQueryHolder {
         kept.keep(view.rid, RouterKept { held })
             .map(Some)
             .map_err(|_full| wz_capi_port::Refusal::TableFull)
-    }
-}
-
-/// A query kept through the forwarder of a router node.
-pub struct RouterHeld {
-    held: Option<HeldQuery>,
-}
-
-impl RouterHeld {
-    /// Answer the query now with what `answer` writes into a responder built as the handler's
-    /// was. A query of a node that has gone is answered with nothing.
-    pub fn reply(&self, answer: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut)) {
-        if let Some(held) = &self.held {
-            held.reply(answer);
-        }
     }
 }
 
@@ -941,7 +894,6 @@ pub(crate) fn open_router_blocking(
                 shutdown,
                 stop,
                 driver: StdMutex::new(Some(handle)),
-                abi_extension: wz_platform::os::OnceLock::new(),
                 session_defaults,
                 session_policy,
                 session_limits,

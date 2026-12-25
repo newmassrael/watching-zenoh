@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The one statement of which form a `threads` build's locks take, as the cfg `wz_one_lock` every
-//! use reads (the engine's form among them: `src/form.rs`, `LockForm::SessionLock`), and of which
-//! storage policy the session's tables take ([`TablePolicy`]), as the cfg of its name.
+//! use reads (the engine's form among them: `src/form.rs`, `LockForm::SessionLock`).
 //!
 //! The read hands each record out as it is read (`src/engine/direct.rs`), in every form. A read
 //! task beside the program's calls (`threads`) reaches a face's values under the face's locks
@@ -141,8 +140,7 @@
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
 //! `declarations-synced-event`), each a field of the state's places (`src/engine/state_places.rs`)
-//! in every form, so the state of a session whose tables take their memory on use has places only
-//! where one of them is built.
+//! in every form.
 
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
@@ -267,11 +265,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
-    println!("cargo:rustc-check-cfg=cfg(wz_one_face_read)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_push_runs)");
-    println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
@@ -328,49 +324,36 @@ fn main() {
     if set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_QUERY") {
         println!("cargo:rustc-cfg=wz_owed_let_go");
     }
-    let policy = table_policy();
-    if matches!(policy, TablePolicy::OnUse) {
-        println!("cargo:rustc-cfg=wz_on_use");
-    }
     // A session's block may be taken before its config is read (`src/open_ahead.rs`) where the
     // host's pages are a memory of the build (`host-pages`) and the block holds the session's
     // tables, by a region the build laid out.
     println!("cargo:rustc-check-cfg=cfg(wz_open_ahead)");
-    if set("CARGO_FEATURE_HOST_PAGES")
-        && matches!(policy, TablePolicy::Region)
-        && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS"))
-    {
+    if set("CARGO_FEATURE_HOST_PAGES") && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS")) {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
     // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
-    // (`memory-rows`): where it reserves one, as a session whose tables take their memory on use
-    // counts its rows instead.
+    // (`memory-rows`).
     println!("cargo:rustc-check-cfg=cfg(wz_rows_held)");
-    if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_MEMORY_ROWS") {
+    if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
     }
     // Whether a session commits the rows past its tables' guaranteed counts as they are first used
-    // (`commit-rows`): where its open places its tables, as a table that takes its memory on use
-    // reserves none.
+    // (`commit-rows`).
     println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
-    if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_COMMIT_ROWS") {
+    if set("CARGO_FEATURE_COMMIT_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
     // Whether the queue of a program's link may lie apart from its row: on a target whose system
     // gives pages, a memory of which gives each link past a session's first its queue as it takes
     // its row (`ArenaMemory::link_queues`). Elsewhere the block holds every queue, past the rows.
     println!("cargo:rustc-check-cfg=cfg(wz_queues_parted)");
-    if set("CARGO_FEATURE_APP_TRANSPORT")
-        && !matches!(policy, TablePolicy::OnUse)
-        && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS"))
-    {
+    if set("CARGO_FEATURE_APP_TRANSPORT") && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS")) {
         println!("cargo:rustc-cfg=wz_queues_parted");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
-    match link_supply(&policy) {
+    match link_supply() {
         LinkSupply::Lent => println!("cargo:rustc-cfg=wz_links_lent"),
-        LinkSupply::OnUse => {}
         LinkSupply::Pipeline => println!("cargo:rustc-cfg=wz_link_pipeline"),
     }
     // Where the faces' places lie: lent as one run of the session's arena wherever the faces come
@@ -378,7 +361,7 @@ fn main() {
     // in the session's pools; a region of the dial role's face alone keeps its one place in the
     // region.
     let takes_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
-    if matches!(policy, TablePolicy::Region) && takes_faces {
+    if takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");
     }
     println!("cargo:rerun-if-env-changed={VALUE_LOCKS}");
@@ -859,18 +842,9 @@ fn main() {
         || set("CARGO_FEATURE_REPLAY_CACHE");
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
-        if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_HOST_PAGES") {
+        if set("CARGO_FEATURE_HOST_PAGES") {
             println!("cargo:rustc-cfg=wz_rows_apart");
         }
-    }
-    // A read of a session that takes no face past its dial role's, which no other read leads
-    // and no driver drives, waits on that face's entry and the session's own, put straight in
-    // the reader's buffer, and turns the face in one body (`Session::pump`), as zenoh-pico's
-    // read of a client's transport waits on its one socket: no faces' half and no seat are
-    // gathered apart.
-    let leaders = set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock;
-    if !takes_faces && !leaders && !set("CARGO_FEATURE_DRIVEN_READER") {
-        println!("cargo:rustc-cfg=wz_one_face_read");
     }
     println!(
         "cargo:engine_rows={}",
@@ -950,42 +924,12 @@ fn main() {
     }
 }
 
-/// The storage policy of the session's tables (`wz_session_core::bounded::Storage`), chosen by when
-/// the tables take their memory: at the open, as fields of the region the build lays out, whether
-/// the arena after it is laid out when the build is compiled or from the config at the open
-/// (`runtime-plan`); or at each table's first row (`tables-on-use`). `src/lib.rs` names the
-/// policy's type by the cfg of its name, and every item that differs by it reads that cfg
-/// (`wz_on_use`) and not a feature.
-enum TablePolicy {
-    /// Placed in the region the build lays out, at the open (`Region`), whether the arena after it
-    /// is laid out when the build is compiled or from the config at the open (`runtime-plan`).
-    Region,
-    /// Taken from the allocator at each table's first row (`OnUse`, `wz_on_use`).
-    OnUse,
-}
-
-/// The policy this build's features choose. `tables-on-use` takes the tables on use whichever way
-/// their counts come, the build's region or the config, and whatever faces the session takes: the
-/// sets of the faces beside its dial role's (`listen`, `group`) are counted with the dial face's
-/// and built as each face first comes. A build that names none of the four is the region's.
-fn table_policy() -> TablePolicy {
-    if set("CARGO_FEATURE_TABLES_ON_USE") {
-        TablePolicy::OnUse
-    } else {
-        TablePolicy::Region
-    }
-}
-
-/// Where the session's links take their buffers (docs/design/link-buffer-supply.md section 3), an
-/// axis apart from the tables' policy: the build picks it when it is compiled, so a build of one
+/// Where the session's links take their buffers (docs/design/link-buffer-supply.md section 3): the build picks it when it is compiled, so a build of one
 /// supply links nothing of the others. `src/lib.rs` names the links' kind by its cfg.
 enum LinkSupply {
     /// Rows of the session's arena, laid out at the open (`wz_links_lent`): a receive buffer and
     /// one record of the batch for each link, as zenoh-pico keeps one buffer of each.
     Lent,
-    /// The allocator, each link a buffer and a record of the batch as it opens, where the tables
-    /// take their memory on use.
-    OnUse,
     /// The allocator, shaped as zenoh's pipeline shapes a link's (`wz_link_pipeline`): the batches of
     /// each priority's queue, made at the open or on traffic as the session's
     /// `transport/link/tx/queue/allocation/mode` says, and a pool of receive buffers as many as its
@@ -993,13 +937,11 @@ enum LinkSupply {
     Pipeline,
 }
 
-/// The supply this build's features choose: the pipeline's where `link-pipeline` is named,
-/// whatever the tables' policy; else the supply that policy lends its tables by.
-fn link_supply(policy: &TablePolicy) -> LinkSupply {
+/// The supply this build's features choose: the pipeline's where `link-pipeline` is named, else the
+/// arena's.
+fn link_supply() -> LinkSupply {
     if set("CARGO_FEATURE_LINK_PIPELINE") {
         LinkSupply::Pipeline
-    } else if matches!(policy, TablePolicy::OnUse) {
-        LinkSupply::OnUse
     } else {
         LinkSupply::Lent
     }

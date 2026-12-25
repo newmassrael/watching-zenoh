@@ -31,6 +31,10 @@
 //! peer's machine is told the host has no slot for it, as it is when the host
 //! itself has none.
 
+/// What a planner on the heap lies in ([`PeerPlanner::try_boxed`]).
+#[cfg(feature = "alloc")]
+pub use wz_heap::Block;
+
 use heapless::Vec;
 
 use crate::locator_directory::DirectoryZid;
@@ -210,7 +214,7 @@ where
     /// starts at zero. A field of another kind has to be read against this, which the pattern below makes
     /// the compiler ask of whoever adds one.
     #[cfg(feature = "alloc")]
-    pub fn try_boxed() -> Option<wz_heap::Block<Self>> {
+    pub fn try_boxed() -> Option<Block<Self>> {
         // Exhaustive on purpose: see above.
         let _fields_are_read = |planner: Self| {
             let Self {
@@ -226,7 +230,7 @@ where
         // SAFETY: each field of `Self` is valid as all-zero bytes and is then the field of `new()`:
         // a `heapless::Vec` of length zero (its buffer is never read below its length), a `usize`
         // count of zero, a `u64` generation of zero, and `table` is a vector and a count.
-        unsafe { wz_heap::Block::try_zeroed() }
+        unsafe { Block::try_zeroed() }
     }
 
     /// `open` for `key`, which the authority admitted. A peer already held or being

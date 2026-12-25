@@ -194,7 +194,7 @@ where
         0 => 0,
         links => crate::link_cells::larger_cell(
             links,
-            CellRc::<UdpPort<O::Port, N::Shared, N::Ports>, N::Shared>::cell_bytes_of(),
+            CellRc::<UdpPort<O::Port, N::Shared>, N::Shared>::cell_bytes_of(),
         ),
     };
 
@@ -270,7 +270,7 @@ where
     }
 
     // A `dtls/` port reads into what the stack's ports are given, as a `udp/` port does.
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         self.links.lend_ports(ports)
     }
 

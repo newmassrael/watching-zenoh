@@ -508,7 +508,7 @@ No type, wrapper or place is added. The one function added answers for a method 
    each datagram where it queued it (`DatagramSocket::LENT_CAPACITY`) hands it inside a call:
    it keeps that call, at the same loop. 4a, on a branch: a take reads on from every unit its link
    holds whole, whatever the unit called, and `runs_on`, `loud` and `AfterRecord` go (section 5).
-5. **The turn in one loop.** The pieces of the turn go, and the walks beside it.
+5. **The turn in one loop.** The pieces of the turn go, and the walks beside it. In four, 6.1.
 
 Each step is landed as it is ready, its deltas written in the register row, with the tests of its
 area green and a unit test for each branch it adds. The replacement is judged at step 5: the five
@@ -523,6 +523,53 @@ pump's loop.
 
 The code starts too over OP-4 (one waker word a link), which moves `lend_wake`, `lend_heap_wake` and
 `beside_waited`.
+
+### 6.1 Step 5, by the tip that deletes each body
+
+Lines are those of main `57d5640d7da`, in `crates/wz-capi-coop/src/engine/direct.rs` where no file is
+named.
+
+| body | lines | deleted by |
+|---|---:|---|
+| `turn_rows`, `walk_rows`, `RowsWalked` | 181 | 5a: the pump's loop |
+| `FaceStep`, `RowStepped`, `Looked` | 34 | 5a: what the walk carries, `RowWalk` |
+| `wait_due` | 5 | 5a: `row_due_us` |
+| the pump, its wait and its gather for a session of one face where reads lead or a driver drives (`wz_one_face_read`) | 96 | 5a: the one-face read, whoever makes it |
+| `turn_marked`'s loop beside the pump's, `step_asks` beside `seat_wait` | 251 | 5b |
+| `rows_due_us`, the report's own walk of the dues | 23 | 5b |
+| `session_turn`, `serve_stepped`, `pass_reading`, `pass_books` | 130 | 5c |
+| `lead_read` and `step_lent` for a session of many faces and again for one | 137 | 5c |
+| `row_turn`, `step_due`, `step_owed` as calls apart | 38 | 5c |
+| `walk`, `walk_read`, `RowRx::take_held`, `RowRx::serve`, `LinkRx::stepped` | 350 | 5d |
+| `walk_beside`, `run_rx`, `ReadInput`, `ThroughInput` (`face_read/walk.rs`), `InputTurn` (`unicast_transport.rs`) | 192 | 5d |
+| `Asked` (`stream_link.rs`) and the call back out of the receive, `OnUnit` | 25 | 5d |
+
+What each body new to the receive since `4b5e47a8740` replaced, in the threads library, in bytes. A body
+split in two is read with its other half.
+
+| bodies | before | at `57d5640d7da` | what it is |
+|---|---:|---:|---|
+| `take_repeats` 4,939, `walk_behind_front` 2,555, `walk_lent` 167 | 9,162 | 7,661 | one body in three places |
+| `look` 3,606, `look_life` 3,359 | 6,376 | 6,965 | split for the stack a look's calls stand on |
+| `row_step` 4,035 | 3,226 | 4,035 | `row_turn` under another name |
+| `step_asks` 2,264, `turn_marked` 1,637 | 0 | 3,901 | a second way beside `pump` and `seat_wait`, whose old bodies stand: 5b |
+
+The step is complete when no body stands beside `turn_marked` and `step_asks` that does their work:
+one loop and one wait, chosen by nothing.
+
+What the step is to give back, read on the official board and not estimated here:
+
+| cell | behind by | whose |
+|---|---:|---|
+| a batch received with nothing beside the bytes, one thread (`receive-gathered`) | 6,928 against 6,645 with threads, up from 6,737 | S1 and S2 took it from 6,737 to 6,229; the rest came after `c159ebfe967` and is 5b's and 5d's |
+| a declaration of a subscriber received, with threads | about 1,000 | `lend_view` 459, `dispatch_declare_record` 404, `step_asks` 396, `step_at` 289; `step_asks` is 5b's, `lend_view` 5d's, the other two are no body of this step |
+| four batches put with nothing beside the bytes, one thread | 45 to 285 | no body of this step: the kept put's (LC-K5, LC-K6) |
+
+**5a** has the walk say what its turns came to. `row_turn` answers whether the session stands; whether a
+row was looked at, when, and whether it was given to a thread of the read team lie in `RowWalk`, which each
+caller made four answers of. The session's timers are settled at the last look's reading of the clock,
+a group's look included. A session of one face has one read: where reads lead, the row lent to another
+read's step is left out of its wait, and a driver is handed the rows the read gathers.
 
 ## 7. Risks
 

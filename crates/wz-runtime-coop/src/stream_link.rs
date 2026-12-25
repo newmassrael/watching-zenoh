@@ -8704,6 +8704,41 @@ mod tests {
         assert_eq!(link.lost(), None);
     }
 
+    /// Batches whole in front of a unit that cannot be read are lent before the link ends for it, and
+    /// what lies behind it never is: the receive that lends the batches leaves the unit to the next,
+    /// which ends the link by this end's refusal. The CONTROL is the link that stands between the
+    /// two. Turned red by a receive that ends the link before it lends what came in front, by one that
+    /// lends a unit past the buffer, and by one that reads on behind it.
+    #[cfg(feature = "placed-reads")]
+    #[test]
+    fn what_lies_before_a_unit_no_place_can_read_is_lent_before_the_link_ends() {
+        let link = placing(buffer());
+        let stream = link.held::<Placing>();
+        let too_long = batch(&[7u8; 33]);
+        stream.put(
+            &[
+                &batch(b"one")[..],
+                &batch(b"two"),
+                &too_long,
+                &batch(b"behind"),
+            ]
+            .concat(),
+        );
+        let mut lent = std::vec::Vec::new();
+        let mut lend = || {
+            link.lend(OnUnit::new(&mut |unit: &[u8], _: bool| {
+                lent.push(unit.to_vec());
+                AfterUnit::ReadOn
+            }))
+        };
+        assert!(lend());
+        assert_eq!(link.lost(), None, "CONTROL: the link stands");
+        assert!(!lend());
+        assert!(!lend(), "an ended link lends nothing");
+        assert_eq!(lent, [&b"one"[..], b"two"]);
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
+    }
+
     /// A link closed inside the receive that holds its stream's place leaves the stream unread there,
     /// and once that receive let go of the place, the turns of its reader read what the places still
     /// hold by the read that fills the link's buffer, to the peer's end. The CONTROL is the batch
