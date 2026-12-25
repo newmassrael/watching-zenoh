@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The session's own entry was served by two bodies, one in the reader's seat and one for a read that had
+stood up, and a session of one face led its passes by a copy of the body a session of many has. One body
+now does each. What the reads policy promises is unchanged: a step made beside a read's callback leads
+where reads lead and follow, and is refused where they do not. A step of the program no longer touches
+the flag zp_read sets for a single read.
+'''
+changes = '''
+- engine/direct.rs: serve_stepped, pass_reading, step_due and the one-face lead_read and step_lent are gone
+- engine.rs: Session::spin_once reads without going through zp_read's entry
+- a test steps a session beside a read's callback, under the policy on and off
+- one-read.md 6.1 and the register row one-read-5c carry what went and the two bodies that stand
+'''
+verification = '''
+- wz-capi-coop direct_receive, one face with concurrent reads: 44 pass before the lead was made one and 44 after
+- wz-capi-coop direct_receive, the same with listen: 45 pass before and 45 after
+- wz-capi-coop step with the step's features: 92 pass
+- wz-capi-coop --all-features listen, quiet_read, direct_receive, group, read_task, owners: 683 pass, 2 fail
+- Both fail for what the base carried: the owned round trip (a8f80274054) and a_listen_endpoints_config_is_read_as_a_dialled_ones (690bdbdb7d5, repaired on main by 5fb9581c2f1)
+- clippy -D warnings, rc 0: wz-capi-coop in four forms, wz-capi-pico --features publish-retry
+- size-verdict.sh rc 0: nostd -144, pdef 0, api 0, ship 0, RAM 0
+- Not measured: instructions and L1 misses of a message
+'''
+carry = '''
+- 5d of one-read, which owes pdef 96 and api 144 and writes the pump and its turns again
+- the instructions and L1 misses of a message on the measurement host
+'''
