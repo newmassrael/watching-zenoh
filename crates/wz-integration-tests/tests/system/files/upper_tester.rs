@@ -584,7 +584,7 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
     );
     rows.ask(
         &mut upper,
-        "SUBSCRIBER-UNDECLARE of what the failure took",
+        "SUBSCRIBER-UNDECLARE again",
         TmpRequest::SUBSCRIBERUNDECLARE(subscriber),
     );
     rows.ask(

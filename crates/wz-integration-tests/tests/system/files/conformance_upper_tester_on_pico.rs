@@ -118,10 +118,7 @@ fn expected(unstable: bool, local: bool) -> Vec<(&'static str, &'static str)> {
             "SUBSCRIBER-UNDECLARE after SESSION-CLOSE",
             "Failed: z_undeclare_subscriber: -73",
         ),
-        (
-            "SUBSCRIBER-UNDECLARE of what the failure took",
-            "UnknownHandle",
-        ),
+        ("SUBSCRIBER-UNDECLARE again", "UnknownHandle"),
         (
             "KEYEXPR-UNDECLARE after SESSION-CLOSE",
             "Failed: the session is closed",

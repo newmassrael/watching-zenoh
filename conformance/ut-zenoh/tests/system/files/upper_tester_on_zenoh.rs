@@ -18,7 +18,7 @@ const ROWS: [(&str, &str); 38] = [
     ("PUBLISHER-DECLARE priority congestion express", "Ok"),
     (
         "PUBLISHER-DECLARE priority 8",
-        "InvalidArgument: priority: 8 is not a valid priority value. Admitted values are: [1-7].",
+        "InvalidArgument: priority: the API has 1 to 7",
     ),
     ("PUBLISHER-PUT encoding attachment", "Ok"),
     (
@@ -36,7 +36,7 @@ const ROWS: [(&str, &str); 38] = [
     ),
     (
         "SESSION-PUT priority 0",
-        "InvalidArgument: priority: 0 is not a valid priority value. Admitted values are: [1-7].",
+        "InvalidArgument: priority: the API has 1 to 7",
     ),
     ("SESSION-DELETE", "Ok"),
     ("SUBSCRIBER-DECLARE", "Ok"),
@@ -56,13 +56,16 @@ const ROWS: [(&str, &str); 38] = [
     ("TOKEN-UNDECLARE", "Ok"),
     ("SESSION-CLOSE", "Ok"),
     ("SESSION-CLOSE again", "UnknownHandle"),
-    ("PUBLISHER-PUT after SESSION-CLOSE", "Failed"),
-    ("SUBSCRIBER-UNDECLARE after SESSION-CLOSE", "Ok"),
     (
-        "SUBSCRIBER-UNDECLARE of what the failure took",
-        "UnknownHandle",
+        "PUBLISHER-PUT after SESSION-CLOSE",
+        "Failed: session closed",
     ),
-    ("KEYEXPR-UNDECLARE after SESSION-CLOSE", "Failed"),
+    ("SUBSCRIBER-UNDECLARE after SESSION-CLOSE", "Ok"),
+    ("SUBSCRIBER-UNDECLARE again", "UnknownHandle"),
+    (
+        "KEYEXPR-UNDECLARE after SESSION-CLOSE",
+        "Failed: session closed",
+    ),
     ("SESSION-OPEN peer listen-on port 0", "Ok"),
     ("SESSION-OPEN peer listen-on", "Ok"),
     ("reset", "Ok"),

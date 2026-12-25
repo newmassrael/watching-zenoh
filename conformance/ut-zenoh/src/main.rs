@@ -115,9 +115,12 @@ fn priority_of(priority: Option<u64>) -> Result<Option<Priority>, Failure> {
     let Some(priority) = priority else {
         return Ok(None);
     };
-    let priority = u8::try_from(priority).map_err(|why| invalid("priority", why))?;
-    let priority = Priority::try_from(priority).map_err(|why| invalid("priority", why))?;
-    Ok(Some(priority))
+    // The API's own refusal names the file it was compiled from, which is the build machine's.
+    let known = u8::try_from(priority).ok().map(Priority::try_from);
+    match known {
+        Some(Ok(priority)) => Ok(Some(priority)),
+        _ => Err(invalid("priority", "the API has 1 to 7")),
+    }
 }
 
 fn payload_of(payload: &SceBytes<4096, Heap>) -> Vec<u8> {
@@ -624,14 +627,11 @@ mod tests {
     }
 
     #[test]
-    fn a_priority_no_byte_holds_is_refused_by_its_name() {
-        let refused = priority_of(Some(256)).expect_err("refused");
-        assert_eq!(refused.result, TmpResult::InvalidArgument);
-        assert!(refused
-            .detail
-            .expect("why")
-            .as_str()
-            .starts_with("priority: "));
+    fn a_priority_the_api_has_not_is_refused_by_its_name() {
+        for outside in [0, 8, 256] {
+            let refused = priority_of(Some(outside)).expect_err("refused");
+            assert_eq!(refused, invalid("priority", "the API has 1 to 7"));
+        }
         assert_eq!(priority_of(None).expect("none asked"), None);
         assert_eq!(
             priority_of(Some(7)).expect("a priority"),
