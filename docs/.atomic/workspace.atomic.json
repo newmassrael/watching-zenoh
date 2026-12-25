@@ -9313,6 +9313,28 @@
       "carry_forward_bullets": [
         "stream-reply-error with one thread loses by 6,247 instructions, and session 2's peak is 64 and 96 bytes over 1ad0159f047's; both are the next steps' of section 9.15."
       ]
+    },
+    "Round 7719": {
+      "decision_summary": "What an Interest of mode final ends depends on who sent it, and B-INT-3 says so now. No new\ndeclaration follows it. A client is still sent the undeclaration of what was declared to it before,\nwhich a peer is not. The definition stops both for all; the pinned implementation does it as said\nhere, and for a reason: a client that read no undeclaration would go on holding the id of an entity\nthat has ended. TP-INT-5 asks for that undeclaration instead of its absence, and all six libraries\nsend it.",
+      "changes_bullets": [
+        "B-INT-3: the undeclaration after mode final parts by role; its issue names the lines of the pinned implementation for each.",
+        "TP-INT-5: passes on the undeclaration of the declared id, with no interest id; its records are of that verdict.",
+        "unasked.toml: the rule for a peer, as the lower tester of the cases is a client.",
+        "The records test asks for a passing record of every case again.",
+        "The made implementation holds what it told past the Interest; the fault that forgets it fails."
+      ],
+      "verification_bullets": [
+        "The live run of all 54 cases on six libraries, over a main with the taken-over router's mend: 2 passed.",
+        "cargo test -p wz-conformance-suite tests: 163 passed; -p wz-conformance-run tests: 73 passed; the records: 4 passed.",
+        "clippy -D warnings of wz-conformance-run; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh-pico's libraries are to be left out of the cases of an Interest by a PICS item, not failed; it comes with version 5 of the test management protocol, which carries the item.",
+        "No case asks as a peer."
+      ]
     }
   },
   "inventory_entries": {
