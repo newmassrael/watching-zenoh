@@ -1133,13 +1133,12 @@ in its caller's (496) where a pending get may claim it.
 
 ## 13. What the last steps left dear, and the frames of a token received: DRX-12
 
-Five changes, each a commit, and no step of a new kind: what sections 10 to 12 read as left over.
+Four changes, each a commit, and no step of a new kind: what sections 10 to 12 read as left over.
 
 - **What a face is owed is handed at one place.** The owed writer called its sink from three places and settled a told
   row in three, so neither body was built into it. One loop hands the one or two changes and settles them.
-- **What a message loses is one byte.** The send kept two values for each message in every build that counts or tells
-  losses, so that a pair could be told apart. The byte holds how many messages are lost and the kind of each, and a
-  build that asks for neither keeps none. This was the 380 of the send in 12.2.
+- **The send's 380 of 12.2 is answered on main**, by `LC-K6`: a pair is said in the byte the message's place reads
+  already. This step had a second way of saying it and took it back at the merge.
 - **A token's key is composed in the session's one room**, as every other declared key since DRX-8, and no longer in a
   room of its reading's frame and again in its caller's.
 - **A token's subscribers are pinned in the hold that read the token.** The hand gave the session back and took it again
@@ -1152,7 +1151,7 @@ No old path is left beside a new one. A queryable's chain of extensions is read 
 declaration that carries one needs it.
 
 **The images** of `0de3fef3794` over main `4c1a0cfcb05` (M): static rows 0, the client -240 B, the whole interface -416, the
-shipped library -404; static RAM 0 in each.
+shipped library -404; static RAM 0 in each. The send's own change, taken back since, is in these figures.
 
 ### 13.1 The frames
 

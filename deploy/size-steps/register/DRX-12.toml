@@ -8,14 +8,14 @@ families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-11"]
-# Read at 0de3fef3794 over main 4c1a0cfcb05. The static rows' image holds none of the changed bodies.
+# Read at 0de3fef3794 over main 4c1a0cfcb05, with a change of the send in it that was taken back at the merge with
+# LC-K6, which makes the same one. The static rows' image holds none of the changed bodies.
 # No instruction of this step is measured: at best two of the nine cells main lost are won (note 13.2).
 measured = ["nostd=0", "pdef=-240", "api=-416"]
 estimate = [-416, 0]
 deletes = [
     "the owed writer's second and third call of its sink and its second settling loop",
     "the room a token's key was composed in, in the frame of its reading and in its caller's",
-    "the two values the send kept for each message to say what its loss is",
     "the second take of the session that pinned a token's subscribers",
     "the walk of the rows between a declaration's key and its own row",
 ]
