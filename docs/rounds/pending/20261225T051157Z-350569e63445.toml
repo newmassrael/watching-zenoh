@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of wz-integration-tests that run a program to its end are in the place of tests whose subject is the host
+'''
+changes = '''
+- 19 modules moved from tests/it and tests/it_zenoh_pico_sys to tests/system, their bodies unchanged: each runs a program of upstream, of a C toolchain or of wz to its end and compares what it printed, with no port, no session and no wait
+- the addresses of the config documents and of the demo that ends before it dials name port 0, as none is opened
+- the seven of their tests a layer's record names have a row in deploy/test-sets/removed.toml that says where each is now
+- the 27 rows of docs/crossimpl/links.toml that name the old paths are out, for the landing to write anew
+'''
+verification = '''
+- cargo test -p wz-integration-tests --test wz_integration_tests_system: 14 passed (layer3_keyexpr_canon, bsd_af_tcpdump_adjudicator, ip_protocol_opinion_split)
+- the same target with --ignored on a host with the upstream programs: 11 passed, of ten of the modules
+- wz-verify over_this_repository: host_test_rule_gate, deterministic_test_layer_gate, armed_oracle_census, completeness_gate, atom_test_graph, upstream_citation_anchor_gate pass; the count owed a move goes from 582 to 565
+- zenoh_c_config_document_oracle and r300_outbound_keyexpr_gate against the real library: 8 passed
+- clippy of wz-integration-tests clean
+'''
+carry = '''
+- the modules that run a process beside the test, open a session or read a clock are still owed: the waits of the harness come first
+'''
