@@ -410,6 +410,9 @@ fn host_made(
             })
         })?
     };
+    #[cfg(feature = "transport_quic")]
+    wz_capi_coop::quic::listeners_tuned(&plan.stated.listen)
+        .map_err(|refused| zerror!("{refused}"))?;
     // Every link the session reads is the one type the host's links are: a socket of another
     // family, a line, a FIFO pair or a QUIC connection is placed as their variant where the build
     // opens it.

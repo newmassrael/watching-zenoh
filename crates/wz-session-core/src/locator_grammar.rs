@@ -857,6 +857,13 @@ pub enum LinkKey {
     Mapping,
     /// `whitelist`: the MACs a `reth/` link takes frames from.
     Whitelist,
+    /// `initial_mtu`, the first of [`QUIC_TUNING_KEYS`]: read by the `quic/` link's host, by no row
+    /// here.
+    InitialMtu,
+    /// `mtu_discovery_interval_secs`.
+    MtuDiscoveryIntervalSecs,
+    /// `segmentation_offload`.
+    SegmentationOffload,
 }
 
 impl LinkKey {
@@ -867,7 +874,7 @@ impl LinkKey {
     /// and every other key where a capability of the build that reads it is built. A row the
     /// build does not read is not in its table ([`Self::TABLE`]), so no byte of the image names
     /// it, and a span's pair of it is a key no link of the build reads.
-    const DECLARED: [(Self, bool); 37] = [
+    const DECLARED: [(Self, bool); 40] = [
         (Self::Tout, true),
         (Self::Iface, true),
         (Self::SoSndbuf, cfg!(feature = "stream-socket-buffers")),
@@ -911,6 +918,9 @@ impl LinkKey {
         (Self::Ethtype, RAWETH_KEYS),
         (Self::Mapping, RAWETH_KEYS),
         (Self::Whitelist, RAWETH_KEYS),
+        (Self::InitialMtu, QUIC_KEYS),
+        (Self::MtuDiscoveryIntervalSecs, QUIC_KEYS),
+        (Self::SegmentationOffload, QUIC_KEYS),
     ];
 
     /// How many rows the build reads.
@@ -1048,7 +1058,10 @@ impl LinkKey {
             | Self::ReleaseOnClose
             | Self::Ethtype
             | Self::Mapping
-            | Self::Whitelist => None,
+            | Self::Whitelist
+            | Self::InitialMtu
+            | Self::MtuDiscoveryIntervalSecs
+            | Self::SegmentationOffload => None,
         }
     }
 
@@ -1092,6 +1105,9 @@ impl LinkKey {
             Self::Ethtype => "ethtype",
             Self::Mapping => "mapping",
             Self::Whitelist => "whitelist",
+            Self::InitialMtu => "initial_mtu",
+            Self::MtuDiscoveryIntervalSecs => "mtu_discovery_interval_secs",
+            Self::SegmentationOffload => "segmentation_offload",
         }
     }
 }
@@ -1165,6 +1181,15 @@ pub const SOCKET_PLACE_KEYS: LinkKeys = LinkKeys::NONE
     .with(LinkKey::Iface)
     .with(LinkKey::Bind)
     .with(LinkKey::Dscp);
+
+/// The keys of a `quic/` endpoint's config that size and send the datagrams of its connections
+/// (`quic-tuning-keys`), which the link's host reads and judges off the text it dials or listens on,
+/// as upstream's links read them (`io/zenoh-link-commons/src/quic/utils.rs` @
+/// `pub const QUIC_INITIAL_MTU: &str = "initial_mtu";`).
+pub const QUIC_TUNING_KEYS: LinkKeys = LinkKeys::NONE
+    .with(LinkKey::InitialMtu)
+    .with(LinkKey::MtuDiscoveryIntervalSecs)
+    .with(LinkKey::SegmentationOffload);
 
 /// The keys a link's statement reads of its endpoint (`link-settings`): its batch and whether it
 /// batches at all.
@@ -1300,6 +1325,9 @@ const SERIAL_KEYS: bool = cfg!(feature = "transport-link-serial");
 
 /// Whether the build has a `reth/` link.
 const RAWETH_KEYS: bool = cfg!(feature = "transport-link-raweth");
+
+/// Whether the build has a `quic/` link that reads [`QUIC_TUNING_KEYS`].
+const QUIC_KEYS: bool = cfg!(feature = "quic-tuning-keys");
 
 fn read_so_sndbuf<'a>(row: &mut LinkConfigRow, value: &'a str) -> Result<(), BadStreamBuffer<'a>> {
     row.buffers.send = Some(SO_SNDBUF.value(value)?);
@@ -1782,6 +1810,29 @@ mod tests {
             let read = read_link_config(text, keys, PairRule::PICO);
             assert_eq!(read.words.get(key).is_some(), built, "{text}");
             assert_eq!(read.words.get(LinkKey::Tout), built.then_some("5"));
+        }
+    }
+
+    /// The keys a `quic/` link's datagrams are sized and sent by are read where the build has that
+    /// link (`quic-tuning-keys`), under zenoh-pico's rule past each to the key after it; any other
+    /// build reads the first as a key no link knows, which ends that reading. Turned red by a row
+    /// left out of a build with the link, or read by one without.
+    #[test]
+    fn a_quic_links_tuning_is_read_where_the_build_has_the_link() {
+        use super::{read_link_config, LinkKey, PairRule, QUIC_TUNING_KEYS};
+        let built = cfg!(feature = "quic-tuning-keys");
+        let read = read_link_config(
+            "initial_mtu=1400;mtu_discovery_interval_secs=5;segmentation_offload=false;tout=5",
+            QUIC_TUNING_KEYS.with(LinkKey::Tout),
+            PairRule::PICO,
+        );
+        for (key, value) in [
+            (LinkKey::InitialMtu, "1400"),
+            (LinkKey::MtuDiscoveryIntervalSecs, "5"),
+            (LinkKey::SegmentationOffload, "false"),
+            (LinkKey::Tout, "5"),
+        ] {
+            assert_eq!(read.words.get(key), built.then_some(value), "{key:?}");
         }
     }
 
@@ -2399,7 +2450,8 @@ mod tests {
         feature = "stream-socket-buffers",
         feature = "carries-tls-material-at-link",
         feature = "transport-link-serial",
-        feature = "transport-link-raweth"
+        feature = "transport-link-raweth",
+        feature = "quic-tuning-keys"
     )))]
     fn a_build_without_a_links_capabilities_reads_picos_keys_alone() {
         use super::{read_link_config, LinkKey, LinkKeys, PairRule, BATCH_KEYS, GROUP_KEYS};
