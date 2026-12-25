@@ -781,15 +781,15 @@ cd "$root"
 binary="$target/release/$package"
 # Each package is spelled at its cargo call: scripts/lib/lane_digest.py reads what a call builds off
 # its words, and a package named through a variable leaves every lane that runs a gate reading the
-# whole tree (opaque), which a presubmit lane may not.
+# whole tree (opaque), which a presubmit lane may not. The manifest is relative for the same reason: the
+# sources are built where the call stands, in the checkout or in the copy of build_sources.
 build_here() {
-    local root="$1"
     case "$package" in
     wz-verify)
-        cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
+        cargo build --release --locked -q -p wz-verify --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
         ;;
     wz-home-path)
-        cargo build --release --locked -q -p wz-home-path --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
+        cargo build --release --locked -q -p wz-home-path --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
         ;;
     *)
         echo "wz-verify.sh: no package $package to build" >&2
@@ -808,7 +808,7 @@ build_sources() {
         flock 7
     fi
     rm -rf -- "$at" && cp -R -- "$from" "$at" || return 1
-    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$at" 7>&-)
+    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here 7>&-)
 }
 bx_bin() {
     command -v bx || { [[ -x "${HOME:-}/.local/bin/bx" ]] && printf '%s\n' "$HOME/.local/bin/bx"; }
@@ -881,7 +881,7 @@ if [[ "${WZ_TOOL_BUILD:-}" == none ]] && ! laid_binary && { [[ -z "$entry" ]] ||
     exit 2
 fi
 if [[ -z "$entry" ]]; then
-    laid_binary || build_here "$root"
+    laid_binary || build_here
 elif ! of_sources "$entry"; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.
