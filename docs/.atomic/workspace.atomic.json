@@ -8920,6 +8920,91 @@
         "The fixtures that the tests of a non-default leg ask for through a Rust door are not in that leg's key, as before",
         "282 units still move with one script; the parts of C1cs, Z8, Vasan and Qzk are the largest families left beside Layer C0"
       ]
+    },
+    "Round 7700": {
+      "decision_summary": "The leg runci_legs_runtime stood still in every turn of the gates' set, and its unit had no green answer yet. A leg's output is read by a program that waits for the ledger to mark the leg's end. A leg whose command ends the shell it runs in leaves no mark, and the reader went on waiting with the run's output open, so the run waited for the reader. The fixture leg that exits its shell, added with the lines that say each leg, met it each time; a real leg that exited would hold its lane the same way. The reader is now told the shell that runs the leg, and ends when that shell is gone, once it has passed what the leg wrote.\n\nAn earlier round said the leg hangs in the fleet and not on a hosted runner. No hosted run that held the fixture was read for it: that was not known.",
+      "changes_bullets": [
+        "scripts/lib/leg_output.py: --shell, the process whose end ends the reader",
+        "scripts/run-ci.sh: the ledger names its shell to the reader"
+      ],
+      "verification_bullets": [
+        "leg_output.py --selftest: 33 passed, exit 0, one of them a leg that ended its shell, read to its end",
+        "a stand-in of the same shape in bash: a poller left by a shell that exits holds a command substitution until it ends, and sees its parent gone at once",
+        "the static gates a branch runs before it lands: exit 0",
+        "runci_legs_runtime itself was not run here; its answer is gates:1 of the next turn"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What a red unit of the gates says still takes the words of the legs shown before the red one, and names its own readers as what a hung leg waits in",
+        "gates:2 is red for pico_upstream_programs.selftest in six turns, with no reason said for that cause"
+      ]
+    },
+    "Round 7701": {
+      "decision_summary": "- wz: the gate on what an end-to-end test waits for reads a table a loop walks by its name\nThe gate refuses a wait on a string that no program in the tree can print. It read the strings of a table where a loop takes each element by its parts, and called a loop that takes the element whole unreadable. It also stopped at the semicolon in an array's type, so a table written with its length was no table in either loop.\n\nOne reader now finds the table for both loops, and takes the length as part of the type. What it finds is judged as before: a value the loop's body sends to a program is the test's own, and a loop over a name that is no table of the file is still reported.",
+      "changes_bullets": [
+        "wz-verify barrier_needle_gate: one reader of a named table for both forms of a loop",
+        "wz-verify barrier_needle_gate: an array type's length is read as part of the type",
+        "the gate's selftest: three rows more, 42 in all"
+      ],
+      "verification_bullets": [
+        "wz-verify, the tests of the gate: 8 passed, 0 failed",
+        "each half of the change taken out alone: the selftest and the reader's test fail",
+        "clippy of wz-verify, all targets, warnings denied: exit 0",
+        "the static gates and the door's judgement of the tip: exit 0",
+        "not run: the gate over the tree, which the lane runs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7702": {
+      "decision_summary": "An all-or-none put asks each link for room before it writes any. A datagram link answered yes whatever its socket held, so a put to a stream peer and a full udp peer reached the first and not the second, and answered as sent. A datagram link now promises what its socket says it takes at that moment, and holds the one send made under the promise in the socket until the socket takes it or the link ends. A datagram link that keeps its frames in a ring promises places of the ring, as a stream does.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop: the udp, app-transport and dtls-carrying sockets answer a promise of room from the socket (wait_to_send) and hold the next send under it (hold_next_send); a paced link counts the records it promised.",
+        "crates/wz-runtime-posix: the socket's room query is built for room-promises as for multicast-send-hold, on Linux, Android, QNX, macOS and Windows.",
+        "crates/wz-tls-mbedtls: a datagram session's socket passes both on to the socket below it.",
+        "crates/wz-capi-coop: the simulated world's datagram socket can be full, for the tests.",
+        "The library in its default build carries no room-promises and is unchanged."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --features atomic-tx,listen,udp-listen atomic_tx:: passes; the new test read (Ok(0), [1, 0]) in place of (Ok(0), [0, 0]) before the fix.",
+        "cargo test -p wz-runtime-coop: paced (with fragment-pacing, multicast-send-hold, room-promises), link_body::tests (room-promises) and a_datagram_links_socket_holds_the_send (app-link, room-promises, model, every schedule) pass.",
+        "cargo clippy --all-targets -D warnings exits 0 for wz-runtime-coop (two forms), wz-capi-coop (two forms), wz-tls-mbedtls (two forms) and wz-runtime-posix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A plain blocking put on a unicast datagram link over the program's transport that answers would-block loses that datagram without a word, though transport.h says the session goes on with the same bytes once the link is writable. Found here, not fixed here."
+      ]
+    },
+    "Round 7703": {
+      "decision_summary": "Four test cases ask what an Interest does after its first answer. TP-INT-2 sends one of mode current\nalone, for liveliness tokens. TP-INT-3 has a subscriber declared and undeclared after an Interest of\nmode future, and again after one of mode current and future, and reads both with no interest id.\nTP-INT-4 and TP-INT-5 send the Interest of mode final and then have a subscriber declared, or one\nundeclared, of which nothing may come. Each waits for the ResponseFinal of a Request sent after it,\nnot for time. No library passes TP-INT-5: the pinned implementation holds what it told a client past\nthe end of the Interest and sends the undeclaration, where the definition stops it; wz does the same.",
+      "changes_bullets": [
+        "ats: TP-INT-2 to TP-INT-5, with templates of an Interest of mode current in tokens, of mode future, and of mode final.",
+        "unasked.toml: 112 rows where there were 115; B-INT-3 is asked whole, and B-INT-2 whole.",
+        "expected: zenoh-pico and wz-pico fail TP-INT-2, -4 and -5, as neither takes an Interest over unicast; the other four fail TP-INT-5 alone.",
+        "B-INT-3 says where the pinned implementation parts from the definition.",
+        "The made implementation holds Interests, and has four faults of them more.",
+        "The records test takes a record that fails for a case no library passes."
+      ],
+      "verification_bullets": [
+        "The live run of all 54 cases on six libraries in a network of its own: 2 passed, with main merged.",
+        "cargo test -p wz-conformance-suite tests: 163 passed; the records: 4 passed; the interpreted cases over the made implementation and its faults: 52 passed, before main was merged.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Whether wz goes on sending a client the undeclaration of what it was told once the Interest has ended, as the pinned implementation does, or stops as the definition says, is to be decided; TP-INT-5 shows it.",
+        "Not asked yet: the options K, Q, M and A of an Interest, and its extensions."
+      ]
     }
   },
   "inventory_entries": {
