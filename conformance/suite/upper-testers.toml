@@ -79,8 +79,9 @@ reads = ["rust", "every"]
 
 [[tester]]
 id = "wz-zenoh"
-library = "wz's crate of zenoh's Rust API, on the cooperative engine. The answers of wz have none for this API."
+library = "wz's crate of zenoh's Rust API, on the cooperative engine."
 implementation = "wz"
+answers = { file = "answers/wz.toml", abi = "rust" }
 fixture = "upper-tester-wz-zenoh"
 reads = ["rust", "every"]
 

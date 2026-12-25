@@ -8712,6 +8712,15 @@
 "wz-session-core:*:7e915390 pubsub-put" = ""
 "wz-session-core:*:7e915390 query-queryable" = ""
 
+# A node that answers an Interest once and keeps none (`interest-answer` without `interest-future`),
+# and one whose codec crosses the Query of a Request (`codec-request` without `request-query`).
+"wz-session-core:*:826f33e4" = "wz-session-core|hook||"
+"wz-session-core:*:826f33e4 -default" = ""
+"wz-session-core:*:826f33e4 alloc" = ""
+"wz-session-core:*:826f33e4 codec-request" = ""
+"wz-session-core:*:826f33e4 declare-subscriber" = ""
+"wz-session-core:*:826f33e4 interest-answer" = ""
+
 # Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the bundle's
 # tests of what a retraction names judge `declared` here. `end-transport` of
@@ -8896,6 +8905,33 @@
 "wz-session-core:*:d1554218 pubsub-put" = ""
 "wz-session-core:*:d1554218 query-queryable" = ""
 "wz-session-core:*:d1554218 query-reply-err" = ""
+
+# A client that reads no Request, answers no Interest, replies with no Err, keeps no shared half and
+# names no wildcard: what such a build refuses, crosses or tells is behind the features it leaves
+# out, which the defaults and the wide legs turn on.
+"wz-session-core:*:d6a90220" = "wz-session-core|hook||"
+"wz-session-core:*:d6a90220 -default" = ""
+"wz-session-core:*:d6a90220 action-trace" = ""
+"wz-session-core:*:d6a90220 alloc" = ""
+"wz-session-core:*:d6a90220 clock-quality" = ""
+"wz-session-core:*:d6a90220 codec-declare" = ""
+"wz-session-core:*:d6a90220 codec-frame" = ""
+"wz-session-core:*:d6a90220 codec-init-body" = ""
+"wz-session-core:*:d6a90220 codec-push" = ""
+"wz-session-core:*:d6a90220 codec-response" = ""
+"wz-session-core:*:d6a90220 codec-response-final" = ""
+"wz-session-core:*:d6a90220 declare-final" = ""
+"wz-session-core:*:d6a90220 declare-subscriber" = ""
+"wz-session-core:*:d6a90220 liveliness-subscriber" = ""
+"wz-session-core:*:d6a90220 pubsub-encoding" = ""
+"wz-session-core:*:d6a90220 pubsub-put" = ""
+"wz-session-core:*:d6a90220 request-query" = ""
+"wz-session-core:*:d6a90220 rx-control" = ""
+"wz-session-core:*:d6a90220 rx-response" = ""
+"wz-session-core:*:d6a90220 session-fixed-storage" = ""
+"wz-session-core:*:d6a90220 session-matching" = ""
+"wz-session-core:*:d6a90220 session-unicast" = ""
+"wz-session-core:*:d6a90220 storage-profile" = ""
 
 # The closed key set (the `key-set` policy), a row of its own because
 # `key-set-closed` ADDS modules (the table, the allowance, the closed gate) and the
@@ -9462,6 +9498,16 @@
 "wz-session-core:multicast_member_scope:::1983b24d codec-join" = ""
 "wz-session-core:multicast_member_scope:::1983b24d rx-in-place" = ""
 "wz-session-core:multicast_member_scope:::1983b24d session-multicast" = ""
+
+# A walk with the codec of a Push that reads none off the wire (`rx-push` off), which `declare-subscriber`
+# and every session that accepts turn on.
+"wz-session-core:network_message::record_walk_tests:::221a2cd9" = "wz-session-core|hook|network_message::record_walk_tests::|"
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 -default" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 alloc" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 codec-frame" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 codec-push" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 rx-control" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 storage-profile" = ""
 
 # The same build's Request reader: a crossed Query is read past to the record's end and its
 # verdict is the envelope chain's, then unjudged.
@@ -10718,6 +10764,11 @@
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 session-multicast" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 storage-profile" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 transport-batching" = ""
+
+# The slot profile with no allocator: no stage probes the room, so every deadline waits.
+"wz-session-core:tx_deadline:::5eb124a4" = "wz-session-core|hook|tx_deadline::|"
+"wz-session-core:tx_deadline:::5eb124a4 -default" = ""
+"wz-session-core:tx_deadline:::5eb124a4 session-slot" = ""
 
 # The unicast receive's per-path counts (`rx-path-counts`, over `rx-in-place`, which the
 # cooperative runtime forwards): a receive built in place starts with none, and each path is

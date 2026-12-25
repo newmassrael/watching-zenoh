@@ -74,6 +74,16 @@ fn a_cancel_ends_a_read_that_waits_inside_a_message() {
     assert!(matches!(event, LinkEvent::Closed { .. }), "{event:?}");
 }
 
+/// The socket refuses the write because the cancel shut it, which is no failure of the link.
+#[test]
+fn a_write_on_a_cancelled_link_is_refused_as_cancelled() {
+    let cancel = Cancel::default();
+    let (mut link, _heard, mut peer) = linked(Arc::new(Kept::default()), &cancel);
+    cancel.cancel();
+    assert_eq!(link.write(&batch(&[1]), None), Err(WriteRefused::Cancelled));
+    assert_eq!(rest(&mut peer), []);
+}
+
 /// The message is far larger than what the two sockets hold, and the upper tester takes one octet
 /// of it: the run is in the write. The tap is told of what left and no more.
 #[test]
