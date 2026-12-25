@@ -1,0 +1,17 @@
+title = "a message on a key with a plan is walked by the rows the plan names"
+design = "docs/size/steps/turn-work.md"
+section = "9.6"
+status = "branch"
+branch = "st-rx3-12-1225"
+change = "I575fe21531c19ff78934d083524e53ec5a5bb46d"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the instructions of a message on a planned key: 84 a row the key does not reach at main d1ca3bd473b, 1,260 with
+# fifteen such rows. The three images keep no plan and are as they were. What a pin costs now is not measured.
+measured = ["nostd=+0", "pdef=+0", "api=+0"]
+estimate = [-200, 100]
+deletes = [
+    "the question put to every row of the table whether the key's plan names it",
+]
+after = ["ST-RX3-7"]
