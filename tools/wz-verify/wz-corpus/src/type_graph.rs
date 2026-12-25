@@ -1962,7 +1962,8 @@ impl TypeGraph {
     /// The forms of a value (`seeds`, its forms as they are now, and `owner`, the one it is to
     /// have): each seed and owner's type, and each type of one field that holds a form by value,
     /// the same value under another name. A type of more fields that holds a form contains the
-    /// value, as a sample contains its payload, and is no form of it.
+    /// value, as a sample contains its payload, and is no form of it. An alias of a form is that
+    /// form where it is named, so what holds one through it is read on.
     pub fn forms(
         &self,
         holdings: &[Vec<Holding>],
@@ -1977,7 +1978,9 @@ impl TypeGraph {
         loop {
             let mut changed = false;
             for (id, held) in holdings.iter().enumerate() {
-                if why.contains_key(&id) || self.defs[id].fields.len() != 1 {
+                let def = &self.defs[id];
+                let one = def.fields.len() == 1 || def.kind == DefKind::Alias;
+                if why.contains_key(&id) || !one {
                     continue;
                 }
                 if let Some(h) = held.iter().find(|h| {
@@ -3272,7 +3275,12 @@ mod tests {
              pub struct Twin { flow: Flow }\n\
              pub struct Bytes { b: Vec<u8> }\n\
              pub struct Buf(Bytes);\n\
-             pub struct Sample { payload: Bytes, n: u8 }\n",
+             pub struct Sample { payload: Bytes, n: u8 }\n\
+             pub struct Block<M> { b: Vec<u8>, of: PhantomData<M> }\n\
+             pub type Pooled = Block<u8>;\n\
+             pub struct Entries(Pooled);\n\
+             pub struct Row { entries: Pooled, n: u8 }\n\
+             pub struct Seen<'a>(&'a Pooled);\n",
         )]);
         let holdings = g.holdings(&BTreeSet::new());
         let set = |keys: &[&str]| -> BTreeSet<usize> { keys.iter().map(|k| id(&g, k)).collect() };
@@ -3303,6 +3311,13 @@ mod tests {
         assert_eq!(
             names(g.forms(&holdings, &value, &value)),
             ["a::Bytes", "a::Buf"]
+        );
+        // An alias of the value names it: a type of one field through it is a form, the alias is
+        // none, and a type of more fields or a borrow through it is as without one.
+        let value = set(&["a::Block"]);
+        assert_eq!(
+            names(g.forms(&holdings, &value, &value)),
+            ["a::Block", "a::Entries"]
         );
     }
 
