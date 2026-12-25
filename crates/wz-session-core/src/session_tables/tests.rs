@@ -1666,6 +1666,52 @@ fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
     assert_eq!(read() - before, 1, "two rows needed them");
 }
 
+/// The call of a message whose key one row alone hears is begun off the key's plan, and is the one a pin
+/// begins; a key of no row or of several begins none, nor does one whose row hears no peer or takes no
+/// message, and a key named by its text. Turned red by a row begun by its plan alone
+/// (`FanReach::hears`), and by the first of several begun.
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
+#[test]
+fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
+    let mut tables = latched_tables();
+    for (n, key, origin) in [
+        (1, "one", Locality::Any),
+        (2, "two/*", Locality::Remote),
+        (3, "two/b", Locality::Any),
+        (4, "own", Locality::SessionLocal),
+    ] {
+        tables
+            .declare_subscriber(key, origin, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    tables
+        .declare_queryable("asked", Locality::Any, true, KeyForm::default(), latched(5))
+        .unwrap();
+    let alone = |tables: &LatchedTables, key: &str| {
+        let planned = tables.read_plan(key, &KeyPlan::default());
+        let call = tables.begin_alone(&planned, PEER_LINK, |row| row.begin())?;
+        let n = call.call();
+        assert!(!ended(call), "a live row's call");
+        Some(n)
+    };
+    for (key, one, pinned) in [
+        ("one", Some(1), std::vec![1]),
+        ("two/a", Some(2), std::vec![2]),
+        ("two/b", None, std::vec![2, 3]),
+        ("own", None, std::vec![]),
+        ("asked", None, std::vec![]),
+        ("none", None, std::vec![]),
+    ] {
+        assert_eq!(alone(&tables, key), one, "{key}");
+        let planned = tables.read_plan(key, &KeyPlan::default());
+        let mut fan = PinnedFanOut::of_peer(key, None, planned).through(PEER_LINK);
+        assert_eq!(pinned_in_turn(&mut tables, &mut fan), pinned, "{key}");
+    }
+    assert!(tables
+        .begin_alone(&None, PEER_LINK, |row| row.begin())
+        .is_none());
+}
+
 /// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
 /// included, as the match answers for it: a growable backing, which has no bound, pins that row.
 /// Turned red by a match that takes such a key.
@@ -12006,15 +12052,22 @@ fn a_closed_key_set_drops_from_the_fan_out_what_the_peers_row_does_not_allow() {
 
 /// A message on a planned key the closed set refuses delivers nothing and is counted, each one,
 /// until the gate is replaced, after which the key reaches the row its plan names. Reading the
-/// plan counts no refusal. Turned red by a planned message not put to the gate, or a refusal not
-/// counted.
+/// plan counts no refusal, and the call of its one row is not begun past the gate. Turned red by a
+/// planned message not put to the gate, a gate passed by (`SessionTables::begin_alone`), or a refusal
+/// not counted.
 #[cfg(feature = "key-set-closed")]
 #[test]
 fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes() {
     use crate::key_catalogue::tests::TABLE;
     let mut tables = gated_tables(KeyGate::closed(&TABLE));
     let plan = KeyPlan::default();
-    let _ = tables.read_plan("a/c", &plan);
+    // The call begun on the plan's one row, where the build reads a plan: none past the gate.
+    let alone = |tables: &LatchedTables| {
+        let read = tables.read_plan("a/c", &plan);
+        let call = tables.begin_alone(&read, PEER_LINK, |row| row.begin());
+        call.map(|call| (call.call(), ended(call)))
+    };
+    assert_eq!(alone(&tables), None, "the pin asks the gate");
     assert_eq!(
         tables.key_gate_refused().total,
         0,
@@ -12028,6 +12081,8 @@ fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes(
         assert_eq!(tables.key_gate_refused().outside_set, n, "message {n}");
     }
     tables.set_key_gate(KeyGate::open());
+    let planned = cfg!(feature = "rx-key-plans");
+    assert_eq!(alone(&tables), planned.then_some((3, false)));
     assert!(
         latched_planned(&mut tables, "a/c", &plan).contains(&3),
         "the open gate lets the key reach its row"

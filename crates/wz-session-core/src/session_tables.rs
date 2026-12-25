@@ -8563,6 +8563,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         whole
     }
 
+    /// The call `begin` begins on the one row a peer's message heard through `face` reaches, where the
+    /// plan of its key, `read` in this hold of the tables ([`Self::read_plan`]), names no other row and
+    /// the key gate asks nothing of it: what [`Self::pin`] makes for such a key, with no walk and no room
+    /// for calls. `None` for every other key, whose calls the pin finds, and where that row does not hear
+    /// the message or begins no call.
+    pub fn begin_alone<C>(
+        &self,
+        read: &Option<Planned>,
+        face: FaceLink,
+        begin: impl FnOnce(&SubscriberCallback<F>) -> Option<C>,
+    ) -> Option<C> {
+        const {
+            assert!(row_may_lie_in::<P>(SubscriberCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
+        }
+        if !<P::PlanPresence as Presence>::KEPT || !self.key_gate_open() {
+            return None;
+        }
+        let read = <KeyPlans as Presence>::read(read.as_ref()?);
+        debug_assert_eq!(read.at, self.plan_count(), "read in this hold");
+        let mut at = read.rows.only()?;
+        let (_, row) = self.next_entity(&mut at)?;
+        if !(FanReach::Samples { remote: true }).hears(face, row) {
+            return None;
+        }
+        begin(&row.callback)
+    }
+
     /// What `reach`'s walk reads of each row ([`Self::walk_rows`]), which the walk keeps for its
     /// next pin; `None` where it reaches no row. A peer's message is put to the key gate once, at
     /// its walk's first pin ([`Self::fan_admitted`]); a query reaches none in tables that keep no
