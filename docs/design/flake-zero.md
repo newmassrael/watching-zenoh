@@ -281,6 +281,13 @@ it says for what and where; a run whose event never comes is ended by whoever ru
 verdict. It hands back no time and no "it did not come", so a test that waits through it alone has
 no verdict a loaded host can change.
 
+A wait can be the subject itself: a sleep or a timed park is to last at least what it asked. That end
+of its length is the one no load moves, so the same file has one more function, `lasted_at_least`: it
+runs the wait once and refuses one that ended sooner, with no upper end, no second run and no time
+handed back. Only this workspace's own sleeps (`wz_host_sync`) are no site within it. That a wait is
+not longer than it asked by a rounding (up to a millisecond, or to a tick of the system's timer) is
+judged with no clock, on the value the wait is handed to the system as.
+
 Why one function and not a list of refused deadlines: a list is evaded by the next shape (the
 deadline in a variable, the wait in a helper, the answer of a bounded wait kept and asserted
 later), and each evasion is found by a red. With one function allowed, every other read of the

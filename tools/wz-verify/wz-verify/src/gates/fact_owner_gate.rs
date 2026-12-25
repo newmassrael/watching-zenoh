@@ -2873,7 +2873,7 @@ mod tests {
     /// binary: the census the register's lists are written from.
     #[test]
     #[ignore = "reads this repository and prints every holder: run it by name"]
-    fn fact_owner_gate_lists_the_holders_of_this_repository() {
+    fn fact_owner_gate_prints_the_holders_and_judges_nothing() {
         let cx = Context::new(crate::gate::this_repository());
         let report = FactOwnerGate.list(&cx, "");
         println!("{}", report.stdout);
@@ -3291,7 +3291,7 @@ mod tests {
     /// duplicates are written from.
     #[test]
     #[ignore = "reads this repository and prints every entity's holders: run it by name"]
-    fn fact_owner_gate_lists_the_entities_of_this_repository() {
+    fn fact_owner_gate_prints_the_entities_and_judges_nothing() {
         let cx = Context::new(crate::gate::this_repository());
         let corpus = cx.corpus().expect("the repository reads");
         println!("{}", entity_list(corpus).stdout);

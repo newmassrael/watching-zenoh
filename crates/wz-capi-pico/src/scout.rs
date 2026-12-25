@@ -65,6 +65,7 @@ use crate::prelude::*;
 
 use wz_session_core::caps;
 use wz_session_core::group_locator::{read_udp_endpoint, PairRule, UdpEndpoint};
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 use wz_session_core::scouting_host::{
     MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
@@ -845,10 +846,17 @@ fn scouted_address(locator: &UdpEndpoint<'_>) -> (core::net::IpAddr, u16) {
 /// scout on finds nobody, and the open answers `_Z_ERR_SCOUT_NO_RESULTS` at once, as zenoh-pico's
 /// open answers a lookup that returned no Hello (`vendor/zenoh-pico/src/net/session.c` @
 /// `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
-pub(crate) fn look_ask(
+///
+/// The walk's source of endpoints is written at `at`, the engine's config's own place of it.
+// Out of line: only a config that names no locator is opened on a lookup, and the place its group's
+// locator is read into would stand in the open's frame of every other, as its answer would.
+#[cold]
+#[inline(never)]
+pub(crate) fn look_ask<'p>(
     cfg: &ConfigState,
     policy: &SessionPolicy,
-) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
+    at: ValuePlace<'p, wz_capi_coop::DialFrom>,
+) -> Result<ValueWritten<'p, wz_capi_coop::DialFrom>, ZResult> {
     let read = ScoutConfig::read(Some(cfg), None)?;
     let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     // A test that stands up a scouting group of its own looks there.
@@ -856,28 +864,30 @@ pub(crate) fn look_ask(
     let port = crate::scout_world::lookup().unwrap_or(LOOKUP);
     #[cfg(not(test))]
     let port = LOOKUP;
-    Ok(wz_capi_coop::look_up::LookAsk {
-        port,
-        scout: ScoutAsk::under(
-            scouted_address(&locator),
-            read.what,
-            None,
-            read.budget_ms,
-            policy,
-        ),
-        sockets: wz_capi_coop::look_up::LookSockets {
-            interface: locator.iface().map(alloc::string::String::from),
-            ttl: None,
-            loopback: policy.multicast_loopback(),
+    Ok(at.write(wz_capi_coop::DialFrom::LookedUp(
+        wz_capi_coop::look_up::LookAsk {
+            port,
+            scout: ScoutAsk::under(
+                scouted_address(&locator),
+                read.what,
+                None,
+                read.budget_ms,
+                policy,
+            ),
+            sockets: wz_capi_coop::look_up::LookSockets {
+                interface: locator.iface().map(alloc::string::String::from),
+                ttl: None,
+                loopback: policy.multicast_loopback(),
+            },
+            names_session: true,
+            asks_again: false,
+            after_loss: policy.lookup_after_loss(),
+            // A pico session's open states no runtime limit of its own: it opens under the build's.
+            dials: wz_capi_coop::look_up::LookAsk::dials_under(
+                &wz_session_core::limits::RuntimeLimits::defaults(),
+            ),
         },
-        names_session: true,
-        asks_again: false,
-        after_loss: policy.lookup_after_loss(),
-        // A pico session's open states no runtime limit of its own: it opens under the build's.
-        dials: wz_capi_coop::look_up::LookAsk::dials_under(
-            &wz_session_core::limits::RuntimeLimits::defaults(),
-        ),
-    })
+    )))
 }
 
 /// Active multicast scouting (pico `z_scout`).
@@ -1243,14 +1253,24 @@ mod tests {
             let mut cfg = ConfigState::default();
             cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, locator);
             assert_eq!(
-                look_ask(&cfg, &SessionPolicy::defaults()).err(),
+                look_ask(
+                    &cfg,
+                    &SessionPolicy::defaults(),
+                    ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
+                )
+                .err(),
                 Some(crate::result::Z_ERR_SCOUT_NO_RESULTS),
                 "{locator}"
             );
         }
         let cfg = ConfigState::default();
         assert!(
-            look_ask(&cfg, &SessionPolicy::defaults()).is_ok(),
+            look_ask(
+                &cfg,
+                &SessionPolicy::defaults(),
+                ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
+            )
+            .is_ok(),
             "the control: the default group is looked up on"
         );
     }
@@ -1426,7 +1446,12 @@ mod tests {
         let mut cfg = ConfigState::default();
         cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, "250ms");
         assert_eq!(
-            look_ask(&cfg, &SessionPolicy::defaults()).err(),
+            look_ask(
+                &cfg,
+                &SessionPolicy::defaults(),
+                ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
+            )
+            .err(),
             Some(crate::result::Z_EINVAL)
         );
     }

@@ -46,8 +46,9 @@ moves faster than its forms compile, so what is said of a tip is how old the old
 The tip's own. A turn may wait an hour behind another in a worktree whose session or landing moves it to another
 commit meanwhile, and a tree older than main refuses main's lanes (on 2026-12-25 two turns judged none of `LANES`: the
 planner that ran named a lane the tip did not have) or loses a module it was to import. So the process that waits
-holds all it needs, and when its turn comes it moves the tier's own worktree of the clone to main's tip (`own_copy`,
-`COPY`, locked so that no sweep takes it) and has that copy's `--judge` do the rest. bx is asked from it too.
+holds all it needs (`queue_forms.started`), and when its turn comes it moves the tier's own worktree of the clone
+to main's tip (`queue_forms.own_copy`, `COPY`, locked so that no sweep takes it) and has that copy's `--judge` do
+the rest. bx is asked from it too.
 
 ## The lanes of a turn
 
@@ -171,8 +172,8 @@ MEMORY_UNIT, MEMORY_TOOL = "postsubmit-forms:memory", "nondefault_legs.py"
 GRACE_SECS = 3600
 #: How many tips' results are kept, and how far back on main's first parents they are looked for.
 TIPS_KEPT = 200
-#: The tier's own worktree, below the clone's main checkout. scripts/land.sh asks its `--show`, which no session moves.
-COPY = (".claude", "worktrees", "postsubmit-forms")
+#: The tier's own worktree (`queue_forms.COPIES`). scripts/land.sh asks its `--show`, which no session moves.
+COPY = "postsubmit-forms"
 #: How many of the landings that may have broken a form are said, the newest.
 SUSPECTS_NAMED = 5
 #: What separates a row's command from the compiler's error in its note.
@@ -456,6 +457,15 @@ def memory_unit(known: dict[str, Last], span: str, most: int, budget: int) -> li
                                      lambda units: dict.fromkeys(units, "near" if near else "under"), 0)]
 
 
+def account_cargo(env: dict[str, str], home: Path) -> None:
+    """Give `env` the directory cargo's programs are in, after its own, where its PATH names no `rustc`: a turn's plan is
+    started by the queue's integrator, a service, whose PATH is the system's and none of its account's."""
+    path = env.get("PATH", os.defpath)
+    own = Path(env.get("CARGO_HOME") or home / ".cargo") / "bin"
+    if shutil.which("rustc", path=path) is None and os.access(own / "rustc", os.X_OK):
+        env["PATH"] = f"{path}{os.pathsep}{own}"
+
+
 def print_plan(root: Path, env: dict[str, str], lanes: Callable[[list[str]], list[dict]] | None = None,
                parts: Callable[[str], list[str]] = parts_here,
                derive: Callable[[Path, str], leg_forms.Report] | None = None,
@@ -682,36 +692,6 @@ def lanes_said(root: Path, code: int, outcomes: Path, now: float) -> dict[str, d
     return out
 
 
-def submodules_of(copy: Path) -> None:
-    """The submodules of the worktree `copy` at the commits its checkout records, as bx lays a commit out from it."""
-    program = preflight.find_bx("bx-wt")
-    if program is None:
-        raise GitError("no bx-wt on PATH or in ~/.local/bin: it moves the submodules with the commit")
-    done = subprocess.run([program, "submodules", "--owned", str(copy)], stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, check=False)
-    if done.returncode != 0:
-        raise GitError(f"bx-wt submodules --owned {copy} ended {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}")
-
-
-def own_copy(root: Path, tip: str, submodules: Callable[[Path], None] = submodules_of) -> Path:
-    """The tier's own worktree of the clone, at `tip`: made the first time, moved after that, and made again where git
-    cannot move it (a move that was ended leaves its lock). Its turn's holder alone moves it."""
-    copy = ledger.common_dir(root).parent.joinpath(*COPY)
-    unhooked = ("-c", "core.hooksPath=/dev/null")
-    try:
-        if not (copy / ".git").is_file():
-            raise GitError("no worktree is there")
-        git(copy, *unhooked, "checkout", "-q", "--detach", "--force", tip)
-    except GitError:
-        shutil.rmtree(copy, ignore_errors=True)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        # Twice: over the entry of a worktree that is gone, and over that entry's lock.
-        git(root, *unhooked, "worktree", "add", "-q", "--force", "--force", "--detach", "--lock", "--reason",
-            "the after-landing turn's own (scripts/lib/postsubmit_forms.py)", str(copy), tip)
-    submodules(copy)
-    return copy
-
-
 def hole(at: Path, tip: str, now: float, why: str) -> int:
     """A turn that ended with nothing is kept as one: it is what `--show` says."""
     doc = read(at)
@@ -721,7 +701,8 @@ def hole(at: Path, tip: str, now: float, why: str) -> int:
     return EXIT_USAGE
 
 
-def ask(root: Path, submodules: Callable[[Path], None] = submodules_of, clock: Callable[[], float] = time.time) -> int:
+def ask(root: Path, submodules: Callable[[Path], None] = queue_forms.submodules_of,
+        clock: Callable[[], float] = time.time) -> int:
     """Wait for the turn, and have main's newest tip judged by its own copy ("Whose code judges a tip")."""
     at = home(root)
     at.mkdir(parents=True, exist_ok=True)
@@ -731,14 +712,12 @@ def ask(root: Path, submodules: Callable[[Path], None] = submodules_of, clock: C
             print("postsubmit-forms: one turn runs and one waits for it, which reads main then")
             return EXIT_OK
         try:
-            git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
-                f"+refs/heads/{preflight.TARGET}:{MAIN_REF}")
-            tip = git(root, "rev-parse", MAIN_REF).decode().strip()
+            tip = queue_forms.fetched_main(root, MAIN_REF)
         except GitError as err:
             print(f"postsubmit-forms: main could not be fetched: {err}", file=sys.stderr)
             return EXIT_USAGE
         try:
-            copy = own_copy(root, tip, submodules)
+            copy = queue_forms.own_copy(root, COPY, tip, submodules)
         except (GitError, OSError) as err:
             return hole(at, tip, clock(), f"its own copy could not be laid out: {err}")
         before = read(at)["tips"].get(tip)
@@ -775,9 +754,10 @@ def judge_forms(root: Path, at: Path, tip: str) -> int:
 def start(root: Path) -> int:
     at = home(root)
     at.mkdir(parents=True, exist_ok=True)
-    with open(at / LOG, "a", encoding="utf-8") as said:
-        subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--ask"], cwd=root,
-                         stdin=subprocess.DEVNULL, stdout=said, stderr=said, start_new_session=True)
+    why = queue_forms.started([str(Path(__file__).resolve()), "--ask"], root, at / LOG)
+    if why:
+        print(f"postsubmit-forms: the compile of main's forms was started and {why}; the log is {at / LOG}", file=sys.stderr)
+        return EXIT_USAGE
     print(f"postsubmit-forms: main's forms are compiled apart from this call; the log is {at / LOG}")
     return EXIT_OK
 
@@ -1185,7 +1165,7 @@ def selftest() -> int:
             return tip, code, read(home(root)), (root / ".git" / "said").read_text(encoding="utf-8").splitlines()
 
         tip, code, doc, words_said = asked_at(0)
-        copy = root.joinpath(*COPY)
+        copy = root.joinpath(*queue_forms.COPIES, COPY)
         expect("a tip is judged by its own program, in the tier's copy of it, with its submodules",
                (code, words_said) == (EXIT_OK, [f"--judge {tip} True laid"]) and moved_with == [copy]
                and git(copy, "rev-parse", "HEAD").decode().strip() == tip and doc["tips"] == {}, (code, words_said, doc))
@@ -1210,6 +1190,26 @@ def selftest() -> int:
         code, doc = ask(root, no_submodule, lambda: 5000.0), read(home(root))
         expect("a copy that could not be laid out is a hole", code == EXIT_USAGE and "no bx-wt" in doc["tips"][tip]["why"], doc)
         git(root, "checkout", "-q", "-B", "master", later)
+
+        # A plan started by a service. Red if it has no compiler where its account has one: 23 turns in a row of
+        # 2026-12-25 ended so and judged nothing.
+        account = root / "account"
+        found = account / ".cargo" / "bin" / "rustc"
+        found.parent.mkdir(parents=True)
+        found.write_text("#!/bin/sh\n", encoding="utf-8")
+        found.chmod(0o755)
+        bare = {"PATH": "/nowhere"}
+        account_cargo(bare, account)
+        expect("a plan with no rustc on its PATH has the account's", bare["PATH"] == f"/nowhere{os.pathsep}{found.parent}", bare)
+        said_once, had, none = dict(bare), {"PATH": str(found.parent)}, {"PATH": "/nowhere"}
+        account_cargo(bare, account)
+        account_cargo(had, root / "another")
+        account_cargo(none, root / "another")
+        expect("one that has one, or whose account has none, is left as it is",
+               bare == said_once and had == {"PATH": str(found.parent)} and none == {"PATH": "/nowhere"}, (bare, had, none))
+        elsewhere = {"PATH": "/nowhere", "CARGO_HOME": str(account / ".cargo")}
+        account_cargo(elsewhere, root / "another")
+        expect("and CARGO_HOME says where the account's is", elsewhere["PATH"].endswith(str(found.parent)), elsewhere)
 
         # The plan of a turn bx takes. Three packages wait: `b` longest, one of its units never answered.
         def line(unit: str, **more: object) -> str:
@@ -1456,6 +1456,7 @@ def main(argv: list[str]) -> int:
     if args.selftest:
         return selftest()
     if args.plan:
+        account_cargo(os.environ, Path.home())
         return print_plan(ROOT, dict(os.environ))
     if args.start:
         return start(ROOT)
@@ -1483,4 +1484,5 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     tool_memory.hold(__file__)
+    queue_forms.loaded()
     sys.exit(main(sys.argv[1:]))

@@ -91,7 +91,9 @@ use crate::decl_watch::{
     ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
-use crate::e2e::{bytes_arg, keyexpr_text, locked, session_facts, utf8_arg, Mutex, ReplayPolicies};
+use crate::e2e::{
+    bytes_arg, keyexpr_text, locked, session_facts, utf8_arg, ReplayPolicies, ThreadsMutex,
+};
 use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ext_interface::{
@@ -411,7 +413,7 @@ struct Ask {
 
 /// What the session's callbacks and the doors share.
 struct Shared {
-    state: Mutex<State>,
+    state: ThreadsMutex<State>,
     /// The session the subscriber was made on, as its loan reads.
     session: z_loaned_session_t,
     /// The key the publishers' replay queryables are declared on: the key and the suffix.
@@ -420,7 +422,7 @@ struct Shared {
     get_timeout_ms: u64,
     /// The subscriber's loan, which each link is told before a publisher is asked: `None` until it
     /// is declared, and from before it is undeclared, so no ask reads a loan that went.
-    told_first: Mutex<Option<z_loaned_subscriber_t>>,
+    told_first: ThreadsMutex<Option<z_loaned_subscriber_t>>,
 }
 
 // SAFETY: the session's words are the handle of a session the program keeps open while the
@@ -1101,7 +1103,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             Err(why) => return create_code(why),
         };
         let shared = Arc::new(Shared {
-            state: Mutex::new(State {
+            state: ThreadsMutex::for_threads(State {
                 round: Some(round),
                 receiver,
                 stream: options.stream,
@@ -1117,7 +1119,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             session: core::ptr::read(session),
             replay_key,
             get_timeout_ms: u64::from(options.round_ms),
-            told_first: Mutex::new(None),
+            told_first: ThreadsMutex::for_threads(None),
         });
 
         let mut view: z_view_keyexpr_t = core::mem::zeroed();

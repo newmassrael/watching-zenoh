@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The Windows performance counter's ticks as the nanoseconds of the monotonic clock: plain
-//! integers with no Win32 in sight, so a Linux build tests the rule a Windows build uses.
+//! integers with no Win32 in sight, so a Linux build tests the rule a Windows build uses. And the
+//! time a waiter's timer is set to, of the same kind.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -99,9 +100,34 @@ fn ticks_to_ns(ticks: u64, per_second: u64) -> u64 {
         .wrapping_add(part.saturating_mul(NANOS_PER_SECOND) / per_second)
 }
 
+/// The due time of a waiter's timer that is to end `left_ns` nanoseconds from now, in the hundreds of
+/// nanoseconds `SetWaitableTimer` counts, below zero for a time from now: rounded up, so the wait
+/// does not end before its deadline, and held to the farthest the timer counts.
+pub(crate) fn due_in(left_ns: u64) -> i64 {
+    -i64::try_from(left_ns.div_ceil(100)).unwrap_or(i64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait's timer is due at the first hundred nanoseconds not before its deadline, whatever the
+    /// wait's length: neither before it, nor a millisecond or a tick of the system's timer after it.
+    /// Turned red by a due time rounded down, or up to a coarser unit.
+    #[test]
+    fn a_timer_is_due_at_the_first_hundred_nanoseconds_not_before_its_deadline() {
+        for (left_ns, due) in [
+            (1, -1),
+            (100, -1),
+            (101, -2),
+            (300_000, -3_000),
+            (2_000_001, -20_001),
+            (1_300_000_000, -13_000_000),
+            (u64::MAX, -184_467_440_737_095_517),
+        ] {
+            assert_eq!(due_in(left_ns), due, "{left_ns} ns left");
+        }
+    }
 
     /// The exact conversion: one 128-bit product and division.
     fn wide(ticks: i64, per_second: i64) -> u64 {

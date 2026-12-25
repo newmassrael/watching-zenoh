@@ -264,9 +264,11 @@ lease-beside-read = ["threads", "wz-session-core/paced-window"]
 # `driven-reader`: the session's read made turn by turn by a driver of the program's executor
 # (`Session::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
 # with no wait and hands the driver the handles the read would wait on next, so the program's async
-# runtime waits on them with its own readiness and no thread of the library's reads. Off, a read
+# runtime waits on them with its own readiness and no thread of the library's reads. A turn that
+# waited would hold the executor's thread, so no send of the read's own waits for a link's room and
+# none waits for one under a lock the turn takes: it asks for `reader-never-waits`. Off, a read
 # task is the library's thread or one the program makes.
-driven-reader = ["threads"]
+driven-reader = ["threads", "reader-never-waits"]
 # `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
 # read task, or several program threads), which lead and follow each other on the reader's seat
 # (`src/engine/leader_seat.rs`): the read in the seat waits on every face no other read steps,

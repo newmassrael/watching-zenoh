@@ -73,6 +73,19 @@ static wzut_bytes no_bytes(void) {
     return none;
 }
 
+/* What `bytes` holds, copied into `copy` and seen through `seen`; false, with nothing copied, where
+ * it holds nothing. An absent attachment or payload is lent as empty bytes, and what the copy of
+ * those points at is not stated: the length alone tells them. */
+static bool read_bytes(const z_loaned_bytes_t *bytes, z_owned_slice_t *copy, wzut_bytes *seen) {
+    *seen = no_bytes();
+    if (bytes == NULL || z_bytes_is_empty(bytes) || z_bytes_to_slice(bytes, copy) < 0) {
+        return false;
+    }
+    seen->data = z_slice_data(z_loan(*copy));
+    seen->len = z_slice_len(z_loan(*copy));
+    return true;
+}
+
 static wzut_bytes view_of(const z_loaned_string_t *s) {
     wzut_bytes bytes = {(const uint8_t *)z_string_data(s), z_string_len(s)};
     return bytes;
@@ -298,8 +311,9 @@ static int publisher_put(void *context, void *entity, const wzut_publisher_put *
                          wzut_detail *detail) {
     (void)context;
     z_owned_publisher_t *publisher = entity;
-    if (request->sample_timestamp.data != NULL) {
-        return refuse(detail, UT_UNSUPPORTED, "sample-timestamp: the protocol states no form");
+    if (request->timestamp_id.data != NULL) {
+        return refuse(detail, UT_UNSUPPORTED,
+                      "timestamp-time: the pico API makes a timestamp of its session alone");
     }
     ut_extras extras;
     int result = extras_make(&extras, request->encoding, request->attachment, detail);
@@ -396,34 +410,34 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
     z_view_string_t key;
     z_keyexpr_as_view_string(z_sample_keyexpr(sample), &key);
     z_owned_slice_t payload;
-    bool has_payload = z_bytes_to_slice(z_sample_payload(sample), &payload) >= 0;
+    wzut_bytes payload_view;
+    bool has_payload = read_bytes(z_sample_payload(sample), &payload, &payload_view);
     z_owned_string_t encoding;
     bool has_encoding = !is_default(z_sample_encoding(sample)) &&
                         z_encoding_to_string(z_sample_encoding(sample), &encoding) >= 0;
-    const z_loaned_bytes_t *attachment_bytes = z_sample_attachment(sample);
     z_owned_slice_t attachment;
-    bool has_attachment =
-        attachment_bytes != NULL && z_bytes_to_slice(attachment_bytes, &attachment) >= 0;
+    wzut_bytes attachment_view;
+    bool has_attachment = read_bytes(z_sample_attachment(sample), &attachment, &attachment_view);
 
     wzut_sample seen;
     seen.sample_kind = z_sample_kind(sample) == Z_SAMPLE_KIND_DELETE ? 1 : 0;
     seen.keyexpr = view_of(z_loan(key));
-    seen.payload = no_bytes();
-    if (has_payload) {
-        seen.payload.data = z_slice_data(z_loan(payload));
-        seen.payload.len = z_slice_len(z_loan(payload));
-    }
+    seen.payload = payload_view;
     seen.encoding = no_bytes();
     if (has_encoding && z_string_len(z_loan(encoding)) > 0) {
         seen.encoding = view_of(z_loan(encoding));
     }
-    seen.attachment = no_bytes();
-    if (has_attachment) {
-        seen.attachment.data = z_slice_data(z_loan(attachment));
-        seen.attachment.len = z_slice_len(z_loan(attachment));
+    seen.attachment = attachment_view;
+    const z_timestamp_t *timestamp = z_sample_timestamp(sample);
+    z_id_t stamped_by;
+    seen.timestamp_time = 0;
+    seen.timestamp_id = no_bytes();
+    if (timestamp != NULL) {
+        stamped_by = z_timestamp_id(timestamp);
+        seen.timestamp_time = z_timestamp_ntp64_time(timestamp);
+        seen.timestamp_id.data = stamped_by.id;
+        seen.timestamp_id.len = sizeof stamped_by.id;
     }
-    /* The protocol states no form for a timestamp's bytes, so none is reported. */
-    seen.sample_timestamp = no_bytes();
     seen.priority = (int32_t)z_sample_priority(sample);
     wzut_observe_sample(reporter->observer, reporter->handle, &seen);
 
@@ -508,14 +522,9 @@ static void on_query(z_loaned_query_t *query, void *context) {
         selector_len += parameters_len;
     }
     wzut_bytes selector_bytes = {(const uint8_t *)selector, selector_len};
-    const z_loaned_bytes_t *payload_bytes = z_query_payload(query);
     z_owned_slice_t payload;
-    bool has_payload = payload_bytes != NULL && z_bytes_to_slice(payload_bytes, &payload) >= 0;
-    wzut_bytes payload_view = no_bytes();
-    if (has_payload) {
-        payload_view.data = z_slice_data(z_loan(payload));
-        payload_view.len = z_slice_len(z_loan(payload));
-    }
+    wzut_bytes payload_view;
+    bool has_payload = read_bytes(z_query_payload(query), &payload, &payload_view);
     if (!wzut_observe_query(reporter->observer, reporter->handle, kept, selector_bytes,
                             payload_view)) {
         z_drop(z_move(*kept));
@@ -626,22 +635,14 @@ static void on_reply(z_loaned_reply_t *reply, void *context) {
         z_view_string_t key;
         z_keyexpr_as_view_string(z_sample_keyexpr(sample), &key);
         z_owned_slice_t payload;
-        bool has_payload = z_bytes_to_slice(z_sample_payload(sample), &payload) >= 0;
-        wzut_bytes payload_view = no_bytes();
-        if (has_payload) {
-            payload_view.data = z_slice_data(z_loan(payload));
-            payload_view.len = z_slice_len(z_loan(payload));
-        }
+        wzut_bytes payload_view;
+        bool has_payload = read_bytes(z_sample_payload(sample), &payload, &payload_view);
         wzut_observe_reply(get->observer, get->handle, view_of(z_loan(key)), payload_view, false);
         if (has_payload) z_drop(z_move(payload));
     } else {
         z_owned_slice_t payload;
-        bool has_payload = z_bytes_to_slice(z_reply_err_payload(z_reply_err(reply)), &payload) >= 0;
-        wzut_bytes payload_view = no_bytes();
-        if (has_payload) {
-            payload_view.data = z_slice_data(z_loan(payload));
-            payload_view.len = z_slice_len(z_loan(payload));
-        }
+        wzut_bytes payload_view;
+        bool has_payload = read_bytes(z_reply_err_payload(z_reply_err(reply)), &payload, &payload_view);
         wzut_observe_reply(get->observer, get->handle, no_bytes(), payload_view, true);
         if (has_payload) z_drop(z_move(payload));
     }

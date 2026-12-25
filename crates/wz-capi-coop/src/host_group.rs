@@ -194,12 +194,8 @@ fn config_of(group: &UdpGroup, link_requires_iface: bool, loopback: Loopback) ->
     SocketConfig {
         iface: group.iface(),
         #[cfg(feature = "multicast-locator-keys")]
-        ttl: group.ttl(),
+        sends: group.sends(),
         extra_joins: group.joins(),
-        #[cfg(feature = "multicast-locator-keys")]
-        bind: group.bind(),
-        #[cfg(feature = "multicast-locator-keys")]
-        dscp: group.dscp(),
         loopback,
         link_requires_iface: link_requires_iface || !UNPINNED_LINKS,
         // No door hands a host group a rule yet, so every word of `#iface=` is a name.
@@ -463,22 +459,27 @@ mod tests {
             read("udp/239.1.2.3:0#iface=eth0;ttl=4;join=239.1.2.4;bind=10.0.0.1:0;dscp=0x28");
         let config = config_of(keyed.udp().expect("a UDP group"), true, Loopback::OsDefault);
         assert_eq!(config.iface, Some("eth0"));
-        assert_eq!(config.ttl, Some(4));
+        assert_eq!(config.sends.ttl, Some(4));
         assert_eq!(
             config.extra_joins,
             [core::net::IpAddr::from([239, 1, 2, 4])]
         );
         assert_eq!(
-            config.bind,
+            config.sends.bind,
             Some(core::net::SocketAddr::from(([10, 0, 0, 1], 0)))
         );
-        assert_eq!(config.dscp, Some(0x28));
+        assert_eq!(config.sends.dscp, Some(0x28));
         assert!(config.link_requires_iface);
 
         let bare = read("udp/239.1.2.3:0");
         let config = config_of(bare.udp().expect("a UDP group"), false, Loopback::OsDefault);
         assert_eq!(
-            (config.iface, config.ttl, config.bind, config.dscp),
+            (
+                config.iface,
+                config.sends.ttl,
+                config.sends.bind,
+                config.sends.dscp
+            ),
             (None, None, None, None)
         );
         assert!(config.extra_joins.is_empty());

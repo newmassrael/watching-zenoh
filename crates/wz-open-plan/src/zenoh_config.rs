@@ -977,7 +977,7 @@ pub struct AdminspaceConfig {
 }
 
 // Held where every reader of a credential reaches it, the document's typed form among them.
-pub use crate::secret_text::{EndpointTexts, SecretText};
+pub use crate::secret_text::{SecretEndpoints, SecretText};
 
 /// The topology-and-transport subset of a stock zenoh node's config.
 ///
@@ -1000,9 +1000,9 @@ pub struct ZenohNodeConfig {
     /// `mode`.
     pub mode: WhatAmI,
     /// `listen/endpoints`.
-    pub listen: EndpointTexts,
+    pub listen: SecretEndpoints,
     /// `connect/endpoints`.
-    pub connect: EndpointTexts,
+    pub connect: SecretEndpoints,
     /// `scouting/multicast/enabled`.
     pub multicast_scouting: bool,
     /// R2567 — `transport/auth/usrpwd/dictionary_file`, the responder-side
@@ -1614,8 +1614,8 @@ impl Default for ZenohNodeConfig {
             // resolves to, and [`LIBRARY_DEFAULT_MODE`] is where that fact is
             // graded against upstream.
             mode: LIBRARY_DEFAULT_MODE,
-            listen: EndpointTexts::default(),
-            connect: EndpointTexts::default(),
+            listen: SecretEndpoints::default(),
+            connect: SecretEndpoints::default(),
             multicast_scouting: true,
             // R2567 — absent, which is upstream's default too: `UsrPwdConf`'s
             // dictionary_file is an `Option` with no default path, and a node
@@ -5502,9 +5502,6 @@ pub const MODE_DEPENDENT_CONFIG_KEYS: &[&str] = &[
     "timestamping/enabled",
 ];
 
-/// The three fields `ModeValues` has, and the only keys a mode table may carry.
-const MODE_TABLE_FIELDS: &[&str] = &["router", "peer", "client"];
-
 /// What a stock zenoh node BINDS when its document names no `listen/endpoints`
 /// at all.
 ///
@@ -5802,7 +5799,7 @@ fn for_this_mode<'a>(
     if fields.is_empty()
         || !fields
             .iter()
-            .all(|(name, _)| MODE_TABLE_FIELDS.contains(&name.as_str()))
+            .all(|(name, _)| WhatAmI::NAMES.contains(&name.as_str()))
     {
         return Err(ConfigIngestError::WrongType {
             path,
