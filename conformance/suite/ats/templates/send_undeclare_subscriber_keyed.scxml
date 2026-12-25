@@ -43,9 +43,6 @@
                             <sce:specific field="entity_id" param="entity"/>
                             <sce:list-match field="extensions">
                               <sce:record-match>
-                                <sce:specific field="header_ext_id" value="15"/>
-                                <sce:specific field="header_m" value="true"/>
-                                <sce:specific field="header_enc" value="2"/>
                                 <sce:union-match field="arm" variant="ext_wire_expr">
                                   <sce:record-match>
                                     <sce:specific field="length" param="octets"/>
