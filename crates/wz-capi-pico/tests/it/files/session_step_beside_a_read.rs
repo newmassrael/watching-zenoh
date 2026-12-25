@@ -71,10 +71,11 @@ impl Loaned {
     }
 }
 
-/// What the two refused steps answered: the code and the links up of each report, and how far the
-/// model's clock moved while they did.
+/// What the refused steps answered: the code of one that asks for no report, the code and the links
+/// up of each that does, and how far the model's clock moved while they did.
 #[derive(Debug, PartialEq, Eq)]
 struct Answers {
+    unreported: ZResult,
     inside: (ZResult, u16),
     beside: (ZResult, u16),
     waited_ns: u64,
@@ -110,6 +111,7 @@ unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_vo
         return;
     }
     let (session, from_ns) = (probe.session, model::now_ns());
+    let unreported = zext_session_step(session.get(), 0, std::ptr::null_mut());
     let inside = step(session, 0);
     // The read stays in this callback until the step beside it answered.
     let beside = model::scope(|threads| {
@@ -118,6 +120,7 @@ unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_vo
     });
     if let Ok(mut answers) = probe.answers.lock() {
         *answers = Some(Answers {
+            unreported,
             inside,
             beside,
             waited_ns: model::now_ns() - from_ns,
@@ -174,8 +177,8 @@ unsafe fn steps_until(session: Loaned, what: &str, mut done: impl FnMut() -> boo
 /// nothing and answer `Z_OK` at once, their reports written; no sample is handed out on the
 /// thread beside. CONTROL: once no read is under way, a step on that other thread reads and hands
 /// a sample out there. Turned red by a step beside a read that reads the rows the read holds, one
-/// that waits for the read or its bound, or one
-/// answered with an error (`StepRefused::ReadUnderWay` given its own code at the door).
+/// that waits for the read or its bound, or one answered with an error: `StepRefused::ReadUnderWay`
+/// given a code of its own at the door, or refused by the step that reports.
 #[test]
 fn a_step_beside_a_read_reads_nothing_and_answers_at_once() {
     let _program = crate::programs::admit();
@@ -254,6 +257,7 @@ fn steps_beside_a_read() {
         });
         let answers = probe.answers.lock().unwrap().take().unwrap();
         let at_once = Answers {
+            unreported: Z_OK,
             inside: (Z_OK, UP),
             beside: (Z_OK, UP),
             waited_ns: 0,
