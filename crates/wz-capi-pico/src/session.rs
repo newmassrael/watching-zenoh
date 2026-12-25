@@ -6668,7 +6668,7 @@ fn seeming_kind(cfg: &ConfigState, open: &OpenConfig<'_>, policy: &SessionPolicy
     )
 }
 
-/// What the first step of an open ([`place_in`]) holds of its config while it assembles the session,
+/// What the first step of an open ([`place_in`]) holds of its config while the session is assembled,
 /// each a place it writes: they lie where `wz_capi_coop::open_ahead` has room for them, in the
 /// session's block or a frame, and in no frame the assembly runs under where it is the block. Each
 /// value's borrows end with the step, whatever they are; its place is as long.
@@ -6851,15 +6851,13 @@ pub(crate) mod open_ahead_tests {
     }
 }
 
-/// The first step of the open, in one frame: the config `placed` and `options` read, every
-/// refusal of them answered before anything is acted on, the engine assembled in the session's
-/// arena with its links held back, and the session's handle made and written in its place there
-/// and in `zs`. The config is read once, by the reading `z_open` shares with the door that
-/// describes the open ([`read_open`]), and its endpoints' texts are handed to the engine where it
-/// holds them. The limits and the engine's config are written at `places`, where the session keeps
-/// them or in its caller's frame, and the longest of the other values the config makes in the room
-/// beside them ([`OpenRoom`]). The frame, with the rest of them and a scout for a locator, has
-/// returned and the config's place has been given back before any link is opened.
+/// The first step of the open: the config `placed` read, every refusal of it answered before
+/// anything is acted on, and then the session assembled of what was read ([`assemble_read`]). The
+/// config is read once, by the reading `z_open` shares with the door that describes the open
+/// ([`read_open`]). The limits are written at `places`, where the session keeps them or in its
+/// caller's frame, and what the reading answers in the room beside them ([`OpenRoom`]). So this
+/// frame holds little more than their addresses, and the reading's has returned before the
+/// assembly's is made: the step is as deep as the deeper of the two, not as both.
 /// What the steps after it read of the open is the [`Opening`] it answers.
 ///
 /// # Safety
@@ -6875,6 +6873,103 @@ unsafe fn place_in(
     #[cfg(feature = "open-declared")] start_later: bool,
     places: wz_capi_coop::open_ahead::ReadPlaces<'_, OpenRoom>,
 ) -> Result<Opening, ZResult> {
+    let wz_capi_coop::open_ahead::ReadPlaces {
+        limits: limits_at,
+        config,
+        room,
+        ahead,
+    } = places;
+    // SAFETY: the room is four places, none of which promises a value.
+    let room = room.assume_init_mut();
+    let limits: &mut SessionLimits = limits_at.write(opening_limits());
+    #[cfg(feature = "config-limits")]
+    let mut held = crate::process_pool::Held::BUILD;
+    // No config of a build without `config-limits` states a held value.
+    #[cfg(not(feature = "config-limits"))]
+    let held = crate::process_pool::Held::BUILD;
+    let mut endpoints =
+        ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
+    let reading_at = place_within(&mut room.reading);
+    if let Err(refused) = read_open_in(
+        placed,
+        open,
+        &mut endpoints,
+        crate::config_limits::StatedAt {
+            limits: &mut *limits,
+            #[cfg(feature = "config-limits")]
+            held: &mut held,
+        },
+        reading_at,
+    ) {
+        cold_path();
+        return Err(refused.code());
+    }
+    // SAFETY: written whole by the reading, which refused nothing.
+    let mut reading = unsafe { ValuePlace::new(reading_at).write_with(|_| {}) };
+    assemble_read(
+        zs,
+        ConfigRead {
+            placed,
+            options,
+            #[cfg(feature = "open-declared")]
+            start_later,
+            reading: &mut reading,
+            limits,
+            held: &held,
+            config,
+            input: &mut room.input,
+            parts: &mut room.parts,
+            ahead,
+        },
+    )
+}
+
+/// What the reading of a config leaves to the assembly of its session ([`assemble_read`]), each
+/// value where the open keeps it, and the places of the values the assembly makes.
+struct ConfigRead<'a, 'r, 'cfg> {
+    placed: &'a OpenOf,
+    options: *const z_open_options_t,
+    #[cfg(feature = "open-declared")]
+    start_later: bool,
+    reading: &'a mut OpenReading<'r, 'cfg>,
+    /// The limits the session runs under.
+    limits: &'a mut SessionLimits,
+    /// The values held for the process, as the config states them.
+    held: &'a crate::process_pool::Held,
+    /// The place of the engine's config.
+    config: &'a mut core::mem::MaybeUninit<wz_capi_coop::CoopConfig>,
+    input: &'a mut core::mem::MaybeUninit<wz_capi_coop::open_source::OpenInput<'static>>,
+    parts: &'a mut core::mem::MaybeUninit<LinkParts<'static>>,
+    ahead: Option<wz_capi_coop::open_ahead::AheadRef<'a>>,
+}
+
+/// The session of the config `read`: a scout for a locator where it names none, the engine
+/// assembled in the session's arena with its links held back, its endpoints' texts read where the
+/// config holds them, and the session's handle made and written in its place there and in `zs`.
+/// Never inlined, or its frame would stand under the config's reading ([`place_in`]). It has
+/// returned, and the config's place has been given back, before any link is opened.
+///
+/// # Safety
+/// As [`z_open`]'s for `zs` and `read.options`; the config `read.placed` lends is live and unchanged
+/// for the call.
+#[inline(never)]
+unsafe fn assemble_read(
+    zs: *mut z_owned_session_t,
+    read: ConfigRead<'_, '_, '_>,
+) -> Result<Opening, ZResult> {
+    let ConfigRead {
+        placed,
+        options,
+        #[cfg(feature = "open-declared")]
+        start_later,
+        reading,
+        limits: stated_limits,
+        held,
+        config: config_at,
+        input: input_at,
+        parts: parts_at,
+        ahead,
+    } = read;
     let cfg: &ConfigState = placed;
     let purpose = placed.purpose();
     // pico reads the options only when they are given and otherwise takes
@@ -6893,41 +6988,6 @@ unsafe fn place_in(
     // And its admin space does not start unless asked to.
     #[cfg(feature = "admin-space")]
     let start_admin_space = !options.is_null() && (*options).auto_start_admin_space;
-    // Every refusal of the config is the reading's, in its order, taken before anything is acted
-    // on; what follows acts on what it read (the pools, the scout, the session's place).
-    let wz_capi_coop::open_ahead::ReadPlaces {
-        limits: limits_at,
-        config: config_at,
-        room,
-        ahead,
-    } = places;
-    // SAFETY: the room is four places, none of which promises a value.
-    let room = room.assume_init_mut();
-    let stated_limits: &mut SessionLimits = limits_at.write(opening_limits());
-    #[cfg(feature = "config-limits")]
-    let mut held = crate::process_pool::Held::BUILD;
-    // No config of a build without `config-limits` states a held value.
-    #[cfg(not(feature = "config-limits"))]
-    let held = crate::process_pool::Held::BUILD;
-    let mut endpoints =
-        ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
-    let reading_at = place_within(&mut room.reading);
-    if let Err(refused) = read_open_in(
-        cfg,
-        open,
-        &mut endpoints,
-        crate::config_limits::StatedAt {
-            limits: &mut *stated_limits,
-            #[cfg(feature = "config-limits")]
-            held: &mut held,
-        },
-        reading_at,
-    ) {
-        cold_path();
-        return Err(refused.code());
-    }
-    // SAFETY: written whole by the reading, which refused nothing.
-    let reading = unsafe { ValuePlace::new(reading_at).write_with(|_| {}) };
     #[cfg(not(any(
         feature = "multi-thread",
         feature = "config-drive",
@@ -6984,14 +7044,12 @@ unsafe fn place_in(
     // The process pools are one region the open reserves nothing of; an open that states more of
     // a held value than it holds is refused here, by name and counted, before it takes anything.
     or_refuse!(
-        purpose.admit_held(&held),
+        purpose.admit_held(held),
         crate::process_pool::OpenRefusal::code
     );
     // A plan makes its links' channel without the material the reading judged: made with it, the
     // channel starts the TLS library, which takes its memory for the process. Written over where
     // the reading's lies, which the write lets go of, so the open's frame holds one material.
-    #[cfg(feature = "tls-mbedtls")]
-    let mut reading = reading;
     #[cfg(feature = "tls-mbedtls")]
     if !purpose.opens() {
         reading.tls = SessionTls::default();
@@ -7000,7 +7058,7 @@ unsafe fn place_in(
         #[cfg(feature = "key-wire-forms")]
         reading.key_ids.take(),
     );
-    let reading: &OpenReading<'_, '_> = &reading;
+    let reading: &OpenReading<'_, '_> = reading;
     // The policies and the limits the session runs under, read where the build or the reading
     // holds them.
     let snapshots = OpenSnapshots::resolved(policy, stated_limits);
@@ -7027,7 +7085,7 @@ unsafe fn place_in(
         #[cfg(feature = "session-groups")]
         &mut listed,
         (ValuePlace::new(config_at), ahead),
-        ValuePlace::new(place_within(&mut room.input)),
+        ValuePlace::new(place_within(input_at)),
     )?;
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
@@ -7153,7 +7211,7 @@ unsafe fn place_in(
             both_stacks: stacks == crate::link_settings::SessionStacks::Both,
         },
     })
-    .clocked(place_within(&mut room.parts))
+    .clocked(place_within(parts_at))
     {
         Ok(clocked) => clocked,
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
