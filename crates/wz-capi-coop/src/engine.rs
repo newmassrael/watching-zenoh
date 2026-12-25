@@ -387,7 +387,7 @@ mod queries;
 mod registry;
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
-use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
+use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
 // The parts of a session's image, printed by a measurement.
 #[cfg(all(test, feature = "std"))]
 pub(crate) mod image_layout;
@@ -15411,9 +15411,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lend makes them at their place in the engine's transport and lends them there, so they are
     /// never a value of the open's frames and never moved. The input's endpoint texts were judged
     /// where it was built (`OpenInput.judged`), so no reading of a text lies under this frame;
-    /// what was found is answered where the lend counts their rows. The session's tables tell their
-    /// rows to the engine's lists once the engine is assembled, in the caller's frame, so the lock
-    /// that telling takes, and what its release publishes, never stands on the assembly's frame.
+    /// what was found is answered where the reserve counts their rows (`open::reserve_session`). The
+    /// session's tables tell their rows to the engine's lists as the engine is assembled, before
+    /// anything else can reach it, so that telling takes no lock.
     ///
     /// The input is read where the caller made it, never moved to the assembly: what of it the
     /// session keeps goes from there to the engine's place in one copy.
@@ -15427,10 +15427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
-        let hold = Self::assemble_by(links, clock, entropy, input, policy, key_ids, storage)?;
-        #[cfg(wz_push_runs)]
-        hold.publish_rows();
-        Ok(hold)
+        Self::assemble_by(links, clock, entropy, input, policy, key_ids, storage)
     }
 
     /// [`Self::assemble_unpublished`] by the region the storage names for the open.
@@ -15740,9 +15737,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let admission = admission.taking_over(takeover_answer(policy));
             admission.judging(policy.link_admission())
         };
-        // What the open makes of its image, written where the engine keeps it: every refusal of
-        // the open after the image is taken is the lend's, asked before it writes a part. Nothing
-        // of the open refuses after it.
+        // Everything the open may still be refused for, taken here, before a table of the session is
+        // made: nothing of the open refuses after it.
+        let reserved = reserve_session::<L, C, Abi, M>(
+            links,
+            plan,
+            memory,
+            open::ReserveAsks {
+                #[cfg(any(feature = "app-transport", feature = "lookup-walk"))]
+                config,
+                limits,
+                texts: endpoints,
+                judged,
+                #[cfg(all(feature = "grow-with-peers", feature = "reassembly-router"))]
+                policy,
+                clock: &clock,
+                handles,
+                ahead,
+            },
+        )?;
+        // What the open makes of its image, written where the engine keeps it.
         let open::Lent {
             claim,
             beside,
@@ -15761,21 +15775,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "connectivity")]
             watchers,
             rooms,
-        } = lend_session::<L, C, Abi, M>(
-            links,
+        } = lend_session::<L, C, Abi>(
+            reserved,
             plan,
-            memory,
             open::LendAsks {
-                #[cfg(any(
-                    feature = "app-transport",
-                    feature = "lookup-walk",
-                    feature = "queryable"
-                ))]
+                #[cfg(any(feature = "lookup-walk", feature = "queryable"))]
                 config,
                 limits,
                 counts,
                 texts: endpoints,
-                judged,
                 #[cfg(feature = "reassembly-router")]
                 policy,
                 #[cfg(feature = "group")]
@@ -15784,14 +15792,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 statements: link_settings,
                 tables,
                 clock: &clock,
-                handles,
-                ahead,
                 #[cfg(feature = "memory-rows")]
                 plan_again,
             },
             #[cfg(feature = "link-admission")]
             admit,
-        )?;
+        );
         // The authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
         // room the links' buffers hold: the config the engine keeps holds no password and no
@@ -16464,6 +16470,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             paths,
             of: _,
         } = parts;
+        #[cfg(wz_push_runs)]
+        let core_at = core;
         let this = claim.value();
         let at = this.as_ptr();
         // The session numbers its entities past those of every session its row held before it,
@@ -17019,22 +17027,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // SAFETY: every field of the engine is written: its state by the open, the rest above.
         let engine = unsafe { claim.written() };
+        // The session's tables tell their subscribers' rows to the engine's lists, from which a
+        // Push's read hands it with nothing of the session held (`Session::pin_told`), or that they
+        // moved to the engine's count, which a run of Pushes stands on (`repeats`).
+        #[cfg(wz_push_runs)]
+        {
+            #[cfg(wz_pushes_apart)]
+            let told = engine.published.told();
+            #[cfg(not(wz_pushes_apart))]
+            let told = engine.rows_moved.told();
+            // SAFETY: the state lies in the lock's cell, and nothing but this body reaches it before
+            // the engine is handed out below: no lock is taken to change it.
+            let state = unsafe { &mut *core_at.as_ptr() };
+            tables_mut(&mut state.app).publish_rows_to(told);
+        }
         #[cfg(wz_reads_out_beside)]
         engine.reading_out.set_open(true);
         EngineHold::of(engine)
-    }
-
-    /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a
-    /// Push's read hands it with nothing of the session held (`Session::pin_told`), or
-    /// that they moved to the engine's count, which a run of Pushes stands on (`repeats`).
-    #[cfg(wz_push_runs)]
-    fn publish_rows(&self) {
-        let mut held = self.lock();
-        #[cfg(wz_pushes_apart)]
-        let told = self.published.told();
-        #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
-        let told = self.rows_moved.told();
-        tables_mut(&mut held.0.app).publish_rows_to(told);
     }
 
     /// Whether `at` is a byte of the session's arena, where the open reserves one.
