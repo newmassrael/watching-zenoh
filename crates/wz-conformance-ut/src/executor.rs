@@ -232,7 +232,8 @@ pub trait Adapter {
     fn identity(&self) -> Identity;
 
     /// Returns an entity a `reset` or a new `hello` takes back, as its close or its
-    /// undeclaration would; the implementation keeps nothing of it.
+    /// undeclaration would; the implementation keeps nothing of it. A session is returned before
+    /// what was made on it.
     fn release(&mut self, entity: Self::Entity);
 
     /// The upper tester's monotonic clock, in nanoseconds.
@@ -833,9 +834,19 @@ impl<A: Adapter> Executor<A> {
         }
     }
 
-    /// Takes every entity back, the newest first.
+    /// Takes every entity back: the sessions, then what was declared on them, the newest first
+    /// of each. The close of a session waits for the implementation's own threads to be done with
+    /// it, so nothing is asked of a session one of them is still taking apart, as zenoh-pico's is
+    /// when its peer's Close and the reset meet: its undeclarations send on the transport that
+    /// thread frees (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, NULL);`).
     fn release_all(&mut self) {
-        for (_, (_, made)) in self.entities.take_all() {
+        let (sessions, declared): (Vec<_>, Vec<_>) = self
+            .entities
+            .take_all()
+            .into_iter()
+            .partition(|(_, (kind, _))| *kind == EntityKind::Session);
+        for (_, (_, made)) in sessions.into_iter().chain(declared) {
             self.adapter.release(made);
         }
     }
@@ -1451,13 +1462,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_takes_every_entity_back_and_the_handles_go_on() {
+    fn a_reset_closes_the_session_before_it_takes_what_was_declared_on_it() {
         let mut executor = with_publisher();
         let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 3 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         assert_eq!(
             executor.adapter().released,
-            [Made::Publisher(2), Made::Session(1)]
+            [Made::Session(1), Made::Publisher(2)]
         );
         assert_eq!(
             confirm(executor.receive(&command(4, put(2)))).result,
@@ -1759,7 +1770,7 @@ mod tests {
         executor.close();
         assert_eq!(
             executor.adapter().released,
-            [Made::Publisher(2), Made::Session(1)]
+            [Made::Session(1), Made::Publisher(2)]
         );
         assert_eq!(
             confirm(executor.receive(&command(3, put(2)))).result,
