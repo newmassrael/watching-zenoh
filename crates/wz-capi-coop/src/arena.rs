@@ -4893,6 +4893,10 @@ pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as us
 /// Every place has its bit.
 const _: () = assert!(MAX_FACE_SETS <= FACE_SLOT_WORDS * u64::BITS as usize);
 
+/// And its bit in each row of the session's tables, where they keep what each face was told.
+#[cfg(not(wz_told_at_once))]
+const _: () = assert!(MAX_FACE_SETS <= wz_session_core::session_tables::told::ROW_FACES);
+
 /// The faces a droppable publish that found the session held was dropped on.
 #[cfg(wz_face_sets)]
 pub(crate) type DroppedOn = wz_session_core::handed::FaceSlots<FACE_SLOT_WORDS>;

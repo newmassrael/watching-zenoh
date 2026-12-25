@@ -156,7 +156,10 @@ ARM_READS_NAME = "ARM_READS"
 #: Said here and not in `tool_memory.py`: every tool imports that module, so a file it named each
 #: tool would be read as reading; and an install of bx.toml runs it (`install_inputs`), with no table
 #: beside it and none needed, so a change to its text repeats that install on every machine.
-READ_THROUGH = {"scripts/lib/tool_memory.py": ("scripts/lib/tool_budgets.toml",)}
+READ_THROUGH = {
+    "scripts/lib/tool_memory.py": ("scripts/lib/tool_budgets.toml",),
+    "scripts/lib/lane_units.py": ("tools/wz-verify/wz-plan/lane_units.toml",),
+}
 #: What runs a gate of tools/wz-verify, and those asked of every range ("Gates of tools/wz-verify that any path can
 #: turn red"): text is all they read, and every one of them makes each landing wait for it.
 WZ_VERIFY = "scripts/wz-verify.sh"

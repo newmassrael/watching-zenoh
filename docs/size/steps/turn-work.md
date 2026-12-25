@@ -767,3 +767,47 @@ each other take a place each by their low bits. Past either the key is told unde
 - the longest key a kept Push has room for is 86 B, of which two are kept; three or more so long in turn cost 811 a message, each, and
   put out the shorter names their texts are written over, which are told again once;
 - a longer key is never kept, and its messages are read whole, as before.
+
+### 9.9 One thread: a changed key asked once, and a table's id kept by its place (ST-RX3-17a, 17b)
+
+The two forms of one thread lose for two reasons, and neither is answered by a name kept for every id:
+
+- the default's six cells miss by 297 to 681 a turn of sixteen messages (section 9.8), 19 to 43 instructions a message;
+- the profile's sixteen miss because its ids are of the build's key table (`static-key-ids`), which no alias's row and so no plan
+  names: each message matches its key's text against each subscription (4,549 instructions a message **M**).
+
+17a. A record on another key was compared with the one before it four times: by the stretch it ends (`FrameRepeat::next`), by the front
+alone (`FrameRepeat::turned`, which read a record of another body's header on), by the run (`RepeatedPush::repeated_by`) and by the
+naming, whose compare of the extensions is of none in most. `turned` is deleted: a stretch ends where a record begins otherwise, and
+the run reads it as it reads the first of a frame, on the same call. The naming compares extensions only where there are some.
+
+| one message on another key, one thread | instructions **E** |
+|---|---:|
+| `turned`: the call, its compare | 45 to 55 |
+| the compare of no extension | 15 to 20 |
+| off each of the default's gathered turns, of 16 | 960 to 1,200 |
+
+What it costs: records of one key whose bodies' headers or encodings differ in turn enter a delivery each, where one was entered for the
+frame: about 80 to 150 instructions a message **E** in place of the 60 `turned` cost. Their first compare and their naming are not
+made, so such a message stands below one on another key, which is the dearer of the two and what the cells of the table measure. The
+cell to read it by is a gathered turn of one key whose puts and deletions take turns; none is among the 71.
+
+17b. For the ids of the build's table a link of one thread keeps no text and no id: the table's entry holds both, so sixteen
+places of the table and of the rows, 3 B each, name the key and its row in one look and one compare. A name is learned where a key told by
+the table's id reached one row alone, and stands on what the names of 9.8 stand on. A declared id has its plan in the peer's alias's row, so none is kept of
+it and a build of no table grows by nothing.
+
+| one message on another id of the table, one thread | now **M** | 17b **E** |
+|---|---:|---:|
+| the key told, matched against the rows | about 3,300 | - |
+| the place and the table's entry | - | 15 |
+| the Push renamed | in it | 60 to 90 |
+| the tables lent, the row by its place, its call begun | in it | 60 to 75 |
+
+| the profile's cells, one thread | now **M** | 17a, 17b **E** | target **M** |
+|---|---:|---:|---:|
+| gathered, two, four, eight, fourteen keys, and each beside a wildcard | 44,871 to 72,785 | 15,000 to 17,500 | 19,040, 19,168, 19,424, 19,808 |
+| a read each, the same eight | 6,019 to 6,474 | 3,000 to 3,400 | 4,315, 4,320, 4,336, 4,358 |
+
+Estimates of this kind have come out 11 to 17 in a hundred low (9.8). RAM: 49 B a link in a build that carries the table and hands
+runs, in one thread; none elsewhere.

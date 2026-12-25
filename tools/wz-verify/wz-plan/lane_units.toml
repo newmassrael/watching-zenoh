@@ -1,0 +1,344 @@
+# What a lane of scripts/run-ci.sh asks of a machine that neither its function nor its hosted job says, how it is cut
+# into parts, and what a machine must hold for a flag a lane arms. One table of two readers: the planner
+# (scripts/lib/lane_units.py, for scripts/lib/runci_plan.py and scripts/lib/armed_oracle_census.py) and its port
+# (src/lane_units.rs). It stands here because the port is built from this directory and from nothing beside it
+# ([actions.wz-verify] of bx.toml). Both read the table of the checkout they run from, never of the tree they plan.
+#
+# [[lane]], an entry per lane that needs one:
+#   id          the dispatch id of `run_layer <id> <fn>`
+#   needs       programs the lane fails without. A program is a need (bx runs it), never a package name: the
+#               package's name differs between releases and machines, and the program is what the lane calls. An
+#               entry quotes the lane's own refusal, or what of its hosted job arms it (a `WZ_*_REQUIRE` of the
+#               job's env), which no line of its function says. They are asked by the lane and not by bx.toml's
+#               top-level `packages`, which bx asks of every run of the repository
+#   packages    packages the lane refuses to run without that are no program
+#   tools       tools of bx.toml (`[tools.<name>]`) the lane asks by another way than its function's line
+#               (`runci_plan.KCONFIG_PROVISIONER`)
+#   modules     kernel modules the lane fails without, which a run cannot load without the privilege a build machine
+#               does not give it
+#   part_key    of a lane cut into parts: the variable its function reads its part from
+#   parts       the command, run from the repository root, that prints the parts one per line, the name first
+#   part_reads  what a part reads of the tree, where that is less than the lane run whole:
+#                 legs          a component of the lane's leg ledger: its legs alone (`leg_slice`)
+#                 feature       `<crate>.<feature>`: the crate's closure and, of its own sources, those
+#                               `doc_part_sources.py` selects for the feature
+#                 crate         `<crate>`: the crate's closure and every source of it
+#                 table-leg     one leg of the table of legs the lane runs (`row_table.leg_part`): the leg's
+#                               package closure and its rows alone (docs/design/test-fixtures.md)
+#                 product       a unit of the product `product` names, an action of bx.toml: the plan lays the
+#                               product, the lister reads it, and it says what each unit reads
+#                 verification  a unit of `verify_plan.py` (`<unit>.<crate>`), a test build of its crate, or a leg of
+#                               programs of the lane, the packages the lane's entry declares
+
+[[lane]]
+# "Layer0 FAIL: shellcheck REQUIRED ... but not on PATH", "actionlint REQUIRED ..."
+id = "0"
+needs = ["actionlint", "shellcheck"]
+
+[[lane]]
+# Vcov, Vtsan, Vasan, Vmiri: "verify.sh: no rustup on PATH (the lanes need its pinned nightly)" (scripts/verify.sh,
+# which installs the nightly crates/wz-fuzz pins through it). Vcov, Vtsan, Vasan: the C library's feature set is the
+# profile the pinned Kconfig interpreter resolves (scripts/lib/verify_plan.py), which scripts/verify.sh provisions.
+id = "Vcov"
+needs = ["rustup"]
+tools = ["kconfiglib"]
+
+[[lane]]
+# Vtsan and Vasan build their C programs with `cc` and the pico headers they compile against with `cmake`
+# (zenoh-pico-sys, whose bindgen loads libclang), each a failure of scripts/pico-c-program.sh, and play zenoh-pico's
+# tests (scripts/lib/pico_upstream_programs.py), its C++ program compiled with `c++`, each scenario in a namespace
+# sandbox `bwrap` makes; without it a scenario whose programs fix a port or a group is NOT-MEASURED and the part
+# fails. Both name the functions of a report with llvm-symbolizer: "verify.sh: no llvm-symbolizer on PATH (a
+# sanitizer's report would name no function)".
+id = "Vtsan"
+needs = ["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"]
+packages = ["libclang-dev"]
+tools = ["kconfiglib"]
+
+[[lane]]
+id = "Vasan"
+needs = ["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"]
+packages = ["libclang-dev"]
+tools = ["kconfiglib"]
+part_key = "WZ_VASAN_PART"
+parts = ["python3", "scripts/lib/verify_plan.py", "--parts", "asan"]
+part_reads = "verification"
+
+[[lane]]
+id = "Vmiri"
+needs = ["rustup"]
+part_key = "WZ_VMIRI_PART"
+parts = ["python3", "scripts/lib/verify_plan.py", "--parts", "miri"]
+part_reads = "verification"
+
+[[lane]]
+id = "C0"
+part_key = "WZ_C0_PART"
+parts = ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]
+part_reads = "legs"
+
+[[lane]]
+id = "C0wv"
+part_key = "WZ_C0WV_PART"
+parts = ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0wv"]
+part_reads = "legs"
+
+[[lane]]
+# It runs the trace checker's selftest twice, which judges the recorded traces with TLC on the pinned JDK
+# (scripts/lib/api_trace_check.py, `[tools.tlc]` of bx.toml).
+id = "C0det"
+tools = ["jdk", "tlc"]
+
+[[lane]]
+id = "FM"
+part_key = "WZ_FM_PART"
+parts = ["python3", "scripts/lib/formal_units.py", "parts"]
+part_reads = "product"
+product = "formal-units"
+
+[[lane]]
+# "the table pins cargo-mutants <pin> and this machine runs 'none'". It is no `needs` here: a need is judged by
+# running `<program> --version`, which cargo-mutants answers only as cargo's subcommand, so every machine reads as
+# lacking it. `[tools.cargo-mutants]` of bx.toml asks it that way, at the pin, for a run naming the lane.
+id = "Cmut"
+part_key = "WZ_CMUT_PART"
+parts = ["python3", "scripts/lib/runci_plan.py", "--scope-parts", "deploy/mutation_ratchet.json"]
+
+[[lane]]
+id = "C1ay"
+part_key = "WZ_C1AY_PART"
+parts = ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1ay"]
+part_reads = "legs"
+
+[[lane]]
+id = "C1mc"
+part_key = "WZ_C1MC_PART"
+parts = ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1mc"]
+part_reads = "legs"
+
+[[lane]]
+id = "C1bz"
+part_key = "WZ_C1BZ_PART"
+parts = ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]
+part_reads = "crate"
+
+[[lane]]
+id = "C1bzr"
+part_key = "WZ_C1BZR_PART"
+parts = ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]
+part_reads = "feature"
+
+[[lane]]
+id = "C1ef"
+part_key = "WZ_C1EF_PART"
+parts = ["python3", "scripts/lib/each_feature.py", "parts"]
+part_reads = "crate"
+
+[[lane]]
+# The legs whose build holds librocksdb-sys link the workspace's shared RocksDB engine, which
+# scripts/lib/rocksdb_engine.py builds once per machine with cmake and a C++ compiler, from cargo's download of the
+# crate or, without one, from crates.io with curl, with its five codecs (`CODECS` there). The channel's test of the
+# two forms an RSA key is written in reads the files `openssl` writes (crates/wz-tls-mbedtls/tests/rsa_key_forms.rs).
+# The pico C ABI's time tests read under a comma-radix locale, which they make from `locales`'s sources where the
+# machine has none (`in_comma_locale`, crates/wz-capi-pico/src/os/unix.rs).
+id = "C1bnl"
+needs = ["c++", "cmake", "curl", "openssl"]
+packages = ["libbz2-dev", "liblz4-dev", "libsnappy-dev", "libzstd-dev", "locales", "zlib1g-dev"]
+part_key = "WZ_C1BNL_PART"
+parts = ["python3", "scripts/lib/nondefault_legs.py", "parts", "--table", "scripts/lib/nondefault_test_legs.toml"]
+part_reads = "table-leg"
+
+[[lane]]
+# "valgrind is absent ... WZ_C1CC_REQUIRE is set, so this is a failure" (the job's env)
+id = "C1cc"
+needs = ["valgrind"]
+
+[[lane]]
+# "no C compiler here builds and runs a 32-bit program (cc -m32; gcc-multilib), and WZ_C1P32_REQUIRE is set" (the
+# job's env). Every machine has `cc`; its 32-bit mode and C library are the package.
+id = "C1p32"
+needs = ["cc"]
+packages = ["gcc-multilib"]
+
+[[lane]]
+# `facility_trace.py` refuses a machine without strace or bwrap (`missing_tools`). C1st, C1sp: "no valgrind on PATH: a
+# GNU/Linux C library is laid out by the plan of its own trace" (`wz_package.py`, the plan its callgrind trace makes,
+# `run_text.TEXT_TRACE_TOOL`; docs/design/rss-parity.md section 7.6), asked before the package build refuses.
+id = "C1st"
+needs = ["bwrap", "strace", "valgrind"]
+
+[[lane]]
+id = "C1sp"
+needs = ["valgrind"]
+
+[[lane]]
+# "bwrap is not on PATH; the offline build is measured in a bwrap sandbox", and "the declared tool 'cc' (...) has no
+# 'as' on PATH" for each command of the tools deploy/offline-build.json declares (`offline_build.py`). bindgen loads
+# libclang while librocksdb-sys's build script runs, and the bundle `ap-demo` fails there without it.
+id = "C1ob"
+needs = ["ar", "as", "bwrap", "c++", "cc", "ld"]
+packages = ["libclang-dev"]
+
+[[lane]]
+id = "C1cs"
+part_key = "WZ_C1CS_PART"
+parts = ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]
+
+[[lane]]
+# "C2m FAIL: arm-none-eabi-gcc is not on PATH (lwip-sys cross cc)"
+id = "C2m"
+needs = ["arm-none-eabi-gcc"]
+
+[[lane]]
+# "no host C compiler 'cc' to run the document vectors with" (scripts/c11-lane.sh); its cross compiler is Arm's build
+# of the release SCE pins, `[tools.arm-gnu-toolchain]` of bx.toml, which a program name on PATH cannot tell from a
+# distribution's build.
+id = "Bc"
+needs = ["cc", "python3"]
+
+[[lane]]
+# Its tokio sweep runs `pico_header_arm_layout`, which compiles an empty program against each arm's pico headers with
+# clang: "spawn \"clang\" (set WZ_CLANG to a clang)".
+id = "E"
+needs = ["clang"]
+
+[[lane]]
+id = "E19"
+part_key = "WZ_E19_PART"
+parts = ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "E19"]
+part_reads = "legs"
+
+[[lane]]
+# G.6 cross-compiles lwip-sys's real lwIP source for the ARM lineup with the cross C compiler cc picks for a thumb
+# target, and dies in its build script without one.
+id = "G"
+needs = ["arm-none-eabi-gcc"]
+
+[[lane]]
+# "arm-none-eabi-gcc not on PATH; install gcc-arm-none-eabi", "qemu-system-arm not on PATH"
+id = "Q"
+needs = ["arm-none-eabi-gcc", "qemu-system-arm"]
+
+[[lane]]
+# "<command> not on PATH" for each command of the tools its firmware builds declare in deploy/offline-build.json
+# (`offline_build.py --firmware-commands`), and `_qa_zenohd_prereqs` asks qemu-system-arm.
+id = "Qa"
+needs = ["arm-none-eabi-ar", "arm-none-eabi-gcc", "as", "cc", "ld", "qemu-system-arm"]
+
+[[lane]]
+# Qz, Qza, Qzp: `_qz_toolchain ... qemu`, "qemu-system-arm not on PATH". Qzb and Qzk build images and boot none, so
+# they ask the Zephyr SDK of `[tools.zephyr-sdk]` and no qemu.
+id = "Qz"
+needs = ["qemu-system-arm"]
+
+[[lane]]
+id = "Qza"
+needs = ["qemu-system-arm"]
+
+[[lane]]
+id = "Qzp"
+needs = ["qemu-system-arm"]
+
+[[lane]]
+id = "Qzk"
+part_key = "WZ_QZK_PART"
+parts = ["bash", "scripts/kit-lane.sh", "parts"]
+
+[[lane]]
+# Its vsock legs dial a zenohd over the AF_VSOCK loopback transport, and under WZ_Z_REQUIRE a host without the module
+# fails "this host has no vsock_loopback module" (the hosted job loads it as a hard step before the lane).
+id = "Z"
+modules = ["vsock_loopback"]
+
+[[lane]]
+id = "Z8"
+part_key = "WZ_Z8_PART"
+parts = ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]
+
+[[lane]]
+id = "Z8c"
+part_key = "WZ_Z8C_PART"
+parts = ["python3", "scripts/lib/z8_upstream_suite.py", "parts", "--engine", "coop"]
+
+# The scripts other than scripts/run-ci.sh that source scripts/lib/guarded-test.sh: a lane that runs one runs its
+# tests in the isolated network, a stack made in the sandbox the lane then asks for.
+[guarded]
+scripts = [
+    "scripts/kit-lane.sh",
+    "scripts/lib/capture_provenance_gate.sh",
+    "scripts/measure-link-policies.sh",
+    "scripts/nanopb-reference-sizes.sh",
+    "scripts/regen-calibration.sh",
+    "scripts/verify-codegen.sh",
+    "scripts/zephyr-passive-witness.sh",
+]
+
+# [[arming]], an entry per flag scripts/run-ci.sh sets on a `cargo test` to turn an adjudicator's skip into a failure:
+#   flag     the flag
+#   test     the test file that reads it: a name under crates/wz-integration-tests/tests, or, when it holds a `/`, a
+#            path under crates/
+#   oracles  what the machine must hold, each `<kind>:<name>` of the kinds file, program and python-module. They are
+#            declared and not believed: the gate (`scripts/wz-verify.sh armed_oracle_census`) asks each name of the
+#            test's own source
+[[arming]]
+flag = "WZ_TCPDUMP_REQUIRE"
+test = "bsd_af_tcpdump_adjudicator.rs"
+oracles = ["program:tcpdump"]
+
+[[arming]]
+flag = "WZ_DLT_HEADER_REQUIRE"
+test = "pcap_dlt_header_adjudicator.rs"
+oracles = ["file:/usr/include/pcap/dlt.h"]
+
+[[arming]]
+flag = "WZ_PROTO_REGISTRY_REQUIRE"
+test = "ip_protocol_opinion_split.rs"
+oracles = ["file:/etc/protocols", "program:tcpdump"]
+
+[[arming]]
+# Debian splits the two: the compiler is `protobuf-compiler`, and the `descriptor.proto` it needs to print a
+# descriptor is in `libprotobuf-dev`.
+flag = "WZ_PROTOC_REQUIRE"
+test = "proto_door_protoc_oracle.rs"
+oracles = ["program:protoc", "file:/usr/include/google/protobuf/descriptor.proto"]
+
+[[arming]]
+# The deploy validator is a python3 program that imports PyYAML, and `python3` can be present without the module.
+flag = "WZ_DEPLOY_REPORT_REQUIRE"
+test = "wz-session-core/tests/system/files/session_slot_pool_deploy.rs"
+oracles = ["program:python3", "python-module:yaml"]
+
+[[arming]]
+# scripts/nanopb-reference-sizes.sh makes a venv: Debian ships `venv` without `ensurepip` unless `python3-venv` is
+# installed, and `import venv` alone passes without it. Its two pinned PyPI packages need the network, and there is no
+# kind for a network.
+flag = "WZ_NANOPB_REFERENCE_REQUIRE"
+test = "wz-capture/src/proto_nanopb_tests.rs"
+oracles = ["program:python3", "python-module:ensurepip", "file:/usr/include/google/protobuf/descriptor.proto"]
+
+# [[provided]]: the Debian package that provides each file and Python module the armings name, by which a unit asks a
+# machine for it. A program is asked by its name on PATH and needs no entry.
+[[provided]]
+kind = "file"
+name = "/usr/include/pcap/dlt.h"
+package = "libpcap-dev"
+
+[[provided]]
+kind = "file"
+name = "/etc/protocols"
+package = "netbase"
+
+[[provided]]
+kind = "file"
+name = "/usr/include/google/protobuf/descriptor.proto"
+package = "libprotobuf-dev"
+
+[[provided]]
+kind = "python-module"
+name = "yaml"
+package = "python3-yaml"
+
+[[provided]]
+kind = "python-module"
+name = "ensurepip"
+package = "python3-venv"
