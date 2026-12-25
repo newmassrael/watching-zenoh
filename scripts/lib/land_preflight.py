@@ -304,8 +304,8 @@ LANES_READS = (":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", "scripts/lib/lane
 TIP_GATES = (
     # a test the item adds behind a feature no leg builds, and a leg of its own that
     # selects none (leg_filter_gate.py, "Who answers for one"). What two items make together is no item's,
-    # so the landing writes it down and refuses nothing. A leg that selects none judges nothing on main
-    # until Layer C0s says so.
+    # and the night's census lists it. A leg that selects none judges nothing on main until Layer C0s
+    # says so.
     TipGate("legs", "scripts/lib/leg_filter_gate.py",
             ("python3", "-I", "-B", "scripts/lib/leg_filter_gate.py", "--range", "{base}..{head}")),
     # what the lanes declare held to the workspaces and the dispatch table. An item
