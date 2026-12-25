@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The 103 functions of the C ABI that answer by a callback are compared with zenoh-pico cell by cell: the closures of eleven kinds, the lists of links, transports and nodes, the matching and miss listeners, and the constructors that keep a deleter. 750 cells, each with its row. The harness makes what only a session hands a program: a sample, a reply and its error, a link, a transport, the events of both as they come and as they go, and a scouted hello. A string made of the caller's buffer now runs its deleter when the call is refused, as a payload and a slice did; the lists of a value that holds no session answer Z_EINVAL; a miss listener of a subscriber whose session closed is refused with Z_ERR_CANCELLED, as zenoh-pico refuses it.
+'''
+changes = '''
+- cells.toml: 609 compared, 109 stronger, 18 pico-defect, 14 exempt; not-compared.toml: 103 functions fewer, 605 functions left
+- capi_pico_differential.py: makers of the values a callback lends, counting closures and deleters, and the context of a closure not made told apart from a moved value
+- wz-capi-pico: the constructors of a payload, a slice and a string owe their deleter by one rule on every path; the lists of nodes and transports read their session by session_of; a late miss listener is Z_ERR_CANCELLED
+- the tests of a publisher's write doors keep one stand-in for a door a build lacks, which lets go of the payload it is handed
+- the rows of the empty payloads and string cite zenoh-pico's own answer against its header; the runner's header says zenoh-c's text agrees and its answer does not
+- deleted: the per-constructor flag that said whether a deleter was owed, and the second release a string made of its own
+'''
+verification = '''
+- the runner test of the cells: 1 passed, 1672 cells over 194 functions, 1246 equal, 370 differ as their rows say, 56 unmade or exempt
+- wz-capi-pico unit tests named by the answers changed: 376 passed in the default form and 539 in the form with the advanced entities, none failed
+- clippy of the 8 forms the change selects: no warning
+- the gate of the upstream citations: its --check exited 0 on an earlier commit of the change; not judged on this tip
+- not judged here: the gates of the host test rules and of the accept deadlines, which this lane may not run
+- flash against the merge base: nostd -168 bytes and RAM +0 on this tip; pdef -152, api -152, ship -48 on the tip before the last merge of main
+'''
+carry = '''
+- 605 functions are left in not-compared.toml: the state returners and the rest
+- the 4 cells of a length past the buffer of z_bytes_from_buf and z_slice_from_buf are exempt though they can be made: neither call reads the buffer
+- 28 values of the options' enums have no scene
+'''
