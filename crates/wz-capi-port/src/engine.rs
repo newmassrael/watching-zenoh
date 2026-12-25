@@ -390,8 +390,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// Whether anything `plane` counts matches `keyexpr`, from the declarations `locality` admits,
     /// read now: the one-shot twin of [`Self::declare_matching_listener_in`], which never says
-    /// otherwise than its listener last did. `None` from an engine with no such status in this
-    /// build, which is the provided answer.
+    /// otherwise than its listener last did. Nothing matches on a closed session. `None` from an
+    /// engine with no such status in this build, which is the provided answer.
     fn matching_status(
         &self,
         plane: FilterPlane,
