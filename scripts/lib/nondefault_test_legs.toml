@@ -1163,6 +1163,13 @@
 "wz-capi-coop:clock_moves_tests:::0a17fd74" = "wz-capi-coop|hook|clock_moves_tests::|"
 "wz-capi-coop:clock_moves_tests:::0a17fd74 time-base" = ""
 
+# An endpoint's `iface`, `bind` and `dscp` handed to the engine (`link-socket-place`), and the
+# sockets of a `quic/` link placed by them, read back from the kernel.
+"wz-capi-coop:endpoint_tails::tests:::1dcecea5" = "wz-capi-coop|hook|endpoint_tails::tests::|"
+"wz-capi-coop:endpoint_tails::tests:::1dcecea5 link-socket-place" = ""
+"wz-capi-coop:endpoint_tails::tests:::1dcecea5 open-plan" = ""
+"wz-capi-coop:endpoint_tails::tests:::1dcecea5 quic" = ""
+
 # What the program runs after an answer is over (`replay-cache`): the table a session keeps it
 # in, looked through while a node waits, and none kept once over or closed.
 "wz-capi-coop:engine::answered:::09c7a5f1" = "wz-capi-coop|hook|engine::answered::|"
@@ -1667,6 +1674,10 @@
 # dial and a listener that meet, and a role it gives no material for is refused.
 "wz-capi-coop:quic::tests:::1ed0b3c0" = "wz-capi-coop|hook|quic::tests::|"
 "wz-capi-coop:quic::tests:::1ed0b3c0 quic" = ""
+"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5" = "wz-capi-coop|hook|quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state|"
+"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 link-socket-place" = ""
+"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 open-plan" = ""
+"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 quic" = ""
 
 # A scout window's capabilities zenoh-pico's scout does not have (`scout::tests::`): the
 # group socket asking where no other member can (`scout-group-socket`), each datagram the
@@ -7792,6 +7803,14 @@
 "wz-runtime-coop:locator_text::tests:::1ed0b3c0" = "wz-runtime-coop|hook|locator_text::tests::|"
 "wz-runtime-coop:locator_text::tests:::1ed0b3c0 quic" = ""
 
+# Where an endpoint places its link's socket (`link-socket-place`, with `quic` for its fourth
+# link): the `iface`, `bind` and `dscp` of a text read or refused, here and by the rows of the
+# same word: the place a dial and a listener ask of it, a stack that places none, and the
+# datagram sockets bound and marked.
+"wz-runtime-coop:locator_text::tests:::2356639d" = "wz-runtime-coop|hook|locator_text::tests::|"
+"wz-runtime-coop:locator_text::tests:::2356639d link-socket-place" = ""
+"wz-runtime-coop:locator_text::tests:::2356639d quic" = ""
+
 # The readers of an endpoint's text in a build that reads no metadata span (the crate without its
 # defaults, which carry `endpoint-metadata`): an endpoint that states one is refused.
 "wz-runtime-coop:locator_text::tests:::3c8c9534" = "wz-runtime-coop|hook|locator_text::tests::|"
@@ -7926,6 +7945,13 @@
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole|"
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35 vsock" = ""
 
+# A build that places no socket (`link-socket-place` off) reads nothing of an endpoint's place.
+"wz-runtime-coop:socket_place::tests:::1ed0b3c0" = "wz-runtime-coop|hook|socket_place::tests::|"
+"wz-runtime-coop:socket_place::tests:::1ed0b3c0 quic" = ""
+"wz-runtime-coop:socket_place::tests:::2356639d" = "wz-runtime-coop|hook|socket_place::tests::|"
+"wz-runtime-coop:socket_place::tests:::2356639d link-socket-place" = ""
+"wz-runtime-coop:socket_place::tests:::2356639d quic" = ""
+
 # The high-water mark of the task table on the slot profile (`pool-monitor`): the most cells held
 # at once, which a build without the feature reports as unknown. The slot profile's row above,
 # with the feature, on its own module.
@@ -7959,6 +7985,9 @@
 "wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 close-tells-peers" = ""
 "wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 wz-session-core/tx-lend-only" = ""
+"wz-runtime-coop:stream_link::tests::a_dial_that_places_nothing_refuses_an_endpoint_that_states_a_place:2356639d" = "wz-runtime-coop|hook|stream_link::tests::a_dial_that_places_nothing_refuses_an_endpoint_that_states_a_place|"
+"wz-runtime-coop:stream_link::tests::a_dial_that_places_nothing_refuses_an_endpoint_that_states_a_place:2356639d link-socket-place" = ""
+"wz-runtime-coop:stream_link::tests::a_dial_that_places_nothing_refuses_an_endpoint_that_states_a_place:2356639d quic" = ""
 
 # A dial and a listener that size no socket (`stream-socket-buffers`) refuse an endpoint that
 # states a buffer before they connect or bind.
@@ -8052,6 +8081,12 @@
 "wz-runtime-coop:udp_link:::62975aee -default" = ""
 "wz-runtime-coop:udp_link:::62975aee fragment-pacing" = ""
 "wz-runtime-coop:udp_link:::62975aee session-slot" = ""
+"wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d" = "wz-runtime-coop|hook|udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark|"
+"wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d link-socket-place" = ""
+"wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d quic" = ""
+"wz-runtime-coop:udp_link::tests::a_udp_link_is_placed_where_its_endpoint_says:2356639d" = "wz-runtime-coop|hook|udp_link::tests::a_udp_link_is_placed_where_its_endpoint_says|"
+"wz-runtime-coop:udp_link::tests::a_udp_link_is_placed_where_its_endpoint_says:2356639d link-socket-place" = ""
+"wz-runtime-coop:udp_link::tests::a_udp_link_is_placed_where_its_endpoint_says:2356639d quic" = ""
 
 # The cooperative engine's vsock links (`vsock`): a dial and a listener naming their ends by their
 # addresses, and the refusals. The host's sockets need the kernel's loopback transport and run in
@@ -8121,6 +8156,11 @@
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
 
+# The host's datagram sockets and its TCP dial and listener placed as their endpoints state
+# (`link-socket-place`), read back from the kernel.
+"wz-runtime-posix:--test=datagram:729250be" = "wz-runtime-posix|hook|--test=datagram|"
+"wz-runtime-posix:--test=datagram:729250be link-socket-place" = ""
+
 # The kernel dropping what a member's own socket sent and keeping another member's
 # (`group-own-source-filter`), in the build of the row of `net::tests::`.
 "wz-runtime-posix:--test=datagram:dad002a1" = "wz-runtime-posix|hook|--test=datagram|"
@@ -8135,6 +8175,8 @@
 # kernel against a socket set directly.
 "wz-runtime-posix:--test=stream:601e6680" = "wz-runtime-posix|hook|--test=stream|"
 "wz-runtime-posix:--test=stream:601e6680 stream-socket-buffers" = ""
+"wz-runtime-posix:--test=stream:729250be" = "wz-runtime-posix|hook|--test=stream|"
+"wz-runtime-posix:--test=stream:729250be link-socket-place" = ""
 
 # The host's interfaces read off netlink into a buffer of the caller (`interface-list-no-heap`).
 "wz-runtime-posix:interfaces::netlink::tests:::dad002a1" = "wz-runtime-posix|hook|interfaces::netlink::tests::|"
@@ -9484,6 +9526,11 @@
 # (`carries-tls-psk-at-link`).
 "wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93" = "wz-session-core|hook|locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link|"
 "wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93 carries-tls-psk-at-link" = ""
+
+# The keys of a socket's place read where the build's links place their sockets
+# (`link-socket-place`); the default form of the same test holds that no other build reads them.
+"wz-session-core:locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets:729250be" = "wz-session-core|hook|locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets|"
+"wz-session-core:locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets:729250be link-socket-place" = ""
 
 # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
 # read whose sink a walk hands a lent payload through and stops where it says: that test is

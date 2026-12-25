@@ -1,0 +1,123 @@
+# Running the zenoh conformance test suite from a test system
+
+Status: reference, 2026-12-25.
+
+How a test system outside this repository runs the test cases of `conformance/suite`: which
+programs it starts, which calls it makes, and the form of what it gets back. The doc comments of
+`crates/wz-conformance-run` are the definition of the calls; this page is the way through them.
+
+## The parts
+
+| part | what it is | who starts it |
+|---|---|---|
+| the executor | `crates/wz-conformance-run`, a Rust library: the lower tester, its links and the test cases | the test system links it and calls it |
+| an upper tester | a program above one zenoh library, the implementation under test, driven over the test management protocol (`conformance/suite/tmp.toml`) | the test system, one process for each run |
+
+No program of this repository runs a test case from a command line. A test system that is not
+written in Rust links the executor through a program or a library of its own.
+`crates/wz-integration-tests/tests/system/files/conformance_cases_netns.rs` is a whole test system
+in one file and the example to copy.
+
+## The upper testers
+
+```text
+cargo run --quiet -p wz-conformance-suite --example build_upper_testers
+```
+
+builds the program of every upper tester and prints a line for each, of three columns with a tab
+between them: its id, the implementation it names, and the absolute path of the program, or
+`not built: ` and why. It ends with 1 when one was not built. The columns are a contract: one is
+added after the last, and none is changed.
+
+Each program is started in one way:
+
+```text
+<program> <tmp-listen-address> <implementation> [<statement-digest>]
+```
+
+- `<tmp-listen-address>` is where it listens for the lower tester, as `127.0.0.1:7500`. With `-`
+  its standard input is the listening socket (on Unix), so the test system binds the port and none
+  is guessed.
+- `<implementation>` is the second column of the line above; the program says it in its hello.
+- `<statement-digest>` is the digest of the capability statement of the library it is above.
+
+It serves one lower tester and ends with 0 once that one closes the channel, with 2 for arguments
+it does not take and with another number when it failed. The library under test is in this process,
+so a run begins with a new one.
+
+`cargo run --quiet -p wz-conformance-suite --example upper_testers` prints which test case can run
+above which library and what keeps the others out.
+
+## One run
+
+1. **The answers of the implementation (PICS).** `wz_conformance_suite::upper::pics_of` has them for
+   the upper testers of this repository. For another library the test system fills `Pics` itself, an
+   answer for each item of `conformance/suite/pics.toml`.
+2. **The list.** `cases(&pics)` gives every test case in the suite's order: its id (`TP-OPEN-1`), its
+   configuration, its time limit, its links with the end the lower tester takes, the environment's
+   items it reads (`needs`), and whether the PICS selects it or which answers keep it out.
+3. **The environment (PIXIT).** A map from an item of `conformance/suite/pixit.toml` to its answer as
+   text. A test case reads the ones in its `needs`, and an item it does not read may be left out:
+   - `X-LT-LOCATORS`: where the lower tester listens, for a case whose link has the end `Accepts`;
+   - `X-IUT-LOCATORS`: where the implementation listens, for a case whose link has the end `Dials`.
+     Both are `tcp/<ip>:<port>` with a numeric address and port, and the test case tells the upper
+     tester to use them;
+   - `X-IUT-BATCH-UNICAST` and `X-IUT-LEASE`: what the implementation is configured with, where its
+     PICS says a value is read from its configuration.
+4. **The check.** `prepare(id, &pics, &pixit)` opens nothing. It gives a `Prepared`, or a `Refused`
+   that names the item that is missing, not valid or not selected.
+5. **The run.** `run(&prepared, over, clock, &mut log, &cancel)` holds the calling thread until the
+   run ends. `over` is `Over::Live { upper, tap }`, the address the upper tester listens at and what
+   is told of the octets of every link, or `Over::Recorded(&record)`, which starts nothing. `clock`
+   is the test system's (`WallClock` is one), and `cancel` ends the run from another thread.
+6. **The end.** The test system stops the upper tester.
+
+## What a run ends with
+
+| `Outcome` | what it says |
+|---|---|
+| `Judged { verdict, ended_at, error, record }` | the test case reached its verdict |
+| `TestSystem { at, why, record }` | the test system failed, and nothing is said of the implementation: `at` is the upper tester, a link, the tap, the suite or the record |
+| `Cancelled { record }` | the test system cancelled the run |
+
+| verdict (`Verdict::name`) | what it says |
+|---|---|
+| `pass` | the implementation did what the purpose's requirements say |
+| `fail` | it did not, and the log's `verdict-set` record says why |
+| `inconc` | the run did not get to what the purpose judges, as when a session was not opened |
+| `none` | the test case ended without a verdict |
+| `error` | `error` says why: a message a codec refused, the time limit, or a defect of the test case |
+
+A test case the PICS does not select has no run and so no verdict: `cases` lists it as not selected.
+
+## The log and the record
+
+The **log** is handed to the caller's function as `LogRecord`s. `json` is one line of JSON. The first
+line is the run's head, handed as the run begins:
+
+```text
+{"clock_at_us":"4116","schema":"sce-test-log.v1","suite":"zenoh_conformance","test_case":"tp_open_2","upper_tester":"127.0.0.1:44209"}
+```
+
+The others are handed once the run has ended, in their order. `at` is in microseconds of the run, and
+every integer is written as text:
+
+```text
+{"at":"1024","component":"mtc","kind":"verdict-set","reason":"an OpenAck answered an OpenSyn of another cookie","verdict":"fail"}
+{"at":"1128","kind":"test-case-ended","verdict":"fail"}
+```
+
+The kinds between them are `message-sent`, `message-detected` and `message-received` with the decoded
+message, and those of the timers and the components. `octets` beside a line says which reads or writes
+of the link held the message, as the tap counts them.
+
+The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
+`sce-test-trace.v1` (`Record::text`, `Record::parse`):
+
+```text
+{"inputs":[{"at":"255","octets":"A100...","port":"ut","type":"tmp_upper"}],"outputs":[{"at":"0","octets":"A100...","port":"ut","type":"tmp_lower"}],"schema":"sce-test-trace.v1","suite":"zenoh_conformance","test_case":"tp_open_2"}
+```
+
+Run again with `Over::Recorded`, and the PICS and PIXIT it was made with, it ends with the verdict it
+ended with. A record that a changed test case no longer sends is refused with `At::Record`.
+`conformance/suite/ats/records` holds one for a run of each test case.

@@ -5282,6 +5282,11 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
         complete.lock().unwrap().len() == 4
     });
     assert_eq!(*any.lock().unwrap(), [true]);
+
+    // The filter a peer still matches says nothing does once its session closed.
+    assert!(!engine.write_filter_active(subscriber_filter), "CONTROL");
+    engine.close();
+    assert!(engine.write_filter_active(subscriber_filter));
 }
 
 /// A matching listener declared once a peer's subscriber already matches is told so once, as it

@@ -4,10 +4,8 @@
 //! What a peer sees of the library's defaults, where they are zenoh-pico's and not zenoh's: a
 //! session whose program states no policy.
 //!
-//! - A connection whose handshake fails is closed with nothing written on it, as zenoh-pico's
-//!   accept task closes it (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
-//!   `_Z_INFO("Connection accept handshake failed with error %d", ret);`), where zenoh writes a
-//!   Close that says why (the policy `establishment-failure`).
+//! - A connection whose handshake fails is told why by a Close before it is closed (the policy
+//!   `establishment-failure`; cell `z_open 0 scene-refused-answer`).
 //! - A group to listen on that names no interface is refused, as zenoh-pico's listen has no link
 //!   for it (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`), where zenoh
 //!   joins it (the policy `multicast-link-requires-iface`).
@@ -60,15 +58,16 @@ fn peer() -> z_owned_config_t {
     }
 }
 
-/// A bare peer sends an OpenSyn where the listener awaits an InitSyn: the listener lets go of the
-/// link and that is all its program is handed on it, no byte before the close. Turned red by a
-/// listener whose sessions open at zenoh's value, which writes a Close with the reason INVALID
-/// first.
+/// A bare peer sends an OpenSyn where the listener awaits an InitSyn: the listener's program is
+/// handed a Close with the reason INVALID for it, then the link's close, and nothing else. Turned
+/// red by a listener that lets go of the link with nothing written on it.
 #[test]
-fn a_connection_whose_handshake_fails_is_closed_with_nothing_written_on_it() {
+fn a_connection_whose_handshake_fails_is_told_why_before_it_is_closed() {
     let _program = crate::programs::admit();
     /// An OpenSyn of a cookie one byte long, behind the two bytes a stream gives its length.
     const OPEN_SYN: [u8; 7] = [5, 0, 0x02, 0x0a, 0x00, 0x01, 0x5a];
+    /// A Close of the link with the reason INVALID, behind its length.
+    const CLOSE_INVALID: [u8; 4] = [2, 0, 0x03, 0x02];
     let world = World::new();
     let streams = Streams::new();
     streams.record_next();
@@ -84,7 +83,11 @@ fn a_connection_whose_handshake_fails_is_closed_with_nothing_written_on_it() {
     world.until("the listener lets the refused link go", || {
         handed().contains(&Handed::Closed)
     });
-    assert_eq!(handed(), [Handed::Closed], "what the refused peer was told");
+    assert_eq!(
+        handed(),
+        [Handed::Bytes(CLOSE_INVALID.to_vec()), Handed::Closed],
+        "what the refused peer was told"
+    );
 
     world.close(listener);
 }

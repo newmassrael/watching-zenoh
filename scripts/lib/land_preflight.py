@@ -79,7 +79,9 @@ before submission: nothing of them has to wait for the integrator.
      `size`); whether a script of the item writes an object no ref names outside a scope of its
      own (`git_tree.py --check`, gate `scopes`); whether each recorded test it takes away has the row that
      says why (`test_sets.py --check --range`, gate `drops`); and what the item puts into the tree that the gates
-     the commit hook asks refuse (`wz-verify change`, gate `change`);
+     the commit hook asks refuse (`wz-verify change`, gate `change`); and whether each derive of the landing
+     that builds nothing, and reads what the item changes, takes the merge (`derive_rehearsal.py --range`,
+     gate `derives`);
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
      that file before it looks at any item, and refuses a key its release does not know, so a file
@@ -227,6 +229,9 @@ SAYS_FAIL = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
 SAYS_PASS = re.compile(r"\s*\[?ok\b|.*: ok$")
 #: How a gate that passes says of a file the item leaves behind that the landing's derive writes it.
 LANDING_WRITES = "the landing writes "
+#: How a gate that passes says what a part of it took, and the seconds from which that is shown.
+PART_TOOK = re.compile(r"[ ,:](\d+\.\d) s$")
+PART_SHOWN_SECS = 1.0
 #: The seconds after which the gates, the merges or a question of the fleet are given up. Nothing they do takes
 #: them where the machine is not stuck: the longest wait is bx making a missing binary of tools/wz-verify. What
 #: is given up is not judged, and nothing is submitted.
@@ -387,6 +392,11 @@ TIP_GATES = (
     # whole item. A commit made where no binary of the gates was kept went past the hook unasked. What
     # main's tip already has is main's.
     TipGate("change", WZ_VERIFY, ("bash", WZ_VERIFY, "change", "{head}", "{base}")),
+    # the derives of the landing that build nothing, each run as bx runs it in a copy of its declared inputs
+    # where the item moves one (derive_rehearsal.py). One that refuses the candidate ends the turn of every
+    # item judged beside it.
+    TipGate("derives", "scripts/lib/derive_rehearsal.py",
+            ("python3", "-I", "-B", "scripts/lib/derive_rehearsal.py", "--range", "{base}..{head}")),
 )
 
 
@@ -1281,6 +1291,9 @@ class Gates:
                 self.notes += [line for line in words.splitlines() if line.startswith(LANDING_WRITES)]
                 self.notes += [f"gate {name}: {' '.join(line.split())}" for line in words.splitlines()
                                if one.gate.tells and line.startswith("  ")]
+                parts = ((PART_TOOK.search(line), line) for line in words.splitlines() if not line.startswith("  "))
+                self.notes += [f"gate {name}: {line}" for took, line in parts
+                               if took and float(took[1]) >= PART_SHOWN_SECS]
                 continue
             if status == 2 or status >= 126 or status < 0:
                 why = " | ".join(why_shown(words, WHY_SHOWN))
@@ -2380,6 +2393,10 @@ def selftest() -> int:
             gate("tells", "echo '  ok     a.py --selftest (0.1 s)'; echo one arm", tells=True), gate("quiet", "echo '  ok'")))
         expect("a gate that tells says what it ran where it passes, and another does not",
                (got, said, unknown) == ([], ["gate tells: ok a.py --selftest (0.1 s)"], []), (got, said, unknown))
+        said = gates_say(start, judged, (
+            gate("parts", "echo 'one: 2 of 3 counted anew, 1.0 s'; echo 'two: 0.9 s'; echo 'in 7 s'; exit 0"),))[1]
+        # Red when a gate that takes long leaves unsaid which of its parts did.
+        expect("a gate that passes says each part that took a second", said == ["gate parts: one: 2 of 3 counted anew, 1.0 s"], said)
         with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
             tree = Path(held, "tree")
             begun = Gates(tree, start, candidate(root, start, judged, tree), (gate("slow", "sleep 600 & wait"),))
@@ -2633,6 +2650,27 @@ def selftest() -> int:
         both = fx.commit({"scripts/lib/borrower.py": "import lender\n\nlender.lent(1, 2)\n"})
         got, said, unknown = gates_say(with_calls, both, calls_gate)
         expect("CONTROL: the same item with its caller changed passes", got == [] and unknown == [], (got, said, unknown))
+        # Gate `derives` on a file a derive takes no form of: the real check, over the fixture's own tree.
+        import derive_rehearsal
+
+        of_derives = ("import sys\nfrom pathlib import Path\n"
+                      f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport derive_rehearsal\n"
+                      "assert sys.argv[1] == '--range'\nsys.exit(derive_rehearsal.judge(Path.cwd(), sys.argv[2]))\n")
+        derive = ", ".join(f'"{name}"' for name in ("count", *derive_rehearsal.LEFT))
+        at(judged)
+        with_derive = fx.commit({"scripts/lib/derive_rehearsal.py": of_derives, "listed.txt": "a form\n",
+                                 BX_TOML: '[actions.count]\nrun = "grep -q form listed.txt || { echo no form of it; exit 1; }"\n'
+                                          f'inputs = ["listed.txt"]\n\n[land]\nderive = [{derive}]\n'})
+        derives_gate = tuple(g for g in TIP_GATES if g.name == "derives")
+        formless = fx.commit({"listed.txt": "another\n"})
+        got, said, unknown = gates_say(with_derive, formless, derives_gate)
+        # Red when what a derive refuses is found by the landing alone, or the gate is not among TIP_GATES.
+        expect("an item a derive of the landing refuses is refused, in the derive's words",
+               [g.name for g, _ in got] == ["derives"] and "no form of it" in got[0][1] and unknown == [], (got, said, unknown))
+        at(with_derive)
+        formed = fx.commit({"listed.txt": "another form\n"})
+        got, said, unknown = gates_say(with_derive, formed, derives_gate)
+        expect("CONTROL: one the derive takes passes", got == [] and unknown == [], (got, said, unknown))
         # Gate `drops` on a recorded test taken away: the real check, over the fixture's own tree.
         import row_table
         import test_sets

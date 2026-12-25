@@ -128,7 +128,7 @@ impl Link {
         &mut self,
         owed: Owed,
         change: &Change<&str, NamedKey<'_>>,
-        beside: Option<&Change<&str, NamedKey<'_>>>,
+        beside: Option<&KeyMessage<'_>>,
     ) -> Wrote {
         if beside.is_some() && !self.holds_two {
             return Wrote::Apart;
@@ -142,14 +142,17 @@ impl Link {
         }
         self.room -= 1;
         self.frames += 1;
-        for change in [change].into_iter().chain(beside) {
-            self.written.push(match change {
-                Change::Keyexpr(..) => "keyexpr",
-                Change::Entity { .. } => "entity",
-                Change::EntityGone { .. } => "entity gone",
-                Change::KeyexprGone(_) => "keyexpr gone",
-                _ => "other",
-            });
+        self.written.push(match change {
+            Change::Keyexpr(..) => "keyexpr",
+            Change::Entity { .. } => "entity",
+            Change::EntityGone { .. } => "entity gone",
+            Change::KeyexprGone(_) => "keyexpr gone",
+            _ => "other",
+        });
+        match beside {
+            Some(KeyMessage::Retracted(_)) => self.written.push("keyexpr gone"),
+            Some(KeyMessage::Declared(..)) => self.written.push("keyexpr beside"),
+            None => {}
         }
         Wrote::Took
     }
@@ -248,6 +251,16 @@ fn a_debts_key_goes_in_a_frame_ahead_of_the_entity_on_it() {
     assert_eq!(link.written, ["keyexpr", "entity"]);
     assert_eq!(link.frames, 2);
     assert!(!tables.owes_face(0), "CONTROL");
+}
+
+/// A key expression's message is held in its text and its id, not in the room of a whole change: a
+/// walk holds one of those. Turned red by a `KeyMessage` that holds a [`Change`].
+#[test]
+fn a_keys_message_takes_no_room_of_a_change() {
+    assert_eq!(
+        core::mem::size_of::<Option<KeyMessage<'_>>>(),
+        3 * core::mem::size_of::<usize>()
+    );
 }
 
 /// An entity's retraction and that of the key expression it let go of are handed the link as one,
