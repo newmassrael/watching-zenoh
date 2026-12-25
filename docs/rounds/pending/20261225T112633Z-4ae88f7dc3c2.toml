@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The cooperative engine did not compile with every feature: a commit of the same day gave the event ring the model checker's atomics under the model feature, those have a drop, and a const fn that may refuse its result cannot run one. Both makers of the event log are ordinary functions now: every caller makes its log at run time.
+'''
+changes = '''
+- crates/wz-node-time/src/event_log.rs: EventLog::new and EventLog::of_policy are no longer const.
+'''
+verification = '''
+- cargo clippy -p wz-capi-coop --all-targets --all-features was exit 101 (E0493) on 6fafedd96d4 and is exit 0 on the tip.
+- cargo clippy -p wz-node-time --all-targets --all-features exit 0; its eleven event_log tests pass with every feature.
+- Image sizes were not read.
+'''
+carry = '''
+- The landing door builds the full-feature form of a changed package alone, so a type that gains a drop in one package is not seen breaking a const of a package that uses it; the form is built only at night.
+'''
