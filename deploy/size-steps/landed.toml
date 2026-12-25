@@ -2614,3 +2614,15 @@ change = "Id3738e62d314bfc3146e8f839bc581e6e0cf91cd"
 [[landed]]
 step = "OE-4"
 change = "I90a3cd296c45862153e8271e279a5e8fcb6ec134"
+
+[[landed]]
+step = "LC-9P3a"
+change = "I7820d81f763f39c070229d2cac3acc39b1e2568a"
+
+[[landed]]
+step = "NFC-4a"
+change = "I2a392c25de724df4f488c20cd600c91df3ee90e4"
+
+[[landed]]
+step = "ST-RX3-15"
+change = "Ibe739da754023d8a8db4cba8a74ac0101fa0e243"

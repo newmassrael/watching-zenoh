@@ -151,7 +151,7 @@ import tempfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Iterator, Mapping, NamedTuple
+from typing import Callable, Iterable, Iterator, Mapping, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402 -- after the path insert
@@ -2246,27 +2246,58 @@ def error_of(name: str, ran: Ran) -> str:
     return last[-1] if last else first_error(log_of(name, ran.logs)) or first_error("\n".join(said))
 
 
-def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
-    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet."""
+def rows_of(text: str) -> list[dict]:
+    """The units' lines of a results file, which bx writes one a unit as it ends."""
+    out = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("name"), str):
+            out.append(row)
+    return out
+
+
+#: How often the results of a run are read while it goes.
+HEAR_SECS = 2.0
+
+
+def bx_run(root: Path, tip: str, units: list[dict], heard: Callable[[dict], None] = lambda _row: None) -> Ran:
+    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet; `heard` is told of each as it ends,
+    once: a run of thirty forms goes on for an hour after the first of them failed."""
     with tempfile.TemporaryDirectory(prefix="wz-land-forms-") as work:
         results, kept = Path(work) / "results.jsonl", Path(work) / "units"
         argv = ["bx", "--checks", LAND_SET, "--at", tip, "--results", str(results), "--",
                 "python3", "-I", "scripts/lib/nondefault_legs.py", "form-units",
                 *unit_words(units)]
         try:
-            status = subprocess.run(argv, cwd=root, check=False,
-                                    env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)}).returncode
+            run = subprocess.Popen(argv, cwd=root, env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)})
         except OSError as err:
             print(f"land-forms: bx did not start: {err}", file=sys.stderr)
             return Ran(2, {}, {})
         rows: dict[str, dict] = {}
-        for line in (results.read_text(encoding="utf-8").splitlines() if results.is_file() else []):
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict) and isinstance(row.get("name"), str):
-                rows[row["name"]] = row
+        read = 0
+        with run:
+            status = None
+            while status is None:
+                try:
+                    status = run.wait(HEAR_SECS)
+                except subprocess.TimeoutExpired:
+                    pass
+                if not results.is_file():
+                    continue
+                with open(results, "rb") as said:
+                    said.seek(read)
+                    more = said.read()
+                if status is None:
+                    more = more[:more.rfind(b"\n") + 1]
+                read += len(more)
+                for row in rows_of(more.decode("utf-8", errors="replace")):
+                    new = row["name"] not in rows
+                    rows[row["name"]] = row
+                    if new:
+                        heard(row)
         logs = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in kept.rglob("*.log")} \
             if kept.is_dir() else {}
     return Ran(status, rows, logs)
@@ -2301,10 +2332,11 @@ class Judged(NamedTuple):
     unmeasured: list[Form] = []
 
 
-def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
+def judged_span(root: Path, span: str, first: int, run=bx_run, fails: Callable[[Form, str], None] = lambda _form, _error: None
+                ) -> Judged:
     """The first `first` forms of `span` (`<where it starts>..<the commit judged>`) compiled at the commit judged;
-    each that fails is said with its rank, its command and the compiler's first error. `queue_forms.py` asks whose
-    a red one is."""
+    each that fails is said with its rank, its command and the compiler's first error, and to `fails` as it ends.
+    `queue_forms.py` asks whose a red one is."""
     try:
         tip, base, changed = of_range(root, span)
         report = forms(tip, base, changed, tip.text(row_table.LEGS_TABLE) or "")
@@ -2321,7 +2353,12 @@ def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
     if not chosen:
         print(f"land-forms: {span} asks for no form: it changes no Rust source a package builds")
         return Judged(0)
-    ran = run(root, tip.commit, [unit(form, tip) for _, form, _ in chosen])
+
+    def heard(row: dict) -> None:
+        for _, form, error in failed(chosen, Ran(1, {row["name"]: row}, {})):
+            fails(form, error)
+
+    ran = run(root, tip.commit, [unit(form, tip) for _, form, _ in chosen], heard)
     broke = failed(chosen, ran)
     red = {form.unit_id() for _, form, _ in broke}
     unmeasured = [form for _, form, _ in chosen
@@ -2993,9 +3030,11 @@ def selftest() -> None:
                  "  --> w/engine/src/reader.rs:9:31\n")
 
         def run_of(exits: dict[str, int], status: int):
-            def run(_root: Path, commit: str, units_: list[dict]) -> Ran:
+            def run(_root: Path, commit: str, units_: list[dict], heard=lambda _row: None) -> Ran:
                 assert commit == tip and units_, (commit, units_)
                 names = [u["name"] for u in units_]
+                for n in names:
+                    heard({"name": n, "exit": exits.get(n, 0), "tail": error.splitlines()})
                 return Ran(status, {n: {"name": n, "exit": exits.get(n, 0)} for n in names},
                            {f"host-{n.replace(':', '_')}.log": f"FAIL\n{error}" for n in names if exits.get(n, 0)})
             return run
@@ -3010,6 +3049,12 @@ def selftest() -> None:
         assert status == 1 and f"command: {pair.command()}" in text and pair.unit_id() in text \
             and "first error: error[E0599]: no method named `read_to_bound` found for struct `Pump` in the " \
                 "current scope --> w/engine/src/reader.rs:9:31" in text, text
+        # Red if a form that failed is said only when the last of its run ended, or one that passed is.
+        said_early: list[tuple[str, str]] = []
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            judged_span(repo.root, f"{later}..{tip}", LAND_FIRST, run_of({pair.unit_id(): 1}, 1),
+                        lambda form, why: said_early.append((form.unit_id(), why)))
+        assert [n for n, _ in said_early] == [pair.unit_id()] and said_early[0][1].startswith("error[E0599]"), said_early
         assert judged(run_of({}, 0))[0] == 0
         assert judged(run_of({pair.unit_id(): 3}, 2))[0] == 2
         assert judged(run_of({}, 2))[0] == 2
@@ -3021,6 +3066,29 @@ def selftest() -> None:
         assert status == 0 and "past the first 1 compile after the landing" in text, text
         with contextlib.redirect_stdout(io.StringIO()):
             assert judged_span(repo.root, f"{tip}..{tip}", LAND_FIRST, run_of({}, 9)).status == 0
+
+    # A run tells of a unit while the next still goes: the program here ends its second one only once the first was heard.
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work, contextlib.redirect_stderr(io.StringIO()):
+        fake = Path(work, "bx")
+        fake.write_text('#!/bin/sh\nwhile [ "$1" != --results ]; do shift; done\n'
+                        'printf \'%s\\n%s\' \'{"name": "one", "exit": 1}\' \'{"name": "tw\' >"$2"\nn=0\n'
+                        f'until [ -e "{work}/heard" ]; do n=$((n + 1)); [ $n -lt 600 ] || exit 9; sleep 0.1; done\n'
+                        'printf \'%s\\n%s\\n\' \'o", "exit": 0}\' \'{"end": {"exit": 1}}\' >>"$2"\nexit 1\n', encoding="utf-8")
+        fake.chmod(0o755)
+        told_of: list[str] = []
+
+        def hears(row: dict) -> None:
+            told_of.append(row["name"])
+            Path(work, "heard").touch()
+
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{work}{os.pathsep}{path}"
+        try:
+            got = bx_run(Path(work), "c", [{"name": "x"}], hears)
+        finally:
+            os.environ["PATH"] = path
+        # Red if a unit is told of only at the end, twice, or by half a line.
+        assert (got.status, told_of, {n: r["exit"] for n, r in got.results.items()}) == (1, ["one", "two"], {"one": 1, "two": 0}), (got, told_of)
 
     # More units than a command line takes reach the plan, by a program the kernel starts with the words. Red if they are
     # handed over as they are, if one is lost, or if few are packed, which a plan of an older commit cannot read.

@@ -1378,7 +1378,24 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
             print(f"runci_plan: {lane}: provisioning failed (rc={rc}): bash {' '.join(argv)}", file=sys.stderr)
             return rc
     print(f"runci_plan: {lane}: env {' '.join(f'{k}={v}' for k, v in sorted(lane_env.items()))}", flush=True)
-    return subprocess.call(["bash", str(RUNCI), "--layer", lane], env={**base, **lane_env})
+    return call_saying(lane, ["bash", str(RUNCI), "--layer", lane], {**base, **lane_env})
+
+
+def call_saying(lane: str, argv: list[str], env: dict[str, str]) -> int:
+    """Run `argv`, what it prints passed on as it comes, and after a red say why in the last line
+    (`leg_words.RedReader`): bx keeps the last line of a unit judged after a landing, and that of
+    `run-ci.sh` names a file of the machine it ran on."""
+    red = leg_words.RedReader(lane)
+    sys.stdout.flush()
+    with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as child:
+        assert child.stdout is not None
+        for line in child.stdout:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+            red.feed(line.decode("utf-8", "replace"))
+    if child.returncode != 0:
+        print(f"runci_plan: {lane} is red: {red.said() or f'exit {child.returncode}, and it printed nothing'}", flush=True)
+    return child.returncode
 
 
 def selftest() -> int:
@@ -1923,8 +1940,49 @@ def selftest() -> int:
     assert words == {"a": "failed", "b": "passed", "a.after": "skipped", "c": "began"}, words
     assert leg_words.legs_unknown(words, ["a", "b", "a.after", "c", "d"]) == ["c", "d"]
     cases += 1
+    # Red if a red is said by what a leg that passed printed, by an arm that passed, by what comes after the
+    # first failed leg, or by where the log is; if a panic loses its message; or if a lane without a ledger,
+    # or a leg that printed nothing, says nothing.
+    began, ended = "runci legs began: C0 a\n", "runci legs failed: C0 a\n  C0 FAIL: leg a exited 1\n"
+    over = "[2026-12-25T00:00:00+0900] ERROR Layer C0 FAIL (rc=1, 3s)\nrun-ci: full log -> x.log\n"
+    for text, want in (
+            (began + "read 3\nlint: FAIL two of one name\n  in the second file\n" + ended + "error: later\n" + over, "leg a: lint: FAIL two of one name"),
+            ("runci legs began: C0 z\nerror: of a pass\nrunci legs passed: C0 z\n" + began + "it is stale\n" + ended, "leg a: it is stale"),
+            (began + "  ok   a FAIL is said\n  \x1b[31mFAIL\x1b[0m the second arm\n1 failure(s)\n" + ended, "leg a: FAIL the second arm"),
+            (began + "thread 't' panicked at its line:\nleft is not right\nnote: run with\n" + ended,
+             "leg a: thread 't' panicked at its line: left is not right"),
+            ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\nrunning 2 tests\ntest t::a ... FAILED\ntest t::b ... FAILED\n"
+             "---- t::a stdout ----\nthread 't::a' (7) panicked at its line:\nassertion failed: x\n"
+             "thread 't::b' (8) panicked at another:\nno\nerror: test failed, to rerun pass `--lib`\n" + over,
+             "thread 't::a' (7) panicked at its line: assertion failed: x"),
+            ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\ntest t::a ... FAILED\nerror: test failed, to rerun pass `--lib`\n" + over,
+             "test t::a ... FAILED"),
+            ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nerror[E1]: later\n" + over, "error[E1]: later"),
+            ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nrunning 0 tests\n" + over, "nondefault-tests: FAIL -- p:t [p:t:1] no test ran"),
+            (began + "error[E0432]: no such import\n  --> its place\nerror: could not compile\n" + ended,
+             "leg a: error[E0432]: no such import --> its place"),
+            (began + "Traceback (most recent call last):\n  File x\nValueError: no such row\n" + ended, "leg a: ValueError: no such row"),
+            (began + ended, "leg a exited 1, and printed nothing"),
+            ("run-ci: full log -> x.log\nbuild p -> 17s\n" + over, "build p -> 17s"),
+            ("run-ci: full log -> x.log\n", ""),
+            ("error: " + "x" * 400 + "\n" + over, "error: " + "x" * (leg_words.REASON_MOST - 13) + " [...]")):
+        reader = leg_words.RedReader("C0")
+        for line in text.splitlines():
+            reader.feed(line)
+        assert reader.said() == want, (reader.said(), want)
+    cases += 1
+    # Red if a run loses what its child printed or how it ended, says no reason after a red, or says one after a pass.
+    for code, last in ((3, "runci_plan: C9 is red: error: no such file\n"), (0, "")):
+        ran = subprocess.run([sys.executable, "-c", "import os, sys; sys.path.insert(0, sys.argv[1]); import runci_plan; "
+                              "sys.exit(runci_plan.call_saying('C9', ['bash', '-c', sys.argv[2]], dict(os.environ)))",
+                              str(Path(__file__).resolve().parent), f"echo 'error: no such file'; echo last; exit {code}"],
+                             capture_output=True, text=True, check=False)
+        assert (ran.returncode, ran.stdout) == (code, "error: no such file\nlast\n" + last), ran
+    cases += 1
     # Red if the ledger stops printing the lines this reads, in the form read here.
     said = (Path(__file__).resolve().parents[2] / RUNCI).read_text(encoding="utf-8")
+    assert 'echo "  $1 FAIL: leg $2 exited ${_rl_how}"' in said and 'ERROR Layer $name FAIL (rc=$rc' in said, \
+        "run-ci.sh prints no line of a failed leg, or of a failed layer"
     assert f'echo "{leg_words.LEGS_FAILED}: ${{_rl_lane}} ${{_rl_leg}}"' in said \
         and f'echo "{leg_words.LEGS_CLOSED}: ${{_rl_lane}} ${{_rl_failed}}"' in said \
         and said.count('echo "runci legs $1: $2 $3"') == 2 \

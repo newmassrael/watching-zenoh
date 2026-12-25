@@ -2070,6 +2070,7 @@
 # a build of neither `listen` nor `group` holds that one face alone.
 "wz-capi-coop:tests::congestion:::21519900" = "wz-capi-coop|hook|tests::congestion::|"
 "wz-capi-coop:tests::congestion:::21519900 listen" = ""
+"wz-capi-coop:tests::congestion:::21519900 local-subscriber" = ""
 
 # The waits of a stalled link where every face shares the session's send lock (`wz_send_lock`:
 # `listen` and `threads` without `face-send-places`), with `tx-held-wait`, which the send-lock leg
@@ -2092,6 +2093,7 @@
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 -default" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 key-matching-listener" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 local-subscriber" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 push" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 query" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 queryable" = ""
@@ -7082,11 +7084,13 @@
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::|"
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056 advanced-subscriber" = ""
 
-# zenoh-ext's group membership: the union a C session reads one group as, and its tests (one
-# member seen through two copies, a copy gone, a retired copy, the leader, a callback that
-# reads the view, a waiter), compiled only with `group-membership`. NOT YET MEASURED.
-"wz-ext-pubsub:group::aggregate::tests:::0a118d86" = "wz-ext-pubsub|hook|group::aggregate::tests::|"
+# zenoh-ext's group membership: the options its events are published with (`pubsub-qos` carries
+# their priority), and the union a C session reads one group as, with its tests (one member seen
+# through two copies, a copy gone, a retired copy, the leader, a callback that reads the view, a
+# waiter), compiled only with `group-membership`. NOT YET MEASURED.
+"wz-ext-pubsub:group::aggregate::tests:::0a118d86" = "wz-ext-pubsub|hook|group::|"
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86 group-membership" = ""
+"wz-ext-pubsub:group::aggregate::tests:::0a118d86 pubsub-qos" = ""
 
 # The advanced plane of an image with zenoh's contract alone (`contract-zenoh`), its number read
 # after the time and its periodic jobs one a source: each refuses the form the image lacks.

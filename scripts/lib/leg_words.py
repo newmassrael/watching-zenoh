@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- what a run's log says of the legs of a lane: the one reader of the
-lines a leg ledger prints (scripts/run-ci.sh, `_runci_legs_say` and `_runci_legs_close`).
+lines a leg ledger prints (scripts/run-ci.sh, `_runci_legs_say` and `_runci_legs_close`), and of the first
+line that says why a lane is red (`RedReader`).
 
 A job's conclusion says nothing of a lane that was cut: the legs it had judged are in its log alone.
 docs/design/red-lifecycle.md 10a. The arms are in the selftest of scripts/lib/runci_plan.py, which holds
@@ -58,3 +59,73 @@ def legs_unknown(said: dict[str, str], declared: Iterable[str] = ()) -> list[str
     """The legs no verdict is known of: each `said` (`legs_said`) names that began and did not end, and each
     of `declared` it does not name, which the run never reached."""
     return [leg for leg, word in said.items() if word == BEGAN] + [leg for leg in declared if leg not in said]
+
+
+#: A line that says what failed: the markers of a build and of a test harness (`WZ_BUILD_ERROR_MARKERS` of
+#: scripts/lib/build-evidence.sh), the last line of a Python traceback, and the word a gate says of a finding.
+RED_MARK = re.compile(r"^\s*error(\[E\d+\])?:|: (fatal )?error:|CMake Error|^make(\[\d+\])?: \*\*\*|undefined reference to|panicked at"
+                      r"|^test .* \.\.\. FAILED|FATAL ERROR|^ERROR:|^[\w.]*(Error|Exception)\b|(^|[\s:])FAIL(ED)?([\s:]|$)")
+#: What a selftest prints of an arm that passed, which may name the failure it made; and what a run says of itself.
+_NO_REASON = re.compile(r"^\s*(ok|PASS)\b|^\[\d{4}-\S+\] INFO|^run-ci: full log|^runci_plan: |^runci legs ")
+#: The marks that say which leg or test failed and not why: one is said until what the failure prints after it says more.
+_LEG_FAILED = re.compile(r"^nondefault-tests: FAIL -- ")
+_TEST_FAILED = re.compile(r"^test .* \.\.\. FAILED")
+_EXITED = re.compile(r"\(exit -?\d+\)$")
+#: The line after a compiler's error, which holds its place.
+_ERROR_PLACE = re.compile(r"^\s*--> ")
+_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+#: How much of a line is kept of a reason.
+REASON_MOST = 240
+
+
+class RedReader:
+    """The line that says why `lane` is red, read from the lines of its run as they come: of the first leg its ledger
+    failed, or of the lane where it has no ledger, the first line of a mark (`RED_MARK`), or the last it printed where
+    none has one. A panic is said with the line after it, which holds its message, and a compiler's error with its place.
+    A line that only names the test that failed gives way to the first panic after it, and one that only names the leg to any
+    mark."""
+
+    def __init__(self, lane: str) -> None:
+        self.lane = lane
+        self.reason = ""
+        self._leg = re.compile(rf"^  {re.escape(lane)} FAIL: leg (\S+) (.*)$")
+        self._over = re.compile(rf"\] ERROR Layer {re.escape(lane)} (FAIL|returned|misused)")
+        self._clear()
+
+    def _clear(self) -> None:
+        self._marked = self._last = ""
+        self._more: re.Pattern[str] | None = None
+
+    def feed(self, line: str) -> None:
+        line = _COLOUR.sub("", line).rstrip()
+        if self.reason or not line.strip():
+            return
+        leg = self._leg.match(line)
+        if leg is not None:
+            why = self._marked or self._last
+            self.reason = f"leg {leg.group(1)}: {why}" if why else f"leg {leg.group(1)} {leg.group(2)}, and printed nothing"
+        elif self._over.search(line):
+            self.reason = self._marked or self._last or line
+        elif (m := LEG_SAID.search(line)) is not None:
+            if m.group(1) != FAILED:
+                self._clear()
+        elif _NO_REASON.search(line) is None:
+            more, self._more = self._more, None
+            if more is not None and more.search(line):
+                self._marked = f"{self._marked} {line.strip()}"
+            elif RED_MARK.search(line) and self._says_more(line):
+                self._marked = line.strip()
+                follows = "panicked at" in line or (_LEG_FAILED.search(line) and not _EXITED.search(line))
+                self._more = re.compile("") if follows else _ERROR_PLACE
+            self._last = line.strip()
+
+    def _says_more(self, line: str) -> bool:
+        """Whether `line`, a mark, says more of the failure than the one kept."""
+        if not self._marked or _LEG_FAILED.search(self._marked):
+            return True
+        return _TEST_FAILED.search(self._marked) is not None and "panicked at" in line
+
+    def said(self) -> str:
+        """The reason in one line, "" where the run printed none."""
+        why = self.reason or self._marked or self._last
+        return why if len(why) <= REASON_MOST else why[:REASON_MOST - 6] + " [...]"
