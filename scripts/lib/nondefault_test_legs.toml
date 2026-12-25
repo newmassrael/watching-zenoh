@@ -11410,10 +11410,12 @@
 #
 # The crate on the cooperative engine: its entities over sessions of the simulated world
 # (`tests/entities/` and the publication cache's unit tests), which only a build without the tokio
-# engine has, and the system tests. The filter is empty: a test added to the crate is covered
-# without touching this row.
+# engine has, and the system tests, with the gate of a publisher's links (`link-history-gate`), which
+# that engine alone keeps. The filter is empty: a test added to the crate is covered without touching
+# this row.
 "zenoh-ext:*:2aa40a21" = "zenoh-ext|hook||"
 "zenoh-ext:*:2aa40a21 -default" = ""
+"zenoh-ext:*:2aa40a21 link-history-gate" = ""
 "zenoh-ext:*:2aa40a21 unstable" = ""
 "zenoh-ext:*:2aa40a21 zenoh/engine-coop" = ""
 "zenoh-ext:*:2aa40a21 zenoh/transport_tcp" = ""
