@@ -2056,6 +2056,7 @@
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 -default" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 key-matching-listener" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 local-subscriber" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 push" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 query" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 queryable" = ""
