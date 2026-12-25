@@ -38,9 +38,9 @@ never which legs run or how they are judged, and a shard dealt so much that it o
 fails by that. Every shard computes the same plan from the same records. A run given `--times`
 writes there each line it prints after a build and after a passed leg, the file a hosted shard
 keeps whatever its verdict, and `weights-from-log <log or times file>...` writes both tables from
-those lines. What a commit can repay is held by `--check` (`check_tables`): the leg table may
-not hold more legs with no row than the ceiling the leg weight table states (`CEILING`), and a
-refresh lowers that ceiling to what it leaves.
+those lines. `--check` (`check_tables`) holds a commit to the same share of the leg table, and to no
+row of a leg that is gone. It holds no new leg to a row: the time of a leg is known once the leg has
+run, which is after the commit that adds it has landed.
 
 ## The run (`run`)
 
@@ -1405,25 +1405,17 @@ def selftest() -> int:
     # taken: either is a leg renamed or removed without its weight.
     legs_toml = row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||"])
     leg_names = sorted(leg.name for leg in row_table.legs(row_table.parse(legs_toml)))
-    at_one = "# head\n# Legs with no row, at most: 1 (held by --check)\n"
-    found, said = check_tables(legs_toml, f"{at_one}{leg_names[0]} 3\n", f"{leg_names[1]} 9 b:0000000c\nb:0000000d 4\n")
-    assert found == [] and said.startswith("1 of 2 legs have a weight"), (found, said)
-    found, _ = check_tables(legs_toml, f"{at_one}{leg_names[0]} 3\na:gone:1 2\n", "b:renamed:2 9\n")
+    both = "".join(f"{name} 3\n" for name in leg_names)
+    found, said = check_tables(legs_toml, f"# head\n{both}", f"{leg_names[1]} 9 b:0000000c\nb:0000000d 4\n")
+    assert found == [] and said.startswith("2 of 2 legs have a weight"), (found, said)
+    found, _ = check_tables(legs_toml, f"{both}a:gone:1 2\n", "b:renamed:2 9\n")
     assert [f.split(" weighs ")[1].split(",")[0] for f in found] == ["a:gone:1", "b:renamed:2"], found
-    # The legs with no row are held to the table's ceiling, both ways: red if a leg added with no
-    # row is taken (`missing > ceiling`), or a ceiling a refresh left above the count.
-    over, _ = check_tables(legs_toml, f"# Legs with no row, at most: 0\n{leg_names[0]} 3\n", "")
-    assert over == ["1 legs have no row in c1bnl_leg_weights.tsv, over its ceiling of 0: give each new "
-                    "leg a row (its time from a run of the leg)"], over
-    high = f"# Legs with no row, at most: 2\n{leg_names[0]} 3\n"
-    under, _ = check_tables(legs_toml, high, "")
-    assert len(under) == 1 and under[0].endswith("lower the ceiling to 1, so it holds what was measured"), under
-    # A refresh lowers the ceiling to what it leaves, never raises it: red if the lowered table is
-    # not one --check takes, or a ceiling under the count moves.
-    assert lowered_ceiling(high, legs_toml) == f"# Legs with no row, at most: 1\n{leg_names[0]} 3\n"
-    assert check_tables(legs_toml, lowered_ceiling(high, legs_toml), "")[0] == []
-    low = f"# Legs with no row, at most: 0\n{leg_names[0]} 3\n"
-    assert lowered_ceiling(low, legs_toml) == low and unweighed(legs_toml, low) == 1
+    # A leg added with no row is taken while nine legs of ten have one: red if the share is not held, or
+    # one leg with no row is refused again.
+    ten_toml = row_table.legs_text([f"a|hook|{f}|m::|" for f in "bcdefghijk"])
+    ten = sorted(leg.name for leg in row_table.legs(row_table.parse(ten_toml)))
+    share = [check_tables(ten_toml, "".join(f"{name} 3\n" for name in ten[:n]), "")[0] for n in (9, 8)]
+    assert share[0] == [] and len(share[1]) == 1 and share[1][0].startswith("8 of 10 legs have a row"), share
     # A refresh takes the times of the legs the table has now and drops the rest, so an older log
     # writes no row --check refuses: red if a leg or a build of a name no leg has (and no key's id)
     # is kept, a current one or a key's id is dropped, or a dropped name is not said.
@@ -1434,16 +1426,9 @@ def selftest() -> int:
     assert kept_legs == {leg_names[0]: (3, "l")}, kept_legs
     assert kept_builds == {leg_names[1]: (9, "b:0000000c"), "b:0000000d": (4, None)}, kept_builds
     assert dropped == ["a:gone:1", "b:renamed:2"], dropped
-    assert check_tables(legs_toml, merged_table("# Legs with no row, at most: 1\n", {
+    assert check_tables(legs_toml, merged_table(both, {
         k: (s, label) for k, (s, label) in kept_legs.items()}), merged_table("", {
             k: (s, None) for k, (s, _) in kept_builds.items()}, {k: i for k, (_, i) in kept_builds.items()}))[0] == []
-    # Red if a table that states no ceiling, or two, is read as stating one.
-    for bad in (f"{leg_names[0]} 3\n", f"# Legs with no row, at most: 1\n# Legs with no row, at most: 1\n"):
-        try:
-            check_tables(legs_toml, bad, "")
-            raise AssertionError(f"a leg weight table {bad!r} was read")
-        except ValueError:
-            pass
     # What the plan's weights lack decides no verdict of a run: a run of a plan its tables weigh too
     # little of whose legs all pass passes, and says the shortfall without a FAIL; one whose leg
     # failed fails. Red if the shortfall fails the run again (`status or (1 if short else 0)`),
@@ -1666,27 +1651,6 @@ def selftest() -> int:
 KEY_ID = re.compile(r"[^:\s]+:[0-9a-f]{8}")
 
 
-#: The line of `c1bnl_leg_weights.tsv` that states how many legs of the leg table may have no row:
-#: a comment of its head, so the reader of the weights (`census_shard_plan.read_weights`) skips it
-#: and `merged_table` keeps it.
-CEILING = re.compile(r"^# Legs with no row, at most: (\d+)\b.*$", re.MULTILINE)
-
-
-def read_ceiling(text: str) -> int:
-    """The ceiling the leg weight table states; ValueError when it states none, or two."""
-    found = CEILING.findall(text)
-    if len(found) != 1:
-        raise ValueError(f"c1bnl_leg_weights.tsv states {len(found)} ceiling line(s) "
-                         f"('# Legs with no row, at most: <n>'), one expected")
-    return int(found[0])
-
-
-def unweighed(legs_text: str, leg_weights_text: str) -> int:
-    """How many legs of the leg table have no row in the leg weight table."""
-    names = {leg.name for leg in row_table.legs(row_table.parse(legs_text))}
-    return len(names - set(census_shard_plan.read_weights(leg_weights_text)))
-
-
 def current_times(legs_t: dict[str, tuple[int, str]], builds_t: dict[str, tuple[int, str | None]],
                   names: set[str]) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str | None]], list[str]]:
     """The times of a log that the tables can take now, and the names dropped: a leg's by a leg of
@@ -1699,22 +1663,12 @@ def current_times(legs_t: dict[str, tuple[int, str]], builds_t: dict[str, tuple[
     return legs, builds, dropped
 
 
-def lowered_ceiling(leg_weights_text: str, legs_text: str) -> str:
-    """The leg weight table with its ceiling lowered to the legs it leaves with no row, as a
-    refresh writes it; a ceiling already at or under that count is kept."""
-    now = unweighed(legs_text, leg_weights_text)
-    if now >= read_ceiling(leg_weights_text):
-        return leg_weights_text
-    return CEILING.sub(lambda m: m[0].replace(m[1], str(now), 1), leg_weights_text, count=1)
-
-
 def check_tables(legs_text: str, leg_weights_text: str, build_text: str) -> tuple[list[str], str]:
     """What a commit can be held to of the weight tables. A row of a name no leg has is a leg
     renamed or removed without its weight, which would plan the leg at the median from then on;
-    renaming the row repays it. The legs with no row may not outnumber the ceiling the leg table
-    states, and the ceiling may not stand above them: a leg added with no row is repaid by its
-    row (its time from a run of the leg), and a ceiling a refresh left high by lowering it, so the
-    count only falls. How much of the build keys has a row is no finding here: which legs share a
+    renaming the row repays it. The legs with a row may not fall under the share a plan of shards
+    wants (`WEIGHED_SHARE`): the rows are then too old to deal the shards by, and a refresh from the
+    runs since repays it. How much of the build keys has a row is no finding here: which legs share a
     build is cargo's resolution of their features, which only a plan reads (`Weighing.short`)."""
     names = {leg.name for leg in row_table.legs(row_table.parse(legs_text))}
     leg_rows = census_shard_plan.read_weights(leg_weights_text)
@@ -1725,17 +1679,12 @@ def check_tables(legs_text: str, leg_weights_text: str, build_text: str) -> tupl
                  for name in sorted(read_build_weights(build_text))
                  if name not in names and not KEY_ID.fullmatch(name)]
     weighed = len(names & set(leg_rows))
-    missing = len(names) - weighed
-    ceiling = read_ceiling(leg_weights_text)
-    if missing > ceiling:
-        findings.append(f"{missing} legs have no row in c1bnl_leg_weights.tsv, over its ceiling of "
-                        f"{ceiling}: give each new leg a row (its time from a run of the leg)")
-    elif missing < ceiling:
-        findings.append(f"{missing} legs have no row in c1bnl_leg_weights.tsv, under its ceiling of "
-                        f"{ceiling}: lower the ceiling to {missing}, so it holds what was measured")
-    return findings, (f"{weighed} of {len(names)} legs have a weight, {missing} with no row at the "
-                      f"ceiling; every row names a leg (a plan of shards wants "
-                      f"{WEIGHED_SHARE:.0%} of its legs and its keys)")
+    if weighed < WEIGHED_SHARE * len(names):
+        findings.append(f"{weighed} of {len(names)} legs have a row in c1bnl_leg_weights.tsv, under the "
+                        f"{WEIGHED_SHARE:.0%} a plan of shards needs: write the times of the last runs into "
+                        f"it (`weights-from-log`)")
+    return findings, (f"{weighed} of {len(names)} legs have a weight; every row names a leg (a plan of "
+                      f"shards wants {WEIGHED_SHARE:.0%} of its legs and its keys)")
 
 
 def shard_run(keys: list[Key], owner: dict[str, int], shard: int, weights: dict[str, int],
@@ -1879,11 +1828,6 @@ def main(argv: list[str]) -> int:
                   f"now: {', '.join(dropped)}")
         refreshed = merged_table(args.weights.read_text(encoding="utf-8"),
                                  {k: (s, label) for k, (s, label) in legs_t.items()})
-        try:
-            refreshed = lowered_ceiling(refreshed, legs_text)
-        except (OSError, ValueError, row_table.Malformed) as err:
-            print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
-            return 1
         args.weights.write_text(refreshed, encoding="utf-8")
         args.build_weights.write_text(merged_table(
             args.build_weights.read_text(encoding="utf-8"),
