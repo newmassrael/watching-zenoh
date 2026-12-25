@@ -494,13 +494,13 @@ impl Rows<'_> {
 
 /// Asks every service primitive of the upper tester `program`, which is above `implementation` and
 /// calls it through `abi`, and holds the answers to `expected`, row by row. `of` names the build in
-/// what is printed.
+/// what is printed. The answers, a line a row, are handed back for a test that has two of them.
 pub fn holds(
     of: &str,
     program: &Path,
     (implementation, abi): (&str, Option<&str>),
     expected: &[(&str, &str)],
-) {
+) -> Vec<String> {
     let seen = every_primitive(of, UpperTester::started(program, implementation, abi));
     for ((what, said), (held_what, held)) in seen.iter().zip(expected) {
         assert_eq!(what, held_what);
@@ -509,6 +509,8 @@ pub fn holds(
         assert!(same, "{of}, {what}: {said}, and it is held to: {held}");
     }
     assert_eq!(seen.len(), expected.len());
+    let lines = seen.iter().map(|(what, said)| format!("{what}: {said}"));
+    lines.collect()
 }
 
 /// Every service primitive asked of `upper`, in the order the rows are listed.
