@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The package build of the pico C ABI's tests did not compile on Windows: a test helper that reads the calling thread's name declared its buffer mut, and only the Linux arm writes it. So the observed step of Platform run 51463411527 listed no test at all. The buffer is written in the Linux arm alone now.
+'''
+changes = '''
+- crates/wz-capi-pico/tests/support/pipe_pair.rs: own_name makes its buffer in each host's arm
+'''
+verification = '''
+- no_heap_after_open with app-transport on Linux: 3 passed, and the ignored count of allocations by name, 1 passed
+- clippy of wz-capi-pico with app-transport, all targets: 0
+- Not run: the Windows build. Its test targets do not type-check from Linux, where ring's build script wants lib.exe, so whether another error stands behind this one is not known
+'''
+carry = '''
+- A Platform run on main reads the package build's step of capi-coop on Windows
+'''
