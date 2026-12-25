@@ -15,6 +15,10 @@ every file that states a number is generated from the register.
                                  number it: what a verification tree runs before its lanes
     abi_register.py file         file the pending records as a landing does (section Filing):
                                  the bx action `abi-file` runs it through scripts/abi-file.sh
+    abi_register.py --filing-reads
+                                 read what a filing reads beside the headers it compiles, write
+                                 nothing and print the modules that read it
+                                 (capi_abi_baseline_gate.py, section The landing's action)
     abi_register.py --pending    print the names of the checkout's pending records, one a line:
                                  scripts/abi-file.sh asks it before it needs any tool
     abi_register.py --check [S]  the registers, the pending records, the generated files, the
@@ -1651,6 +1655,23 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
     return filed_rows
 
 
+def filing_reads(root: Path, families: tuple[Family, ...] = FAMILIES) -> int:
+    """Read what a filing reads of the tree at 'root' whatever records it holds, and print the modules that
+    read it: the baseline gate runs it under an audit and holds the inputs of the landing's action to it
+    (`capi_abi_baseline_gate.filing_findings`)."""
+    import capi_abi_baseline_gate
+
+    read = read_fs(root)
+    pending_records(read, pending_fs(root), _trees(read, families))
+    for path in sorted({path for family in families for path in told_documents_fs(root, family)}):
+        read(Path(path))
+    try:
+        return capi_abi_baseline_gate.filing_reads()
+    except capi_abi_baseline_gate.Refusal as err:
+        print(f"abi_register: {err}", file=sys.stderr)
+        return 1
+
+
 def write_baselines_with_the_gate(root: Path, reason: str | None) -> None:
     """The baselines written by `capi_abi_baseline_gate.py --write`, judged against the ones the
     tree holds; a refusal of the gate, or a compiler it lacks, is a Refusal."""
@@ -3189,6 +3210,8 @@ def main(argv: list[str]) -> int:
         for name in pending_fs(ROOT):
             print(name)
         return 0
+    if argv == ["--filing-reads"]:
+        return filing_reads(ROOT)
     if argv == ["file"]:
         try:
             rows = file_tree(ROOT, write_baselines_with_the_gate)

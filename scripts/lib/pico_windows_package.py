@@ -4462,14 +4462,15 @@ def members_metadata_command(manifest: pathlib.Path) -> list[str]:
     return ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path", str(manifest)]
 
 
-def resolve_profile(decl: dict, profile: str, extra: tuple[pathlib.Path, ...] = ()) -> dict:
+def resolve_profile(decl: dict, profile: str, extra: tuple[pathlib.Path, ...] = (), ext: bool = True) -> dict:
     """The build of the registered profile `profile` (`resolve_build`), with the fragments `extra`
     merged after it by `resolve_profile_at`'s rule (a run's own values of the build's limits). A
     name `profile_input.registered` refuses is refused."""
-    return resolve_profile_at(decl, profile_input.registered(profile), extra)
+    return resolve_profile_at(decl, profile_input.registered(profile), extra, ext)
 
 
-def resolve_profile_file(decl: dict, path: pathlib.Path, extra: tuple[pathlib.Path, ...] = ()) -> dict:
+def resolve_profile_file(decl: dict, path: pathlib.Path, extra: tuple[pathlib.Path, ...] = (),
+                         ext: bool = True) -> dict:
     """The build of a profile kept outside this tree (`--profile-file PATH`), named by its file's
     stem and read as a registered profile is, with the fragments `extra` merged after it
     (`resolve_profile_at`, which states the rule of their order and overlap). Which extensions a
@@ -4478,7 +4479,7 @@ def resolve_profile_file(decl: dict, path: pathlib.Path, extra: tuple[pathlib.Pa
     `profile_input.kept_outside` refuses is refused, and so is one whose library, read with every
     fragment merged, may not be packaged (`profile_input.refuse_unshippable`)."""
     profile = profile_input.kept_outside(path)
-    plan = resolve_profile_at(decl, profile, extra)
+    plan = resolve_profile_at(decl, profile, extra, ext)
     profile_input.refuse_unshippable(profile, plan["features"],
                                      wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     return plan
@@ -4506,9 +4507,10 @@ def ext_environment(decl: dict, kconf, env_lines: list[str], features: list[str]
     return env
 
 
-def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pathlib.Path, ...] = ()) -> dict:
+def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pathlib.Path, ...] = (),
+                       ext: bool = True) -> dict:
     """The build of the profile `given`, with the fragments `extra` merged after it: its features, the
-    environment of its limits and policies, its conformance statement, which names the files it was
+    environment of its limits and policies, that of the additional library (`ext`, `resolve_build`), its conformance statement, which names the files it was
     derived from in the order they were merged, and what its manifest says of a profile kept outside
     this tree (`profile_file`: `profile_input.record`, of the profile's own file alone).
 
@@ -4540,12 +4542,12 @@ def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pa
     statement = wz_config.resolved_statement(decl, "pico", kconf,
                                              {"kind": "presets", "inputs": [path.name, *(p.name for p in extra)]})
     return {"features": features, "env": parse_env_lines(env_lines), "patches": patches,
-            "ext_env": ext_environment(decl, kconf, env_lines, features), "statement": statement,
+            **({"ext_env": ext_environment(decl, kconf, env_lines, features)} if ext else {}), "statement": statement,
             "profile": profile, "profile_file": profile_input.record(given), "preset": None, "with": [],
             "word": profile, "said": f"profile `{profile}`"}
 
 
-def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = ()) -> dict:
+def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (), ext: bool = True) -> dict:
     """The build of `original`'s own default build in wz (`resolve_build`): its defconfig alone,
     resolved strictly by the pinned interpreter with no preset merged onto it, as a host bench
     resolves arm W (`wz_config.pico_bench_configuration`), and read as `resolve_profile` reads a
@@ -4573,27 +4575,30 @@ def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (
     added = list(with_features)
     said = f"the library's default build for the preset `{original}`"
     return {"features": [*features, *added], "env": parse_env_lines(env_lines), "patches": patches,
-            "ext_env": ext_environment(decl, kconf, env_lines, [*features, *added]), "statement": statement,
+            **({"ext_env": ext_environment(decl, kconf, env_lines, [*features, *added])} if ext else {}),
+            "statement": statement,
             "profile": None, "profile_file": None, "preset": original, "with": added,
             "word": preset_word(original, added),
             "said": said + (f" with {', '.join(added)}" if added else "")}
 
 
-def resolve_build(decl: dict, option: str, name: str, with_features: tuple[str, ...] = ()) -> dict:
+def resolve_build(decl: dict, option: str, name: str, with_features: tuple[str, ...] = (), ext: bool = True) -> dict:
     """The build `--build`'s `--profile ID` (`resolve_profile`), `--profile-file PATH`
     (`resolve_profile_file`) or `--preset ORIGINAL` (`resolve_preset`, with the features `--with` adds) names: its features, the environment of its limits
     and policies, its conformance statement, the `profile` and `preset` its manifest states (one of them
     None), the features added to a preset (`with`), the `word` its package's name gives it and what it is
-    in words (`said`). `--with` beside a profile is refused: a profile's build is its own."""
+    in words (`said`). `--with` beside a profile is refused: a profile's build is its own. With `ext`,
+    `ext_env` is the environment of the split form's additional library (`ext_environment`), which is read
+    of the manifest of every crate that library reaches; a reader of the library alone asks for none."""
     if option not in BUILD_OPTIONS:
         raise Refusal(f"`{option}` names no build ({', '.join(BUILD_OPTIONS)})")
     if option != "--preset" and with_features:
         raise Refusal("`--with` adds features to a preset; a profile's build is its own")
     if option == "--profile":
-        return resolve_profile(decl, name)
+        return resolve_profile(decl, name, ext=ext)
     if option == "--profile-file":
-        return resolve_profile_file(decl, pathlib.Path(name))
-    return resolve_preset(decl, name, with_features)
+        return resolve_profile_file(decl, pathlib.Path(name), ext=ext)
+    return resolve_preset(decl, name, with_features, ext)
 
 
 def build_digest(build: dict, stdlib: str = "nostd") -> str:

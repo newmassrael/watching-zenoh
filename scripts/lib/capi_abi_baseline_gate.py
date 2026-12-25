@@ -132,6 +132,14 @@ break name who approved them (approved_by), which abi_register.py holds. --check
 that holds pending records by these rules, in place of reading its difference as a stale
 baseline, and refuses a difference no record declares; --write writes nothing when they fail.
 
+## The landing's action
+
+The action abi-file of bx.toml files a landing's records, and its inputs are what bx keeps a filing by
+and lays for it. --check holds them to what a filing reads (filing_findings): the filer reads all of it,
+with no compiler, under an audit of what it opens, and a path it reads that no input names is refused,
+as is an input that names nothing it reads, one that meets what another action writes and it does not
+read, and a program it starts.
+
 ## A profile kept outside this tree
 
 The baselines above are of the combinations wz's own lanes build. A repository that builds a library
@@ -432,7 +440,7 @@ def arm_builds(decl: dict) -> Iterator[tuple[str, dict]]:
             names.append(("--profile", path.stem))
     for option, name in names:
         try:
-            yield name, pk.resolve_build(decl, option, name)
+            yield name, pk.resolve_build(decl, option, name, ext=False)
         except pk.Refusal as err:
             raise Refusal(f"arm {name} does not resolve: {err}") from err
 
@@ -2244,6 +2252,7 @@ def cmd_check(against: str | None) -> int:
     if no_arms:
         print(f"capi_abi_baseline_gate: DEFERRED every arm: {no_arms} (not a pass)")
         return 0
+    findings += filing_findings()
     every = pairs()
     facts = {} if why_not else probe_all([(arm, spec, target)
                                           for arm, spec, target, held, _ in every if held])
@@ -2715,6 +2724,79 @@ def cmd_write(reason: str | None) -> int:
 
 
 # ---------------------------------------------------------------------------------------------
+# What a filing reads (section The landing's action)
+
+#: The action of bx.toml that files a revision, the script it runs and the program that script starts.
+FILING_ACTION = "abi-file"
+FILING_SCRIPT = "scripts/abi-file.sh"
+FILING_PROGRAM = "scripts/lib/abi_register.py"
+
+
+def filing_reads() -> int:
+    """Read what a filing reads of the tree, all but the headers it hands the compiler (EXT_INCLUDE and
+    PICO_INCLUDE), and print each module that read it: `abi_register.py --filing-reads`, which
+    filing_findings runs under an audit of what it opens."""
+    refused = interpreter()
+    if refused:
+        raise Refusal(refused)
+    source_version()
+    for arm, _, target, held, _ in pairs():
+        if held:
+            load(baseline_path(arm, target))
+    declared()
+    declared_statements()
+    pinned_stamp()
+    for module in list(sys.modules.values()):
+        source = getattr(module, "__file__", None)
+        if source and ROOT in (path := pathlib.Path(source).resolve()).parents:
+            print(path.relative_to(ROOT).as_posix())
+    return 0
+
+
+def input_findings(reads: set[str], started: set[str], inputs: list[str],
+                   written: dict[str, list[str]] | None = None) -> list[str]:
+    """What the inputs of FILING_ACTION and what a filing 'reads' differ in: a path no input names, at
+    which bx refuses the run and the landing returns its item; an input that names nothing read, which
+    runs the action again for a change that changes nothing; and one that meets what another action has
+    'written', by its name, and no filing reads, for which bx runs that action first. A program it
+    'started' reads what is not seen."""
+    from derive_outputs_gate import covers, may_overlap
+
+    at = f"bx.toml [actions.{FILING_ACTION}] inputs"
+    missing = sorted(path for path in reads if not any(covers(i, path) for i in inputs))
+    idle = sorted(i for i in inputs if not any(covers(i, path) for path in reads))
+    return [f"a filing starts {name}, and what that reads of the tree is not seen" for name in sorted(started)] + [
+        f"{at}: {path!r} is read by a filing and no input names it" for path in missing] + [
+        f"{at}: {i!r} names nothing a filing reads" for i in idle] + [
+        f"{at}: {i!r} meets {out!r}, which {name} writes and no filing reads, and bx runs {name} first for it"
+        for i in inputs for name, outputs in sorted((written or {}).items()) for out in outputs
+        if may_overlap(i, out) and not any(covers(out, path) for path in reads)]
+
+
+def filing_findings() -> list[str]:
+    """input_findings of this checkout, the reads those of FILING_PROGRAM run under the audit of
+    changed_gate_selftests.py, of the script that starts it and of the compiler."""
+    import changed_gate_selftests as audit
+    import wz_config
+
+    tree = audit.checkout_at(ROOT)
+    status, reads, started, said = audit.audit_arm(tree, FILING_PROGRAM, "--filing-reads")
+    if status != 0:
+        return [f"what a filing reads could not be read: {said.strip()[-400:]}"]
+    script = "\n".join(line for line in (ROOT / FILING_SCRIPT).read_text(encoding="utf-8").splitlines()
+                       if not line.lstrip().startswith("#"))
+    headers = EXT_INCLUDE.relative_to(ROOT).as_posix() + "/"
+    held = {line for line in said.splitlines() if line in tree.oids}
+    held |= {FILING_SCRIPT, *(word for word in re.findall(r"scripts/[\w./-]+", script) if word in tree.oids)}
+    held |= {path for path in tree.oids if path.startswith(headers)}
+    # A submodule is one entry of the tree: what is read below it is named below it.
+    reads = {f"{path}/." if path in tree.gitlinks else path for path in reads | held}
+    actions = wz_config.read_decl_toml((ROOT / "bx.toml").read_text(encoding="utf-8"))["actions"]
+    written = {name: action.get("outputs") or [] for name, action in actions.items() if name != FILING_ACTION}
+    return input_findings(reads, started, actions[FILING_ACTION]["inputs"], written)
+
+
+# ---------------------------------------------------------------------------------------------
 # A profile kept outside this tree (the section of that name)
 
 @dataclasses.dataclass(frozen=True)
@@ -2837,7 +2919,7 @@ def cmd_kept(asked: KeptArguments, read: Callable, linked: Callable) -> int:
         raise Refusal(f"{asked.profile.name} is not judged: {refused}")
     decl = wz_config.load_decl()
     try:
-        build = pk.resolve_profile_file(decl, asked.profile)
+        build = pk.resolve_profile_file(decl, asked.profile, ext=False)
     except pk.Refusal as err:
         raise Refusal(f"the profile file does not resolve: {err}") from err
     name, arm = build["profile"], arm_of(decl, build)
@@ -3969,6 +4051,19 @@ def cmd_selftest() -> int:
     base, why = judge_write(None, first, 1, 1, None, released=shipped)
     expect("a first baseline is written under the source's major, with the keys --write writes",
            not why and base["major"] == 1 and tuple(base) == DOC_KEYS)
+    filed = {"a/x.h", "b/y.py", "sub/."}
+    for what, reads, started, inputs, written, said in (
+            ("what a filing reads and no more is accepted", filed, set(), ["a/**", "b/y.py", "sub/**"], {"o": ["c/z"]}, []),
+            # Red when a filing's new read is not told before the landing returns its item for it.
+            ("a path no input names is refused", filed, set(), ["a/**", "sub/**"], {}, ["'b/y.py' is read"]),
+            ("an input that names nothing read is refused", filed, set(), ["a/**", "b/*", "sub/**", "c/**"], {},
+             ["'c/**' names nothing"]),
+            # Red when a wide input puts the filings of other actions before this one.
+            ("an input that meets what another action writes is refused", filed, set(), ["a/**", "b/**", "sub/**"],
+             {"o": ["b/z.toml", "a/x.h"]}, ["'b/**' meets 'b/z.toml', which o writes"]),
+            ("a program it starts is refused", filed, {"cargo"}, ["a/**", "b/*", "sub/**"], {}, ["starts cargo"])):
+        found = input_findings(reads, started, inputs, written)
+        expect(what, len(found) == len(said) and all(word in line for word, line in zip(said, found)))
     # What the baseline records of the same program is taken from it: 'z_told' is a function of no header.
     noted = {**base, "functions": {"z_told": "int z_told(void)"}}
 
