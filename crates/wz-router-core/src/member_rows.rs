@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::hash::{BuildHasher, Hash};
 
-use crate::key_tree::{HeldKey, KeyTree, Store};
+use crate::key_tree::{AskedKey, HeldKey, KeyTree, Store};
 use crate::rows::{Chained, Chains, Place, Rows};
 
 /// Members of type `M` on keys, with a `V` each. See the module documentation.
@@ -98,7 +98,7 @@ impl<M, V> MemberRows<M, V> {
     pub(crate) fn on_key<'s>(
         &'s self,
         keys: &KeyTree,
-        keyexpr: &str,
+        keyexpr: &(impl AskedKey + ?Sized),
     ) -> impl Iterator<Item = (&'s M, &'s V)> + 's {
         keys.find(keyexpr)
             .map(|node| self.on_node(keys, node))
@@ -107,7 +107,7 @@ impl<M, V> MemberRows<M, V> {
     }
 
     /// How many members stand on exactly `keyexpr`.
-    pub(crate) fn count_on(&self, keys: &KeyTree, keyexpr: &str) -> usize {
+    pub(crate) fn count_on(&self, keys: &KeyTree, keyexpr: &(impl AskedKey + ?Sized)) -> usize {
         keys.find(keyexpr)
             .map_or(0, |node| keys.count(node, self.store) as usize)
     }
@@ -137,13 +137,23 @@ impl<M: Hash + Eq, V> MemberRows<M, V> {
             .map(|(place, _)| place)
     }
 
-    fn place_of(&self, keys: &KeyTree, keyexpr: &str, member: &M) -> Option<Place> {
+    fn place_of(
+        &self,
+        keys: &KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        member: &M,
+    ) -> Option<Place> {
         let node = keys.find(keyexpr)?;
         self.at(node, Self::hash_of(keys, node, member), member)
     }
 
     /// The value of `member` on exactly `keyexpr`.
-    pub(crate) fn get(&self, keys: &KeyTree, keyexpr: &str, member: &M) -> Option<&V> {
+    pub(crate) fn get(
+        &self,
+        keys: &KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        member: &M,
+    ) -> Option<&V> {
         let at = self.place_of(keys, keyexpr, member)?;
         Some(&self.members[at].value)
     }
@@ -152,7 +162,13 @@ impl<M: Hash + Eq, V> MemberRows<M, V> {
 impl<M: Hash + Eq + Clone, V: Clone + PartialEq> MemberRows<M, V> {
     /// Stand `member` on `keyexpr` with `value`, saying whether that changed anything: it did not
     /// stand there, or with another value.
-    pub(crate) fn put(&mut self, keys: &mut KeyTree, keyexpr: &str, member: M, value: V) -> bool {
+    pub(crate) fn put(
+        &mut self,
+        keys: &mut KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        member: M,
+        value: V,
+    ) -> bool {
         let node = keys.make(keyexpr);
         let hash = Self::hash_of(keys, node, &member);
         if let Some(at) = self.at(node, hash, &member) {
@@ -185,7 +201,12 @@ impl<M: Hash + Eq + Clone, V: Clone + PartialEq> MemberRows<M, V> {
 impl<M: Hash + Eq + Clone, V: Clone> MemberRows<M, V> {
     /// Take `member` off `keyexpr`, saying whether it stood there. A member that did not writes
     /// nothing.
-    pub(crate) fn remove(&mut self, keys: &mut KeyTree, keyexpr: &str, member: &M) -> bool {
+    pub(crate) fn remove(
+        &mut self,
+        keys: &mut KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        member: &M,
+    ) -> bool {
         let place = self.place_of(keys, keyexpr, member);
         if let Some(place) = place {
             self.take(keys, place);

@@ -365,7 +365,7 @@ pub unsafe extern "C" fn zext_session_get_links(
             Err(code) => return code,
         };
         let counts = wz_capi_port::SessionApi::session_link_counts(engine_ref(handle));
-        out.put_in_line(&zext_session_links_t::of(&counts));
+        out.put_in_line(|| zext_session_links_t::of(&counts));
         Z_OK
     })
 }
