@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The PICS answers of the conformance suite were read from sources, and nothing held them to what a library sends. One test now takes the seven upper testers whose library has answers, opens a session of each over tcp through a relay of the test and one on a multicast group of the loopback, and reads the Init, the Open and the Join each sent with this tree's codec. The version, the two resolutions, the batch size of a group and the lease are what the answers say, on all seven. The batch size of an Init was not: zenoh and zenoh-c answered 65535, the size they are configured with, and sent 65480, because a link states no more than it carries at once and a tcp link lowers that to whole halves of its segments. The answer was wrong and the wire right, and wz follows the same rule. The two answer files now name the link's rule and 65535 is the ceiling. The test holds a configured batch size of an Init to that ceiling, and each of wz's libraries to state, message by message, what upstream's library of the same API states over a link of the same kind. The keepalives in a lease and the largest rejoined message are carried by no message of the opening: the proforma now names the messages that state each value, and the count of the upper testers prints an answer to an item that names none as read from the source.
+'''
+changes = '''
+- pics.toml: a value item names the opening messages that state it, in the new field stated_in, and check.rs refuses any other message, one named twice, and a support item with one.
+- answers/zenoh-c.toml: T-BATCH-UNICAST cites the link's MTU and says 65535 is the most an Init states. The same of answers/zenoh.toml and the question of X-IUT-BATCH-UNICAST are the commit of the runner's branch, picked with its Change-Id.
+- answer.rs: configured_by_default reads the unconfigured value of each PIXIT item from the cited answers, and refuses two files that differ.
+- upper.rs: the count prints each value beside the messages that hold it, or as read from the source.
+- wz-integration-tests: stated_on_the_wire.rs reads what the messages state, and conformance_answers_on_the_wire.rs holds the seven libraries to it, in a leg of Layer C1cc.
+'''
+verification = '''
+- cargo test -p wz-integration-tests, conformance_answers_on_the_wire: 1 passed, over seven upper testers and three pairs of a wz library and its original. Before the answers were corrected it failed on the four libraries that answer 65535.
+- cargo test -p wz-integration-tests --lib stated_on_the_wire: 9 passed; upper_tester: 5 passed.
+- cargo test -p wz-conformance-suite, upper, answer, check and cite: 71 passed.
+- The upper testers above upstream's zenoh crate and wz's, each_primitive: 1 passed each.
+- cargo clippy --all-targets of wz-conformance-suite, wz-integration-tests and the two upper testers of the Rust API: clean.
+'''
+carry = '''
+- T-KA-PER-LEASE and T-FRAG-MAX stay read from the source: no message of an opening carries them.
+- An Init is read from the end that dials, over tcp on the loopback; the sizes an InitAck states and those of a datagram link are not read.
+- No upper tester configures a session, so a value other than the unconfigured one is held by nothing.
+- The support items a message shows, the patch and the roles, are not held to the wire here.
+'''

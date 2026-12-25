@@ -59,8 +59,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 pub use answer::{
-    answer, answer_cited, check_facts_pin, facts_canonical, facts_digest, resolve, Catalogue,
-    CatalogueCapability, CatalogueFact, CataloguePolicy, PicsAnswer, Statement, FACTS_PIN,
+    answer, answer_cited, check_facts_pin, configured_by_default, facts_canonical, facts_digest,
+    resolve, Catalogue, CatalogueCapability, CatalogueFact, CataloguePolicy, PicsAnswer, Statement,
+    FACTS_PIN,
 };
 pub use check::{check, check_answers, check_cited_answers};
 pub use selection::Selection;
@@ -257,8 +258,15 @@ pub struct PicsItem {
     pub min: Option<u64>,
     pub max: Option<u64>,
     pub unit: Option<String>,
+    /// The messages of a session's opening that state a value item's value. None when no message
+    /// does: an answer to it is then read from a source, and nothing on the wire holds it.
+    #[serde(default)]
+    pub stated_in: Vec<String>,
     pub reference: Vec<String>,
 }
+
+/// The messages of a session's opening an item's `stated_in` can name.
+pub const STATING_MESSAGES: &[&str] = &["Init", "Open", "Join"];
 
 impl PicsItem {
     /// Whether `value` is an answer this value item admits.
