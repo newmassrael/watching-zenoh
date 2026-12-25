@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session's own queryable whose local call runs on a thread of the test's own while the
-//! program's thread drops the queryable or closes the session: the drop and the close wait for
-//! the call on the other thread. The host's threads, one inside the call and one waiting on it,
-//! are what these tests are about, so they run apart from the file's other tests, which call on
-//! one thread.
+//! A session's own queryable whose local call runs on one thread of the program while another
+//! drops the queryable or closes the session: the drop and the close wait for the call on the other
+//! thread, in every schedule of the two and of the session's own threads that the model checker's
+//! search reaches (`wz_host_sync::model`).
 
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use super::{get, key, listening_config, Seen};
+use crate::model_runs::{Lent, Said, SEARCH};
+use crate::streams::Streams;
 use wz_capi_pico::query::{
     z_closure_query, z_closure_query_move, z_declare_background_queryable, z_declare_queryable,
     z_loaned_query_t, z_owned_closure_query_t, z_owned_queryable_t, z_queryable_drop,
@@ -20,13 +22,13 @@ use wz_capi_pico::{
     z_close, z_config_move, z_open, z_owned_session_t, z_session_drop, z_session_loan,
     z_session_loan_mut, z_session_move, z_view_keyexpr_loan, Z_OK,
 };
-use wz_host_test_support::free_port;
+use wz_host_sync::model;
 
-/// A session that listens on a port of the host and has no peer, its engine on the host's
-/// threads: what it delivers, it delivers to itself, on whichever thread calls it.
-pub(super) unsafe fn open_alone() -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
-    let mut cfg = listening_config(&endpoint, c"on");
+/// A session that listens over `streams` and has no peer, its engine on threads of
+/// the run: what it delivers, it delivers to itself, on whichever thread calls it.
+pub(super) unsafe fn open_alone(streams: &Arc<Streams>) -> z_owned_session_t {
+    let mut cfg = listening_config(Streams::LOCATOR, c"on");
+    streams.carry(&mut cfg);
     let mut session: z_owned_session_t = std::mem::zeroed();
     assert_eq!(
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -35,18 +37,21 @@ pub(super) unsafe fn open_alone() -> z_owned_session_t {
     session
 }
 
+/// How long a slow queryable's call takes, of the model's time.
+const PAUSE_MS: u64 = 300;
+
 /// What a slow queryable's call did: started, then finished after a pause.
 #[derive(Default)]
 struct Slow {
-    started: AtomicUsize,
+    started: Said,
     finished: AtomicUsize,
     drops: AtomicUsize,
 }
 
 unsafe extern "C" fn answer_slowly(_query: *const z_loaned_query_t, ctx: *mut c_void) {
     let slow = &*(ctx as *const Slow);
-    slow.started.fetch_add(1, Ordering::SeqCst);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    slow.started.say();
+    wz_host_sync::sleep_ms(PAUSE_MS);
     slow.finished.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -91,27 +96,33 @@ unsafe fn declare_slow(
     assert_eq!(code, Z_OK);
 }
 
-/// Another thread gets on `keyexpr` of `session`, whose own queryable is then in its call on
-/// that thread when this returns.
-unsafe fn get_from_another_thread(
-    session: &z_owned_session_t,
-    keyexpr: &'static std::ffi::CStr,
-    slow: &'static Slow,
-) -> std::thread::JoinHandle<()> {
-    let at = session as *const z_owned_session_t as usize;
-    let from = std::thread::spawn(move || {
-        let replied: &'static Seen = Box::leak(Box::default());
-        get(&*(at as *const z_owned_session_t), keyexpr, replied);
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while slow.started.load(Ordering::SeqCst) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "a get from another thread never reached the session's own queryable"
+/// While a get of another thread is inside the call of the session's own queryable, `ends` what the
+/// call runs in: `ends` returns once the call finished and the closure's drop ran.
+unsafe fn ends_under_a_local_call(
+    keyexpr: &std::ffi::CStr,
+    queryable: Option<&mut z_owned_queryable_t>,
+    ends: impl FnOnce(&mut z_owned_session_t),
+) {
+    let streams = Streams::new();
+    let mut session = open_alone(&streams);
+    let slow: &'static Slow = Box::leak(Box::default());
+    declare_slow(&session, keyexpr, slow, queryable);
+    let lent = Lent::new(&mut session);
+    model::scope(|threads| {
+        threads.spawn(move || {
+            let replied: &'static Seen = Box::leak(Box::default());
+            get(lent.get(), keyexpr, replied);
+        });
+        assert!(slow.started.heard(), "the get reaches the queryable");
+        ends(lent.get());
+        assert_eq!(
+            slow.finished.load(Ordering::SeqCst),
+            1,
+            "it returned under the queryable's call"
         );
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    from
+        assert_eq!(slow.drops.load(Ordering::SeqCst), 1);
+    });
+    z_session_drop(z_session_move(&mut session));
 }
 
 /// zenoh-pico's own test of a queryable's drop (`vendor/zenoh-pico/tests/
@@ -122,22 +133,13 @@ unsafe fn get_from_another_thread(
 #[test]
 fn a_queryable_dropped_under_a_local_call_waits_for_it() {
     let _program = crate::programs::admit();
-    unsafe {
-        let mut session = open_alone();
-        let slow: &'static Slow = Box::leak(Box::default());
+    model::check_with(SEARCH, || unsafe {
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
-        declare_slow(&session, c"demo/local/sq", slow, Some(&mut queryable));
-        let from = get_from_another_thread(&session, c"demo/local/sq", slow);
-        z_queryable_drop(z_queryable_move(&mut queryable));
-        assert_eq!(
-            slow.finished.load(Ordering::SeqCst),
-            1,
-            "the drop returned under the queryable's call"
-        );
-        assert_eq!(slow.drops.load(Ordering::SeqCst), 1);
-        from.join().unwrap();
-        z_session_drop(z_session_move(&mut session));
-    }
+        let dropped = Lent::new(&mut queryable);
+        ends_under_a_local_call(c"demo/local/sq", Some(dropped.get()), |_session| {
+            z_queryable_drop(z_queryable_move(dropped.get()));
+        });
+    });
 }
 
 /// The background arm of the test above: while the call of the session's own background
@@ -147,22 +149,9 @@ fn a_queryable_dropped_under_a_local_call_waits_for_it() {
 #[test]
 fn a_session_closed_under_its_background_queryables_local_call_waits_for_it() {
     let _program = crate::programs::admit();
-    unsafe {
-        let mut session = open_alone();
-        let slow: &'static Slow = Box::leak(Box::default());
-        declare_slow(&session, c"demo/local/sb", slow, None);
-        let from = get_from_another_thread(&session, c"demo/local/sb", slow);
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut session), std::ptr::null()),
-            Z_OK
-        );
-        assert_eq!(
-            slow.finished.load(Ordering::SeqCst),
-            1,
-            "the close returned under the background queryable's call"
-        );
-        assert_eq!(slow.drops.load(Ordering::SeqCst), 1);
-        from.join().unwrap();
-        z_session_drop(z_session_move(&mut session));
-    }
+    model::check_with(SEARCH, || unsafe {
+        ends_under_a_local_call(c"demo/local/sb", None, |session| {
+            assert_eq!(z_close(z_session_loan_mut(session), std::ptr::null()), Z_OK);
+        });
+    });
 }

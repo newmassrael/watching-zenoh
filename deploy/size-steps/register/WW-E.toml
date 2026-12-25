@@ -5,7 +5,7 @@ status = "not-started"
 families = ["transport", "peers", "lease", "platform", "multicast"]
 # The client placed on use links the client's lease and link bodies (its reading of 2026-12-15
 # holds the client's lease rows byte for byte), so the chart reaches it as it does the client.
-cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 # A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
 # branch is taken by cherry-pick.
 owner = "one-owner-1218"

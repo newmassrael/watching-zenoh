@@ -1,15 +1,18 @@
 title = "the on-use form deleted: its storage policy, its link supply, its axis, its cases and its test legs"
 design = "docs/size/steps/tables-at-open.md"
 section = "4"
-status = "not-started"
+status = "branch"
+branch = "on-use-out-1225"
+change = "I5f3017762612e4927451bce8a628360720df35cb"
 families = ["heap"]
-cases = ["pico-client-coop-nostd-on-use", "pico-peer-coop-on-use"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
 owner = "alloc-open-1223"
-# Step 2 of 2 of ALLOC-open. No shipped image links these bodies once ALLOC-1 has landed, so the
-# four images are 0. link_cells::OnHeap and link_storage::HeapBuffers are bodies of the form and go
-# here, not in AO. bounded::OnUse stays: grow-with-peers (ChainGrowth for GrowingTable), which
-# wz-capi-c and wz-zenoh name, uses it, and T7 builds those two again and decides it; wz-runtime-tokio's
-# QueryFinals names it too.
+# Step 2 of 2 of ALLOC-open. No shipped image linked these bodies once ALLOC-1 had landed, so each was
+# estimated 0. Read at acf9540270d against main d7609b62e75: nostd 0, pdef +64, api +16, ship +80, no
+# byte of RAM. The 63 bytes of pdef are Session::next_group_member, read in its code: the count of a
+# group's member rows, which it loaded and compared with the bound at each row, is a constant now that
+# the rows have one form, so the compiler lays the walk of them out twice, two rows a turn.
+# What it keeps, and who deletes that when, is ALLOC-grown-chains.
 estimate = [0, 0]
-deletes = ["TablePolicy::OnUse", "LinkSupply::OnUse", "FirstUse", "PagedRows", "HeapBytes", "HeapKey", "KeyBudget", "BudgetKeys", "CountedIdMap", "CountedSeq", "OnUseTable", "OnUsePlaces", "OnUseRows", "LinkRooms::make", "link_cells::OnHeap", "link_storage::HeapBuffers", "sync::LinksOnHeap", "held_memory::taken_on_use"]
+deletes = ["TablePolicy::OnUse", "LinkSupply::OnUse", "PagedRows", "HeapBytes", "HeapKey", "KeyBudget", "BudgetKeys", "CountedIdMap", "CountedSeq", "OnUseTable", "OnUsePlaces", "OnUseRows", "OnceRows", "RequesterRows", "HeapGates", "LinkRooms::make", "link_cells::OnHeap", "link_storage::HeapBuffers", "sync::LinksOnHeap", "held_memory::taken_on_use"]
 after = ["ALLOC-1"]

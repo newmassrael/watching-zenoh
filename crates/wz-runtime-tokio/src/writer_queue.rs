@@ -67,7 +67,7 @@ use std::sync::Arc;
 // The lanes' lock and the senders' wait for room are the runtime's own (`crate::sync`), so a
 // debug build checks them with every other lock of the node: a sender that waits for room while
 // it holds another lock (the routing tables) is reported where it waits.
-use crate::sync::{now, NeverPoisoned, PlainCondvar, PlainGuard, PlainMutex, WaitTimeoutResult};
+use crate::sync::{NeverPoisoned, PlainCondvar, PlainGuard, PlainMutex, WaitTimeoutResult};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{watch, Notify};
@@ -83,6 +83,17 @@ use crate::runtime_pool::WzRuntime;
 // owns a pool under the feature (a stream, the serial link, or a datagram link).
 #[cfg(feature = "runtime-zero-copy")]
 use crate::link_tx_pool::{TxPoolStats, TxPools, TxSlotState};
+
+/// The clock the deadline of a [`PlainCondvar::wait_timeout`] is reckoned on: the host's, and in a
+/// test the one the test's waits move (`stand_in`).
+#[inline]
+fn now() -> Instant {
+    #[cfg(test)]
+    let now = crate::sync::stand_in::now();
+    #[cfg(not(test))]
+    let now = Instant::now();
+    now
+}
 
 /// R2919 — the outbound channel between a session's emit and its link's
 /// writer: one FIFO LANE per `Priority`, drained in strict ascending priority.

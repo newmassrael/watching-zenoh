@@ -88,6 +88,11 @@ mod world;
 #[path = "../support/still_program.rs"]
 mod still_program;
 
+// The search, the waits and the lent handles of the files whose subject is the order of threads.
+#[cfg(all(feature = "model", feature = "multi-thread"))]
+#[path = "../support/model_runs.rs"]
+mod model_runs;
+
 // The streams of that world, over the program's transport.
 #[cfg(all(
     feature = "app-transport",
