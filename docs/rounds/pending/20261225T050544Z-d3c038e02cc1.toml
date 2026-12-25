@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test file that moves out of an upstream-named file keeps the notice of the file its statement names, with its year. The lane that resolves citations makes the zenoh-c source tree itself, as the other lanes that read it do, so a machine without one is not a red of the tree.
+'''
+changes = '''
+- The copyright line of crates/wz-zenoh-ext/tests/entities/advanced_subscriber.rs says 2022, that of crates/wz-zenoh-ext/tests/entities/liveliness.rs and of crates/wz-zenoh/tests/system/files/router_rules.rs says 2024, each read from the file of the pinned release it derives from. In Layer Z of scripts/run-ci.sh the leg that makes the zenoh-c fixture moves from the declared commander test to before the upstream citation gate, which waits for it.
+'''
+verification = '''
+- The 341 Rust files of the zenoh family name 345 upstream files; read against the sources of the pinned release, three lacked the copyright line of theirs before the change and none does after it. The 49 zenoh-c anchors read against the pinned source tree are all found there. Both were read by hand from the files, not by the gates resolving arm, which was not run. The family notice gate passes without that arm. The landing preflight of the tip refuses nothing. cargo check of host-slot-node passes in its default form and with tls, with tls and control, and with multicast. Layer Z itself was not run.
+'''
+carry = '''
+- None.
+'''
