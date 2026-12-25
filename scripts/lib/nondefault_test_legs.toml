@@ -1664,8 +1664,10 @@
 "wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0cdc68d1 link-dtls" = ""
 
 # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
-# dial and a listener that meet, and a role it gives no material for is refused.
+# dial and a listener that meet, a role it gives no material for is refused, and an endpoint that
+# closes its links at their peer's expiry (`link-expiry`) gives its own link the clock.
 "wz-capi-coop:quic::tests:::1ed0b3c0" = "wz-capi-coop|hook|quic::tests::|"
+"wz-capi-coop:quic::tests:::1ed0b3c0 link-expiry" = ""
 "wz-capi-coop:quic::tests:::1ed0b3c0 quic" = ""
 "wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5" = "wz-capi-coop|hook|quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state|"
 "wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 link-socket-place" = ""
@@ -5839,9 +5841,11 @@
 "wz-capi-pico:files::local_delivery::threads:::4281a391 time-base" = ""
 
 # The same in a library with the handles threads share (`files::ext_handles_across_threads`): what a
-# call of one costs, and a put of copied bytes, which pays nothing for them.
+# call of one costs, and a put of copied bytes, which pays nothing for them. A time asked for a put
+# is the node clock's (`advanced`).
 "wz-capi-pico:files::locked_instructions:::677870c2" = "wz-capi-pico|lane|files::locked_instructions::|"
 "wz-capi-pico:files::locked_instructions:::677870c2 -default" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 advanced" = ""
 "wz-capi-pico:files::locked_instructions:::677870c2 app-transport" = ""
 "wz-capi-pico:files::locked_instructions:::677870c2 config-drive" = ""
 "wz-capi-pico:files::locked_instructions:::677870c2 e2e-receiver" = ""

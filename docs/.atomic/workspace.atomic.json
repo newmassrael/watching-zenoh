@@ -5197,6 +5197,149 @@
       "carry_forward_bullets": [
         "The pages of the library's own form are not read again; the marks of the paths' tasks (link-tasks) are still written at the open."
       ]
+    },
+    "Round 7527": {
+      "decision_summary": "A component of the conformance suite now has the adapter control port of its link, and the first case that needs it runs: TP-BATCH-1 writes one batch as two writes, split inside its second Push, and passes on zenoh, zenoh-c, zenoh-pico and wz's library of each API. What crosses that port is a value of an event schema, so it is recorded and replayed as one. A send that had no link to leave on now ends a run as a failure of the test system: it was counted against the implementation, and a race in the lower tester was judged inconclusive because of it. A live case that does not pass also prints what the kernel still held of each connection, which tells octets never received from octets received and not read.",
+      "changes_bullets": [
+        "conformance/suite/ats: the case TP-BATCH-1, the port type ac_port and the templates send_split and send_two_pushes; records/ gains a run of it on zenoh-pico and on wz's library of zenoh-c's API; the purpose says that the sample of a later batch comes next",
+        "wz-conformance-run: the interpreter gives a link the control port of its component and refuses one that does not say which link it is of; a recorded value is read by its event schema; Unsent::BeforeDial on a test link is At::Suite",
+        "wz-conformance-suite: a control port is no need of a case, and there is at most one for each test link",
+        "wz-integration-tests: tcp_queues reads the unacknowledged and the unread octets of a connection from /proc/net/tcp; conformance_cases_netns.rs prints them for a case that did not pass"
+      ],
+      "verification_bullets": [
+        "wz-integration-tests conformance_cases_netns before the last merges of main: 2 passed over six libraries, TP-BATCH-1 pass on each",
+        "wz-conformance-run: interpreted 49, catalog 13, execute 1, records 4 and live 10 passed; wz-conformance-suite: ats 24, documents 6, check 38 passed; tcp_queues: 3 of the library and 1 over a real connection passed",
+        "TP-BATCH-1 fails over a made implementation that takes the first write for the batch, gives the Pushes in the other order, gives one twice or gives none",
+        "clippy with -D warnings of wz-conformance-run, wz-conformance-suite and wz-integration-tests is clean",
+        "not run: conformance_cases_netns on the merged tip, a build on Windows, Layer C1cc as a lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-LEASE-1 and TP-KA-1 wait for a timer whose duration is a module parameter, which our pin of SCE does not have",
+        "TP-JOIN-1 and TP-JOIN-2 wait for the lower tester's link of a group",
+        "The log does not say of a sent message what kept it from leaving; that change waits for the adapter's order of begin and hand over",
+        "The interpreter is deleted when SCE's generation of the documents is at our pin"
+      ]
+    },
+    "Round 7528": {
+      "decision_summary": "The forms of the queue's tip are compiled beside the queue, and a red was told to who waits for the item. That wait ends when the item lands, and most items land first. In the two days to 2026-12-25 the judge gave 540 verdicts. 277 of the 431 items that landed did so before theirs. 17 verdicts were red; main took in 8 of those items, 7 of them before the verdict. None was told to anyone. One of them was a type that gained a destructor: the judge named the form, the error and the item seven minutes after it landed, and four lanes then looked for its cause by themselves.\n\nA red now outlives the queue. When its item lands, its forms are kept as main's, with the branch and the id they came in by; a form that was already red without the new items is kept as main's of no known item. Two readers are told. queue_forms.py --watch with no item ends at the next red of any item, for the session that hands reds to lanes. The door prints what main does not compile in, so a lane that meets the same error reads whose it is.\n\nNeither refuses an item: no form is compiled on a landing's way, as the owner ruled. Each judging ends by compiling main's red forms at main again, and drops one that compiles.",
+      "changes_bullets": [
+        "queue_forms.py keeps a red form as main's once its item landed or where it was red without the new items, and asks it again at each new main",
+        "queue_forms.py --watch takes no item too, and is told once apart from who waits for one",
+        "land_preflight.py --check and --tip print the forms main is known not to compile in, last, and refuse nothing for them",
+        "An item is named by its branch and id first, since one may have no number yet"
+      ],
+      "verification_bullets": [
+        "queue_forms.py --selftest exits 0, 10 new cases: an item not landed gives main no red, one that landed does by its branch and id, a form that still fails stays, one no machine compiled stays, one that compiles leaves and does not return, a wait for any item is told once",
+        "land_preflight.py --selftest exits 0, with a new case: a known red of main is said and the tip still ends 0",
+        "land_preflight.py --tip exits 0 in 151.2 s with every gate judged; its own selftest is 142.8 s of it, as this item changes it",
+        "The verdicts counted are this clone's, read from its file of verdicts and from git",
+        "Not run: Layer C0; no red was told by it on the real queue yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The wide form of a changed package's dependents is still asked for only where a condition of the change reaches it",
+        "A verdict is written once all of its forms ended; the median was 11 minutes from the commit for the red ones"
+      ]
+    },
+    "Round 7529": {
+      "decision_summary": "A value written in pieces and read whole waits for its pieces, and a bare put of a publisher did it twice: the head of a kept put went from its slot's words into an enum's fields and was loaded eight bytes at once, and the hold of a face's place came back through memory and was copied sixteen bytes at a time. The kept put now keeps the slot's words and lays its head once, and a send held as a value names the place by its site and comes in two registers. The quality a write states is laid over the publisher's word as bits and the word goes to the end, holding the byte the wire carries, so nothing solves it a second time. In a build of one thread the node's clock steps by a load and a store, as its type says, so a put with a time locks nothing.",
+      "changes_bullets": [
+        "wz-session-core filter_verdicts/held: Kept holds the slot's words, its faces' lists read beside it; the enum Goes is gone",
+        "wz-runtime-coop faces: SiteSend is its site and the mark of the hold; PlaceHold::keep and PlaceLock::held_again",
+        "wz-session-core qos: StatedLevels laid over the word, whose low six bits are the QoS byte; StatedQos of wz-capi-pico is gone",
+        "wz-session-core hlc: HlcCore and Hlc say by a const parameter whether one thread asks them; wz-node-time reads it of the build",
+        "wz-capi-pico tests: a put of no payload is heard as one of no bytes; files::locked_instructions asks a time for each put"
+      ],
+      "verification_bullets": [
+        "on 83fae866d8825d19f3de2d9c5d136b7a203d6fbb land_preflight.py --tip rc 0; 14 static gates and 4 wz-verify gates rc 0, each by its exit code",
+        "size at 376ed8699d2 over 74feb83c2f1: nostd -200, api -644, pdef -500 bytes, RAM 0 in each; ship was not measured",
+        "a put in an open window, one thread, over the same main: bare 951.8 to 890.8 instructions and 211.9 to 189.9 stores; a priority of its own 1,755.8 to 1,556.8; stated express 2,976.2 to 2,787.2",
+        "locked instructions of a put with a time asked for it, one thread: 0; it was one a session before the last commit of the clock, and the test was red then",
+        "tests: session-core 332 and 10 with the model checker, runtime-coop 128 and 19 with it, capi-coop 100, capi-pico 81 and 3 of the lock count, node-time 3, host-sync 12",
+        "clippy rc 0: capi-pico in the threaded and the one-thread host forms, capi-coop with every feature and three smaller forms, the four crates below it in their default forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tests::step::a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input is red in a form with link-dtls, on main 74feb83c2f1 too; it is another lane's.",
+        "The stalls themselves were not counted after the change: the two loads are gone from the machine code."
+      ]
+    },
+    "Round 7530": {
+      "decision_summary": "What was judged after a landing was kept twice: by bx with the queue's record, and by a turn of the submitter's own clone, whose compiles nobody else could read and which waited on its folder. The clone's own turn goes, and what is said of main after a landing is read from bx's record alone. bx now runs one turn of each set at a time by itself and names the one unit it asks for when it looks for the landing that broke it, so the plan no longer counts turns nor derives a whole set for one unit.",
+      "changes_bullets": [
+        "postsubmit_forms.py --start, --ask, --judge and --rows, the record they kept and the red rows of source land are gone; so are --outcomes of scripts/postsubmit.sh and the worktree that turn ran in.",
+        "--show, which land.sh prints after a submission and in --status, reads bx's record of every set of [land] after, the lanes', the counts' and the forms': each red unit with the items that landed since it last passed, of a form those that changed a file it reads, and each landing, set or unit left without an answer as red.",
+        "A red of a unit main has no more, or that the lanes' own set judges now, is counted and not said to be a red.",
+        "Where bx names the unit of a search (BX_LAND_UNIT), that unit is the whole plan.",
+        "leg_forms.py's selftest holds its lint reader against a workspace of the test's own: the conformance crate it named is linted by Layer E18 since 52d50b1f6d9."
+      ],
+      "verification_bullets": [
+        "The selftests of postsubmit_forms.py, postsubmit.py, leg_forms.py, queue_forms.py, red_lanes.py and land_preflight.py pass on the merge with main, with arms for each kind of red, a set whose last turn asked for nothing, a set taken no turn, a file taken away since, and a unit main has no more.",
+        "The landing preflight of the tip alone refuses nothing.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first turn of each set that starts after this lands is read for its units, its seconds and its reds.",
+        "A clone that ran the old turn keeps its worktree .claude/worktrees/postsubmit-forms, which nothing reads any more."
+      ]
+    },
+    "Round 7531": {
+      "decision_summary": "A quic endpoint's own TLS keys make its own link. The cooperative engine refused root_ca_certificate_*, listen_*, connect_*, enable_mtls, verify_name_on_connect and close_link_on_expiration on a quic or a quic-datagram endpoint, where upstream and the tokio engine read them, so the tokio engine could not leave. The open now lays each endpoint's keys over the session's for tls and quic alike, by one reader told which keys the link reads in its role, and a quic dial finds its endpoint's TLS by the row and the text it is dialled for, a quic listener by the address or the host it listens on. An endpoint without keys of its own keeps the session's. A switch that is no value, a base64 that does not decode and a listener's material that makes nothing are refused in upstream's words, at the listener's address.",
+      "changes_bullets": [
+        "The TLS keys of an endpoint are read by one body for every link, which is told the keys its link reads in its role; a listener does not read verify_name_on_connect, as upstream's does not.",
+        "The host's quic links hold the session's TLS and each endpoint's own, and take the endpoint a dial or a listen is for.",
+        "A tls link and a quic link find an endpoint's own dial by one type, in place of one each.",
+        "An endpoint's dial its material cannot make is refused as it is dialled and leaves the session's other dials, as upstream's does; a listener's refuses the open and names its own endpoint.",
+        "A quic-datagram listener's refusal is said in upstream's words too; it was passed over where a build has the datagram link.",
+        "The keys of a build without the link are refused by their name, as before."
+      ],
+      "verification_bullets": [
+        "Over the public open of the zenoh crate, tls, quic and quic-datagram each: a listener presents and a dial verifies by the material its endpoint states, as a file, as the PEM and as base64, over a document of another issuer; one endpoint states its dscp beside it.",
+        "The same open holds the endpoint's switches (mutual TLS, an unchecked name, a close at expiry) and each refusal in upstream's words; 9 tests of the secure links pass.",
+        "By name and green: wz-capi-coop 13 quic, 8 with the socket's place, 6 material, 6 endpoint keys; wz-runtime-coop 18; wz-link-quic 21. Before the last merge of main: wz-open-plan 34, wz-session-core 2.",
+        "Nine mutations each turned the test of its fact red: a listener's and a dial's own TLS passed over, a key read by no or every link, a role's key read by the other, an endpoint not handed on, a refusal's words and row.",
+        "Clippy is clean on the changed crates, two forms of the change's own list among them, and a build with quic alone and one with tls alone compile.",
+        "The flash and the RAM of the nostd, api and pdef images move by 0 bytes.",
+        "The static gates pass and the landing preflight refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "initial_mtu, mtu_discovery_interval_secs and segmentation_offload of a quic endpoint are still refused by their name; they are the next step.",
+        "Two quic listeners at one address on port 0, each with material of its own, both take the first's: they are told apart by address alone.",
+        "That a link really closes when its peer's certificate expires is held by the wire test and the clock an endpoint gives its link, not over the public open."
+      ]
+    },
+    "Round 7532": {
+      "decision_summary": "A group join waited for with no deadline is no longer given up by the open's listen retry",
+      "changes_bullets": [
+        "A group's join under way, opened with an endless open timeout, was given up where the listen retry's 60 s ended, and the session closed (Err(Closed)) with its stack still to answer. Since 04091acb2c3 the retry's end bounds each dial, and a group's face is a dial role whose retry is the listen persistence. The retry now paces a group's joins and starts none past its end, and each join under way has the open's timeout from its report (`UnicastLink::own_dial_time`, asked by `make_group_face`).",
+        "The late-host dial test opened with a retry of 1 ms, which ends before its second try. A connect retry bounds the whole dial since 04091acb2c3, as zenoh's connect timeout does, so the test's time was stale: it states 5 s now, and the product is as it was."
+      ],
+      "verification_bullets": [
+        "04091acb2c3: both tests fail; its parent, which holds 0ce54e706c3: both pass (5 of 5, features link-times,group,group-join-retry,listen,listen-host-names,app-transport,listen-in-background,query,queryable).",
+        "Mutant without `own_dial_time` in `make_group_face`: a_group_join_under_way_with_no_open_timeout_is_waited_on fails, the other 4 pass.",
+        "wz-session-core link_life:: 78 passed, a face with its own dial time among them. wz-capi-coop --all-features: tests::app_listen and tests::listen_names 37 passed; with tests::group, before the last merge of main, 186 passed, 2 ignored; the send-lock form with group-join-retry, tests::app_listen and tests::group, 125 passed.",
+        "clippy -D warnings rc 0: wz-capi-coop default, --all-features and the send-lock form with group-join-retry; wz-session-core default and --all-features.",
+        "Images: nostd, pdef, api and ship +0 in flash and RAM."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No carry."
+      ]
     }
   },
   "inventory_entries": {

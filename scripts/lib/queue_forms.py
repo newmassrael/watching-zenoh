@@ -863,6 +863,18 @@ def selftest() -> int:
         tip, code, words = asked_at(str(EXIT_MOVED))
         expect("and not without end", (code, len(words)) == (EXIT_USAGE, TRIES), (code, words))
         expect("how a judging ended is said", asked_at(str(EXIT_USAGE))[1] == EXIT_USAGE)
+        # Red if a copy left with a file changed, or by a move that was ended, is judged by or ends every judging after it.
+        copy = root.joinpath(*COPIES, COPY)
+        (copy / "scripts/lib/queue_forms.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
+        tip, code, words = asked_at("0")
+        expect("a copy moves to main whatever it was left with", (code, words) == (EXIT_OK, [f"--judge {tip} True"]), (code, words))
+        (Path(git(copy, "rev-parse", "--absolute-git-dir").decode().strip()) / "index.lock").write_text("", encoding="utf-8")
+        tip, code, words = asked_at("0")
+        expect("one git cannot move is made again", (code, words) == (EXIT_OK, [f"--judge {tip} True"]), (code, words))
+        shutil.rmtree(copy)
+        tip, code, words = asked_at("0")
+        expect("and so is one that is gone", (code, words) == (EXIT_OK, [f"--judge {tip} True"])
+               and "locked" in git(root, "worktree", "list", "--porcelain").decode(), (code, words))
 
         # Who starts a judgment hears that it is loaded, or that it ended before it was.
         slow = Path(scratch) / "slow.py"

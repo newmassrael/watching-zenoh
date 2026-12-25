@@ -1305,6 +1305,27 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         Some(PlaceHold { hold, _rank: rank })
     }
 
+    /// The hold `rank` marks, kept without its guard ([`PlaceHold::keep`]), as one again.
+    ///
+    /// # Safety
+    /// `rank` is what a hold of this place was kept as, and the hold was made again from it by no
+    /// other call.
+    #[inline]
+    pub unsafe fn held_again(&self, rank: RankHeld) -> PlaceHold<'_, K, T> {
+        PlaceHold {
+            // SAFETY: the caller's contract: the hold's guard was forgotten as it was kept.
+            hold: unsafe { self.place.held_again() },
+            _rank: rank,
+        }
+    }
+
+    /// Where the place's value lies, for the holder of a hold kept without its guard
+    /// ([`PlaceHold::keep`]).
+    #[inline]
+    pub fn value_ptr(&self) -> *mut T {
+        self.place.data_ptr()
+    }
+
     /// The notes left to the place now: none while no thread holds it. Read by the tests of
     /// `faces` alone, so built where that module is.
     #[cfg(all(
@@ -1456,6 +1477,17 @@ pub struct PlaceHold<'a, K: LockKind, T: Send + 'static> {
     any(feature = "alloc", feature = "session-slot")
 ))]
 impl<'a, K: LockKind, T: Send + 'static> PlaceHold<'a, K, T> {
+    /// The hold kept with no reference to its place, by a holder that has one: the place stays held
+    /// until the hold is made again from the mark handed back and dropped
+    /// ([`PlaceLock::held_again`]).
+    #[inline]
+    #[must_use = "the place stays held until the hold is made again"]
+    pub fn keep(hold: Self) -> RankHeld {
+        let PlaceHold { hold, _rank } = hold;
+        core::mem::forget(hold);
+        _rank
+    }
+
     /// Let the place go where no note was left to the hold
     /// ([`wz_host_sync::NotedRawMutex::unlock_noted`]): `Err` is the hold, still held, with the
     /// notes taken out of it, which the holder makes before it lets go again.
