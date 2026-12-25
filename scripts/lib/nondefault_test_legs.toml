@@ -1882,24 +1882,24 @@
 "wz-capi-coop:tests::arena:::06b6484d" = "wz-capi-coop|hook|tests::arena::|"
 "wz-capi-coop:tests::arena:::06b6484d runtime-plan" = ""
 
-# The same tables where the session's threads send under its one send lock (`wz_send_lock`, no
-# `face-send-places`), of a session that joins a group and listens: the build of
-# `tests::app_listen::`'s first leg.
-"wz-capi-coop:tests::arena:::45a9d8b9" = "wz-capi-coop|hook|tests::arena::|"
-"wz-capi-coop:tests::arena:::45a9d8b9 -default" = ""
-"wz-capi-coop:tests::arena:::45a9d8b9 app-transport" = ""
-"wz-capi-coop:tests::arena:::45a9d8b9 group" = ""
-"wz-capi-coop:tests::arena:::45a9d8b9 listen" = ""
-"wz-capi-coop:tests::arena:::45a9d8b9 query" = ""
-"wz-capi-coop:tests::arena:::45a9d8b9 queryable" = ""
-"wz-capi-coop:tests::arena:::45a9d8b9 std" = ""
-"wz-capi-coop:tests::arena:::45a9d8b9 threads" = ""
-
 # The rows of the advanced publishers and subscribers and the bytes their caches keep their samples
 # in (`advanced`): a plan counts them and lays out none of its own for the caches
 # (`tests::arena::`).
 "wz-capi-coop:tests::arena:::8ddc8707" = "wz-capi-coop|hook|tests::arena::|"
 "wz-capi-coop:tests::arena:::8ddc8707 advanced" = ""
+
+# The same tables where the session's threads send under its one send lock (`wz_send_lock`, no
+# `face-send-places`), of a session that joins a group and listens: the build of
+# `tests::app_listen::`'s first leg.
+"wz-capi-coop:tests::arena:::91b847e8" = "wz-capi-coop|hook|tests::arena::|"
+"wz-capi-coop:tests::arena:::91b847e8 -default" = ""
+"wz-capi-coop:tests::arena:::91b847e8 app-transport" = ""
+"wz-capi-coop:tests::arena:::91b847e8 group" = ""
+"wz-capi-coop:tests::arena:::91b847e8 listen" = ""
+"wz-capi-coop:tests::arena:::91b847e8 query" = ""
+"wz-capi-coop:tests::arena:::91b847e8 queryable" = ""
+"wz-capi-coop:tests::arena:::91b847e8 std" = ""
+"wz-capi-coop:tests::arena:::91b847e8 threads" = ""
 
 # The plans of a session that joins groups and of one that listens on a `udp/` port, beside the
 # advanced plane's rows (`tests::arena::`, `group` and `udp-listen`). Scope `lane`: 49 passed in
