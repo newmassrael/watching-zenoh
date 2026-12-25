@@ -31,6 +31,9 @@
 //! item; an item the implementation reads from its configuration is answered from the PIXIT
 //! ([`resolve()`]).
 //!
+//! What each upper tester answers to each request is `upper-testers.toml`, and [`upper`] counts
+//! from it which test case can run above which library.
+//!
 //! An implementation that carries no statement, upstream zenoh and zenoh-pico among them, answers
 //! the PICS in a [`CitedAnswers`] file instead: each answer cites, by anchor, the upstream source
 //! that shows it, and [`check_cited_answers()`] holds the file to the proforma.
@@ -43,13 +46,14 @@ pub mod names;
 mod selection;
 pub mod structure;
 pub mod tmp_codec;
+pub mod upper;
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
 pub use answer::{
-    answer, check_facts_pin, facts_canonical, facts_digest, resolve, Catalogue,
+    answer, answer_cited, check_facts_pin, facts_canonical, facts_digest, resolve, Catalogue,
     CatalogueCapability, CatalogueFact, CataloguePolicy, PicsAnswer, Statement, FACTS_PIN,
 };
 pub use check::{check, check_answers, check_cited_answers};

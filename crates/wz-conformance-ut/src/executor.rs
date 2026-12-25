@@ -12,7 +12,7 @@
 //! `unsupported`.
 //!
 //! The executor holds the protocol's messages on the heap, so that a message is the size of what
-//! it carries and not of its bounds; [`read`] and [`write`] turn one frame into a message and
+//! it carries and not of its bounds; [`read`] and [`write()`] turn one frame into a message and
 //! back through the generated codecs ([`crate::tmp`]), and the channel and its framing are the
 //! caller's.
 

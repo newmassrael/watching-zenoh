@@ -11684,7 +11684,7 @@ fn a_subscription_declared_inside_the_retraction_window_keeps_the_aggregate() {
 #[cfg(feature = "declare-subscriber")]
 fn declare_on_a_released_link(session: &TokioSession) {
     let actions = session.actions();
-    actions.reset_for_reopen(actions.kernel_peer());
+    actions.vacate_link();
     let standing = || {
         let observer = session.observer();
         let held = observer.lock().unwrap();
@@ -12965,8 +12965,7 @@ fn a_queryable_the_link_refuses_to_announce_is_registered_no_longer() {
     // pico parity (`_z_register_queryable`, primitives.c:359): the local registration goes when
     // its announcement is refused. Turned red by a door that leaves it standing.
     let (session, _driver) = build_session();
-    let actions = session.actions();
-    actions.reset_for_reopen(actions.kernel_peer());
+    session.actions().vacate_link();
     let refused = session.declare_queryable("home/temp", QueryableOptions::default(), |_q, _r| {});
     assert!(matches!(refused, Err(QueryableError::TransportUnavailable)));
     let registered = session
@@ -14620,7 +14619,8 @@ fn declare_liveliness_subscriber_aliased_survives_mapping_retract_after_declare(
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-keyexpr",
-    feature = "liveliness-subscriber"
+    feature = "liveliness-subscriber",
+    feature = "session-reconnect"
 ))]
 #[test]
 fn declare_liveliness_subscriber_aliased_pre_established_returns_err_without_wire_emit() {

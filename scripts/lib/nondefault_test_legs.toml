@@ -1913,6 +1913,24 @@
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 app-transport" = ""
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 listen-in-background" = ""
 
+# The steps of sessions over the program's transport (`tests::app_step::`) in a build of one thread,
+# which takes no lock, and in the send-lock form, whose faces share the session's send lock: with
+# the leg below, `app-transport-lend` in each form the locks take.
+"wz-capi-coop:tests::app_step:::7e77dbe4" = "wz-capi-coop|hook|tests::app_step::|"
+"wz-capi-coop:tests::app_step:::7e77dbe4 -default" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 app-transport-lend" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 listen" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 push" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 push-runs" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 std" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1" = "wz-capi-coop|hook|tests::app_step::|"
+"wz-capi-coop:tests::app_step:::a461ebb1 -default" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 app-transport-lend" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 listen" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 push" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 std" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 threads" = ""
+
 # The steps of sessions over the program's transport (`tests::app_step::`) where a stream's bytes are
 # read in the places a program's stack may receive into (`app-transport-lend`).
 "wz-capi-coop:tests::app_step:::b145e275" = "wz-capi-coop|hook|tests::app_step::|"
@@ -3542,6 +3560,16 @@
 "wz-capi-coop:tests::push_runs:::496f3f71 listen" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 read-team" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 routing-namespace" = ""
+
+# The Pushes of one publisher handed as runs in a build of one thread, whose link's read keeps one
+# Push. Its build is the one-thread leg's of `tests::app_step::`.
+"wz-capi-coop:tests::push_runs:::7e77dbe4" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::7e77dbe4 -default" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 listen" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 push" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 push-runs" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 std" = ""
 
 # The Pushes of one publisher handed as runs (`push-runs`) where the faces share the session's send
 # lock, the form the pico library with the capability and without `face-send-places` takes.
