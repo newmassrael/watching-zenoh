@@ -57,8 +57,8 @@ fn expected(unstable: bool, local: bool) -> Vec<(&'static str, &'static str)> {
         ),
         ("PUBLISHER-PUT encoding attachment", "Ok"),
         (
-            "PUBLISHER-PUT sample-timestamp",
-            "Unsupported: sample-timestamp: the protocol states no form",
+            "PUBLISHER-PUT timestamp",
+            "Unsupported: timestamp-time: the pico API makes a timestamp of its session alone",
         ),
         (
             "PUBLISHER-DELETE attachment",
@@ -124,7 +124,10 @@ fn expected(unstable: bool, local: bool) -> Vec<(&'static str, &'static str)> {
             "KEYEXPR-UNDECLARE after SESSION-CLOSE",
             "Failed: the session is closed",
         ),
-        ("SESSION-OPEN peer listen-on port 0", "Failed: z_open: -92"),
+        (
+            "SESSION-OPEN peer listen-on port 0",
+            "InvalidArgument: listen-on: port 0 is none the lower tester can dial",
+        ),
         ("SESSION-OPEN peer listen-on", "Ok"),
         ("reset", "Ok"),
     ]
