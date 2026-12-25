@@ -641,7 +641,7 @@ fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
             &given_stated(KeyexprRef::default()),
             None,
             crate::limit_binding::Quota::UNBOUNDED,
-            RowAsk::Listener(ask),
+            &mut RowAsk::Listener(ask),
             |parts: EntityCallback<u16, u16, (), u16>| -> ListenerCallback<Calls> {
                 made.set(made.get() + 1);
                 match parts {
@@ -16178,7 +16178,7 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
     evicted: &mut Option<KeyexprGone>,
 ) -> Result<own_key::Made, StepRefused<F>> {
     let mut place;
-    let entity = match entity {
+    let mut entity = match entity {
         Entity::Listener(order) => {
             place = Some(order);
             own_key::RowAsk::Listener(&mut place)
@@ -16198,7 +16198,7 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
             &ask.stated,
             ask.links,
             crate::limit_binding::Quota::UNBOUNDED,
-            entity,
+            &mut entity,
             make,
             |_: ExprId| true,
             side,
@@ -16450,7 +16450,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             &own_stated(own_key::OwnPrefix::Whole, None, false),
             None,
             crate::limit_binding::Quota::UNBOUNDED,
-            RowAsk::<OrderOf<Calls>>::Listener(&mut None),
+            &mut RowAsk::<OrderOf<Calls>>::Listener(&mut None),
             |_| unreachable!("no row is made of no order"),
             |_: ExprId| true,
             &mut || false,
