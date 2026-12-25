@@ -47,6 +47,7 @@ use crate::tmp::tmp_req_publisher_declare::TmpReqPublisherDeclarePayload;
 use crate::tmp::tmp_req_publisher_delete::TmpReqPublisherDeletePayload;
 use crate::tmp::tmp_req_publisher_put::TmpReqPublisherPutPayload;
 use crate::tmp::tmp_req_query_reply::TmpReqQueryReplyPayload;
+use crate::tmp::tmp_req_query_reply_sample_kind::TmpReqQueryReplySampleKind;
 use crate::tmp::tmp_req_queryable_declare::TmpReqQueryableDeclarePayload;
 use crate::tmp::tmp_req_session_delete::TmpReqSessionDeletePayload;
 use crate::tmp::tmp_req_session_open::TmpReqSessionOpenPayload;
@@ -59,7 +60,7 @@ use crate::tmp::tmp_upper::TmpUpper;
 use crate::tmp::tmp_upper_pdu::TmpUpperPdu;
 
 /// The version of the protocol this upper tester speaks (`tmp.toml`, `version`).
-pub const TMP_VERSION: u64 = 4;
+pub const TMP_VERSION: u64 = 5;
 
 /// A message of the lower tester.
 pub type Lower = TmpLowerPdu<Heap>;
@@ -181,6 +182,24 @@ fn timestamp_holds(time: Option<u64>, id: Option<&Bytes>) -> Result<(), Failure>
     Err(Failure::with_detail(TmpResult::InvalidArgument, why))
 }
 
+/// Holds a reply to its form (`asp.toml`): an error is no sample, so it has neither a kind nor an
+/// attachment, and a delete has no value.
+fn reply_holds(reply: &TmpReqQueryReplyPayload<Heap>) -> Result<(), Failure> {
+    let is_error = reply.is_error == Some(true);
+    let why = if is_error && reply.sample_kind.is_some() {
+        "sample-kind: an error reply is no sample"
+    } else if is_error && reply.attachment.is_some() {
+        "attachment: an error reply has none"
+    } else if reply.sample_kind == Some(TmpReqQueryReplySampleKind::Delete)
+        && !reply.payload.as_slice().is_empty()
+    {
+        "payload: a delete has no value"
+    } else {
+        return Ok(());
+    };
+    Err(Failure::with_detail(TmpResult::InvalidArgument, why))
+}
+
 /// Whether `locator` (`<protocol>/<address>[?<metadata>][#<configuration>]`) is of a protocol whose
 /// address ends with a port, and that port is 0.
 fn names_port_0(locator: &str) -> bool {
@@ -255,6 +274,12 @@ pub trait Adapter {
 
     /// The session's zenoh id, which the confirm carries as its answer.
     fn session_zid(&mut self, _session: &mut Self::Entity) -> Result<Bytes, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    /// A timestamp of the session's clock, which the confirm carries: its time, and the id of its
+    /// node as the implementation gives it, which the executor reads by [`timestamp_id`].
+    fn timestamp_new(&mut self, _session: &mut Self::Entity) -> Result<(u64, Bytes), Failure> {
         Err(Failure::unsupported())
     }
 
@@ -427,6 +452,7 @@ const PERIODIC_PUT_NUMBER: usize = 8;
 struct Done {
     handle: Option<u64>,
     answer: Option<Bytes>,
+    timestamp: Option<(u64, Bytes)>,
 }
 
 /// The upper tester's state between messages: whether a hello was accepted, the sequence
@@ -631,13 +657,18 @@ impl<A: Adapter> Executor<A> {
             Admission::Run => {}
         }
         let confirm = match run(self) {
-            Ok(done) => Confirm {
-                sequence_number: number,
-                result: TmpResult::Ok,
-                handle: done.handle,
-                detail: None,
-                answer: done.answer,
-            },
+            Ok(done) => {
+                let (timestamp_time, timestamp_id) = done.timestamp.unzip();
+                Confirm {
+                    sequence_number: number,
+                    result: TmpResult::Ok,
+                    handle: done.handle,
+                    detail: None,
+                    answer: done.answer,
+                    timestamp_time,
+                    timestamp_id,
+                }
+            }
             Err(failure) => refusal(number, failure),
         };
         // `admit` let the number run, so it is the next and the record holds.
@@ -670,8 +701,18 @@ impl<A: Adapter> Executor<A> {
             TmpRequest::SESSIONZID(r) => {
                 let answer = adapter.session_zid(entity(entities, r.session, K::Session)?)?;
                 Ok(Done {
-                    handle: None,
                     answer: Some(answer),
+                    ..Done::default()
+                })
+            }
+            TmpRequest::TIMESTAMPNEW(r) => {
+                let (time, id) = adapter.timestamp_new(entity(entities, r.session, K::Session)?)?;
+                let id = timestamp_id(id.as_slice()).ok_or_else(|| {
+                    Failure::with_detail(TmpResult::Failed, "the timestamp made names no node")
+                })?;
+                Ok(Done {
+                    timestamp: Some((time, id)),
+                    ..Done::default()
                 })
             }
             TmpRequest::KEYEXPRDECLARE(r) => {
@@ -701,6 +742,7 @@ impl<A: Adapter> Executor<A> {
                 Ok(Done::default())
             }
             TmpRequest::PUBLISHERDELETE(r) => {
+                timestamp_holds(r.timestamp_time, r.timestamp_id.as_ref())?;
                 adapter.publisher_delete(entity(entities, r.publisher, K::Publisher)?, r)?;
                 Ok(Done::default())
             }
@@ -739,6 +781,7 @@ impl<A: Adapter> Executor<A> {
                 adapter.queryable_undeclare(made)
             }),
             TmpRequest::QUERYREPLY(r) => {
+                reply_holds(r)?;
                 adapter.query_reply(entity(entities, r.query, K::Query)?, r)?;
                 Ok(Done::default())
             }
@@ -819,7 +862,7 @@ impl<A: Adapter> Executor<A> {
         let handle = self.give(kind, made).ok_or_else(exhausted)?;
         Ok(Done {
             handle: Some(handle),
-            answer: None,
+            ..Done::default()
         })
     }
 
@@ -880,6 +923,8 @@ fn refusal(number: u64, failure: Failure) -> Confirm {
         handle: None,
         detail: failure.detail,
         answer: None,
+        timestamp_time: None,
+        timestamp_id: None,
     }
 }
 
