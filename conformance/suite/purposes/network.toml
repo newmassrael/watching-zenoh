@@ -88,8 +88,8 @@ requirements = ["B-ROUTE-1"]
 configuration = "CF-ROUTER-TWO"
 primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt1 has declared a subscriber on a/*, and lt2 one on b/*."
-when = "lt1 sends a Push on a/x and one on b/x."
-then = "lt2 reads the Push on b/x; lt1 reads neither Push back."
+when = "lt1 sends a Push on a/x and one on b/x; once lt2 has read the one on b/x, it sends one on a/z."
+then = "lt2 reads the Push on b/x and not the one on a/x; lt1 reads the one on a/z, and before it neither of its own."
 
 [[purpose]]
 id = "TP-ROUTE-2"
