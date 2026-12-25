@@ -1536,6 +1536,11 @@ _runci_legs_run_held() {
                 break
             fi
             _rl_leg="${_RUNCI_LEGS_HELD[_rl_shown]}"
+            # Its words stand under its name: the legs shown before it ended long ago, so their
+            # lines of the ledger do not part what they wrote from what this one did.
+            if [[ -s "$_rl_dir/$_rl_shown.out" || ! "$_rl_word" =~ ^(0|absent:.*|after:.*)$ ]]; then
+                echo "  ${_rl_lane} leg ${_rl_leg} wrote:" >&"$_RUNCI_LEGS_OUT"
+            fi
             if [[ -s "$_rl_dir/$_rl_shown.out" ]]; then
                 cat "$_rl_dir/$_rl_shown.out" >&"$_RUNCI_LEGS_OUT"
             fi
@@ -1867,6 +1872,9 @@ _runci_legs_selftest() {
     _rl_expect "one skipped is said there too" "runci legs skipped: FX after-red" "$_rl_out"
     _rl_expect "and one whose call sends its streams elsewhere" "runci legs passed: FX quiet" "$_rl_out"
     _rl_out="$(grep -v '^runci legs [a-z]*: FX [a-z-]*$' <<<"$_rl_out")"
+    _rl_expect "what a leg wrote stands under its name" $'  FX leg quick wrote:\nsecond\n  FX leg red wrote:\n  FX FAIL: leg red' "$_rl_out"
+    _rl_refuse "one that wrote nothing and passed has no such line" "leg quiet wrote" "$_rl_out"
+    _rl_out="$(grep -v '^  FX leg [a-z-]* wrote:$' <<<"$_rl_out")"
     _rl_expect "legs at a width are shown in the order declared, a slow one first" \
         $'first\nsecond\n  FX FAIL: leg red exited 1\n  FX leg after-red skipped: depends on red\n  FX leg after-skip skipped: depends on after-red\nthird\n' \
         "$_rl_out"
