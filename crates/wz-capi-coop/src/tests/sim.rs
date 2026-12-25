@@ -4528,10 +4528,23 @@ impl Sim {
         group: SocketAddr,
         answer: Option<(u8, SocketAddr)>,
     ) -> HelloResponder {
+        self.hello_responder_naming(
+            group,
+            answer.map(|(zid, at)| (zid, vec![format!("udp/{at}")])),
+        )
+    }
+
+    /// [`Self::hello_responder`], whose Hello names each of the locators given with the zid.
+    #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+    pub(super) fn hello_responder_naming(
+        &self,
+        group: SocketAddr,
+        answer: Option<(u8, Vec<String>)>,
+    ) -> HelloResponder {
         let socket = SimUdpSocket::bind(group).expect("nothing else holds the group's address");
         let inner = Rc::new(ResponderInner {
             socket,
-            hello: answer.map(|(zid, at)| hello_of(zid, format!("udp/{at}"))),
+            hello: answer.map(|(zid, locators)| hello_of(zid, locators)),
             scouts: Cell::new(0),
             last_scout: RefCell::new(Vec::new()),
             net: self.net.clone(),
@@ -6894,12 +6907,12 @@ impl ResponderInner {
     }
 }
 
-/// The Hello of a router that is the node `zid` (four bytes of it) naming `locator`, as a node's
+/// The Hello of a router that is the node `zid` (four bytes of it) naming `locators`, as a node's
 /// scouting answers a Scout with it.
 #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
-fn hello_of(zid: u8, locator: String) -> Vec<u8> {
+fn hello_of(zid: u8, locators: Vec<String>) -> Vec<u8> {
     use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
-    let identity = ResponderIdentity::try_new(WhatAmI::Router, vec![zid; 4], vec![locator])
+    let identity = ResponderIdentity::try_new(WhatAmI::Router, vec![zid; 4], locators)
         .expect("a zid of four bytes is a node's");
     hello_datagram(&identity).expect("a zid of four bytes fits the Hello")
 }
