@@ -4,12 +4,12 @@
 //! What one frame of a face costs the sharing of the router's tables: the declarations of a frame
 //! are one write of them and its puts one read (`docs/router-table-snapshots.md`).
 //!
-//! And the instrument of that document (phase 0): what the faces' threads and the writers of the
-//! tables cost each other while both run. A MEASUREMENT, run by name. It prints the figures and
-//! asserts only the population behind them: every Put a publisher sent was routed once and reached
-//! every subscriber, and every write the writer made returned. A run whose population failed measured
-//! something other than the sharing of the tables, and fails instead of printing a number. What one
-//! thread pays is measured in `benches`.
+//! And the instruments of that document (phase 0): what the faces' threads and the writers of the
+//! tables cost each other while both run. MEASUREMENTS, run by name. Each prints its figures, and
+//! with them the population they are of (how many Puts were sent, routed and given to each
+//! subscriber), and judges neither: figures whose population does not hold measured something other
+//! than the sharing of the tables. That a Put is routed once and delivered beside other threads
+//! is `schedule_tests`'s, under every schedule. What one thread pays is measured in `benches`.
 //!
 //! The host's locks of a test build ask the model checker (`wz-host-sync`'s `model`) at each take
 //! and release whether the calling thread is one of its runs: one read of a thread-local, which a
@@ -111,8 +111,9 @@ const PUBLISHERS: u64 = 8;
 /// The faces subscribed to what the publishers put: every Put is sent to each.
 const FAN_OUT: u64 = 4;
 
-/// How long the publishers and the writer run together.
-const WINDOW: Duration = Duration::from_secs(3);
+/// The Puts of a window: it ends for every thread once one publisher has routed so many, so it is
+/// an amount of work, and a slow host takes longer over it.
+const PUTS_EACH: usize = 500_000;
 
 /// Every this many declarations, the writer also brings a face up and takes it down.
 const TRANSITION_EVERY: u64 = 32;
@@ -187,14 +188,12 @@ fn the_faces_and_the_writers_of_the_tables_measured_together() {
     // The faces alone first: what a read costs under each value with no write to retire a route,
     // which the window with the writer cannot separate from what the writes cost the readers.
     let off_version_before = fwd.tables.read().routes_asked_off_version();
-    let alone = routed_while(&fwd, &publishers, &subscribers, || {
-        std::thread::sleep(Duration::from_millis(1))
-    });
+    let alone = routed_while(&fwd, &publishers, &subscribers, None);
     let off_version_alone = fwd.tables.read().routes_asked_off_version();
 
     let (mut declarations, mut transitions) = (Waits::default(), Waits::default());
     let mut round = 0u64;
-    let together = routed_while(&fwd, &publishers, &subscribers, || {
+    let mut writer = || {
         let key = format!("demo/churn/{}", round % 64);
         declarations.time(|| bring(&fwd, writer_face, declare_sub(&key)));
         declarations.time(|| bring(&fwd, writer_face, undeclare_sub(&key)));
@@ -205,13 +204,14 @@ fn the_faces_and_the_writers_of_the_tables_measured_together() {
             transitions.time(|| fwd.deregister(id));
         }
         round += 1;
-    });
+    };
+    let together = routed_while(&fwd, &publishers, &subscribers, Some(&mut writer));
 
     // The structure is the build's value of the `routing-table-sharing` policy, so that one
     // instrument measures both values, each in a build that states it.
     println!(
         "table-sharing: structure={} publishers={PUBLISHERS} fan_out={FAN_OUT} \
-         window={WINDOW:?} puts_routed_per_s={together:.0} with no writer {alone:.0}",
+         puts_each={PUTS_EACH} puts_routed_per_s={together:.0} with no writer {alone:.0}",
         fwd.table_sharing().id(),
     );
     println!("table-sharing: declarations {}", declarations.line());
@@ -230,14 +230,14 @@ fn since(now: (usize, usize), was: (usize, usize)) -> (usize, usize) {
     (now.0 - was.0, now.1 - was.1)
 }
 
-/// The Puts a second the `publishers` route to the `subscribers` for [`WINDOW`], each from a
-/// thread of its own without pause, while this thread calls `meanwhile` again and again. Asserts
-/// the population: every Put routed once and given to every subscriber.
+/// The Puts a second the `publishers` route to the `subscribers` over a window ([`PUTS_EACH`]), each
+/// from a thread of its own without pause, while this thread calls `meanwhile`, where there is one,
+/// again and again. Prints the population.
 fn routed_while(
     fwd: &Arc<RouterForwarder>,
     publishers: &[FaceId],
     subscribers: &[Arc<CountingLinkDriver>],
-    meanwhile: impl FnMut(),
+    meanwhile: Option<&mut dyn FnMut()>,
 ) -> f64 {
     routed_and_spent_while(fwd, publishers, subscribers, meanwhile).puts_per_s
 }
@@ -268,17 +268,17 @@ fn routed_and_spent_while(
     fwd: &Arc<RouterForwarder>,
     publishers: &[FaceId],
     subscribers: &[Arc<CountingLinkDriver>],
-    mut meanwhile: impl FnMut(),
+    meanwhile: Option<&mut dyn FnMut()>,
 ) -> Routed {
     for sink in subscribers {
         sink.reset();
     }
     let seen_before = fwd.data_seen();
     let routing = Arc::new(AtomicBool::new(true));
-    let (done, finished) = std::sync::mpsc::channel();
+    let began = Instant::now();
     let mut threads = Vec::new();
     for &id in publishers {
-        let (fwd, routing, done) = (Arc::clone(fwd), Arc::clone(&routing), done.clone());
+        let (fwd, routing) = (Arc::clone(fwd), Arc::clone(&routing));
         // Named, so that a profile of the run can be read for the readers alone
         // (`perf report --comm wz-publisher`).
         let publisher = std::thread::Builder::new().name("wz-publisher".into());
@@ -293,45 +293,32 @@ fn routed_and_spent_while(
                                 .expect("build push");
                         bring(&fwd, id, NetworkMessage::Push(Box::new(put)));
                         sent += 1;
+                        if sent == PUTS_EACH {
+                            routing.store(false, Ordering::Release);
+                        }
                     }
-                    let ran = thread_cpu_ns() - ran_before;
-                    done.send((sent, ran)).expect("the test is waiting");
+                    (sent, thread_cpu_ns() - ran_before)
                 })
                 .expect("a publisher's thread starts"),
         );
     }
-    drop(done);
-
-    let began = Instant::now();
-    while began.elapsed() < WINDOW {
-        meanwhile();
+    if let Some(meanwhile) = meanwhile {
+        while routing.load(Ordering::Acquire) {
+            meanwhile();
+        }
     }
-    routing.store(false, Ordering::Release);
-    let window = began.elapsed();
-
     let (mut total, mut ran) = (0usize, 0u64);
-    for _ in publishers {
-        let (sent, spent) = finished
-            .recv_timeout(Duration::from_secs(60))
-            .expect("every publisher finishes: one that does not is waiting for the tables");
+    for thread in threads {
+        let (sent, spent) = thread.join().expect("a publisher of the router finishes");
         total += sent;
         ran += spent;
     }
-    for thread in threads {
-        thread.join().expect("a publisher of the router finishes");
-    }
-    assert_eq!(
+    let window = began.elapsed();
+    let given: Vec<usize> = subscribers.iter().map(|sink| sink.frame_count()).collect();
+    println!(
+        "table-sharing: population puts_sent={total} routed={} given_to_each_subscriber={given:?}",
         fwd.data_seen() - seen_before,
-        total,
-        "every Put was routed once"
     );
-    for (s, sink) in subscribers.iter().enumerate() {
-        assert_eq!(
-            sink.frame_count(),
-            total,
-            "subscriber {s} was given every Put"
-        );
-    }
     Routed {
         puts_per_s: total as f64 / window.as_secs_f64(),
         cpu_ns_per_put: ran as f64 / total.max(1) as f64,
@@ -375,9 +362,7 @@ fn the_puts_routed_measured_against_the_faces_up() {
     let mut held = Vec::new();
     for band in 0..=ADMITTED / BAND {
         let up = band * BAND;
-        let routed = routed_while(&fwd, &publishers, &subscribers, || {
-            std::thread::sleep(Duration::from_millis(1))
-        });
+        let routed = routed_while(&fwd, &publishers, &subscribers, None);
         println!(
             "table-sharing: structure={structure} idle_faces={up} publishers={PUBLISHERS} \
              fan_out={FAN_OUT} puts_routed_per_s={routed:.0}"
@@ -400,9 +385,7 @@ fn the_puts_routed_measured_against_the_faces_up() {
         fwd.deregister(FaceId(10_000 + i));
     }
     drop(held);
-    let routed = routed_while(&fwd, &publishers, &subscribers, || {
-        std::thread::sleep(Duration::from_millis(1))
-    });
+    let routed = routed_while(&fwd, &publishers, &subscribers, None);
     println!(
         "table-sharing: structure={structure} idle_faces=0 after_all_left publishers={PUBLISHERS} \
          fan_out={FAN_OUT} puts_routed_per_s={routed:.0}"
@@ -472,36 +455,45 @@ fn the_readers_under_a_busy_writer_measured_by_what_the_writes_change() {
             for (scene, rate) in scenes.iter().zip(rates.iter_mut()) {
                 match kind {
                     "none" => {
-                        scene.window(kind, &mut || std::thread::sleep(Duration::from_millis(1)));
+                        scene.window(kind, None);
                     }
                     "declaring" => {
-                        *rate = scene.window(kind, &mut || {
-                            let key = format!("demo/churn/{}", round % 64);
-                            round += 1;
-                            bring(&scene.fwd, WRITER_FACE, declare_sub(&key));
-                            bring(&scene.fwd, WRITER_FACE, undeclare_sub(&key));
-                        });
+                        *rate = scene.window(
+                            kind,
+                            Some(&mut || {
+                                let key = format!("demo/churn/{}", round % 64);
+                                round += 1;
+                                bring(&scene.fwd, WRITER_FACE, declare_sub(&key));
+                                bring(&scene.fwd, WRITER_FACE, undeclare_sub(&key));
+                            }),
+                        );
                     }
                     "declaring_elsewhere" => {
-                        scene.window(kind, &mut || {
-                            let key = format!("demo/churn/{}", round % 64);
-                            round += 1;
-                            bring(&scene.elsewhere, WRITER_FACE, declare_sub(&key));
-                            bring(&scene.elsewhere, WRITER_FACE, undeclare_sub(&key));
-                        });
+                        scene.window(
+                            kind,
+                            Some(&mut || {
+                                let key = format!("demo/churn/{}", round % 64);
+                                round += 1;
+                                bring(&scene.elsewhere, WRITER_FACE, declare_sub(&key));
+                                bring(&scene.elsewhere, WRITER_FACE, undeclare_sub(&key));
+                            }),
+                        );
                     }
                     "unchanged_paced" => {
                         let interval = Duration::from_secs_f64(1.0 / rate.max(1.0));
                         let mut next = Instant::now();
-                        scene.window(kind, &mut || {
-                            if Instant::now() >= next {
-                                next += interval;
-                                scene.fwd.tables.write().publish();
-                            }
-                        });
+                        scene.window(
+                            kind,
+                            Some(&mut || {
+                                if Instant::now() >= next {
+                                    next += interval;
+                                    scene.fwd.tables.write().publish();
+                                }
+                            }),
+                        );
                     }
                     "unchanged" => {
-                        scene.window(kind, &mut || scene.fwd.tables.write().publish());
+                        scene.window(kind, Some(&mut || scene.fwd.tables.write().publish()));
                     }
                     other => panic!("WZ_WRITER_WINDOWS names {other:?}, which is not a window"),
                 }
@@ -570,19 +562,15 @@ impl BusyScene {
     /// counts them: one message can be one write or several), the client routes computed in it,
     /// and the routes asked at a draft's inputs and computed then (section 6.9). Answers the writes
     /// published a second.
-    fn window(&self, kind: &str, meanwhile: &mut dyn FnMut()) -> f64 {
+    fn window(&self, kind: &str, meanwhile: Option<&mut dyn FnMut()>) -> f64 {
         let off_version = || self.fwd.tables.read().routes_asked_off_version();
         let computes_before = self.fwd.client_route_computes();
         let off_version_before = off_version();
         let writes_before = self.fwd.tables.writes_published();
         let elsewhere_before = self.elsewhere.tables.writes_published();
         let began = Instant::now();
-        let routed = routed_and_spent_while(
-            &self.fwd,
-            &self.publishers,
-            &self.subscribers,
-            &mut *meanwhile,
-        );
+        let routed =
+            routed_and_spent_while(&self.fwd, &self.publishers, &self.subscribers, meanwhile);
         let seconds = began.elapsed().as_secs_f64();
         let writes_per_s = (self.fwd.tables.writes_published() - writes_before) as f64 / seconds;
         let elsewhere_per_s =
