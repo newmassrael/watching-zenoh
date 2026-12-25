@@ -56,6 +56,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::tx_deadline::TxExpiry;
 
 use wz_host_sync::Mutex;
@@ -508,8 +509,8 @@ unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceIo
     for CoopFace<L, C, Abi>
 {
-    fn peer_zid(&self) -> Option<Vec<u8>> {
-        self.read(|actions| actions.peer_zid()).flatten()
+    fn peer_zid(&self) -> Option<SessionZid> {
+        self.read(|actions| actions.peer_session_zid()).flatten()
     }
 
     fn peer_whatami_wire(&self) -> Option<u8> {
@@ -733,7 +734,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     wz_session_core::lifecycle_query::SessionTarget for CoopFace<L, C, Abi>
 {
     fn peer_zid(&self) -> Option<Vec<u8>> {
-        FaceIo::peer_zid(self)
+        FaceIo::peer_zid(self).map(|zid| zid.to_vec())
     }
 
     fn close_ordered(&self) -> bool {

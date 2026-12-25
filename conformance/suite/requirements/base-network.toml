@@ -468,13 +468,23 @@ binds = "sender"
 applies = "T-ROLE-ROUTER or T-ROLE-PEER"
 text = '''
 After an Interest of mode future, or current and future, a node sends the matching declarations
-and undeclarations that follow without an interest id, until it receives an Interest of mode
-final with the same id.
+and undeclarations that follow without an interest id. After an Interest of mode final with the
+same id it sends no declaration for that Interest. It still sends a client the undeclaration of
+what it declared to it before, and sends a peer none.
 '''
 sources = [
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |<------------------| -- With interest_id field not set`',
     '`commons/zenoh-protocol/src/network/interest.rs` @ `This stops the transmission of subscriber declarations/undeclarations.`',
 ]
+issue = '''
+The definition has the Interest of mode final stop the undeclarations too, whoever sent it. Between
+peers the pinned implementation does so
+(`zenoh/src/net/routing/hat/peer/interests.rs` @ `.remove_simple_resource_interest(msg.id);`).
+To a client it holds what it declared and sends the undeclaration
+(`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `.remove_simple_resource(res)`),
+and that is the rule here: a client that read none would go on holding the id of an entity that has
+ended, which the answer to a later Interest names again.
+'''
 
 [[requirement]]
 id = "B-INT-4"

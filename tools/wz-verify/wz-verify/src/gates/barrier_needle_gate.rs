@@ -14,11 +14,12 @@
 //! An end-to-end barrier must not wait on a string no producer in the tree can print. The needles
 //! are every argument handed to `wait_for_substring` and to any wrapper that forwards one of its
 //! own parameters into it, derived to a fixed point, read as a literal, a `format!` template or an
-//! identifier resolved to a `const` or `let` in the same file; any other argument is unreadable and
-//! a finding. The producers are the string literals of the non-test `crates/*/src/**` code of every
-//! crate that is not test support, of the tracked C sources and the vendored zenoh-pico tree, and
-//! the C probes embedded in tests, each read as a template whose placeholders print one token. A
-//! needle that is no substring of what some template can print is a finding. The crates of the zenoh
+//! identifier resolved to a `const` or `let` in the same file, or to each element of the table a
+//! loop over it walks; any other argument is unreadable and a finding. The producers are the
+//! string literals of the non-test `crates/*/src/**` code of every crate that is not test support,
+//! of the tracked C sources and the vendored zenoh-pico tree, and the C probes embedded in tests,
+//! each read as a template whose placeholders print one token. A needle that is no substring of
+//! what some template can print is a finding. The crates of the zenoh
 //! family print upstream's words, so the search leaves them out and a barrier on a node of that API
 //! names its line there by a `barrier-producer` declaration.
 //!
@@ -168,6 +169,9 @@ static CALLED: LazyLock<Re> = LazyLock::new(|| re(r"\b([A-Za-z_][A-Za-z0-9_]*)\s
 static MUT_PREFIX: LazyLock<Re> = LazyLock::new(|| re(r"^mut\s+"));
 static PARAM_MUT: LazyLock<Re> = LazyLock::new(|| re(r"^(?:mut\s+)"));
 static BARE_TABLE: LazyLock<Re> = LazyLock::new(|| re(r"&?\s*([A-Za-z_][A-Za-z0-9_]*)"));
+/// The type written after a binding's `:`, an array's length read as part of it (`[&str; 2]`,
+/// `[[&str; 2]; 3]`), so the `;` inside it ends nothing.
+const BOUND_TYPE: &str = r"(?:[^=;\[]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])+";
 
 /// The patterns built from a name, compiled once per run: [`run`] lets them go, since each keeps
 /// its search caches for as long as it lives and a tree has thousands of names.
@@ -996,6 +1000,17 @@ impl Src {
         None
     }
 
+    /// (start, end) of the value of the table a loop walks by its name, `TABLE` or `&TABLE`: a
+    /// `const` or `static` of any type, read at its definition in this file.
+    fn table_span(&self, walked: &str) -> Option<(usize, usize)> {
+        let bare = BARE_TABLE.fullmatch(py::strip(walked))?;
+        let table = built(format!(
+            r"\b(?:const|static)\s+{}\s*:{BOUND_TYPE}=\s*",
+            pyre::escape(bare.g(1))
+        ));
+        self.statement_span(table.search(self.code())?.end())
+    }
+
     /// The statement from `idx` to its `;`, on the literal view.
     fn statement_after(&self, idx: usize) -> Option<String> {
         self.statement_span(idx)
@@ -1448,16 +1463,8 @@ impl<'s> Tree<'s> {
                     .collect();
                 let position = names.iter().position(|n| n == e)?;
                 let (mut code_c, mut lit_c) = (code_t, cut(s.lit(), a, b));
-                if let Some(bare) = BARE_TABLE.fullmatch(py::strip(code_t)) {
-                    // `for (..) in TABLE`: the table is a `const`/`static` of any type, read
-                    // at its definition.
-                    let table = built(format!(
-                        r"\b(?:const|static)\s+{}\s*:[^=;]+=\s*",
-                        pyre::escape(bare.g(1))
-                    ));
-                    let (ta, tb) = table
-                        .search(code)
-                        .and_then(|tm| s.statement_span(tm.end()))?;
+                if BARE_TABLE.fullmatch(py::strip(code_t)).is_some() {
+                    let (ta, tb) = s.table_span(code_t)?;
                     code_c = &code[ta..tb];
                     lit_c = cut(s.lit(), ta, tb);
                 }
@@ -1482,7 +1489,14 @@ impl<'s> Tree<'s> {
             if lit_t.is_empty() {
                 return None;
             }
-            let got = self.resolve(si, lit_t, enclosing, start, depth + 1)?;
+            let mut got = self.resolve(si, lit_t, enclosing, start, depth + 1);
+            if got.is_none() && binding == Binding::For {
+                if let Some((ta, tb)) = s.table_span(code_t) {
+                    let table = py::strip(cut(s.lit(), ta, tb));
+                    got = self.resolve(si, table, None, 0, depth + 1);
+                }
+            }
+            let got = got?;
             if let (Got::Texts(_), Some(fi)) = (&got, enclosing) {
                 if self.flows_to_sink(si, fi, e, 0) {
                     return Some(Got::Echo);
@@ -2422,6 +2436,39 @@ fn reader_rows(rows: &mut Rows) {
         unres2.len() == 1,
     );
 
+    // A loop over a table by its name reads the table where it is defined, whether the loop takes
+    // an element whole or by its parts, and an array type's length is part of the type.
+    let looped = Src::new(
+        "crates/c/tests/l.rs",
+        &format!(
+            "{WAIT_DEF}{}",
+            concat!(
+                "const LINES: [&str; 2] = [\"line one\", \"line two\"];\n",
+                "const PAIRS: [(&str, u8); 1] = [(\"a pair\", 1)];\n",
+                "const SENT: &[&str] = &[\"sent one\"];\n",
+                "fn t1() { for line in LINES { wait_for_substring(&mut f, line, 5); } }\n",
+                "fn t2() { for (line, _n) in PAIRS { wait_for_substring(&mut f, line, 5); } }\n",
+                "fn t3() {\n    for value in SENT {\n",
+                "        Command::new(z).args([\"-v\", value]).spawn();\n",
+                "        wait_for_substring(&mut f, value, 5);\n    }\n}\n",
+                "fn t4() { for line in made_elsewhere { wait_for_substring(&mut f, line, 5); } }\n",
+            )
+        ),
+    );
+    let (lsites, lunres, _lf, lechoed) = Tree::new(std::slice::from_ref(&looped)).needle_sites();
+    rows.expect(
+        "a needle a loop takes from a named table is every element of the table",
+        texts_of(&lsites) == ["a pair", "line one", "line two"],
+    );
+    rows.expect(
+        "an element the loop's body sends is skipped as test-sent",
+        lechoed == 1,
+    );
+    rows.expect(
+        "a loop over a name that is no table of the file is reported, not dropped",
+        lunres.len() == 1 && lunres[0].expr == "line",
+    );
+
     // Two integration-test files of one package are two crates.
     let forwarding = Src::new(
         "crates/c/tests/forwarding.rs",
@@ -2737,7 +2784,7 @@ mod tests {
                 .lines()
                 .filter(|l| l.starts_with("  selftest "))
                 .count(),
-            39
+            42
         );
         assert!(report
             .stdout
