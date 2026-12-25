@@ -1514,7 +1514,7 @@ and two numbers, and `SourceInfo` is the same bytes with a place of their own:
 | a record of a cache or of a held sample | three words and the zid's bytes | the run behind the one byte of its length |
 | a kept C sample or query | copied the zid, and the two numbers beside it | copies the run |
 | a source this process states | the parts kept, written at each send | written once, by one body (`SourceInfo::laid`), and lent from there |
-| who asks for a number | read a field | `SourceRef::eid_and_sn`, one walk of the bytes behind the zid |
+| who asks for a number | read a field | `SourceRef::eid_and_sn`, one walk of the bytes behind the zid by the slice reader (`vle::read_vle_u64`) |
 | whether a body is whole | `read_source_info`, by a cursor for each number | `said`, the same one walk, out of line |
 
 - A source of no node is no value: `SourceInfo::new` takes 1 to 16 bytes of a zid, `z_source_info_t::checked` is the one place
@@ -1527,20 +1527,20 @@ and two numbers, and `SourceInfo` is the same bytes with a place of their own:
   now), the source's numbers in the records' layout, the copies of the zid apart from its numbers in
   `QueryMarshal::write_at` and `SampleParts::write_kept`, and the filters for an empty zid.
 
-**Measured**, bytes of the images against `24aba89a32a`, RAM 0 in each; beside it what the three steps before had left:
+**Measured**, bytes of the images against `74feb83c2f1`, RAM 0 in each; beside it what the three steps before had left:
 
 | image | left by S1 to S3 | S4 | the four steps |
 |---|---:|---:|---:|
-| nostd | -112 | -160 | -272 |
-| pdef | 0 | -952 | -952 |
-| api | +816 | -992 | -176 |
-| ship | +452 | -796 | -344 |
+| nostd | -112 | -208 | -320 |
+| pdef | 0 | -984 | -984 |
+| api | +816 | -848 | -32 |
+| ship | +452 | -668 | -216 |
 
 **The 57 and 62 of `read_body`** that S2 owed are not the source's: `source_at` is the same in S1 and S2. What S2 changed on
 that way is `read_stamps`. S1 asked once whether a time or an encoding follows, and S2 asks for the time and then for the
 encoding, a test and a branch more for each record that has neither: 32 of a stretch of sixteen. The other 25 and 30 have
-no line of the source to them and are not explained. S4 leaves that as it is. It reads a record's source by `said`, a call
-where the cursor's reads were; the instructions of a receive were not counted on this step.
+no line of the source to them and are not explained. S4 leaves that as it is, and the instructions of a receive were not
+counted on this step.
 
 ## 3. Axis 1: the read of the link
 
