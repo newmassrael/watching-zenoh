@@ -302,8 +302,9 @@ unserved until it catches up, with or without this step. `ClockSource` promises 
 
 **What goes, and when.** IDLE-1 takes the wait out of a step whose links tell, and the second walk of
 the dues out of every step whose look found nothing. The bodies a session over sockets still takes
-stay until one-read 5 writes the turn in one loop: `Session::rows_due_us`, and `Session::step_asks`
-as a body apart from `Session::seat_wait`. `Session::rung_alone` stood here too and went with rxs-K
+went with one-read 5b, which writes the turn in one loop: `Session::rows_due_us` as a walk of its
+own, and `Session::step_asks` as a body apart from `Session::seat_wait`. `Session::rung_alone` stood
+here too and went with rxs-K
 (2.7).
 
 **Measured on the program's transport**, session 2, the first form of the step against rxs-W3:
