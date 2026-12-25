@@ -306,6 +306,10 @@ struct State {
     /// The last sends the world carried, the latest last, each as its sender and its first bytes:
     /// what a run that does not settle went on saying ([`World::reading`]).
     last_sends: std::collections::VecDeque<String>,
+    /// What the world calls once from inside the next send of a session, and that session's
+    /// transport ([`World::calls_inside`]).
+    #[cfg(test)]
+    inside: Option<(usize, Box<dyn FnOnce() + Send>)>,
     /// Whether the world drops what any session sends, as a network that falls silent does.
     silent: bool,
     /// The keys of the sessions whose run a turn found over, which the world turns no more.
@@ -397,6 +401,14 @@ impl Node {
     /// Whether a turn of this session found its run over.
     pub fn is_over(&self) -> bool {
         self.world.state().over.contains(&self.key)
+    }
+
+    /// The session, which the world turns no more, its driver's run ended.
+    #[cfg(test)]
+    pub(crate) fn into_session(mut self) -> Session {
+        self.session
+            .take()
+            .expect("a node holds its session until it is dropped")
     }
 
     /// Take the driver of this session, which the world turns no more: what is sent to it stays
@@ -717,6 +729,33 @@ impl World {
     /// From here on the world keeps what each of its sessions sends ([`Self::batches_sent`]).
     pub fn keep_what_is_sent(&self) {
         self.state().written.get_or_insert_default();
+    }
+
+    /// Call `run` once from inside the next send of `node`'s, as a program that calls the session
+    /// back from its own port does.
+    #[cfg(test)]
+    pub(crate) fn calls_inside(&self, node: &Node, run: impl FnOnce() + Send + 'static) {
+        self.state().inside = Some((node.transport, Box::new(run)));
+    }
+
+    /// Make the call the next send of `transport` is to be made with, if there is one.
+    #[cfg(test)]
+    fn call_inside(&self, transport: usize) {
+        let asked = {
+            let mut state = self.state();
+            if state
+                .inside
+                .as_ref()
+                .is_some_and(|(of, _)| *of == transport)
+            {
+                state.inside.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, run)) = asked {
+            run();
+        }
     }
 
     /// Each batch `node` sent since the world was asked to keep them, in the order it sent them. A
@@ -1135,16 +1174,18 @@ impl AppPort for Side {
     }
 
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        match self.world.upgrade() {
-            Some(world) => world.carry(
-                End {
-                    transport: self.transport,
-                    link,
-                },
-                bytes,
-            ),
-            None => ProgramSend::Closed,
-        }
+        let Some(world) = self.world.upgrade() else {
+            return ProgramSend::Closed;
+        };
+        #[cfg(test)]
+        world.call_inside(self.transport);
+        world.carry(
+            End {
+                transport: self.transport,
+                link,
+            },
+            bytes,
+        )
     }
 
     fn close(&self, link: LinkHandle) {

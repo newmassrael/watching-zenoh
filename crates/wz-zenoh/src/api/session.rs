@@ -2424,6 +2424,12 @@ impl Engine {
         self.coop().is_closed()
     }
 
+    /// `coop_engine::CoopSession::is_in_program_call`.
+    #[cfg(feature = "app-transport")]
+    fn is_in_program_call(&self) -> bool {
+        self.coop().is_in_program_call()
+    }
+
     fn session_policy(&self) -> &Policy {
         self.coop().policy()
     }
@@ -3564,6 +3570,19 @@ impl SessionInner {
     /// close of the session that owns it, or by the runtime).
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire) || self.engine.is_closed()
+    }
+
+    /// Whether a wait for the session here is a wait for the calling thread: inside a call the
+    /// session makes into the program's transport.
+    fn waits_on_itself(&self) -> bool {
+        #[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+        {
+            self.engine.is_in_program_call()
+        }
+        #[cfg(not(all(feature = "app-transport", not(feature = "engine-tokio"))))]
+        {
+            false
+        }
     }
 
     fn tokens(&self) -> std::sync::MutexGuard<'_, Vec<Id>> {
@@ -4867,6 +4886,15 @@ impl Clone for Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if self.0.strong_counter.fetch_sub(1, Ordering::Relaxed) == 1 {
+            // The last instance let go of inside a call the session makes into the program's
+            // transport: closed on another thread once that call returned, which waits here for
+            // nothing.
+            if self.0.waits_on_itself() {
+                let session = self.downgrade();
+                ZRuntime::Net
+                    .spawn(async move { session.close_inner(SessionCloseArgs::default()).await });
+                return;
+            }
             if let Err(error) = self.close().wait() {
                 tracing::error!(error)
             }
@@ -6364,6 +6392,17 @@ pub(crate) struct SessionCloseArgs {
 #[async_trait]
 impl Closee for WeakSession {
     type CloseArgs = SessionCloseArgs;
+
+    fn may_wait(&self) -> ZResult<()> {
+        if self.0.waits_on_itself() {
+            bail!(
+                "a session is not closed inside a call it makes into the program's transport, \
+                 which its close would wait for: close it once the call returned"
+            );
+        }
+        Ok(())
+    }
+
     // This engine's close joins the threads of its faces, so a callback that runs on one has
     // returned when it is done. A callback that runs on the thread of the caller of a put or a
     // query (a delivery the session makes to itself) is no thread of the engine's, and neither is
