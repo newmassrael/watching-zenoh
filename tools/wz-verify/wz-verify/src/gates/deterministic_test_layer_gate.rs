@@ -26,6 +26,11 @@
 //! may do there is `host_test_rule_gate`'s. A module outside it that takes a file of it by a
 //! `#[path]` reaches what the file reaches, and is refused as any other.
 //!
+//! A bench, by its `benches/` directory, may read the clock and start threads: it measures what
+//! something takes, and what threads cost each other. One that starts threads judges nothing: no
+//! assertion, no panic of its own, no exit. This reads the bench's own text for it, and not what a
+//! helper it calls asserts.
+//!
 //! A product file of a covered crate holds test modules of its own: each outermost
 //! inline module that a `cfg` naming `test` (and not as `not(test)`) compiles only into a test
 //! build is a module of the population. Its text is the module with the attributes on it, its path
@@ -450,9 +455,35 @@ pub fn in_place(path: &str, crates: &[String]) -> bool {
     below(path, &owner(path, crates)).starts_with(PLACE)
 }
 
+/// What ends a test as failed by a word of its own. A step that cannot go on (`expect`) is none.
+static VERDICTS: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"\b(?:(?:debug_|prop_)?assert(?:_eq|_ne|_matches)?|panic|unreachable|todo|unimplemented)!|\bprocess::exit\b",
+        pyre::NONE,
+    )
+});
+
+/// What a bench that starts threads and judges is said to reach.
+const JUDGED_THREADS: &str = "threads beside a verdict of its own";
+
+/// What a bench reaches of `sources`, `text` its own with comments and literal bodies blanked. The
+/// clock is what it measures, and so is what threads cost each other, where it judges nothing: what
+/// they come to depends on how the host schedules them, and a bench that only prints cannot fail by
+/// it. On one thread it may hold that it measured what it names, which every run of it does alike.
+fn of_bench(sources: &[&'static str], text: &str) -> Vec<&'static str> {
+    sources
+        .iter()
+        .filter_map(|source| match *source {
+            "clock" => None,
+            "thread" => VERDICTS.is_match(text).then_some(JUDGED_THREADS),
+            other => Some(other),
+        })
+        .collect()
+}
+
 /// Whether a module is a bench's, by a `benches` directory above it: the crate's, or one among its
-/// unit tests for what only a private item shows. The clock is what it measures, no other source its
-/// subject, and that it judges no time `host_test_rule_gate` holds.
+/// unit tests for what only a private item shows. What it may reach is [`of_bench`]'s, and that it
+/// judges no time, sleeps nowhere and bounds no wait `host_test_rule_gate` holds.
 pub fn in_bench(path: &str, crates: &[String]) -> bool {
     let krate = owner(path, crates);
     let (dirs, _) = below(path, &krate).rsplit_once('/').unwrap_or_default();
@@ -1505,7 +1536,7 @@ impl Reached {
         let mut reach = reach_of(&t.files, &t.tree, Some(&t.crates), &t.roots, held)?;
         for (path, sources) in &mut reach {
             if in_bench(path, &t.crates) {
-                sources.retain(|source| *source != "clock");
+                *sources = of_bench(sources, t.files[path]);
             }
         }
         Ok(Self {
@@ -2059,6 +2090,12 @@ fn judge_cases() -> Vec<Case> {
     const BOTH: &str =
         "fn t() {\n    std::time::Instant::now();\n    std::net::UdpSocket::bind;\n}\n";
     const QUIET: &str = "fn t() {}\n";
+    const THREADS: &str = "fn t() {\n    std::time::Instant::now();\n    \
+        std::thread::scope(|s| {\n        s.spawn(|| {});\n    });\n}\n";
+    // A comment and a text that only name a verdict are none, and a step that cannot go on is none.
+    const STEPS: &str = "// assert!(a)\nfn t() {\n    println!(\"panic!(a)\");\n    \
+        std::thread::spawn(|| {}).join().expect(\"it ends\");\n}\n";
+    const HOLDS: &str = "fn t() {\n    std::time::Instant::now();\n    assert_eq!(1, 1);\n}\n";
     const INLINE: &str = "#[cfg(test)]\nmod tests {\n    fn t() {\n        \
         std::thread::spawn(|| {});\n    }\n}\n";
     const TAKES: &str = "#[path = \"../system/files/host.rs\"]\nmod host;\n\n\
@@ -2133,12 +2170,14 @@ fn judge_cases() -> Vec<Case> {
             ),
         ),
         (
-            "a bench may read the clock, and nothing else of the host",
+            "a bench may read the clock and start threads, and nothing else of the host",
             Py::Tuple(vec![
                 found(&[clocked, quiet, ("crates/a/benches/cost.rs", CLOCK)]),
+                found(&[clocked, quiet, ("crates/a/benches/cost.rs", THREADS)]),
                 found(&[clocked, quiet, ("crates/a/benches/cost.rs", BOTH)]),
             ]),
             Py::Tuple(vec![
+                none(),
                 none(),
                 new_in(
                     "crates/a",
@@ -2149,13 +2188,50 @@ fn judge_cases() -> Vec<Case> {
             ]),
         ),
         (
+            "a bench that starts threads judges nothing, and one on one thread may hold what it \
+             measured",
+            Py::Tuple(
+                [
+                    "assert!(n > 0)",
+                    "debug_assert_eq!(n, 1)",
+                    "panic!()",
+                    "std::process::exit(1)",
+                ]
+                .iter()
+                .map(|verdict| {
+                    let judges = format!("{THREADS}fn held() {{\n    {verdict};\n}}\n");
+                    found(&[clocked, quiet, ("crates/a/benches/cost.rs", &judges)])
+                })
+                .chain([
+                    found(&[clocked, quiet, ("crates/a/benches/cost.rs", HOLDS)]),
+                    found(&[clocked, quiet, ("crates/a/benches/cost.rs", STEPS)]),
+                ])
+                .collect(),
+            ),
+            Py::Tuple(
+                (0..4)
+                    .map(|_| {
+                        new_in(
+                            "crates/a",
+                            1,
+                            0,
+                            "`crates/a/benches/cost.rs` reaches threads beside a verdict of its own",
+                        )
+                    })
+                    .chain([none(), none()])
+                    .collect(),
+            ),
+        ),
+        (
             "a bench among the unit tests is one by its directory, and by no name of its own",
             Py::Tuple(vec![
                 found(&[clocked, quiet, (inner_bench, CLOCK)]),
+                found(&[clocked, quiet, (inner_bench, THREADS)]),
                 found(&[clocked, quiet, (inner_bench, BOTH)]),
                 found(&[clocked, quiet, ("crates/a/src/tests/benches.rs", CLOCK)]),
             ]),
             Py::Tuple(vec![
+                none(),
                 none(),
                 new_in("crates/a", 1, 0, &format!("`{inner_bench}` reaches socket")),
                 new_in(

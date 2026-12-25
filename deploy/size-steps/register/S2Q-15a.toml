@@ -1,0 +1,24 @@
+title = "one walk reads every record of a frame, a Request among them"
+design = "docs/size/steps/session2-stack.md"
+section = "9.11"
+status = "branch"
+branch = "s2q15a-1225"
+change = "I63222ec6c1121f146bd52504fd34df12d138e6bf"
+families = ["query", "inbound", "declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Read over main 57d5640d7da, static RAM 0 in each. The frame it moves is walk_behind_front, 576 B in
+# the speed build of one thread at a1389efb227, by about 366, an estimate: no stack is read at this step.
+# Lines of product code: 69 added, 387 deleted.
+measured = ["nostd=-544", "pdef=-816", "api=-816"]
+estimate = [-820, -540]
+deletes = [
+    "the loop over a frame's walk that stopped before each Request (walk_lending_requests, walk_frame)",
+    "the lend of one Request (EventSink::lend_request, pull::lend_request, lend_one_request)",
+    "EachRecord::READS_REQUESTS, and the walk's stop before a Request it does not read",
+    "RepeatedPush::keep in the frame of the walk",
+]
+adds = [
+    "EachRecord::request_read",
+]
+after = ["S2Q-14"]
