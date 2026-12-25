@@ -75,6 +75,7 @@
                                        why the unit moves or not: its key's parts that differ,
                                        and of each input that moved what made it one (`_origin`)
     python3 scripts/lib/lane_digest.py --select --base B [--head H]       one unit id a line
+    python3 scripts/lib/lane_digest.py --range A..B       what a change of job_reads.toml breaks (rc 1)
     python3 scripts/lib/lane_digest.py --plan-for-paths PATH... [--rev R] [--from F]
                                        the units a change to those paths alone moves, one a
                                        line, and how many of how many on stderr (`plan_for_paths`)
@@ -375,6 +376,10 @@ EnvReader = Callable[[str | None], dict[str, str]]
 
 class DigestError(RuntimeError):
     """The tree's digest for the lane cannot be computed; the message says what is missing."""
+
+
+class NoJob(DigestError):
+    """The tree has no job of the name asked for."""
 
 
 # -- canonical bytes -----------------------------------------------------------------------------
@@ -8584,14 +8589,14 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
     path = f"{WORKFLOW_DIR}/{workflow}"
     text = tree.text(path)
     if text is None:
-        raise DigestError(f"{path} is not in the tree of {tree.commit[:12]}")
+        raise NoJob(f"{path} is not in the tree of {tree.commit[:12]}")
     try:
         doc = yaml.safe_load(text) or {}
     except yaml.YAMLError as err:
         raise DigestError(f"{path} at {tree.commit[:12]} does not parse: {err}") from err
     job = (doc.get("jobs") or {}).get(job_id) if isinstance(doc, dict) else None
     if not isinstance(job, dict):
-        raise DigestError(f"{path} at {tree.commit[:12]} has no job {job_id}")
+        raise NoJob(f"{path} at {tree.commit[:12]} has no job {job_id}")
     definition = json.loads(json.dumps({"env": doc.get("env"), "defaults": doc.get("defaults"), "job": job},
                                        sort_keys=True, default=str))
     matrix = _matrix_values(job)
@@ -8793,6 +8798,42 @@ def job_findings(root: Path, rev: str, units: Iterable[str]) -> list[str]:
         elif not _job_analysis(ctx, unit, declared=False)[0].opaque:
             found.append(f"JOBREADS {JOB_DECL}: the reader reads job {job} whole without its entry; take it out")
     return found
+
+
+def _row_findings(ctx: Ctx, job: str) -> dict[str, str]:
+    """What is wrong with the entry of `JOB_DECL` `job` has at a tree, or with its having none, by kind."""
+    decl = job_decls(ctx.tree.text(JOB_DECL))[0].get(job)
+    unit = job_unit(*job.split(":", 1))
+    found: dict[str, str] = {}
+    try:
+        opaque = _job_analysis(ctx, unit)[0].opaque
+        if opaque:
+            found["opaque"] = (f"job {job} cannot be read {'with' if decl else 'without'} "
+                               f"{'the' if decl else 'an'} entry: {'; '.join(opaque)}")
+        if decl and not _job_analysis(ctx, unit, declared=False)[0].opaque:
+            found["needless"] = f"the reader reads job {job} whole without its entry; take it out"
+    except NoJob as err:
+        if decl:
+            found["no job"] = f"the entry {job} names no job: {err}; take it out"
+    return found
+
+
+def changed_row_findings(root: Path, base: str, head: str) -> tuple[list[str], int]:
+    """What a change of `JOB_DECL` from `base` to `head` breaks, and how many jobs it was asked of: those
+    whose entry it adds, takes out or gives other packages, and no other. A job whose entry stands
+    while a script it runs changed is not asked here: `job_findings` asks every job of the ledger,
+    in Layer C0, after the landing. What `base` already holds of a job is not the change's."""
+    old, new = context(root, base), context(root, head)
+    (was, broken), (now, breaks) = (job_decls(ctx.tree.text(JOB_DECL)) for ctx in (old, new))
+    found = [line for line in breaks if line not in broken]
+    asked = sorted(job for job in was.keys() | now.keys()
+                   if (was[job].packages if job in was else None) != (now[job].packages if job in now else None))
+    for job in asked:
+        got = _row_findings(new, job)
+        # The base costs as much to read again, so it is read only where there is something to excuse.
+        held = _row_findings(old, job) if got else {}
+        found += [f"JOBREADS {JOB_DECL}: {said}" for kind, said in got.items() if kind not in held]
+    return found, len(asked)
 
 
 def _job_record(ctx: Ctx, lane_id: str) -> dict:
@@ -10034,6 +10075,37 @@ def selftest() -> int:
                    and [f for f in found_d if "computed" in f] == []
                    and any("w.yml:plain" in f and "without its entry" in f for f in found_s)
                    and any("w.yml:gone" in f and "names no job" in f for f in found_s), (found, found_d, found_s))
+
+            def row_change(files: dict[str, str | None], since: str) -> tuple[list[str], int, str]:
+                at = fxj.commit(files)
+                return *changed_row_findings(fxj.root, since, at), at
+
+            # Red if a landing may take out a row a job is unreadable without, or is told of no way there.
+            got_r, asked_r, gone_row = row_change({JOB_DECL: decl_text.split("[[job]]")[0]}, jdecl)
+            expect("a row taken out that its job still needs is the change's finding, with where",
+                   asked_r == 1 and len(got_r) == 1 and "job w.yml:computed cannot be read without an entry" in got_r[0]
+                   and "through a variable" in got_r[0], (got_r, asked_r))
+            # Red if a red main holds is charged to a change of another row, or that change goes unjudged.
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("computed", "plain")}, gone_row)
+            expect("a row added that its job does not need is the change's, and an unreadable job of main is not",
+                   asked_r == 1 and len(got_r) == 1 and "job w.yml:plain whole without its entry" in got_r[0],
+                   (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("computed", "win")}, gone_row)
+            expect("a job main could not read either is no finding of the row that does not help it",
+                   (got_r, asked_r) == ([], 1), (got_r, asked_r))
+            got_r, asked_r, again_row = row_change({JOB_DECL: decl_text}, gone_row)
+            expect("a row that makes its job readable passes", (got_r, asked_r) == ([], 1), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("run time", "a later time")}, again_row)
+            expect("a row given another reason alone asks nothing", (got_r, asked_r) == ([], 0), (got_r, asked_r))
+            got_r, asked_r, no_job = row_change({JOB_DECL: decl_text.replace("computed", "nowhere")}, again_row)
+            expect("a row renamed asks both jobs, and one that names no job is a finding",
+                   asked_r == 2 and len(got_r) == 2 and any("w.yml:nowhere names no job" in f for f in got_r)
+                   and any("w.yml:computed cannot be read" in f for f in got_r), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text}, no_job)
+            expect("and taking out the row of no job passes", (got_r, asked_r) == ([], 2), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text + "\n[[job]]\nid = 3\n"}, again_row)
+            expect("a row that does not read is the change's finding", asked_r == 0 and len(got_r) == 1
+                   and "entry 2 is not an `id`" in got_r[0], (got_r, asked_r))
         listed = digests(root, first, env_reader=reader, tables=tables)
         # Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
         # than `digest`: the parity of the Rust port would compare other digests than the plan's.
@@ -13630,13 +13702,14 @@ def main() -> int:
     group.add_argument("--tests", metavar="ID",
                        help="the tests of the unit the change moves (narrow): package|target|prefix lines")
     group.add_argument("--select", action="store_true")
+    group.add_argument("--range", metavar="A..B", help=f"what a change of {JOB_DECL} from A to B breaks")
     group.add_argument("--plan-for-paths", nargs="+", metavar="PATH")
     ap.add_argument("--plan-for-diff", metavar="A..B",
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not (args.explain or args.tests) and any(
             (args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests, args.record,
-             args.select, args.plan_for_paths)):
+             args.select, args.range, args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone, with --explain or with --tests")
     if args.selftest:
         with wz_jobs.fixed(2):
@@ -13647,9 +13720,10 @@ def main() -> int:
         finally:
             print(report(), file=sys.stderr)
     if not any((args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests,
-                args.record, args.explain, args.tests, args.select, args.plan_for_paths, args.plan_for_diff)):
+                args.record, args.explain, args.tests, args.select, args.range, args.plan_for_paths,
+                args.plan_for_diff)):
         ap.error("say what to do: --selftest, --check, --lanes, --keyed, --digest, --digests, --record, --explain, "
-                 "--tests, --select, --plan-for-paths or --plan-for-diff")
+                 "--tests, --select, --range, --plan-for-paths or --plan-for-diff")
     if ((args.explain or args.tests) and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain, --tests and --select compare two trees: give --base (or --plan-for-diff with "
                  "--explain or --tests)")
@@ -13674,6 +13748,15 @@ def main() -> int:
                 print(lane_id, value)
         elif args.record:
             print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
+        elif args.range:
+            start, sep, end = args.range.partition("..")
+            if not sep or not start or not end:
+                ap.error("--range takes a range A..B")
+            found, asked = changed_row_findings(args.root, start, end)
+            for line in found:
+                print(line)
+            print(f"lane_digest: {asked} job(s) whose entry of {JOB_DECL} changed, {len(found)} finding(s)")
+            return 1 if found else 0
         elif args.tests:
             if args.plan_for_diff:
                 start, sep, end = args.plan_for_diff.partition("..")
