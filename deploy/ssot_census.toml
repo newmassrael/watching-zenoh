@@ -8502,20 +8502,6 @@ register = []
 why = "3 field(s) copied by of"
 
 [[second_form]]
-key = "form:wz-session-core::key_arena::KeyCounts~wz-session-core::on_use::KeyBudget"
-count = 2
-bytes = 589
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-session-core/src/key_arena.rs:358",
-  "crates/wz-session-core/src/on_use.rs:1272",
-]
-source = "crates/wz-session-core/src/on_use.rs"
-register = []
-why = "4 field(s) copied by counts"
-
-[[second_form]]
 key = "form:wz-session-core::lent_push::BodyParts~wz-session-core::metadata::PushMetadata"
 count = 2
 bytes = 892

@@ -209,7 +209,7 @@ UNITS: tuple[Unit, ...] = (
     # A table's rows taken a page at a time: a row's place read through the list of the pages'
     # places, a list given back when its first page is refused, and every page given back.
     Unit("paged-rows", "wz-session-core", "args", (), lanes=MIRI,
-         filters=("slot_map::tests::a_paged_", "on_use::tests::a_page_holds_")),
+         filters=("slot_map::tests::a_paged_", "slot_map::tests::a_page_holds_")),
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
     # A row a holder reaches by its address past the table's borrows, two rows one walk hands held
