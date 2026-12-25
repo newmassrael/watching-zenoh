@@ -1300,29 +1300,22 @@ Debts of where the TLS and QUIC links read their material, left unassigned:
 | a root file that holds no certificate, for a dial | ruled: the zenoh preset follows upstream, whose dial trusts the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`), and so does the zenoh-c preset, whose TLS link is upstream's; the refusal is the default-off `tls-empty-roots-refused` policy, on in the zenoh-pico preset, whose Mbed TLS makes nothing of such a file (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`); a listener under mutual TLS refuses such roots under either value, as upstream's does | nothing |
 | a dial's half that does not parse, read at the link | the dial is left unmade and each secure dial is refused with no words of why; upstream's dial fails in its client config's words (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`), which its connect logs | the dial's refusal kept with its words where the connect reports it |
 
-#### What T7 deletes with the runtime password users
+#### The runtime password users are gone
 
 The coordinator ruled on 2026-12-24 that adding and removing a password user while a session runs
 goes with the engine and gets no door on the cooperative one. Upstream's `add_user` and `del_user`
 are functions inside its transport crate
 (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @ `pub async fn add_user(&mut self, user: User, password: Password) -> ZResult<()> {`,
 `io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @ `pub async fn del_user(&mut self, user: &User) -> ZResult<()> {`),
-called by that crate's tests alone, and here too only tests call them. A program that needs it is the reason to make the door. The
-cooperative engine holds its table by value, which stays. T7's commit takes out:
+called by that crate's tests alone, and here too only tests called them. A program that needs it is
+the reason to make the door. The cooperative engine holds its table by value, which stays.
 
-| where | what goes |
-|---|---|
-| `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs` | `add_user`, `del_user`, the module's text on them, and the tests `add_user_replaces_rather_than_shadows` and `del_user_reports_whether_it_removed_anything` |
-| `crates/wz-runtime-tokio/src/lib.rs` | the comment above `extauth_usrpwd_store`, where it names the two |
-| `crates/wz-auth/src/usrpwd.rs` | the text that names `add_user` and `del_user`: the sentence on their taking effect and the one after it on what remains, and the shared source's constructor |
-| `scripts/lib/depth_axis_census.py` | the comment that names the runtime `add_user` / `del_user` |
-| `docs/zenoh-logic-as-sce-kinds/S5.md`, `files.md` | the rows of `extauth_usrpwd_store.rs` |
-| this note | row 11 of 1.2, where it names `extauth_usrpwd_store` |
-
-Not to delete with them, since they use the store for its table or its dictionary file: `UsrPwdStore`
-in `crates/wz-capi-core/src/node_auth.rs`, which goes when that crate does, and the three places of
-`crates/wz-open-plan/src/zenoh_config.rs` that name `from_dictionary_file`, whose text is to name
-the reader that is left.
+T7 took both out of `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs`, with the lock they
+changed the table under and the dictionary loader only a test called; a dictionary is read by
+`wz_open_plan::usrpwd_file::read_dictionary`. What is left there, the table one node's sessions
+share, is read by `crates/wz-capi-core/src/node_auth.rs` and goes with that crate, and with it
+`UsrPwdMethod::responder_with_source` where nothing else calls it, row 31 of
+`docs/zenoh-logic-as-sce-kinds/S5.md`, the row of `files.md`, and row 11 of 1.2 of this note.
 
 Two atoms speak of it in their reasons: `access-extauth-usrpwd` names it as what is left to do, and
 `session-extauth` says no crate defines the two functions, which is not so today. If the census counts

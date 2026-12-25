@@ -813,9 +813,9 @@ CITATION = re.compile(
 # NO_SYMBOL correctly hold while both other pins move.
 # R2567 (the `access-extauth-usrpwd` close) — 46 -> 45. Its THREE residuals were
 # disposed by BUILD, and the three were one base: wz had no shared credential
-# store and no config-driven construction path for the auth plane, so neither a
-# dictionary loader nor runtime `add_user` / `del_user` was expressible against a
-# table each session OWNED by value. Building the store closed all three.
+# store and no config-driven construction path for the auth plane. Building the
+# store closed all three; the change of a user while a session runs has gone since
+# (docs/design/tokio-engine-exit.md).
 # DERIVED: the departing reason re-audited to wz=6, ambiguous=0, and it sat in
 # the `reached` bucket — which is why UNREACHED and NO_SYMBOL correctly hold
 # while both other pins move.

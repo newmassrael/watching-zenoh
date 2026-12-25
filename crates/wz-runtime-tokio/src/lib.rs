@@ -1444,12 +1444,8 @@ pub mod session;
 #[cfg(feature = "access-extauth-pubkey")]
 pub mod extauth_pubkey_identity;
 
-// R2567 — the SHARED usrpwd credential store (`UsrPwdStore`), the wz analogue
-// of zenoh's `RwLock<AuthUsrPwd>`. It carries runtime `add_user` / `del_user`
-// and the `user:password` dictionary-file load, both of which need `std` (a
-// lock and a filesystem) and so cannot live in the `no_std` session kernel —
-// which keeps the `CredentialSource` seam and the pure parser instead. Gated
-// on `access-extauth-usrpwd`.
+// The usrpwd table a node admits its peers by, one for all of its sessions. Gated on
+// `access-extauth-usrpwd`.
 #[cfg(feature = "access-extauth-usrpwd")]
 pub mod extauth_usrpwd_store;
 
