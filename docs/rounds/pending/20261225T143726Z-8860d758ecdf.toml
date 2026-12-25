@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The static gates were judged on main as 263 units of a set that answered 97 units in two hours on 2026-12-25, while eighteen gates were red and nobody heard. Provisioning took as long as the gates, planning 257 s more, and each unit waited for a machine by itself. They are now a set of their own of five units, judged whole at each landing.
+'''
+changes = '''
+- gate_turn.py: one call of wz-verify ask answers 130 gates, four slow legs are apart, and the other 409 run by the lane's ledger in three units; a unit's last line names each red gate.
+- postsubmit_forms.py: --plan-gates reads run-ci.sh and no digest; --show lists each gate by name with the landing it came in with; the lanes' set no longer holds C0.
+- bx.toml: the set postsubmit-gates, in the default band; leg_words.py reads every failed leg of a run.
+'''
+verification = '''
+- gate_turn.py --selftest passes 24 cases, postsubmit_forms.py 204, runci_plan.py 113; gate_turn.py --check makes this tree's plan in 3 s.
+- The landing preflight of the tip alone refuses nothing. No turn of the set was run.
+'''
+carry = '''
+- Each gate asked at once is to be compared once with its answer in the lane, and the turn timed against five minutes.
+- The four slow legs run in their own unit and may answer later.
+'''
