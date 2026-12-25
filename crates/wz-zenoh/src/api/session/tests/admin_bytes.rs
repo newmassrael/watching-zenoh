@@ -21,9 +21,7 @@
 //! router holding one client answers its own query with, as (key, encoding, payload), against the
 //! fixed bytes of `admin_bytes.expected`, with the values a feature of the build decides stated
 //! (`expected`). The bytes are the reference, never another engine's
-//! answer: each engine is judged against them alone, the cooperative engine's router here in the
-//! simulated world (`crate::api::sim_world`), and the tokio engine's over the host's loopback
-//! (`admin_bytes_host`), so either half goes with its engine and the reference stays.
+//! answer: the router of the simulated world (`crate::api::sim_world`) is judged against them alone.
 //!
 //! The router asks its own space, so no reply waits on a link. The locators are bytes no engine
 //! chooses, the world's or the host stack's, as is the default count of sending threads, which the
@@ -40,12 +38,6 @@ pub(super) const CLIENT: &str = "f1e2d3c4b5a69788";
 const EXPECTED: &str = include_str!("admin_bytes.expected");
 /// The queryables a router of every build holds here: its runtime's admin space and the client's.
 const QUERYABLES: usize = 2;
-/// The queryables the router's session adds of its own admin space where the build has it
-/// (`api::admin::init`, under `unstable`): its space and the advanced publisher's beside it. Both
-/// are the session's alone (`Locality::SessionLocal`), which the tokio engine's tables count and
-/// the cooperative engine's router is not told.
-const OWN_ADMIN_QUERYABLES: usize = if false { 2 } else { 0 };
-
 /// The legs a build with `plugins` answers of the plugins started on the node, as its surface lists
 /// them: each plugin's row, the path it was started from and what it says of itself.
 const PLUGIN_LEGS: &str = concat!(
@@ -68,10 +60,7 @@ fn decided() -> [(&'static str, String); 7] {
         |on: &str, off: &str| String::from(if cfg!(feature = "plugins") { on } else { off });
     [
         ("<shm>", cfg!(feature = "shared-memory").to_string()),
-        (
-            "<queryable rows>",
-            (QUERYABLES + OWN_ADMIN_QUERYABLES).to_string(),
-        ),
+        ("<queryable rows>", QUERYABLES.to_string()),
         ("<plugins>", with_plugins("{}", "null")),
         ("<plugin legs>", with_plugins(PLUGIN_LEGS, "")),
         ("<unspoken>", with_plugins("", r#""plugins""#)),
@@ -409,7 +398,7 @@ fn the_reference_states_each_value_a_feature_of_the_build_decides() {
     assert!(expected.contains(&shm), "{shm}");
     let rows = format!(
         "/router/zext/limits/queryable\tapplication/json\t{{\"limit\":null,\"rows\":{},",
-        QUERYABLES + OWN_ADMIN_QUERYABLES
+        QUERYABLES
     );
     assert!(expected.contains(&rows), "{rows}");
 }

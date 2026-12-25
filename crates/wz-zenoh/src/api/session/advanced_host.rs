@@ -51,9 +51,7 @@ use crate::api::{
     timestamp_stack::TimestampSource,
 };
 
-/// What holds the engine of this build's sessions: the port's object on the tokio engine, the
-/// cooperative engine's own holder on the other. One type a build, as a build runs one engine.
-#[cfg(feature = "engine-coop")]
+/// What holds the engine of a session.
 pub type EngineHold = super::coop_engine::Hold;
 
 /// The engine a session runs on and the node clock its publications are stamped with, as an
@@ -74,7 +72,6 @@ impl SessionHost {
         }
         let timestamps = session.0.timestamps.clone();
         match &*session.0.engine {
-            #[cfg(feature = "engine-coop")]
             Engine::Coop(coop) => Ok(Self {
                 engine: coop.engine_hold().clone(),
                 timestamps,
@@ -95,10 +92,7 @@ impl SessionHost {
 
     /// The node clock the session's publications are stamped with, lent for one use.
     pub fn clock(&self) -> NodeHlcRef<'_> {
-        #[cfg(feature = "engine-coop")]
-        {
-            self.engine.node_clock().view()
-        }
+        self.engine.node_clock().view()
     }
 
     /// The wall clock's time as the session reads it, an NTP64 word: what a hosted publisher stamps

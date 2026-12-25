@@ -15,13 +15,12 @@
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
 // src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
 // derivative and a modified one, a module of this crate's `session.rs`: the query plane of a
-// session as either engine is handed it, which was this crate's `session.rs` until it was read
-// apart from the engines.
+// session as the engine is handed it, which was this crate's `session.rs` until it was read
+// apart from the engine.
 
-//! The query plane as either engine is handed it: the options of a get and the one callback its
+//! The query plane as the engine is handed it: the options of a get and the one callback its
 //! replies go to, consolidated across its legs, and the sink a queryable's queries go to, each
-//! answered through the engine that keeps it, and a reply or a value sent from shared memory, on
-//! either engine.
+//! answered through the engine that keeps it, and a reply or a value sent from shared memory.
 
 use std::{
     collections::BTreeMap,

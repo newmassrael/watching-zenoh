@@ -126,7 +126,7 @@ fn an_endpoints_connection_keys_open_and_a_key_its_links_drop_refuses_the_open()
     assert!(refused.to_string().contains("initial_mtu"), "{refused}");
 }
 
-/// A peer whose one listener is taken is refused in the words the tokio engine's session says it in,
+/// A peer whose one listener is taken is refused in words
 /// which name the listener as upstream's link does (`open_document::listener_failure`); the engine's
 /// refusal names its row. CONTROL: the first to listen there opens. Turned red by an open that reports
 /// the engine's refusal as it is.

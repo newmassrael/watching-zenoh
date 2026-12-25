@@ -70,8 +70,7 @@ fn describe(dir: &Path) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// The features that open a door of an engine, which either engine carries and which select
-/// neither: a build that names one and no engine has nowhere to open it.
+/// The features that open a door of the engine and do not select it: a build that names one and no engine has nowhere to open it.
 const ENGINE_DOORS: &[&str] = &[
     "admission-retry",
     "advanced-host",

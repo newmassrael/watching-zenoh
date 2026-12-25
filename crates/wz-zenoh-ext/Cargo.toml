@@ -65,8 +65,7 @@ unstable = [
 # `link-history-gate`: wz's gate of each link an advanced publisher's puts go on
 # (`AdvancedPublisherBuilder::link_history`): a link that comes up after the declaration takes none
 # of them until the publisher's cache has answered a query that came over it, or a wait has passed.
-# Off, as upstream gates no link. The cooperative engine keeps the gate; the tokio engine keeps none
-# and refuses one by name, as the C ABIs' `link-history-gate` does on each engine.
+# Off, as upstream gates no link. The session's engine keeps the gate.
 link-history-gate = ["unstable", "zenoh/link-history-gate", "wz-ext-pubsub/link-history-gate"]
 
 [dependencies]

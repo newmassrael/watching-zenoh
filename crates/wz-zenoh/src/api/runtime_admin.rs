@@ -61,8 +61,8 @@ pub(crate) fn statement_of(
 /// (`zenoh/src/net/runtime/mod.rs` @ `let start_admin_space = *config.adminspace.enabled();`),
 /// rooted at the session's mode (`zenoh/src/net/runtime/adminspace.rs` @
 /// `let whatami_str = runtime.state.whatami.to_str();`): the subscriber that writes the
-/// configuration, whichever engine the session runs on, and the queryables of the rest, which
-/// each engine answers from what it holds.
+/// configuration, and the queryables of the rest, which
+/// the engine answers from what it holds.
 pub(crate) fn start(session: &WeakSession) {
     let config = session.config_notifier();
     let (admin_enabled, whatami) = {

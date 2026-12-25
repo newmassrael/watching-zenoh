@@ -24,8 +24,7 @@
 //! locator (`io/zenoh-transport/src/manager.rs` @ `self.add_listener_multicast(endpoint).await`).
 //! The open plan reads the groups and their `transport/multicast` keys as upstream's reads them
 //! (`OpenPlan::groups`); the host's links join each one on its own sockets
-//! (`wz_capi_coop::host_group::HostGroups`), by the rules the tokio engine's group link is made
-//! by, under the session's policies.
+//! (`wz_capi_coop::host_group::HostGroups`), under the session's policies.
 //!
 //! The groups come with the UDP link (`transport_udp`), as upstream's multicast transport comes
 //! with its UDP link: a build without it has no datagram socket to join one on, and its open

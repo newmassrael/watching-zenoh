@@ -15,11 +15,10 @@
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
 // src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
 // derivative and a modified one, a module of this crate's `session.rs`: the recorder the span
-// tests of either engine share, which was this crate's `session.rs` until one carrier served both
-// engines.
+// tests share, which was this crate's `session.rs`.
 
 //! What the engine and the facade record of a session opened in a span, read by the span tests of
-//! either engine, of this crate's and of the system layer's (`tests/system/files/spans.rs`): one
+//! this crate and of its system layer (`tests/system/files/spans.rs`): one
 //! subscriber for the process, which every such test of a test binary shares.
 
 /// One thing recorded for a node of a span test: an upstream `demux` span the engine opened, the
