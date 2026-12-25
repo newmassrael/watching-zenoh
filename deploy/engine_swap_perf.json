@@ -329,14 +329,21 @@
             "family": "fanin-engines",
             "metric": "fanin_delivered"
           },
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null,
-          "unmeasured": {
-            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
+          "tokio": 1.0,
+          "coop": 1.0,
+          "ratio": 1.0,
+          "interval": [
+            1.0,
+            1.0
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-20261225T084506-27 (pc5, tree 4a2f91890e, alternating boots)",
+          "loses": {
+            "why": "every sample arrived in the median round of both engines, so the cell ties; one of 600 did not in two of the tokio engine's 24 rounds, and in none of the cooperative one's",
+            "paid_by": "debt-engine-swap-cells-not-won"
           }
         },
         "fan-in-one-way-latency": {
@@ -347,15 +354,18 @@
             "family": "fanin-engines",
             "metric": "fanin_lat_us_p50"
           },
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null,
-          "unmeasured": {
-            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
-          }
+          "tokio": 34941.5,
+          "coop": 5306.0,
+          "ratio": 0.1519,
+          "interval": [
+            0.1465,
+            0.1682
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-20261225T084506-27 (pc5, tree 4a2f91890e, alternating boots)"
         },
         "fan-in-put-time": {
           "unit": "us",
@@ -371,8 +381,12 @@
           "interval": null,
           "boots": null,
           "run": null,
+          "loses": {
+            "why": "the run of the other three cells (host-20261225T084506-27, tree 4a2f91890e) read 34308.5 us against 28755, ratio 1.1931 [1.0307, 1.3426]",
+            "paid_by": "debt-engine-swap-cells-not-won"
+          },
           "unmeasured": {
-            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
+            "why": "that run's tree has no peer-told write filter (0daa67342f4), and the reading of a tree with it is not in yet"
           }
         },
         "fan-in-subscriber-peak-rss": {
@@ -383,15 +397,18 @@
             "family": "fanin-engines",
             "metric": "fanin_rss_kib_sub"
           },
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null,
-          "unmeasured": {
-            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
-          }
+          "tokio": 71578.0,
+          "coop": 32928.0,
+          "ratio": 0.46,
+          "interval": [
+            0.4316,
+            0.4922
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-20261225T084506-27 (pc5, tree 4a2f91890e, alternating boots)"
         }
       }
     }
