@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A lane that asks for a test fixture is keyed by what makes that fixture, and no longer by what the store's other runs read. Its key also stops holding a directory that a program only looks its imports up in. One landing that changes a single script of the static gates moved 350 units under the old rules and moves 282 under these.
+'''
+changes = '''
+- scripts/lib/lane_digest.py: a subcommand whose parser takes no deciding option is read in its own mode, whatever computed word follows it
+- scripts/lib/lane_digest.py: a fixture asked for in a shell text or through a Rust door is read by its declaration, and its recipe by the arms its words take
+- scripts/lib/lane_digest.py: a directory put on sys.path is searched for the modules imported from it and is not read whole, so a program of host-bench is keyed by the modules of scripts/lib it imports
+- crates/wz-conformance-build/src/lib.rs: the statement generator's test names the files that program opens in place of all of scripts/lib
+- scripts/lib/fixtures.py: its selftest copies a record by dataclasses.replace, so its options can be read
+'''
+verification = '''
+- lane_digest.py --selftest passes 623 cases, 42 of them new, and fixtures.py --selftest 87
+- lane_digest.py --select over one landing: 350 units before, 325 with the fixture rules, 282 with the search path and the test's own files
+- The key of lane E7 goes from 6244 files to 5449, and stays readable
+- A trace of the statement generator opens three modules and four files of the tree, each of them named by the test or imported by a module it names; its test passes, 1 of 1
+- No run of a fixture lane was traced against its new key here
+'''
+carry = '''
+- The Rust port of the reader in tools/wz-verify has none of these rules
+- The fixtures that the tests of a non-default leg ask for through a Rust door are not in that leg's key, as before
+- 282 units still move with one script; the parts of C1cs, Z8, Vasan and Qzk are the largest families left beside Layer C0
+'''
