@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three more checks of Layer C0 read the origin/main of the clone they ran in, which the landing queue's clone has moved by no fetch since 2026-12-10: whether main holds the commit a size step filed late names, whether each version of the reference export main records keeps its digest, and whether each fact main published to a selector is still published. Each is a question of what an item takes from main or claims of it, and no landing was refused for any of the last two. The check before a submission now asks them of main's tip, which it names.
+'''
+changes = '''
+- size_register_gate.py: --check-at asks a step filed late of the main --against names; --check, which is named none, says it asked nothing of main and judges that the tree's history holds the commit.
+- capi_manual.py: --versions-kept BASE holds the versions recorded to those of BASE; --check and --export read this tree alone.
+- land_preflight.py: gates manual and facts ask capi_manual.py --versions-kept and publish_selector_paths --check of main's tip, where the item moves what they read.
+'''
+verification = '''
+- The selftests of size_register_gate.py, capi_manual.py (107) and land_preflight.py pass, each with an origin/main in the clone that is not the main named; --check of the first two finds nothing.
+- Gate facts was not run on an item: its command is the one the lane's leg already runs, with the commit in place of the name.
+'''
+carry = '''
+- None
+'''
