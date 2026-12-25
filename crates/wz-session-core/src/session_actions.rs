@@ -17681,15 +17681,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         named: Option<(crate::wire_id::ExprId, &'k str)>,
         whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
     ) -> Option<(crate::wire_id::ExprId, &'k str)> {
-        self.retraction_names_as(self.retraction_form(kind), kind, named, whole)
+        self.retraction_names_as(self.retraction_form(kind), named, whole)
     }
 
-    /// What a retraction of `kind` names beside its id when it names `form`. `NoKey` is as
-    /// upstream's session writes a retraction of `kind`: beside an empty key, or by the id alone
-    /// ([`DeclaredKind::retracted_beside_an_empty_key`]); `AsDeclared` is `named`, under
-    /// `on-use` as the link was told it (`Self::retraction_key`); `Whole` is the whole key,
-    /// composed in `whole` from the declaration's text and the rest. A key that cannot be composed
-    /// goes by the id alone, which the peer retracts by as well.
+    /// What a retraction names beside its id when it names `form`. `NoKey` is the id alone, which
+    /// names the entity on its link; `AsDeclared` is `named`, under `on-use` as the link was told
+    /// it (`Self::retraction_key`); `Whole` is the whole key, composed in `whole` from the
+    /// declaration's text and the rest. A key that cannot be composed goes by the id alone, which
+    /// the peer retracts by as well.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -17702,13 +17701,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn retraction_names_as<'k>(
         &self,
         form: wz_package_face::RetractionName,
-        kind: DeclaredKind,
         named: Option<(crate::wire_id::ExprId, &'k str)>,
         whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
     ) -> Option<(crate::wire_id::ExprId, &'k str)> {
         use wz_package_face::RetractionName;
         match form {
-            RetractionName::NoKey => kind.retracted_beside_an_empty_key().then_some((0, "")),
+            RetractionName::NoKey => None,
             #[cfg(feature = "keyexpr-declare-on-use")]
             RetractionName::AsDeclared => self.retraction_key(named, whole),
             #[cfg(not(feature = "keyexpr-declare-on-use"))]

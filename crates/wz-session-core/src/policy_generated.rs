@@ -2718,23 +2718,23 @@ impl Default for DeclaredKeyRetire {
 }
 
 /// `retraction-naming`: What a session's retraction of a subscriber, a queryable or a
-/// liveliness token names beside the entity's id. `none` is zenoh's: no key, beside an
-/// empty key for a subscriber and a queryable and the id alone for a token. `declared`, as
-/// zenoh-pico, names the key as the declaring library names the entity's own key: the id of
-/// the key expression declared for it and the rest of the key, or the whole key where none
-/// was declared; an entity that library retracts by its id alone, as zenoh-pico does a
-/// client's subscribers and queryables, is retracted so. `package` names what the package's
-/// crate the build links answers for the entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item
-/// RETRACTION_NAME): no key, the key as `declared` names it, or the whole key as one text,
-/// which a peer reads without the declaration. Every peer finds the entity by its id under
-/// each value, and a key that cannot be composed within the bound of a key goes by the id
-/// alone. The retraction of a key expression and the end of an Interest carry no key under
-/// any value. A session opens at the value its document or profile states, else at the
-/// build's; a build that keeps one value has no other.
-/// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
-/// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
-/// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @
-/// `wire_expr: WireExpr::empty(),`).
+/// liveliness token names beside the entity's id. `none` is zenoh's: no key, the id alone.
+/// `declared`, as zenoh-pico, names the key as the declaring library names the entity's own
+/// key: the id of the key expression declared for it and the rest of the key, or the whole
+/// key where none was declared; an entity that library retracts by its id alone, as
+/// zenoh-pico does a client's subscribers and queryables, is retracted so. `package` names
+/// what the package's crate the build links answers for the entity's kind
+/// (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the key as `declared` names
+/// it, or the whole key as one text, which a peer reads without the declaration. Every peer
+/// finds the entity by its id under each value, and a key that cannot be composed within
+/// the bound of a key goes by the id alone. The retraction of a key expression and the end
+/// of an Interest carry no key under any value. A session opens at the value its document
+/// or profile states, else at the build's; a build that keeps one value has no other.
+/// Upstream: Names no key when a session's subscriber, queryable or liveliness token goes
+/// (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`):
+/// a subscriber's retraction is its id alone (`commons/zenoh-codec/src/network/declare.rs`
+/// @ `if !ext_wire_expr.is_null() {`), and the codec writes the key extension of a
+/// queryable's and a token's all the same, empty, which every peer reads as no key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetractionNaming {
     /// `none`.
@@ -4090,10 +4090,12 @@ pub struct SessionPolicy {
     /// last holder lets go of it (`zenoh/src/api/session.rs` @
     /// `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`).
     declared_key_retire: DeclaredKeyRetireBound,
-    /// `retraction-naming`. Upstream: Retracts a liveliness token by its id alone
-    /// (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a
-    /// subscriber and a queryable by the id beside an empty key, which every peer reads as
-    /// no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`).
+    /// `retraction-naming`. Upstream: Names no key when a session's subscriber, queryable
+    /// or liveliness token goes (`zenoh/src/net/routing/hat/client/pubsub.rs` @
+    /// `ext_wire_expr: WireExprType::null(),`): a subscriber's retraction is its id alone
+    /// (`commons/zenoh-codec/src/network/declare.rs` @ `if !ext_wire_expr.is_null() {`),
+    /// and the codec writes the key extension of a queryable's and a token's all the same,
+    /// empty, which every peer reads as no key.
     retraction_naming: RetractionNamingBound,
     /// `entity-key-declaration`. Upstream: Declares a subscriber's and a queryable's key up
     /// to its first wild chunk and announces the entity on that declaration
