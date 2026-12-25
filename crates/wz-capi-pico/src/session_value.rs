@@ -37,7 +37,7 @@ impl SessionValue {
     /// The session's value, made and kept in its place in `engine`'s session for the session's
     /// life. `None` when the session keeps no place for it, or keeps one already.
     pub(crate) fn keep_in(engine: &EngineHold) -> Option<&Self> {
-        let at = EngineHold::as_ref(engine).with_places((), PicoPlaces::make_value)??;
+        let at = EngineHold::as_ref(engine).claim_place((), PicoPlaces::make_value)?;
         // SAFETY: made in its place, which stands while the session's places do, so while the
         // engine `engine` holds does.
         Some(unsafe { at.as_ref() })
@@ -46,7 +46,7 @@ impl SessionValue {
     /// The value `engine`'s session keeps ([`Self::keep_in`]), borrowed while it is held.
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn of(engine: &EngineHold) -> Option<&Self> {
-        let at = EngineHold::as_ref(engine).with_places((), PicoPlaces::value)??;
+        let at = EngineHold::as_ref(engine).claim_place((), PicoPlaces::value)?;
         // SAFETY: the value the session's places keep (`keep_in`) stands while they do, so while
         // the engine `engine` holds does.
         Some(unsafe { at.as_ref() })

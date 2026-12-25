@@ -7198,8 +7198,7 @@ unsafe fn place_in(
     };
     // The session keeps a place for its handle among this ABI's places; a session that lends
     // none is answered as memory with no room for it, the session closed as the drive drops.
-    let claimed = drive.with_places((), crate::session_places::PicoPlaces::claim_handle);
-    let Some(place) = claimed.flatten() else {
+    let Some(place) = drive.claim_place((), crate::session_places::PicoPlaces::claim_handle) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
     let zid = drive.zid();
@@ -8965,7 +8964,11 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             // Read by the one body every write's door reads the session's life in; a prepared
             // session holds no transport yet, which the next reading answers.
             let refused = crate::pubsub::life_refusal(engine);
-            if refused != Z_OK && refused != crate::result::ZEXT_ERR_SESSION_NOT_STARTED {
+            if refused == Z_ERR_SESSION_CLOSED {
+                return Z_ERR_SESSION_CLOSED;
+            }
+            #[cfg(feature = "app-transport")]
+            if refused == Z_ERR_TRANSPORT_TX_FAILED {
                 return refused;
             }
             // The step reads the transport off the links and groups it reaches, and asks the

@@ -1795,9 +1795,8 @@ unsafe fn declare_subscriber_state(
 /// Where a subscriber lent no bytes holds samples back: a share of its session's cache memory on
 /// `engine`, refused as a spent one's is where the session keeps none.
 fn shared_hold_back(engine: &EngineHold) -> HoldBack {
-    let memory = EngineHold::as_ref(engine)
-        .with_places((), crate::session_places::PicoPlaces::cache_memory)
-        .flatten();
+    let memory =
+        EngineHold::as_ref(engine).claim_place((), crate::session_places::PicoPlaces::cache_memory);
     HoldBack::share_of(memory)
 }
 
@@ -4087,8 +4086,7 @@ mod tests {
             claimed.len()
         };
         let memory = EngineHold::as_ref(pico.engine())
-            .with_places((), crate::session_places::PicoPlaces::cache_memory)
-            .flatten()
+            .claim_place((), crate::session_places::PicoPlaces::cache_memory)
             .expect("the session keeps cache memory");
         let (places, bytes) = (free(), memory.get().free());
 
@@ -4441,8 +4439,7 @@ mod tests {
         // How many bytes of the session's cache memory are free.
         let free = |engine: &EngineHold| {
             let memory = EngineHold::as_ref(engine)
-                .with_places((), crate::session_places::PicoPlaces::cache_memory)
-                .flatten();
+                .claim_place((), crate::session_places::PicoPlaces::cache_memory);
             memory.expect("the session keeps one").get().free()
         };
 

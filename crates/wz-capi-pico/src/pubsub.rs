@@ -161,9 +161,11 @@ fn refused_code(refused: FanoutError) -> ZResult {
 #[inline(never)]
 pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
     let life = engine.life();
+    #[cfg(feature = "app-transport")]
     if life.is_in_program_call() {
-        Z_ERR_TRANSPORT_TX_FAILED
-    } else if life.is_closed() {
+        return Z_ERR_TRANSPORT_TX_FAILED;
+    }
+    if life.is_closed() {
         Z_ERR_SESSION_CLOSED
     } else if life.waits_for_start() {
         crate::result::ZEXT_ERR_SESSION_NOT_STARTED

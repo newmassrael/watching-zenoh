@@ -359,7 +359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         // A closed session hands the record nothing, as `Session::live` refuses it.
-        if self.is_shut() {
+        if self.shut().is_some() {
             return true;
         }
         // Before the sample, which may borrow it.

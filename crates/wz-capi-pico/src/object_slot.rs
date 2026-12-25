@@ -237,8 +237,7 @@ impl Lender {
             return None;
         }
         let base = crate::session::EngineHold::as_ref(engine)
-            .with_places(entity, crate::session_places::PicoPlaces::claim_object)
-            .flatten()?;
+            .claim_place(entity, crate::session_places::PicoPlaces::claim_object)?;
         let lender = Self {
             // SAFETY: the lender lies in a place of the engine's session's own, which its owner's
             // release gives back, or the engine's last holder retires before the engine goes.

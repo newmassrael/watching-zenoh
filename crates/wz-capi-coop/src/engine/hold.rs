@@ -280,9 +280,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.has_left() {
             self.do_left();
         }
-        while let Some(orphan) = self
-            .with_places((), <Abi::Places as wz_capi_port::AbiPlaces>::take_orphan)
-            .flatten()
+        while let Some(orphan) =
+            self.claim_place((), <Abi::Places as wz_capi_port::AbiPlaces>::take_orphan)
         {
             orphan.retire();
         }

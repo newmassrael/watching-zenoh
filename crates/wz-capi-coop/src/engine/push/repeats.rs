@@ -455,7 +455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read before what it stands on: an event told after this is read between two Pushes, and
         // one told before it wrote what is asked below before it was told.
         let cut_at = self.runs_cut();
-        if self.is_shut() || stops() {
+        if self.shut().is_some() || stops() {
             cold_path();
             return None;
         }
@@ -568,7 +568,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: NonNull<EntityLatched<Abi>>,
         reached_at: usize,
     ) -> Option<SubscriberCall<Abi>> {
-        if self.is_shut() {
+        if self.shut().is_some() {
             cold_path();
             return None;
         }
