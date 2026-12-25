@@ -258,7 +258,8 @@ no compiler too: what a program needs of its host it is told as it runs (THE NET
 `--part K/N` plays the K-th of N parts of the scenarios asked, so N runs, at once on one host or each on
 its own, play every one of them once between them. The parts are made even by the seconds each
 scenario took in the run the record holds of the host, width and arm (`part_seconds`, `parts_of`), and
-by nothing else, so N runs of one checkout make the same parts without telling each other; scenarios that
+by nothing else, so N runs of one checkout make the same parts without telling each other; a scenario a run
+without the control leaves unplayed takes none of them (`unplayed`); scenarios that
 would disturb each other's pass if two parts played them at once are in one part (`ONE_PART`). Each run's
 verdict is its part's alone: the whole passed where all N runs did. Layer Zpu plays two parts of one tree
 side by side on Linux, and the action plays the parts its caller asks for (`parts`) so on Windows.
@@ -5250,16 +5251,20 @@ def judged_on_pairs(host_name: str, sc: Scenario | ScriptCase, control: bool) ->
     return control and not (host_name == "windows" and needs_tls(sc))
 
 
+def unplayed(host_name: str, sc: Scenario | ScriptCase, control: bool) -> bool:
+    """Whether a run leaves a scenario unplayed: one its host, or some machine of it, is declared not to
+    carry, in a run without the control that would say whether this one does."""
+    return not control and ((host_name, sc.id) in HOST_CANNOT_CARRY or sc.id in MACHINE_CANNOT_CARRY)
+
+
 def turn_bound(host_name: str, sc: Scenario | ScriptCase, sandboxed: bool, control: bool) -> tuple[int, float]:
     """How many times a run plays a scenario at most in its turn, and the longest each can take: with the
     control, the pairs that can decide it (`deciding_pairs`), which a scenario no row declares plays
     once its control failed; without it, or where the host has no control for it, the library's one play,
-    and none of a scenario the host, or some machine of it, is declared not to carry."""
-    declared = (host_name, sc.id) in HOST_CANNOT_CARRY
+    and none of a scenario it leaves unplayed (`unplayed`)."""
     if judged_on_pairs(host_name, sc, control):
-        return deciding_pairs(declared), plays_bound(sc, sandboxed, True)
-    unplayed = not control and (declared or sc.id in MACHINE_CANNOT_CARRY)
-    return (0 if unplayed else 1), plays_bound(sc, sandboxed, False)
+        return deciding_pairs((host_name, sc.id) in HOST_CANNOT_CARRY), plays_bound(sc, sandboxed, True)
+    return (0 if unplayed(host_name, sc, control) else 1), plays_bound(sc, sandboxed, False)
 
 
 def worst_bound(host_name: str, sc: Scenario | ScriptCase, sandboxed: bool, control: bool) -> tuple[int, float]:
@@ -6576,10 +6581,13 @@ def part_asked(text: str) -> tuple[int, int]:
 
 
 def part_seconds(record: dict, host_name: str, width: str, multi: bool,
-                 scenarios: list[Scenario | ScriptCase]) -> dict[str, float]:
-    """What each scenario is taken to last when a run is parted: what it took in the run the record holds of
-    the host, width and arm, or of another width where it holds none of that one; a scenario no run was
-    read of takes of its plays' bound what the others took of theirs, and all of it where none was read."""
+                 scenarios: list[Scenario | ScriptCase], control: bool) -> dict[str, float]:
+    """What each scenario the run plays is taken to last when it is parted: what it took in the run the record
+    holds of the host, width and arm, or of another width where it holds none of that one; a scenario no run
+    was read of takes of its plays' bound what the others took of theirs, and all of it where none was
+    read. One the run leaves unplayed (`unplayed`) has no row: weighed by what it takes where it is played,
+    it would hold a part to itself, which plays nothing, while the others play the run."""
+    scenarios = [sc for sc in scenarios if not unplayed(host_name, sc, control)]
     bounds = {sc.id: plays_bound(sc, False, True) for sc in scenarios}
     took: dict[str, float] = {}
     for sc in scenarios:
@@ -6594,20 +6602,22 @@ def parts_of(scenarios: list[Scenario | ScriptCase], seconds: dict[str, float],
              count: int) -> list[list[Scenario | ScriptCase]]:
     """The scenarios in `count` parts, each in one of them and in the order given, the parts as even by
     `seconds` as the longest first, each to the part with the least so far, makes them; those of one
-    `ONE_PART` row go together. The same arguments make the same parts. Refused where there are fewer to
-    place than parts, since a part that plays nothing judges nothing."""
+    `ONE_PART` row go together, and those `seconds` has no row of, which are not played, are placed last. The
+    same arguments make the same parts. Refused where there are fewer played than parts, since a part that
+    plays nothing judges nothing."""
     together = {sc_id: row for row in ONE_PART for sc_id in row}
     units: dict[tuple[str, ...], list[str]] = {}
     for sc in scenarios:
         units.setdefault(together.get(sc.id, (sc.id,)), []).append(sc.id)
-    if count > len(units):
-        raise Refusal(f"{len(scenarios)} scenario(s) do not make {count} parts: a part would play nothing")
+    lengths = {ids: sum(seconds[i] for i in ids) for ids in map(tuple, units.values()) if seconds.keys() & set(ids)}
+    if count > len(lengths):
+        raise Refusal(f"{len(seconds)} scenario(s) to play do not make {count} parts: a part would play nothing")
     parts: list[set[str]] = [set() for _ in range(count)]
     lasts = [0.0] * count
-    for ids in sorted(units.values(), key=lambda ids: (-sum(seconds[i] for i in ids), ids)):
+    for ids in sorted(map(tuple, units.values()), key=lambda ids: (ids not in lengths, -lengths.get(ids, 0.0), ids)):
         least = min(range(count), key=lambda n: (lasts[n], len(parts[n]), n))
         parts[least].update(ids)
-        lasts[least] += sum(seconds[i] for i in ids)
+        lasts[least] += lengths.get(ids, 0.0)
     return [[sc for sc in scenarios if sc.id in part] for part in parts]
 
 
@@ -6619,10 +6629,11 @@ def played_part(args: argparse.Namespace, host, subject: Library,
     if asked is None:
         return scenarios
     k, n = part_asked(asked)
-    seconds = part_seconds(seconds_record(), host.name, host.width, subject.multi, scenarios)
+    seconds = part_seconds(seconds_record(), host.name, host.width, subject.multi, scenarios,
+                           not getattr(args, "no_control", False))
     mine = parts_of(scenarios, seconds, n)[k - 1]
     say(f"pico-upstream on {host.name} {host.width}: part {k} of {n}: {len(mine)} of the {len(scenarios)} "
-        f"scenario(s), {sum(seconds[sc.id] for sc in mine):.0f} s of {sum(seconds.values()):.0f} s by {SECONDS.name}")
+        f"scenario(s), {sum(seconds.get(sc.id, 0.0) for sc in mine):.0f} s of {sum(seconds.values()):.0f} s by {SECONDS.name}")
     return mine
 
 
@@ -6700,7 +6711,8 @@ def cmd_list(args: argparse.Namespace | None = None,
         if getattr(args, "part", None) is not None:
             k, n = part_asked(args.part)
             listed = [sc for sc in selected(host_name, sets, only, multi) if sc.id in ids]
-            ids = [sc.id for sc in parts_of(listed, part_seconds(record, host_name, width, multi, listed), n)[k - 1]]
+            ids = [sc.id for sc in parts_of(listed, part_seconds(record, host_name, width, multi, listed, control),
+                                              n)[k - 1]]
         if getattr(args, "seconds", False):
             asked = {sc.id: sc for sc in selected(host_name, sets, only, multi)}
             sandboxed = host_name == "linux" and linux_network(getattr(args, "host_network", False)).sandbox
@@ -7270,9 +7282,10 @@ def parts_selftest(expect, refused) -> None:
     """A run played in parts: that the parts make the whole, how even they are and what they are made by, and
     that the wrapper and the lane that play them ask for every one."""
     record = seconds_record()
-    for host_name, width in (("linux", Linux.width), ("windows", "x64"), ("windows", "x86")):
+    for host_name, width, control in (("linux", Linux.width, True), ("windows", "x64", True), ("windows", "x86", True),
+                                      ("linux", Linux.width, False), ("windows", "x64", False)):
         whole = selected(host_name, None, None, True)
-        seconds = part_seconds(record, host_name, width, True, whole)
+        seconds = part_seconds(record, host_name, width, True, whole, control)
         for count in (1, 2, 3, 5):
             parts = parts_of(whole, seconds, count)
             placed = [sc.id for part in parts for sc in part]
@@ -7280,11 +7293,16 @@ def parts_selftest(expect, refused) -> None:
             expect(f"the {count} part(s) of a {host_name} {width} run hold each scenario once, in the run's order",
                    sorted(placed) == sorted(sc.id for sc in whole) and all(parts)
                    and all([sc for sc in whole if sc in part] == part for part in parts), placed)
+            # Red when a scenario the run leaves unplayed is given the seconds it takes where it is played: the
+            # longest pair is one of these without the control, and would be a part of its own.
+            expect(f"each of the {count} part(s) of a {host_name} {width} run "
+                   f"{'with' if control else 'without'} the control plays a scenario",
+                   all(any(not unplayed(host_name, sc, control) for sc in part) for part in parts), parts)
             expect(f"the scenarios one part is to hold are in one of the {count} part(s) of a {host_name} {width} run",
                    all(len({n for n, part in enumerate(parts) if {sc.id for sc in part} & set(row)}) == 1
                        for row in ONE_PART))
-        loads = [sum(seconds[sc.id] for sc in part) for part in parts_of(whole, seconds, 2)]
-        longest = max([*seconds.values(), *(sum(seconds[i] for i in row) for row in ONE_PART)])
+        loads = [sum(seconds.get(sc.id, 0.0) for sc in part) for part in parts_of(whole, seconds, 2)]
+        longest = max([*seconds.values(), *(sum(seconds.get(i, 0.0) for i in row) for row in ONE_PART)])
         # Red when the parts are made by how many scenarios they hold and not by how long those take.
         expect(f"the longer of the two parts of a {host_name} {width} run lasts within a twentieth of half the "
                "run, or of the longest scenarios no part can divide",
@@ -7294,14 +7312,14 @@ def parts_selftest(expect, refused) -> None:
            "seconds": {"c11/z_pub": 10.0, "c11/z_sub": 30.0}}
     bound = {sc.id: plays_bound(sc, False, True) for sc in three}
     share = 40.0 / (bound["c11/z_pub"] + bound["c11/z_sub"])
-    read = part_seconds({"runs": [row]}, "linux", "w1", True, three)
+    read = part_seconds({"runs": [row]}, "linux", "w1", True, three, True)
     expect("a scenario no run was read of is taken to last of its bound what the measured ones took of theirs",
            read == {"c11/z_pub": 10.0, "c11/z_sub": 30.0,
                     "tests/z_api_bytes_test": bound["tests/z_api_bytes_test"] * share}, read)
     expect("another width's run serves where none of this width was read, and the bounds alone where none was",
-           part_seconds({"runs": [row]}, "linux", "w2", True, three) == read
-           and part_seconds({"runs": [row]}, "linux", "w1", False, three) == bound
-           and part_seconds({"runs": []}, "linux", "w1", True, three) == bound)
+           part_seconds({"runs": [row]}, "linux", "w2", True, three, True) == read
+           and part_seconds({"runs": [row]}, "linux", "w1", False, three, True) == bound
+           and part_seconds({"runs": []}, "linux", "w1", True, three, True) == bound)
     even = parts_of(three, {"c11/z_pub": 10.0, "c11/z_sub": 30.0, "tests/z_api_bytes_test": 15.0}, 2)
     expect("the longest goes first, and each to the part with the least so far",
            [[sc.id for sc in part] for part in even] == [["c11/z_sub"], ["c11/z_pub", "tests/z_api_bytes_test"]], even)
@@ -7310,6 +7328,13 @@ def parts_selftest(expect, refused) -> None:
     expect("more parts than there are scenarios to place are refused",
            refused(lambda: parts_of(three, bound, 4))
            and refused(lambda: parts_of([SCENARIO_BY_ID[i] for i in ONE_PART[0]], dict.fromkeys(ONE_PART[0], 1.0), 2)))
+    # Red when a scenario no part plays is counted as one to give a part.
+    pair = [SCENARIO_BY_ID[i] for i in ONE_PART[0]]
+    left = part_seconds({"runs": []}, "windows", "x64", True, [*pair, *three], False)
+    expect("scenarios left unplayed are placed after the others and make no part of their own",
+           set(left) == {sc.id for sc in three}
+           and all(set(part) & set(three) for part in map(frozenset, parts_of([*pair, *three], left, 3)))
+           and refused(lambda: parts_of([*pair, *three], left, 4)))
     expect("a part is named K/N, from the first to the last of them",
            part_asked("1/2") == (1, 2) and part_asked("12/12") == (12, 12)
            and all(refused(lambda text=text: part_asked(text))
@@ -7331,7 +7356,8 @@ def parts_selftest(expect, refused) -> None:
         every = played_part(argparse.Namespace(), host, library, whole)
     expect("a run asked for a part plays that part and says how much of the whole it is, and one asked for none "
            "plays the whole",
-           mine == parts_of(whole, part_seconds(record, "linux", Linux.width, True, whole), 2)[1] and every == whole
+           mine == parts_of(whole, part_seconds(record, "linux", Linux.width, True, whole, True), 2)[1]
+           and every == whole
            and said.getvalue().count(f"part 2 of 2: {len(mine)} of the {len(whole)} scenario(s)") == 1, said.getvalue())
 
     # The wrapper as a caller runs it, with a python3 that prints the words it was given.

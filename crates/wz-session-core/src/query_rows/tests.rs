@@ -76,6 +76,39 @@ fn a_request_that_arrives_again_holds_nothing_more() {
     assert!(holds.is_empty(), "the row went with the one dispatch");
 }
 
+/// A query's arrival writes what its replies are built from in the row it takes, and again in the
+/// row it holds already, as `answering` writes it after; the CONTROL is a Request that arrives with
+/// none, whose row says what it is made with, and leaves what a query before it wrote. Turned red by
+/// an arrival that drops the QoS or the replies accepted, whether it takes a row or finds one.
+#[test]
+fn an_arrival_writes_what_its_replies_are_built_from() {
+    let mut holds = holds(2);
+    let qos = QosLevel { raw: 0x2d };
+    let read = |holds: &FinalHolds<_>, rid| {
+        let row = holds.answer_of(1, rid).expect("the query holds a row");
+        (row.accept, row.qos)
+    };
+    assert_ne!(qos, QosLevel::DEFAULT, "CONTROL: a QoS of its own");
+    assert!(holds.arrive_answering(1, 7, 3, Some(ReplyKeyExpr::Any), qos));
+    assert_eq!(read(&holds, 7), (ReplyKeyExpr::Any, qos));
+    assert_eq!(holds.place_of(1, 7), Some(3));
+    assert!(holds.arrive(1, 7, 3), "again, with none stated");
+    assert_eq!(read(&holds, 7), (ReplyKeyExpr::Any, qos), "left as it was");
+    let accept = Some(ReplyKeyExpr::MatchingQuery);
+    assert!(holds.arrive_answering(1, 7, 3, accept, QosLevel::DEFAULT));
+    assert_eq!(
+        read(&holds, 7),
+        (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT)
+    );
+    assert_eq!(holds.len(), 1, "one row for the one query");
+    assert!(holds.arrive(1, 8, 0));
+    assert_eq!(
+        read(&holds, 8),
+        (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT),
+        "CONTROL: a row made with none stated"
+    );
+}
+
 /// A hold past the most a count holds is refused, and the holds already counted keep the Final
 /// held: a release lets go of one of them, not of the row.
 ///

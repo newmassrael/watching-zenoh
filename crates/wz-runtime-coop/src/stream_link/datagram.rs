@@ -29,12 +29,13 @@ use wz_session_core::link::{
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use super::{Asked, Behind, FlowKind, StreamFlow};
+use super::{Asked, Behind, FlowKind, Reading, StreamFlow};
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{
     AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };
 use crate::link_storage::{RxRegion, TxRegion};
+use crate::read_right::ReadRight;
 use crate::session_drive::{LinkProto, OnUnit, PostedRead};
 use crate::udp_link::{
     datagram_of, ends_fit, power_of_two_within, DatagramSocket, OnDatagram, Received,
@@ -393,11 +394,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(super) fn next_admitted(
         &self,
         peer: &DatagramPeer,
+        mut right: ReadRight<'_>,
         buf: &mut [u8],
         pooled: bool,
     ) -> Result<Option<usize>, SocketFault> {
         loop {
-            let Some(got) = self.recv_room(buf, pooled)? else {
+            let Some(got) = self.recv_room(right.lend(), buf, pooled)? else {
                 return Ok(None);
             };
             if self.admit_whole(peer, got, buf) && got.len > 0 {
@@ -412,7 +414,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// receive posted into it would keep it the link's for as long as its peer is quiet, so a pool
     /// smaller than its links would leave the rest none to receive with.
     #[inline(always)]
-    fn recv_room(&self, buf: &mut [u8], pooled: bool) -> Result<Option<Received>, SocketFault> {
+    fn recv_room(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+        pooled: bool,
+    ) -> Result<Option<Received>, SocketFault> {
         let socket = self.datagram_socket();
         if socket.completes_into_buffer() && !pooled {
             // SAFETY: a receive is posted only here, into the front of a buffer of the link's own,
@@ -424,9 +431,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             // into it (`Self::wait_for_datagram`). The receive buffer is dropped after the socket
             // (the field order of `StreamFlow`), and the stack that made the link lent a buffer
             // that lies apart from it (`DatagramSocket::COMPLETES_INTO_BUFFER`).
-            unsafe { socket.recv_posted(buf) }
+            unsafe { socket.recv_posted_by(right, buf) }
         } else {
-            socket.try_recv(buf)
+            socket.try_recv_by(right, buf)
         }
     }
 
@@ -443,7 +450,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(super) fn receive_lent(&self, peer: &DatagramPeer, mut f: OnUnit<'_>) -> bool {
         // The receive memory the link does not hold still marks a receive under way: a receive
         // asked for from inside `f` finds it taken and reads nothing, as the copying form's does.
-        let Ok(_lending) = self.rx.buf.try_borrow_mut() else {
+        let Ok(_lending) = self.rx.reading.try_borrow_mut() else {
             return false;
         };
         loop {
@@ -491,7 +498,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // Nor is one that lends its datagrams where it queued them: the link has no buffer to read
         // into, and the next receive reads the queue.
         if socket.completes_into_buffer() || socket.lends_in_place() || !socket.times_out() {
-            socket.wait_readable(SERVICE_WAIT_MS);
+            self.wait_for_input(self.datagram_socket());
             return;
         }
         // A datagram ahead lies where a read would be written.
@@ -500,10 +507,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         // The buffer is lent out while a receive's callback runs; a wait asked for from inside one
         // (the loop does not) falls back to `poll`, which needs no buffer.
-        let Ok(mut buf) = self.rx.buf.try_borrow_mut() else {
+        let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
             socket.wait_readable(SERVICE_WAIT_MS);
             return;
         };
+        let Reading { buf, right } = &mut *reading;
         // A link of a pool that holds no buffer and finds none free waits by `poll` too.
         let Some((bytes, holders)) = buf.bytes_watched() else {
             socket.wait_readable(SERVICE_WAIT_MS);
@@ -511,7 +519,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         let pooled = holders.is_some();
         let mut ahead = false;
-        match socket.recv_waiting(bytes) {
+        match socket.recv_waiting_by(right.lend(), bytes) {
             Ok(Some(got)) => {
                 if self.admit_whole(peer, got, bytes) && got.len > 0 {
                     self.rx.spent.set(0);
@@ -547,7 +555,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // A longer wait armed by `serve_datagram_within` is put back to the tick first: whoever
         // asks for the service asks for the tick.
         if !self.arm(peer, SERVICE_WAIT_MS) {
-            self.datagram_socket().wait_readable(SERVICE_WAIT_MS);
+            self.wait_for_input(self.datagram_socket());
             return;
         }
         self.wait_for_datagram(peer);

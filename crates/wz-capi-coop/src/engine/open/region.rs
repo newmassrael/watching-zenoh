@@ -153,14 +153,13 @@ pub(in crate::engine) fn lend_session<
         handles,
         ahead,
     } = asks;
-    // Where the memory gives each link over a program's transport its queues as the link takes its
-    // row, the arena holds the rows of their table and no queue; asked once, so the arena and its
-    // lend agree.
-    #[cfg(feature = "app-transport")]
-    let per_link = memory.link_queues();
-    #[cfg(feature = "app-transport")]
-    let reserved = plan.reserved_over(per_link.is_some());
-    #[cfg(not(feature = "app-transport"))]
+    // Where the memory gives each link over a program's transport past the first its queue as the
+    // link takes its row, the arena holds none for it; asked once, so the arena and its lend agree.
+    #[cfg(wz_queues_parted)]
+    let apart = memory.link_queues();
+    #[cfg(wz_queues_parted)]
+    let reserved = plan.reserved_over(apart.is_some());
+    #[cfg(not(wz_queues_parted))]
     let reserved = plan.reserved_bytes();
     let reserved = reserved.ok_or(ArenaRefused::TooLarge)?;
     let past = past_arena::<Abi>(limits).ok_or(ArenaRefused::TooLarge)?;
@@ -427,7 +426,7 @@ pub(in crate::engine) fn lend_session<
         )
     };
     // The faces' read slots, one in each place's block, none made: made as the groups' rows are
-    // (above); the first row is the dial role's, which every table holds (`PumpRows::dial`).
+    // (above); the first row is the dial role's in a session that dials.
     // SAFETY: the blocks are the places just lent, each of `face_place` bytes, zero until a face
     // takes the place; the arena outlives the table, and the place's part is the face table's.
     #[cfg(wz_face_spans)]
@@ -454,7 +453,11 @@ pub(in crate::engine) fn lend_session<
     // and then told the rows the session takes before its links are lent anything, so it takes
     // its room of the heap once, and none where its rows were lent.
     #[cfg(feature = "app-transport")]
-    if let Some(queues) = plan.transport().program_queues_from(&laid, per_link) {
+    if let Some(queues) = plan.places().program_links().lent(
+        &laid,
+        #[cfg(wz_queues_parted)]
+        apart,
+    ) {
         // SAFETY: the rows' span is the arena's, laid out by its plan.
         links.lend_program_queues(unsafe { arena.keeps_rows(queues) });
     }
@@ -558,8 +561,8 @@ pub(in crate::engine) fn lend_session<
             state.block_bytes(),
             plan,
             limits.key_arena_bytes(),
-            #[cfg(feature = "app-transport")]
-            per_link.is_some(),
+            #[cfg(wz_queues_parted)]
+            apart.is_some(),
             #[cfg(wz_rows_late)]
             state.late().map(|(_, account)| account),
         );
@@ -570,11 +573,12 @@ pub(in crate::engine) fn lend_session<
     // as the faces made over them, which the session's state drops first.
     #[cfg(any(feature = "group", feature = "reassembly-router"))]
     let chains = unsafe { &*addr_of_mut!((*core).engine.face_chains) };
-    // The read slots and send places of the faces, the dial role's first, each with a Router of
-    // its own over the session's chain buffers (`direct::with_dial_row`).
+    // The read slots and send places of the faces, the dial role's first in a session that dials,
+    // each with a Router of its own over the session's chain buffers (`direct::with_dial_row`).
     #[cfg(wz_face_spans)]
     let faces = direct::with_dial_row::<L, C, Abi>(
         face_rows,
+        plan.peers().dial,
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "reassembly-router")]
@@ -644,7 +648,7 @@ mod tests {
     #[test]
     fn a_faces_table_past_its_planned_span_is_refused_before_the_take() {
         let mut plan = ArenaPlan::vacant();
-        let sets = plan.peers().sets();
+        let sets = plan.face_sets();
         plan.lay_face_rows(sets, 64);
         assert!(sets > 0, "CONTROL: the plan counts a set");
         assert_eq!(plan.session().face_rows_at().1, 64 * sets);

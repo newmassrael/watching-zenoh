@@ -155,9 +155,10 @@ impl<L: CountLayout> Drop for Owed<L> {
     }
 }
 
-// SAFETY: the count is atomic, a holder hands out the value shared, and the last holder runs what
-// the count was made with on whichever thread lets go last (`Owed::from_raw`): as an `Arc<T>` is,
-// sent and shared where the value may be both.
+// SAFETY: the count is atomic, or taken and given back by one thread at a time (a build of one
+// thread, whose library's calls alone reach it); a holder hands out the value shared, and the last
+// holder runs what the count was made with on whichever thread lets go last (`Owed::from_raw`): as
+// an `Arc<T>` is, sent and shared where the value may be both.
 unsafe impl<L: CountLayout> Send for Owed<L> where L::Target: Send + Sync {}
 // SAFETY: as `Send`.
 unsafe impl<L: CountLayout> Sync for Owed<L> where L::Target: Send + Sync {}

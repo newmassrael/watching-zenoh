@@ -763,7 +763,7 @@ impl SampleParts {
         let shared = sample
             .payload_cell
             .filter(|_| !sample.payload.is_empty())
-            .and_then(Block::share_of_cell);
+            .and_then(|cell| Block::share_of_cell(cell, sample.payload.as_ptr()));
         let unlaid = ByteBuf::new();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
         let [key, attachment, schema, zid, source] = [
@@ -806,7 +806,7 @@ impl SampleParts {
             // copied over whole.
             core::ptr::addr_of_mut!((*parts_at).sample).write(SampleRef {
                 qos: sample.qos,
-                payload_cell: shared.as_ref().and(sample.payload_cell),
+                payload_cell: shared.as_ref().map(Block::payload_cell),
                 attachment: sample
                     .attachment
                     .map(|_| at(attachment_at, attachment.len())),
@@ -2201,6 +2201,16 @@ struct Lending<'h> {
     _engine: core::marker::PhantomData<&'h crate::session::EngineHold>,
 }
 
+/// All a bare write of a publisher's carries, which holds what its body is read from until it is let
+/// go ([`WriteFilter::filled`]).
+struct Filled<'h> {
+    /// The publisher's levels, read with what the body took of it.
+    levels: QosLevels,
+    body: WriteBody<'h>,
+    #[cfg(feature = "publisher-settings")]
+    _metadata: LentMetadata<'h>,
+}
+
 /// The metadata a write of a publisher's is sent with, lent until it is let go
 /// (`crate::publisher_record::Lent`); none in a build that keeps none.
 #[cfg(feature = "publisher-metadata")]
@@ -2248,13 +2258,11 @@ impl PublisherBits {
     }
 
     /// The QoS the publisher sends with.
-    #[cfg(any(feature = "publisher-settings", test))]
     fn levels(self) -> QosLevels {
         QosLevels::of_bits(self.0)
     }
 
     /// The packed id of the encoding the publisher was declared with; `None` for none.
-    #[cfg(any(feature = "publisher-settings", test))]
     fn encoding(self) -> Option<u32> {
         FilterFacts::encoding_in(self.0)
     }
@@ -2320,6 +2328,13 @@ impl PublisherBits {
         #[cfg(not(feature = "publisher-settings"))]
         let timestamps = false;
         records || timestamps
+    }
+
+    /// Whether each write of `kind` carries something of the publisher's own after its key beside
+    /// what the call brings: what [`Self::says_more`] tells of, or on a put the encoding the
+    /// publisher was declared with.
+    fn fills(self, kind: SampleKind) -> bool {
+        self.says_more() || (kind == SampleKind::Put && self.encoding().is_some())
     }
 
     /// The same bits, the publisher's session letting a publish state a retry where `admits`.
@@ -2390,26 +2405,26 @@ impl WriteFilter {
         // wholly with those after it.
         #[cfg(feature = "publisher-settings")]
         let (sends, metadata) = self.sending(engine);
-        #[cfg(feature = "publisher-metadata")]
-        if let Some(metadata) = &metadata {
-            // SAFETY: the publisher stands for `'a`, and `opts` is read no more once what is
-            // answered, which holds the metadata, is let go.
-            unsafe { metadata.metadata() }.lay_under(opts);
-        }
         #[cfg(feature = "publisher-settings")]
         let bits = sends.bits;
         #[cfg(not(feature = "publisher-settings"))]
         let bits = self.bits(engine);
-        FilterFacts::lay_word(bits.0, opts, &|| self.schema(engine));
+        let mut own = WriteBody::of_kind(opts.kind);
+        own.timestamp = opts.timestamp.take();
+        self.fill(
+            engine,
+            bits,
+            #[cfg(feature = "publisher-settings")]
+            &metadata,
+            &mut own,
+        )?;
+        own.lay_under(opts);
+        bits.levels().apply(opts);
         #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
         {
             opts.admission_retry = opts
                 .admission_retry
                 .or_else(|| crate::publish_retry::retry_of(sends.retry));
-        }
-        #[cfg(feature = "publisher-settings")]
-        if bits.timestamps() && opts.timestamp.is_none() {
-            opts.timestamp = Some(Self::stamp(engine)?);
         }
         Ok(Lending {
             #[cfg(feature = "publisher-settings")]
@@ -2417,6 +2432,123 @@ impl WriteFilter {
             #[cfg(not(feature = "publisher-settings"))]
             _engine: core::marker::PhantomData,
         })
+    }
+
+    /// Lay what the publisher sends each write with after its key under `body`, each member the
+    /// call brings none of: its metadata (`metadata`, read with `bits`), on a put the encoding it
+    /// was declared with, and the session's time where it timestamps its writes. Refused where the
+    /// session has no time to give, with `z_timestamp_new`'s code. `body` is read no more once
+    /// `metadata` is let go.
+    fn fill<'a>(
+        &'a self,
+        engine: &crate::session::EngineHold,
+        bits: PublisherBits,
+        #[cfg(feature = "publisher-settings")] metadata: &LentMetadata<'_>,
+        body: &mut WriteBody<'a>,
+    ) -> Result<(), ZResult> {
+        #[cfg(feature = "publisher-metadata")]
+        if let Some(metadata) = metadata {
+            // SAFETY: the publisher stands for `'a`, and the caller reads `body` no more once it
+            // lets `metadata` go.
+            unsafe { metadata.metadata() }.lay_under(body);
+        }
+        #[cfg(all(feature = "publisher-settings", not(feature = "publisher-metadata")))]
+        let _ = metadata;
+        if body.kind == SampleKind::Put && body.encoding.is_none() {
+            body.encoding = FilterFacts::encoding_ref_in(bits.0, &|| self.schema(engine));
+        }
+        #[cfg(feature = "publisher-settings")]
+        if bits.timestamps() && body.timestamp.is_none() {
+            body.timestamp = Some(Self::stamp(engine)?);
+        }
+        Ok(())
+    }
+
+    /// What `send` makes of the bare write of this publisher that brings `body` and states
+    /// `stated`: all the write carries, what the publisher sends each with laid under what the call
+    /// brings ([`Self::fill`]), riding by the levels the write states over the publisher's.
+    /// `facts` is its filter's row's. `None`, with `send` not asked, for a publisher that retries
+    /// its writes, or whose levels may change in a build whose writes state none
+    /// ([`OwnLevels::by`]), which only options state; the code where the session has no time to give.
+    /// A write of a publisher that lays something of its own under it asks `unmade` first, and is
+    /// answered by it with no body made and nothing of its row read, where it says so.
+    #[inline(always)]
+    fn bare_write<'a, R>(
+        &'a self,
+        engine: &'a crate::session::EngineHold,
+        facts: &FilterFacts,
+        body: Option<&WriteBody<'a>>,
+        stated: Option<&WriteStatements>,
+        unmade: impl FnOnce() -> Option<R>,
+        send: impl FnOnce(&WriteOwn<'_>) -> R,
+    ) -> Result<Option<R>, ZResult> {
+        let bits = PublisherBits(facts.word().load(Ordering::Relaxed));
+        let filled;
+        let (levels, body) = if bits.fills(body.map_or(SampleKind::Put, |body| body.kind)) {
+            if let Some(answer) = unmade() {
+                return Ok(Some(answer));
+            }
+            let Some(whole) = self.filled(engine, body)? else {
+                return Ok(None);
+            };
+            filled = whole;
+            (filled.levels, Some(&filled.body))
+        } else {
+            (bits.levels(), body)
+        };
+        let mut own = stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(levels));
+        // A change of its settings may store new levels before the write is sent, which then rides
+        // by those its body was read with. A build whose writes state none sends it with options.
+        if own.get().is_none() && bits.says_more() {
+            let Some(read) = OwnLevels::by(levels) else {
+                return Ok(None);
+            };
+            own = read;
+        }
+        let asks = stated.and_then(WriteStatements::asks);
+        Ok(Some(send(&WriteOwn {
+            levels: own,
+            body,
+            asks: asks.as_ref(),
+        })))
+    }
+
+    /// `body` with what the publisher sends each write with laid under it, for a publisher whose
+    /// writes carry something of its own ([`PublisherBits::fills`]); `None` for one that retries
+    /// them.
+    // Out of line: a write of a publisher that sends nothing of its own holds none of it.
+    #[inline(never)]
+    fn filled<'a>(
+        &'a self,
+        engine: &'a crate::session::EngineHold,
+        body: Option<&WriteBody<'a>>,
+    ) -> Result<Option<Filled<'a>>, ZResult> {
+        #[cfg(feature = "publisher-settings")]
+        let (sends, metadata) = self.sending(engine);
+        #[cfg(feature = "publisher-settings")]
+        let bits = sends.bits;
+        #[cfg(not(feature = "publisher-settings"))]
+        let bits = self.bits(engine);
+        #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
+        if crate::publish_retry::retry_of(sends.retry).is_some() {
+            return Ok(None);
+        }
+        let mut body = body
+            .cloned()
+            .unwrap_or(const { WriteBody::of_kind(SampleKind::Put) });
+        self.fill(
+            engine,
+            bits,
+            #[cfg(feature = "publisher-settings")]
+            &metadata,
+            &mut body,
+        )?;
+        Ok(Some(Filled {
+            levels: bits.levels(),
+            body,
+            #[cfg(feature = "publisher-settings")]
+            _metadata: metadata,
+        }))
     }
 
     /// The next time of the session `engine` runs, as `z_timestamp_new` gives it, or its code.
@@ -2486,37 +2618,32 @@ impl WriteFilter {
         }
         let put = 'put: {
             // A bare write is the row's facts, which the engine reads how it rides by before it
-            // takes anything, with what it brings of its own: the levels the write states laid
-            // over them, and its body. One that is not plain on the node, or whose publisher
-            // carries more than those facts (its record, the session's time), is sent with all of
-            // it, over what every put starts from.
+            // takes anything, with all it carries: the levels the write states laid over them, and
+            // its body with the publisher's own under it. One that is not plain on the node, or
+            // whose publisher retries it, is sent with all of it, over what every put starts from.
             let mut bare;
             let opts = match opts {
                 Some(opts) => opts,
                 None => {
-                    if let Some(facts) = self.facts(engine).filter(|facts| {
-                        !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more()
-                    }) {
-                        let asks = stated.and_then(WriteStatements::asks);
-                        let own = WriteOwn {
-                            levels: stated.map_or(OwnLevels::NONE, |stated| {
-                                stated.own_levels(facts.levels())
-                            }),
-                            body,
-                            asks: asks.as_ref(),
+                    if let Some(facts) = self.facts(engine) {
+                        let held = || {
+                            engine
+                                .holds_back(self.id())
+                                .then_some(FilteredPut::Suppressed)
                         };
-                        let put = engine.publish_filtered(
-                            self.id(),
-                            payload,
-                            FilteredWrite::Bare(facts, own),
-                        );
-                        if put != FilteredPut::NotPlain {
-                            break 'put put;
+                        let put = self.bare_write(engine, facts, body, stated, held, |own| {
+                            let write = FilteredWrite::Bare(facts, *own);
+                            engine.publish_filtered(self.id(), payload, write)
+                        });
+                        match put {
+                            Ok(None | Some(FilteredPut::NotPlain)) => {}
+                            Ok(Some(put)) => break 'put put,
+                            Err(code) => return code,
                         }
                     }
                     bare = put_options();
                     if let Some(body) = body {
-                        body.clone().lay_on(&mut bare);
+                        body.clone().lay_under(&mut bare);
                     }
                     &mut bare
                 }
@@ -2728,8 +2855,8 @@ impl WriteFilter {
     }
 
     /// Have the plain form its filter's row keeps follow what the publisher sends its writes with
-    /// now: stated again from the levels its word holds, and none where a bare write carries more
-    /// than those levels (`PublisherBits::says_more`) or the encoding it was declared with. What
+    /// now: stated again from the levels its word holds, as one of writes that carry a body where the
+    /// publisher sends something of its own after the key (`PublisherBits::fills`). What
     /// every change of its settings and of its metadata ends with, under a hold of its own past
     /// the reach the change told its row, which lets go of the form. The word is read under that
     /// hold, so of two changes at once the last to end leaves the form of what both stored.
@@ -2738,11 +2865,7 @@ impl WriteFilter {
         // A session closed meanwhile keeps no row, and no form to follow.
         let _ = self.change(engine, |held| {
             let bits = PublisherBits(self.word_held(held).load(Ordering::Relaxed));
-            if bits.says_more() || bits.encoding().is_some() {
-                held.withdraw_plain();
-            } else {
-                held.state_plain();
-            }
+            held.state_plain(bits.fills(SampleKind::Put));
             ((), None)
         });
     }
@@ -3395,6 +3518,26 @@ impl SendParts {
         }
     }
 
+    /// Whether the options moved in an attachment.
+    fn attaches(&self) -> bool {
+        matches!(&*self.attachment, Ok(Some(_)))
+    }
+
+    /// What a write of `kind` brings after its key ([`Self::body`]) with the attachment `stated`
+    /// states, where a door states any; `None` for a put of its payload alone.
+    fn brought<'a>(
+        &'a self,
+        kind: SampleKind,
+        stated: Option<&'a WriteStatements>,
+    ) -> Option<WriteBody<'a>> {
+        let stated = stated.and_then(WriteStatements::attachment);
+        (kind == SampleKind::Del || self.carry() || stated.is_some()).then(|| {
+            let mut body = self.body(kind);
+            body.attachment = body.attachment.or(stated);
+            body
+        })
+    }
+
     /// The options a write of `kind` is sent with: what every put starts from ([`put_options`])
     /// with what these parts carry over it ([`Self::body`]), and `levels`, what
     /// [`Self::levels`] read of them. One body for the four write doors, out of line so that no
@@ -3402,7 +3545,7 @@ impl SendParts {
     #[inline(never)]
     fn options(&self, kind: SampleKind, levels: Option<QosLevels>) -> PublishOptions<'_> {
         let mut opts = put_options();
-        self.body(kind).lay_on(&mut opts);
+        self.body(kind).lay_under(&mut opts);
         if let Some(levels) = levels {
             levels.apply(&mut opts);
         }
@@ -3507,13 +3650,12 @@ mod put_options_tests {
     use wz_session_core::sample::SampleKind;
 
     use super::{
-        put_options, z_delete_options_default, z_delete_options_t,
-        z_publisher_delete_options_default, z_publisher_delete_options_t,
-        z_publisher_options_default, z_publisher_options_t, z_publisher_put_options_default,
-        z_publisher_put_options_t, z_put_options_default, z_put_options_t, z_timestamp_t,
-        SendFacts, SendParts, DELETE_DEFAULTS, DELETE_SEND, PUBLISHER_DEFAULTS,
-        PUBLISHER_DELETE_DEFAULTS, PUBLISHER_DELETE_SEND, PUBLISHER_PUT_DEFAULTS,
-        PUBLISHER_PUT_SEND, PUT_DEFAULTS, PUT_SEND,
+        z_delete_options_default, z_delete_options_t, z_publisher_delete_options_default,
+        z_publisher_delete_options_t, z_publisher_options_default, z_publisher_options_t,
+        z_publisher_put_options_default, z_publisher_put_options_t, z_put_options_default,
+        z_put_options_t, z_timestamp_t, SendFacts, SendParts, DELETE_DEFAULTS, DELETE_SEND,
+        PUBLISHER_DEFAULTS, PUBLISHER_DELETE_DEFAULTS, PUBLISHER_DELETE_SEND,
+        PUBLISHER_PUT_DEFAULTS, PUBLISHER_PUT_SEND, PUT_DEFAULTS, PUT_SEND,
     };
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
     use crate::result::Z_EINVAL;
@@ -4170,65 +4312,6 @@ mod put_options_tests {
                 levels.plain_params(),
                 stated.plain_put_params(),
                 "{levels:?}"
-            );
-        }
-    }
-
-    /// A publisher declared with an encoding asks for no plain way, its encoding with a schema or
-    /// without one, as a put its levels and its encoding are laid over states none: a plain Put
-    /// carries no encoding, so a put of the publisher that brings nothing of its own is sent the
-    /// general way, with the declared encoding. Turned red by a `publisher_ask` that asks for
-    /// the way of a publisher declared with an encoding, whose bare puts then leave without it.
-    #[test]
-    fn a_publisher_declared_with_an_encoding_keeps_no_plain_way() {
-        use super::{PicoLevels, PublisherBits, QosLevels};
-        use crate::encoding::{
-            z_encoding_from_str, z_encoding_loan_mut, z_encoding_move,
-            z_encoding_set_schema_from_substr, z_owned_encoding_t,
-        };
-        for schema in [false, true] {
-            let mut moved_in = z_owned_encoding_t::null_value();
-            // SAFETY: every pointer is to a live value of this frame; the encoding is taken once and
-            // left alone until its hold is dropped.
-            let encoding = unsafe {
-                assert_eq!(
-                    z_encoding_from_str(&mut moved_in, c"text/plain".as_ptr()),
-                    crate::result::Z_OK
-                );
-                if schema {
-                    assert_eq!(
-                        z_encoding_set_schema_from_substr(
-                            z_encoding_loan_mut(&mut moved_in),
-                            c"s".as_ptr(),
-                            1
-                        ),
-                        crate::result::Z_OK
-                    );
-                }
-                crate::encoding::take_moved_encoding(z_encoding_move(&mut moved_in).cast())
-            }
-            .expect("CONTROL: the moved encoding is taken");
-            let levels = QosLevels::pico_default();
-            let mut stated = put_options();
-            levels.apply(&mut stated);
-            stated.set_encoding_ref(encoding.view());
-            assert_eq!(
-                stated.plain_put_params(),
-                None,
-                "CONTROL: a put that carries an encoding is not plain"
-            );
-            let plain = |encoding: Option<wz_session_core::sample::EncodingRef<'_>>| {
-                let bits = PublisherBits::of(levels, encoding.map(|of| of.packed_id)).unwrap();
-                let mode = wz_session_core::WhatAmI::Client;
-                match super::publisher_ask(mode, bits, encoding, None) {
-                    crate::session::RowAsk::WriteFilter { plain, .. } => plain,
-                    crate::session::RowAsk::Listener(_) => panic!("a publisher is a write filter"),
-                }
-            };
-            assert!(!plain(Some(encoding.view())), "with a schema: {schema}");
-            assert!(
-                plain(None),
-                "CONTROL: one with no encoding asks for the way"
             );
         }
     }
@@ -5228,6 +5311,8 @@ pub(crate) struct WriteOf {
     pub(crate) kind: SampleKind,
     pub(crate) options: *const c_void,
     facts: &'static SendFacts,
+    /// Whether the door asked the publisher's plan for this write and found none that stands.
+    asked: bool,
 }
 
 impl WriteOf {
@@ -5237,6 +5322,7 @@ impl WriteOf {
             kind: SampleKind::Put,
             options: options.cast(),
             facts: &PUT_SEND,
+            asked: false,
         }
     }
 
@@ -5246,6 +5332,7 @@ impl WriteOf {
             kind: SampleKind::Del,
             options: options.cast(),
             facts: &DELETE_SEND,
+            asked: false,
         }
     }
 
@@ -5255,6 +5342,7 @@ impl WriteOf {
             kind: SampleKind::Put,
             options: options.cast(),
             facts: &PUBLISHER_PUT_SEND,
+            asked: false,
         }
     }
 
@@ -5264,6 +5352,7 @@ impl WriteOf {
             kind: SampleKind::Del,
             options: options.cast(),
             facts: &PUBLISHER_DELETE_SEND,
+            asked: false,
         }
     }
 
@@ -5276,6 +5365,7 @@ impl WriteOf {
             kind: SampleKind::Put,
             options: options.cast(),
             facts: &ADVANCED_PUT_SEND,
+            asked: false,
         }
     }
 
@@ -5286,6 +5376,7 @@ impl WriteOf {
             kind: SampleKind::Del,
             options: core::ptr::null(),
             facts: &ADVANCED_DELETE_SEND,
+            asked: false,
         }
     }
 }
@@ -5355,18 +5446,10 @@ pub(crate) unsafe fn write_family(
         // The options' moved values are taken first and what they came to held, so the payload is
         // taken after them whatever that was.
         let parts = SendParts::of(write.options, write.facts);
-        // A write that states no more than its levels beside what it carries is sent from its
-        // publisher's plan where one stands. A put that states nothing at all, of one piece, asked it
-        // at its door (`bare_put`).
+        // A write that states nothing of where it goes is sent from its publisher's plan where one
+        // stands, which a put that states nothing at all asked at its door (`bare_put`).
         if let WriteSource::Publisher(publisher) = source {
-            let asked = write.kind == SampleKind::Put
-                && write.options.is_null()
-                && stated.is_none()
-                && held_payload(payload).is_none_or(|held| held.flat().is_some());
-            if !asked
-                && retry == DoorRetry::NONE
-                && stated.is_none_or(WriteStatements::goes_by_plan)
-            {
+            if !write.asked && retry == DoorRetry::NONE {
                 if let Some(answer) = kept_write(publisher, payload, write.kind, &parts, stated) {
                     return answer;
                 }
@@ -5437,14 +5520,15 @@ pub(crate) unsafe fn write_family(
 }
 
 /// A write of the publisher at `publisher` with the options that made `parts`, sent from the plan a
-/// take of its filter kept, as a bare put is ([`bare_put`]), with what the parts carry after its
-/// key and riding by the levels `stated` lays over the publisher's where it states any. The payload
-/// is read where the program holds it, in however many pieces, and spent once the write is
-/// answered. `stated`, where a door states anything, states its levels and what it asks of the faces
-/// alone ([`WriteStatements::goes_by_plan`]) and is told what became of the write. `None`, with
-/// nothing sent and the payload not spent, for what the family answers: no plan, as a publisher
-/// addressed to one node keeps none, no payload for a put, an attachment refused its join, levels
-/// the options state, or nodes named on a session that lets none be addressed.
+/// take of its filter kept, as a bare put is ([`bare_put`]), with all it carries after its key
+/// and riding by the levels `stated` lays over the publisher's where it states any
+/// ([`WriteFilter::bare_write`]). The payload is read where the program holds it, in however many
+/// pieces, and spent once the write is answered. `stated`, where a door states anything, states no
+/// more than a plan is sent with ([`WriteStatements::goes_by_plan`]) and is told what became of the
+/// write. `None`, with nothing sent and the payload not spent, for what the family answers: no plan,
+/// as a publisher addressed to one node keeps none, no payload for a put, an attachment refused its
+/// join, levels the options state, a statement refused, or nodes named on a session that lets none
+/// be addressed.
 ///
 /// # Safety
 /// As [`bare_put`]'s, `payload` read only for a put.
@@ -5458,11 +5542,16 @@ unsafe fn kept_write(
     if parts.sent_attachment().is_err() || !matches!(parts.levels(), Ok(None)) {
         return None;
     }
-    let body = (kind == SampleKind::Del || parts.carry()).then(|| parts.body(kind));
+    if stated.is_some_and(|stated| {
+        !stated.goes_by_plan() || stated.admitted(parts.attaches(), None).is_err()
+    }) {
+        return None;
+    }
+    let body = parts.brought(kind, stated);
     let send = |run: &RunRef<'_>| {
         // SAFETY: the caller's.
         unsafe {
-            on_plan(publisher, |engine, filter, facts| {
+            on_plan(publisher, |engine, publisher, facts| {
                 // A write that names nodes is refused by the family where its session lets none be
                 // addressed.
                 #[cfg(feature = "publication-targets")]
@@ -5471,14 +5560,13 @@ unsafe fn kept_write(
                 {
                     return None;
                 }
-                let asks = stated.and_then(WriteStatements::asks);
-                let own = WriteOwn {
-                    levels: stated
-                        .map_or(OwnLevels::NONE, |stated| stated.own_levels(facts.levels())),
-                    body: body.as_ref(),
-                    asks: asks.as_ref(),
-                };
-                engine.publish_kept_own(filter, run, facts, &own)
+                // A write the publisher cannot fill is refused by the family.
+                let unkept = || (!engine.may_be_kept(publisher.id())).then_some(None);
+                publisher
+                    .bare_write(engine, facts, body.as_ref(), stated, unkept, |own| {
+                        engine.publish_kept_own(publisher.id(), run, facts, own)
+                    })
+                    .ok()??
             })
         }
     };
@@ -5499,12 +5587,22 @@ unsafe fn kept_write(
     Some(publish_code(sent))
 }
 
+/// What asking a publisher's plan for a put that states nothing came to ([`bare_put`]).
+enum BarePut {
+    /// Sent, with what the door answers.
+    Sent(ZResult),
+    /// Not sent: no plan stands for it, or none did as it was asked.
+    NoPlan,
+    /// Not asked as it is: a put with no payload, or one of a publisher whose writes carry more
+    /// than their payload.
+    NotBare,
+}
+
 /// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
 /// from the plan a take of its filter kept (`SessionApi::publish_kept`), before the write is made
 /// the family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
 /// family's judgements give such a put. The payload is read where the program holds it and spent
-/// once the put is answered. `None`, with nothing sent and nothing spent, for what the family
-/// answers: no plan, no payload, or one of several pieces.
+/// once the put is answered; nothing is spent where none was sent.
 ///
 /// # Safety
 /// `publisher` is null or a live loan; `payload` as [`write_family`] requires a put's.
@@ -5512,20 +5610,49 @@ unsafe fn kept_write(
 unsafe fn bare_put(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
-) -> Option<ZResult> {
+) -> BarePut {
     // SAFETY: the caller's.
-    let run = unsafe { held_payload(payload) }?.flat()?;
+    let Some(held) = (unsafe { held_payload(payload) }) else {
+        return BarePut::NotBare;
+    };
     // SAFETY: the caller's.
     let sent = unsafe {
-        on_plan(publisher, |engine, filter, facts| {
-            engine.publish_kept(filter, run, facts)
+        on_plan(publisher, |engine, publisher, facts| {
+            // What the publisher carries is read only once no plan of a put of a payload alone
+            // stands: one of a publisher whose writes carry more never does.
+            let sent = match held.flat() {
+                Some(run) => engine.publish_kept(publisher.id(), run, facts),
+                None => put_pieces(engine, publisher.id(), held, facts),
+            };
+            Some(sent.ok_or_else(|| {
+                PublisherBits(facts.word().load(Ordering::Relaxed)).fills(SampleKind::Put)
+            }))
         })
-    }?;
-    #[cfg(test)]
-    send_rows::keep();
-    // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
-    unsafe { crate::bytes::z_bytes_drop(payload) };
-    Some(publish_code(sent))
+    };
+    match sent {
+        Some(Ok(sent)) => {
+            #[cfg(test)]
+            send_rows::keep();
+            // SAFETY: the caller's payload, let go of once: its bytes were read above and not
+            // kept.
+            unsafe { crate::bytes::z_bytes_drop(payload) };
+            BarePut::Sent(publish_code(sent))
+        }
+        Some(Err(true)) => BarePut::NotBare,
+        Some(Err(false)) | None => BarePut::NoPlan,
+    }
+}
+
+/// [`bare_put`]'s send of a payload of several pieces, each read where it lies.
+// Out of line: the walk of the pieces is no part of the frame a put of one piece goes through.
+#[inline(never)]
+fn put_pieces(
+    engine: &crate::session::EngineHold,
+    filter: wz_capi_port::FilterId,
+    held: &ByteBuf,
+    facts: &FilterFacts,
+) -> Option<Result<usize, FanoutError>> {
+    held.lend_run(|run| engine.publish_kept_own(filter, run, facts, &WriteOwn::NONE))
 }
 
 /// The payload a put moves in, read where the program holds it; `None` for a null place or one that
@@ -5542,27 +5669,23 @@ unsafe fn held_payload<'a>(payload: *mut z_moved_bytes_t) -> Option<&'a ByteBuf>
     unsafe { crate::bytes::bytes_ref(core::ptr::addr_of!((*payload)._this).cast()) }
 }
 
-/// Have `send` send a write of the publisher at `publisher` from the plan a take of its filter kept,
-/// handed the publisher's engine, its filter and its row's facts; `None` where none stands, nothing
-/// sent, and for a publisher whose session is gone or protects its samples, which the general path
-/// answers. A plan stands
+/// What `send` answers for a write of the publisher at `publisher` from the plan a take of its
+/// filter kept, handed the publisher's engine, the publisher and its row's facts; `None`, with
+/// `send` not asked, for a publisher whose session is gone or protects its samples, which the
+/// general path answers. A plan stands
 /// only for a put no door judgement would turn from the plain way: a session closed or not
 /// started keeps none (the take keeps one only of an open, started session, and the engine reads
-/// none once its close began), and a publisher's word comes to say more than its row's facts
-/// only by a change that withdraws the row's plain way first (`WriteFilter::change_held`,
-/// `WriteFilter::change_metadata`), which forgets every plan.
+/// none once its close began), and a publisher's writes come to carry more than its row's facts
+/// only by a change that states the row's plain way again as one of such writes
+/// (`WriteFilter::follow_plain`), which forgets every plan.
 ///
 /// # Safety
 /// `publisher` is null or a live loan.
 #[inline(always)]
-unsafe fn on_plan(
+unsafe fn on_plan<R>(
     publisher: *const z_loaned_publisher_t,
-    send: impl FnOnce(
-        &crate::session::EngineHold,
-        wz_capi_port::FilterId,
-        &FilterFacts,
-    ) -> Option<Result<usize, FanoutError>>,
-) -> Option<Result<usize, FanoutError>> {
+    send: impl FnOnce(&crate::session::EngineHold, &WriteFilter, &FilterFacts) -> Option<R>,
+) -> Option<R> {
     // SAFETY: the caller's.
     let handle = unsafe { filtered_at(publisher.cast()) }?.reach()?;
     // A put a sample judge protects is sent as the judge frames it, never from a plan.
@@ -5571,7 +5694,7 @@ unsafe fn on_plan(
         return None;
     }
     let facts = handle.publisher.facts(&handle.engine)?;
-    send(&handle.engine, handle.publisher.id(), facts)
+    send(&handle.engine, handle.publisher, facts)
 }
 
 /// Send a write on a session's key, [`write_family`]'s for a session. The text the key holds is
@@ -5610,7 +5733,7 @@ unsafe fn send_on_session<'a>(
         let policy = Some(&state.ext.policy);
         #[cfg(not(feature = "publication-options"))]
         let policy = None;
-        if let Err(code) = stated.admitted(Some(&*opts), policy) {
+        if let Err(code) = stated.admitted(opts.attachment.is_some(), policy) {
             return code;
         }
         #[cfg(feature = "publication-targets")]
@@ -5671,12 +5794,12 @@ unsafe fn send_on_session<'a>(
     publish_code(sent)
 }
 
-/// Send a write through a declared publisher, [`write_family`]'s for a publisher. A write for which
-/// the door states no more than its levels beside what its options carry is made no options: it goes
-/// the plain way the publisher's filter keeps, with what it brings after its key and riding by those
-/// levels ([`WriteFilter::publish_stated`]). A retry the publisher's session does not let a
-/// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which the
-/// write is then sent with. A publisher undeclared or dropped is
+/// Send a write through a declared publisher, [`write_family`]'s for a publisher. A write that states
+/// no more than its publisher's plan is sent with ([`WriteStatements::goes_by_plan`]) is made no
+/// options: it goes the plain way the publisher's filter keeps, with what it brings after its key and
+/// riding by the levels it states ([`WriteFilter::publish_stated`]). A retry the publisher's session
+/// does not let a publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options,
+/// which the write is then sent with. A publisher undeclared or dropped is
 /// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
 /// null pointer `Z_ERR_NULL`. `levels` is what the options stated ([`SendParts::levels`]): none for
 /// a publisher's own doors, whose levels are its declaration's.
@@ -5706,15 +5829,18 @@ unsafe fn send_on_publisher<'a>(
     let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.goes_by_plan()))
         .then(|| parts.options(kind, levels));
     // Options made carry the body themselves.
-    let body =
-        (opts.is_none() && (kind == SampleKind::Del || parts.carry())).then(|| parts.body(kind));
+    let body = if opts.is_none() {
+        parts.brought(kind, stated)
+    } else {
+        None
+    };
     #[cfg(feature = "publish-retry")]
     if let Some(opts) = &mut opts {
         opts.admission_retry = retry;
     }
     if let Some(stated) = stated {
         // A publisher's write is admitted by no session's policy (`crate::publication`).
-        if let Err(code) = stated.admitted(opts.as_ref(), None) {
+        if let Err(code) = stated.admitted(parts.attaches(), None) {
             return code;
         }
         // A set of nodes is admitted by what the publisher kept of its session's policy as it was
@@ -5967,8 +6093,8 @@ pub(crate) unsafe fn publisher_asks<'k>(
 
 /// What the session's declaration is asked of a publisher that sends with `bits`, declared with
 /// `encoding`, addressed to `node` alone (`None` for every node): its write filter, which counts
-/// subscribers. A put of one declared with an encoding never goes the plain way, as a plain Put
-/// carries none.
+/// subscribers. Each may go the plain way, one declared with an encoding as a write that carries it
+/// (`WriteFilter::fill`).
 fn publisher_ask<'k>(
     mode: wz_session_core::WhatAmI,
     bits: PublisherBits,
@@ -5981,7 +6107,7 @@ fn publisher_ask<'k>(
         (bits.0, 0),
         node,
         encoding.and_then(|encoding| encoding.schema),
-        encoding.is_none(),
+        true,
     )
 }
 
@@ -6036,15 +6162,18 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
+    let mut write = WriteOf::publisher_put(options);
     if options.is_null() {
-        if let Some(answer) = bare_put(publisher, payload) {
-            return answer;
+        match bare_put(publisher, payload) {
+            BarePut::Sent(answer) => return answer,
+            BarePut::NoPlan => write.asked = true,
+            BarePut::NotBare => {}
         }
     }
     write_family(
         WriteSource::Publisher(publisher),
         payload,
-        WriteOf::publisher_put(options),
+        write,
         DoorRetry::NONE,
         None,
     )
@@ -7836,8 +7965,11 @@ mod tests {
 
     /// A put through a publisher reads no row of its session beside the send's own take: its QoS
     /// and the packed id of its encoding are the handle's, so neither a put with options nor a bare
-    /// one asks the engine for its filter's row, and one whose declared encoding has a schema
-    /// reads the schema from the row alone. Turned red by a put that reads its facts from the row.
+    /// one asks the engine for its filter's row, nor does one whose declared encoding has a schema
+    /// where its filter holds the put back: the body is made for a put that is sent. Turned red by
+    /// a put that reads its facts from the row, or that is filled before its filter is asked. The
+    /// CONTROL, a schema read for a put that is sent, is `crate::publication`'s
+    /// `a_declared_schema_is_read_once_for_each_put`.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -7946,8 +8078,8 @@ mod tests {
         put(&schemed);
         assert_eq!(
             crate::write_filter::row_reads(),
-            before + 1,
-            "CONTROL: the schema alone is read from the row, by the put that carries options"
+            before,
+            "a schema is not read for a put its filter holds back"
         );
         // SAFETY: the publisher declared above, let go of once here, then the session.
         unsafe {
@@ -8255,11 +8387,8 @@ mod tests {
             SampleKind::Put,
             Reliability::Reliable,
         );
-        sample.payload_cell = pool.payload_cell(at);
-        assert!(
-            sample.payload_cell.is_some(),
-            "the payload lies in the pool"
-        );
+        sample.payload_cell = pool.payload_cell();
+        assert!(sample.payload_cell.is_some(), "the pool's count is atomic");
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let mut kept = core::mem::ManuallyDrop::new(
@@ -8270,7 +8399,11 @@ mod tests {
             at,
             "read where the link lent it"
         );
-        assert_eq!(kept.sample.payload_cell, sample.payload_cell);
+        assert_eq!(
+            kept.sample.payload_cell.map(|cell| cell.word()),
+            Some(link.head().cast::<u8>()),
+            "its clones share the buffer it holds"
+        );
         assert_eq!(kept.sample.keyexpr, "demo/counted");
         assert_ne!(
             kept.sample.keyexpr.as_ptr(),

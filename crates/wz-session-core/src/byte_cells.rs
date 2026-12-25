@@ -205,7 +205,9 @@ const _: () = assert!(
 /// that holder for the table's place, a word more per buffer of the session's memory.
 ///
 /// A handle, as a lent table is: a copy names the same buffers.
+// Laid out alike whatever its flag, so a [`PayloadCell`] names a handle without its flag.
 #[derive(Debug)]
+#[repr(C)]
 pub struct CountedByteCells<F: CellFlag = Cell<bool>> {
     cells: NonNull<u8>,
     size: usize,
@@ -332,15 +334,28 @@ impl<F: CellFlag> CountedByteCells<F> {
             .count()
     }
 
-    /// The head of the buffer whose bytes hold `at`, as a payload lent from it names it to a holder
-    /// that may keep a share of it ([`PayloadCell`]); `None` for an address in no buffer of the
-    /// table, and for a table whose count is not atomic, whose buffers no holder on another thread
-    /// may share.
-    pub fn payload_cell(&self, at: *const u8) -> Option<PayloadCell> {
-        if !<F::Count as CountCell>::ATOMIC {
+    /// This handle, as a payload lent from one of the table's buffers names it to a holder that may
+    /// keep a share of that buffer ([`PayloadCell`]); `None` for a table whose count is not atomic,
+    /// whose buffers no holder on another thread may share.
+    pub fn payload_cell(&self) -> Option<PayloadCell<'_>> {
+        <F::Count as CountCell>::ATOMIC.then(|| {
+            let handle = NonNull::from(self).cast::<u8>().as_ptr();
+            // SAFETY: a handle is aligned to a word, so its address with the low bit set is not 0.
+            let word = unsafe { NonNull::new_unchecked(handle.wrapping_add(BY_TABLE)) };
+            PayloadCell(word, PhantomData)
+        })
+    }
+
+    /// The head of the buffer whose bytes hold `at`, for a holder that is to share it: `None`
+    /// while the table has no other buffer free, so its links can read on beside a share kept, and
+    /// for an address in no buffer.
+    // Out of line: asked where a payload is kept, never where one is handed.
+    #[inline(never)]
+    fn shared_head(&self, at: *const u8) -> Option<NonNull<CellHead<F::Count>>> {
+        if self.in_use() >= self.count {
             return None;
         }
-        self.head_of(at).map(|head| PayloadCell(head.cast::<u8>()))
+        self.head_of(at)
     }
 
     /// The head of the buffer whose bytes hold `at`, `None` for an address in no buffer of the
@@ -356,17 +371,55 @@ impl<F: CellFlag> CountedByteCells<F> {
     }
 }
 
-/// The head of the receive buffer a lent payload lies in ([`CountedByteCells::payload_cell`]): a
-/// [`CellHead`] of an atomic count, 16 bytes aligned to 16, whose count a holder that keeps the
-/// payload adds itself to and lets go of on any thread; the buffer is its table's again when the
-/// count reaches 0. Named only while the read that lent the payload holds the buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PayloadCell(NonNull<u8>);
+/// Set in the word of a [`PayloadCell`] that names its buffer's table: a head is aligned to 16 and
+/// a table's handle to a word, so neither's address has it.
+const BY_TABLE: usize = 1;
 
-impl PayloadCell {
-    /// The head's address.
-    pub fn head(self) -> NonNull<u8> {
+/// Where the receive buffer a lent payload lies in is found, in one word: its table
+/// ([`CountedByteCells::payload_cell`]), or the buffer's head itself once a holder shares it
+/// ([`Self::of_head`]). Which buffer it is, and whether it may be shared, is asked by the holder
+/// that keeps the payload ([`Self::head`]): most are read and let go. Named only while the read
+/// that lent the payload, or a share, holds the buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayloadCell<'a>(NonNull<u8>, PhantomData<&'a ()>);
+
+impl PayloadCell<'_> {
+    /// The buffer behind `head`, which a share of it names.
+    pub fn of_head<C: CountCell>(head: NonNull<CellHead<C>>) -> Self {
+        Self(head.cast::<u8>(), PhantomData)
+    }
+
+    /// The cell a word of [`Self::word`] is of, when it names its buffer by its table: `None` for
+    /// the address of a head.
+    ///
+    /// # Safety
+    /// A `word` with its low bit set is one of [`Self::word`], of a cell whose table's handle still
+    /// lies where it lay.
+    pub unsafe fn by_table(word: NonNull<u8>) -> Option<Self> {
+        ((word.as_ptr() as usize) & BY_TABLE != 0).then_some(Self(word, PhantomData))
+    }
+
+    /// The word this is, aligned to 16 where it is a head's address and to nothing where it names a
+    /// table ([`Self::by_table`]).
+    pub fn word(self) -> NonNull<u8> {
         self.0
+    }
+
+    /// The head of the buffer that holds the payload at `at`, whose count a holder that keeps the
+    /// payload adds itself to and lets go of on any thread: a [`CellHead`] of an atomic count, 16
+    /// bytes aligned to 16. `None` while the table has no other buffer free and for a payload in
+    /// none of its buffers, which a holder copies.
+    ///
+    /// # Safety
+    /// `F` counts as the flag of the table this was named by does.
+    pub unsafe fn head<F: CellFlag>(self, at: *const u8) -> Option<NonNull<CellHead<F::Count>>> {
+        if (self.0.as_ptr() as usize) & BY_TABLE == 0 {
+            return Some(self.0.cast());
+        }
+        let handle = self.0.as_ptr().wrapping_sub(BY_TABLE);
+        // SAFETY: the handle this was named from, which the lifetime keeps in its place, laid out
+        // alike whatever its flag; the caller's for the counts it reads.
+        unsafe { &*handle.cast::<CountedByteCells<F>>() }.shared_head(at)
     }
 }
 
@@ -1382,22 +1435,24 @@ mod tests {
         assert_eq!(table.in_use(), 0);
     }
 
-    /// A payload lent from a counted table is named by its buffer's head only where the count is
-    /// atomic, so a holder on another thread may let its share go; a table of one task's cells
-    /// names none, and its payloads are copied when kept. Turned red by a `payload_cell` that
-    /// names a buffer whose count a share on another thread would race.
+    /// A payload lent from a counted table names the table only where the count is atomic, so a
+    /// holder on another thread may let its share go; a table of one task's cells names none, and
+    /// its payloads are copied when kept. The buffer's head is found from the name while another
+    /// buffer is free, and a head named itself is that head whatever is free. Turned red by a
+    /// `payload_cell` that names a table whose count a share on another thread would race, and by a
+    /// `shared_head` that answers with every buffer held.
     #[cfg(target_has_atomic = "8")]
     #[test]
     fn a_payload_names_its_buffer_only_in_a_table_of_atomic_counts() {
         let mut atomic_memory = Aligned([0; 96]);
         let mut cell_memory = Aligned([0; 96]);
-        // SAFETY: one cell of 48 zero bytes, aligned to 16, in this frame, which outlives
+        // SAFETY: at most two cells of 48 zero bytes, aligned to 16, in this frame, which outlives
         // each table and every claim of it; nothing else claims from either.
         let (atomic, cells) = unsafe {
             (
                 CountedByteCells::<AtomicBool>::within(
                     NonNull::from(&mut atomic_memory).cast::<u8>(),
-                    1,
+                    2,
                     32,
                 )
                 .expect("an atomic table"),
@@ -1410,13 +1465,22 @@ mod tests {
             )
         };
         let shared = atomic.claim().expect("a buffer");
-        let named = atomic.payload_cell(shared.as_slice()[4..].as_ptr());
-        assert_eq!(
-            named.map(PayloadCell::head),
-            Some(shared.head().cast::<u8>())
-        );
-        let kept = cells.claim().expect("a buffer");
-        assert_eq!(cells.payload_cell(kept.as_slice()[4..].as_ptr()), None);
+        let at = shared.as_slice()[4..].as_ptr();
+        let named = atomic.payload_cell().expect("a table of atomic counts");
+        // SAFETY: the table's own flag.
+        let head = |cell: PayloadCell<'_>, at| unsafe { cell.head::<AtomicBool>(at) };
+        assert_eq!(head(named, at), Some(shared.head()));
+        assert_eq!(head(named, NonNull::dangling().as_ptr()), None);
+        let other = atomic.claim().expect("the other buffer");
+        assert_eq!(head(named, at), None, "no buffer is left to read into");
+        let itself = PayloadCell::of_head(shared.head());
+        assert_eq!(head(itself, at), Some(shared.head()));
+        drop(other);
+        assert_eq!(head(named, at), Some(shared.head()));
+        // SAFETY: the words of the two cells above, whose table stands.
+        let read = |cell: PayloadCell<'_>| unsafe { PayloadCell::by_table(cell.word()) }.is_some();
+        assert!(read(named) && !read(itself));
+        assert!(cells.payload_cell().is_none());
     }
 
     /// A counted table lies in cells of whole heads that each hold a head and the buffer, whatever

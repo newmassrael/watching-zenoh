@@ -44,7 +44,7 @@ use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
 use wz_codecs::request::{RequestView, RequestViewVariant};
 
 #[cfg(feature = "request-query")]
-use super::pinned::PinnedQuery;
+use super::pinned::{AskedQuery, PinnedQuery};
 use super::RequestEnvelope;
 use super::{DispatchOutcome, LocalQueryables, QueryDelivered, QueryPeer};
 #[cfg(feature = "request-query")]
@@ -558,8 +558,8 @@ impl QueryPeer {
     /// rules of `Self::dispatch_request_in_place`:
     /// the key resolved through `peer_keyexpr_table` and borrowed where it lies, the frame or the
     /// peer's literal, and composed into `room`, an empty buffer, only where an alias and a suffix
-    /// join; every other part read where the frame lies. The query borrows the frame and nothing of
-    /// `record` or its view. It so borrows the peer's space: a caller that walks with the session's lock let go of keeps the peer's tables unwritten while
+    /// join; every other part read where the frame lies. The query borrows the frame and what
+    /// `record` asks, and nothing of its view. It so borrows the peer's space: a caller that walks with the session's lock let go of keeps the peer's tables unwritten while
     /// it holds the query. `None`, with what the Request owes staged in `pending_final_rids` as its
     /// dispatch stages it, for a record that is no Query (a publication's Final staged where its
     /// key resolves), one the table has no room to owe a Final for, one whose key does not resolve and one past the bounds the face holds queries to. The
@@ -569,7 +569,7 @@ impl QueryPeer {
     #[cfg(feature = "request-query")]
     pub fn pin_request_in_place<'q, 'f: 'q, PS, OS, S>(
         &mut self,
-        record: &InPlaceRecord<'_, 'f>,
+        record: &InPlaceRecord<'q, 'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
         room: &'q mut KeyexprBuf,
         pending_final_rids: &mut S,
@@ -634,7 +634,6 @@ impl QueryPeer {
                 return Ok(None);
             }
         };
-        // A pinned query is handed its value and attachment borrowed, never as ranges.
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if super::request_past_bounds(
             query.parameters,
@@ -646,17 +645,6 @@ impl QueryPeer {
             arrival.owe_final(qos);
             return Ok(None);
         }
-        #[cfg(all(feature = "alloc", feature = "query-value"))]
-        let plain = query.plain_value;
-        #[cfg(all(feature = "alloc", feature = "query-value"))]
-        let (payload, encoding) = match plain {
-            Some(parts) => (Some(parts.payload), Some((parts.packed_id, parts.schema))),
-            None => (None, None),
-        };
-        #[cfg(all(feature = "alloc", not(feature = "query-value")))]
-        let (payload, encoding) = (None, None);
-        #[cfg(not(feature = "alloc"))]
-        let encoding = None;
         // The walk of the query owes its Final once it is over.
         arrival.hand_on();
         Ok(Some(PinnedQuery {
@@ -666,18 +654,12 @@ impl QueryPeer {
             requester: self.requester(),
             keyexpr,
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
-            parameters: query.parameters,
-            attachment: query.attachment,
-            source_info: query.source_info.clone(),
-            #[cfg(feature = "alloc")]
-            payload,
-            encoding,
+            asked: query,
+            // Handed its value and attachment borrowed, never as ranges.
             #[cfg(feature = "alloc")]
             value: None,
             #[cfg(feature = "alloc")]
             attachment_shared: None,
-            #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
-            ts_stack: ask.ts_stack.clone(),
             face: self.face,
             #[cfg(feature = "carries-local-queryable")]
             own: false,
@@ -1530,7 +1512,6 @@ mod tests {
             let mut pinned_finals =
                 crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             let pinned = {
-                let ask = RequestAsk::of(&read_of(&wire), None);
                 let record = InPlaceRecord::of_frame(
                     crate::driver_loop::RecordView::Asked(&ask, None),
                     true,
@@ -1615,12 +1596,13 @@ mod tests {
         let mut pinned = 0;
         for (i, request) in cases.iter().enumerate() {
             let (owned, _) = both(request);
-            let mut room = crate::query::pinned::QueryRoom::default();
+            let (mut room, mut asked) = (crate::query::pinned::QueryRoom::default(), None);
             let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             let query = QueryPeer::default().pin_request(
                 request,
                 &peer,
                 &mut room,
+                &mut asked,
                 &mut finals.of_link(1, 0),
             );
             let staged: Vec<_> = owed(&mut finals);
@@ -1747,12 +1729,13 @@ mod tests {
                     "rid {rid}: the lent pin stages its Final"
                 );
             }
-            let mut room = crate::query::pinned::QueryRoom::default();
+            let (mut room, mut asked) = (crate::query::pinned::QueryRoom::default(), None);
             let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             let pinned = QueryPeer::default().pin_request(
                 &request,
                 &peer,
                 &mut room,
+                &mut asked,
                 &mut finals.of_link(1, 0),
             );
             assert!(pinned.is_none(), "rid {rid}: nor by the owned pin");

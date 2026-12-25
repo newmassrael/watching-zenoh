@@ -1,0 +1,13 @@
+title = "an endpoint's timeout read by the walk that judges its text"
+design = "docs/size/steps/open-in-place.md"
+section = "9"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "fix-c-answers-1223"
+# To repay: reading an endpoint's tout and refusing one that is no number cost nostd +665, pdef +644,
+# api +592 and ship +692 at 4147645c05 against d930f3885d, a defect's price. The lease and the batch
+# have no reader of text to fold stated_number with: 0 B there. The second walk of the pairs is what
+# can go.
+estimate = [60, 230]
+deletes = ["last_config_value", "stated_timeout's own walk of the endpoint's pairs"]

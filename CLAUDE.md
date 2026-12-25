@@ -104,8 +104,8 @@ driver of `deploy/tokio_exit_ratchet.json` (`docs/agent-reference.md`
   the full gate array, the Layer C0 family or the count-guard oracle, which
   hosted CI runs on each push to main. Each lane lands as an item of its own
   with `bash scripts/land.sh`; no branch merges lanes by hand to be judged
-  as one, so the queue returns only the item that broke. The queue's compile
-  of the forms a change reaches (pre-push gate 1l) is a compile check, not a
+  as one, so the queue returns only the item that broke. The compile of
+  the forms a change reaches, after it lands, is a compile check, not a
   lane run. The cost the batch
   of 2026-10-09 shared is shared by the input-keyed receipts: a lane or build
   shape whose key holds a pass is run by nobody again. Do not hold work

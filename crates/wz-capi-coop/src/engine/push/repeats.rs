@@ -390,7 +390,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// delivery of this thread's, `left` moved past each as it is handed: `None` where the read
     /// goes on with no repeat. What the stretch stands on is asked once, before its first Push: the
     /// session open, no link joined, the rows unmoved, which Push they repeat on this frame, their
-    /// subscriber's row, the receive buffer their payloads lie in and whether a let-go is owed.
+    /// subscriber's row, the pool their payloads lie in and whether a let-go is owed.
     /// Between two Pushes one count is asked, which whatever changes those moves
     /// ([`Self::runs_cut`]).
     #[inline(always)]
@@ -440,12 +440,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cold_path();
             return None;
         };
-        // One buffer holds every record of `rest`, so each sample names it, one with no payload as
-        // well. Whether the pool keeps another free is asked once for them: another thread's link may
-        // take the last one while a callback keeps its share, whenever it is asked.
+        // The pool the record lies in is named, with a payload or none: which of its buffers it is, and
+        // whether the links have another, is asked by a callback that keeps the payload.
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = self.rx_shares.cell_of(front);
+            sample.payload_cell = self.rx_shares.cell();
         }
         // A let-go owed already waits for this delivery's end, which a second Push would put off: it is
         // told as one more event, a count no other asking answers.
