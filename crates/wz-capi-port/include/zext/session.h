@@ -38,9 +38,11 @@ typedef uint8_t zext_declaration_kind_t;
  *
  * This section states the order in which a program that runs its own
  * scheduler calls zenoh-pico's run API on the pico C ABI, and what each call
- * does (the example periodic.c runs it). Its one function of this library's
- * own, declared at its end, steps a session the program opened without its
- * read task.
+ * does. Its one function of this library's own, declared at its end, steps a
+ * session the program opened without its read task.
+ * @arm(multi-threaded)
+ * The example periodic.c runs it in the multi-threaded arm.
+ * @arm-end
  *
  *   1 open       z_open.
  * @arm(multi-threaded)
