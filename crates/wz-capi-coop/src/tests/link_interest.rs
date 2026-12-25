@@ -1038,6 +1038,9 @@ mod searches {
     use wz_runtime_coop::ClockSource;
     use wz_session_core::driver_loop::RecordKind;
 
+    /// More than a tick of the KeepAlives of a listener whose lease is 3 s, within its peer's lease.
+    const TICK_MS: u64 = 1_100;
+
     /// More reads than the listener needs to answer the Interest.
     const READS: usize = 256;
 
@@ -1420,19 +1423,34 @@ mod searches {
     /// read's step that takes the face's place without that lock (`DirectSink::sends`).
     #[test]
     fn a_declaration_made_while_the_read_sends_a_keep_alive_reaches_the_peer() {
-        every_schedule(|sim| {
+        let at_once = Arc::new(AtomicUsize::new(0));
+        let seen_at_once = at_once.clone();
+        every_schedule(move |sim| {
             let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100, 3_000);
             sim.spend_idle_waits();
-            // Past the listener's own tick and within the lease its peer holds.
-            sim.advance_ms(2_000);
+            {
+                // The tick the handshake spoke in ends, so the next ends silent and is sent for.
+                let _turned = sim.beside(&listener);
+                sim.advance_ms(TICK_MS);
+                sim.turns_to_rest();
+            }
+            sim.advance_ms(TICK_MS);
+            let due_us = sim.clock().now_us();
             a_declaration_beside(sim, &listener, &peer, |engine| {
                 let sent = || engine.takes.keep_alives.load(Ordering::SeqCst);
                 let before = sent();
                 reads_until(sim, engine, "the KeepAlive sent by the read", || {
                     sent() > before
                 });
+                if sim.clock().now_us() == due_us {
+                    seen_at_once.fetch_add(1, Ordering::SeqCst);
+                }
             });
         });
+        assert!(
+            at_once.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read finds the KeepAlive due and sends it"
+        );
     }
 
     /// A link's Interest is answered under the hold the program's sends on that link are written
