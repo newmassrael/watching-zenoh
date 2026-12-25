@@ -225,6 +225,26 @@ fn an_endpoint_that_closes_at_expiry_gives_its_own_link_the_clock() {
     assert_eq!(clocked(tls.of_listen(other, "")), Some(false));
 }
 
+/// The listeners of a session are refused by the first QUIC one whose text says its datagrams' size
+/// wrong, a text of another link's keys passed over (the CONTROL). Turned red by a listener not
+/// asked (`listeners_tuned`).
+#[test]
+fn a_quic_listener_whose_tuning_is_no_value_is_told() {
+    let listen = |endpoints: [&str; 2]| listeners_tuned(&endpoints.map(String::from));
+    let other = "tcp/127.0.0.1:0#initial_mtu=wide";
+    assert_eq!(
+        listen([other, "quic/127.0.0.1:0#initial_mtu=1400"]),
+        Ok(()),
+        "CONTROL"
+    );
+    for quic in ["quic", "quic-datagram"] {
+        let stated = std::format!("{quic}/127.0.0.1:0#initial_mtu=wide");
+        let said = "could not parse QUIC endpoint's initial_mtu value `wide`: \
+                    invalid digit found in string";
+        assert_eq!(listen([other, &stated]), Err(said.into()));
+    }
+}
+
 /// Made for links that read their material where each is made, an endpoint's dial its material
 /// cannot make, or one told its files were not read, is refused as it is dialled while the
 /// session's other dials are made; an endpoint's listener that cannot be made refuses the value and

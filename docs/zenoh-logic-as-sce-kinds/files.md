@@ -777,6 +777,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/world_time.rs` | excluded: test | The time base a unit test's sessions and scouts run on; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
 | `crates/wz-capi-pico/src/zext_headers.rs` | excluded: test | Where this crate's tests read the headers of its own doors; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/zext_headers/place.rs` | excluded: test | The directory of those headers, compiled for the tests of this crate and of the doors' library alone (`#[cfg(test)]` in both). |
 | `crates/wz-capi-pico/src/zid.rs` | S7 | |
 | `crates/wz-capi-port/src/abi_places.rs` | S7 | |
 | `crates/wz-capi-port/src/answering.rs` | S7 | |
@@ -918,6 +919,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-link-lwip/src/tcp.rs` | S9 | |
 | `crates/wz-link-lwip/src/tx_pool.rs` | S9 | |
 | `crates/wz-link-quic/src/lib.rs` | S9 | |
+| `crates/wz-link-quic/src/tuning.rs` | S9 | |
 | `crates/wz-link-quic/src/wire.rs` | S9 | |
 | `crates/wz-link-quic/src/wire/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-mcu-clock/src/lib.rs` | S9 | |
@@ -2226,6 +2228,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/querier.rs` | S6 | |
 | `crates/wz-zenoh/src/api/query.rs` | S6 | |
 | `crates/wz-zenoh/src/api/queryable.rs` | S6 | |
+| `crates/wz-zenoh/src/api/receive_watch.rs` | S6 | |
 | `crates/wz-zenoh/src/api/runtime.rs` | S6 | |
 | `crates/wz-zenoh/src/api/runtime_admin.rs` | S6 | |
 | `crates/wz-zenoh/src/api/sample.rs` | S6 | |

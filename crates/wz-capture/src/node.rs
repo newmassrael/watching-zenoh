@@ -1083,17 +1083,18 @@ impl ScoutingFold {
     }
 
     /// Whether this fold may go on with `scouting`, the list of `flow` now: the
-    /// same flow, nothing trimmed from its front since, nothing fewer produced.
+    /// same flow, no message older than the oldest taken, nothing fewer produced.
     fn continues(&self, flow: &FlowKey, scouting: &crate::Scoutings<'_>) -> bool {
         self.flow == *flow
-            && self.first_produced == first_produced(scouting)
+            && self.first_produced <= first_produced(scouting)
             && self.produced <= scouting.produced()
     }
 
     /// Take the messages of `scouting` this fold has not taken, and return how
     /// many were read.
     fn take_new(&mut self, scouting: crate::Scoutings<'_>) -> u64 {
-        let from = usize::try_from(self.produced - first_produced(&scouting)).unwrap_or(usize::MAX);
+        let from = self.produced.saturating_sub(first_produced(&scouting));
+        let from = usize::try_from(from).unwrap_or(usize::MAX);
         let mut read = 0;
         // By position and not by skipping an iterator: each message is decoded
         // when it is reached, and a skipped one would be decoded too.
@@ -1318,7 +1319,7 @@ pub struct NodeStats {
     /// Calls that continued from where the last one stopped.
     pub resumes: u64,
     /// Scouting messages read, over every datagram flow: each once as its list
-    /// grows, and again only when its list was trimmed at its front.
+    /// grows.
     pub scouting_folded: u64,
 }
 
@@ -1398,7 +1399,6 @@ struct NodeSaved {
     lists: Vec<crate::ListMark>,
     /// Messages folded since the census began: more than the lists hold says
     /// it went on across a front trim and holds history.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     folded: u64,
 }
 
@@ -1407,10 +1407,11 @@ struct NodeSaved {
 ///
 /// # When it continues
 ///
-/// When the capture it stopped in is still a PREFIX of the capture now (the same
-/// lists, nothing trimmed from a list's front: see
-/// `Dissection::capture_order_since`). A message that names a node is folded
-/// like any other: each list is kept apart (`ListPart`) and the lists are
+/// When the lists are the ones it stopped in
+/// (`Dissection::capture_order_since`). A list trimmed at its front is: the
+/// census goes on as the HISTORY of the messages it took, so it still names a node
+/// whose handshake a ceiling has since taken, and a call after a trim folds the
+/// messages that arrived. A message that names a node is folded like any other: each list is kept apart (`ListPart`) and the lists are
 /// joined at every call, so the bytes a direction carried before its handshake
 /// are credited to the node it names, and a node a late handshake names on an
 /// earlier list is numbered before the nodes later lists named, without folding
@@ -1420,12 +1421,10 @@ struct NodeSaved {
 /// Each datagram flow's scouting list is folded once, as it grows, into what it
 /// named, and that is applied to a copy of the census at every call: a node first
 /// named by a HELLO is interned after every node the transport named, an order a
-/// fold of the scouting lists into the saved census could not keep. A list
-/// trimmed at its front is folded again over what it holds, as the census of what
-/// is held reads it.
+/// fold of the scouting lists into the saved census could not keep.
 ///
-/// The result is the census [`nodes`] builds for the same capture, and a test
-/// holds the two equal at every step of a growing one.
+/// The result is the census [`nodes`] builds for a capture that kept every
+/// message taken, and a test holds the two equal at every step of a growing one.
 #[derive(Debug, Default)]
 pub struct NodeMemory {
     saved: Option<NodeSaved>,
@@ -1446,9 +1445,8 @@ impl NodeMemory {
     }
 
     /// Let go of what was folded, so the next call begins again over what the
-    /// lists hold: what a census over its history asks when its planes began
-    /// again there, so the node plane covers the same messages they do.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    /// lists hold: what a census asks when its planes began again there, so the
+    /// node plane covers the same messages they do.
     pub(crate) fn begin_again(&mut self) {
         self.saved = None;
     }
@@ -1456,46 +1454,31 @@ impl NodeMemory {
     /// Whether every message this census has folded is still held by the lists
     /// of `dissection`: then it is the census of what is held, and beginning it
     /// again over them would fold the same messages to the same census.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn covers_only_what_is_held(&self, dissection: &crate::Dissection) -> bool {
         let held: u64 = dissection
             .message_lists_with_origin()
             .map(|(_, _, frames)| frames.len() as u64)
             .sum();
+        let scouting_held = || {
+            self.scouting
+                .iter()
+                .zip(dissection.datagram_flows().iter())
+                .all(|(fold, flow)| fold.first_produced >= first_produced(&flow.scouting()))
+        };
         match &self.saved {
-            Some(saved) => saved.folded <= held,
+            Some(saved) => saved.folded <= held && scouting_held(),
             None => true,
         }
     }
 
     /// The node census of `dissection`, continuing the last one when it may.
     pub fn nodes(&mut self, dissection: &crate::Dissection) -> NodeCensus {
-        self.nodes_with(dissection, crate::TrimPolicy::Restart)
-    }
-
-    /// [`Self::nodes`] for a reader that keeps the HISTORY of what it has folded:
-    /// the census goes on across a front trim instead of beginning again, so it
-    /// still names a node whose handshake a ceiling has since taken, and a call
-    /// after a trim folds the messages that arrived and not the whole capture. It
-    /// differs from the census of the messages held NOW in whatever the trimmed
-    /// ones contributed (a node only they named, the bytes only they carried);
-    /// see [`crate::TrimPolicy`] for who may ask for it.
-    #[cfg(feature = "dissect")]
-    pub(crate) fn nodes_across_trims(&mut self, dissection: &crate::Dissection) -> NodeCensus {
-        self.nodes_with(dissection, crate::TrimPolicy::Continue)
-    }
-
-    fn nodes_with(
-        &mut self,
-        dissection: &crate::Dissection,
-        trims: crate::TrimPolicy,
-    ) -> NodeCensus {
         let current: Vec<(
             FlowKey,
             crate::MessageListOrigin,
             wz_session_core::passive_messages::Messages<'_>,
         )> = dissection.message_lists_with_origin().collect();
-        if !self.resume(&current, trims) {
+        if !self.resume(&current) {
             self.restart(&current);
         }
         let mut census = NodeCensus::new();
@@ -1513,8 +1496,7 @@ impl NodeMemory {
     }
 
     /// Bring the scouting folds up to `dissection`'s datagram flows: each goes on
-    /// with the messages its list produced since the last call, and is folded
-    /// again over what the list holds when the list was trimmed at its front.
+    /// with the messages its list produced since the last call and still holds.
     fn fold_scouting(&mut self, dissection: &crate::Dissection) {
         let flows = dissection.datagram_flows();
         self.scouting.truncate(flows.len());
@@ -1546,6 +1528,9 @@ impl NodeMemory {
             wz_session_core::passive_messages::Messages<'_>,
         )],
     ) {
+        // The scouting lists are read again with the others, so the census covers
+        // what is held of both.
+        self.scouting.clear();
         let mut parts = Vec::with_capacity(current.len());
         let mut lists = Vec::with_capacity(current.len());
         for (list, (flow, origin, frames)) in current.iter().enumerate() {
@@ -1565,7 +1550,6 @@ impl NodeMemory {
         self.saved = Some(NodeSaved {
             parts,
             lists,
-            #[cfg(all(feature = "dissect", feature = "network-codecs"))]
             folded: current
                 .iter()
                 .map(|(_, _, frames)| frames.len() as u64)
@@ -1584,7 +1568,6 @@ impl NodeMemory {
             crate::MessageListOrigin,
             wz_session_core::passive_messages::Messages<'_>,
         )],
-        trims: crate::TrimPolicy,
     ) -> bool {
         let Some(saved) = self.saved.as_mut() else {
             return false;
@@ -1599,11 +1582,10 @@ impl NodeMemory {
             let mark = &saved.lists[at];
             let first = frames.produced() - frames.len() as u64;
             // An EARLIER first message than the mark saw is another list standing
-            // where the mark's was, whatever the policy says of a trim.
+            // where the mark's was.
             if mark.flow != *flow
                 || mark.origin != *origin
                 || first < mark.first_produced
-                || (trims == crate::TrimPolicy::Restart && mark.first_produced != first)
                 || mark.produced > frames.produced()
             {
                 return false;
@@ -1633,10 +1615,7 @@ impl NodeMemory {
             if start < frames.len() {
                 part.take(*frames, start);
                 self.stats.messages_folded += (frames.len() - start) as u64;
-                #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-                {
-                    saved.folded += (frames.len() - start) as u64;
-                }
+                saved.folded += (frames.len() - start) as u64;
             }
             lists.push(crate::ListMark {
                 flow: *flow,
@@ -3442,12 +3421,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// A SCOUTING LIST TRIMMED AT ITS FRONT IS READ AGAIN OVER WHAT IT HOLDS: the
-    /// census of what is held names only the scouts the ceiling kept, and the
-    /// memory's says the same at every step instead of naming a scout the list
-    /// gave up.
+    /// A SCOUTING LIST TRIMMED AT ITS FRONT IS GONE ON WITH: each scout is read
+    /// once, and the census still names the ones the ceiling took, as it does the
+    /// nodes of a trimmed message list, where a census of what is held names only
+    /// the ones it kept.
     #[test]
-    fn a_trimmed_scouting_list_is_read_again_and_still_equals() {
+    fn a_trimmed_scouting_list_is_read_once_and_its_nodes_stay_named() {
         let limits = crate::DissectionLimits {
             frames_per_flow: Some(2),
             ..crate::DissectionLimits::default()
@@ -3462,17 +3441,16 @@ pub(crate) mod tests {
                 usize::from(i),
                 &udp_packet(host, 43210, SCOUT_GROUP, 7446, &wire),
             );
-            let (kept, fresh) = (memory.nodes(&d), nodes(&d));
-            assert_eq!(kept.nodes(), fresh.nodes(), "nodes after scout {i}");
-            assert_eq!(kept.ends(), fresh.ends(), "ends after scout {i}");
+            let kept = memory.nodes(&d);
+            assert_eq!(kept.nodes().len(), usize::from(i) + 1, "after scout {i}");
         }
-        let census = memory.nodes(&d);
-        assert_eq!(census.nodes().len(), 2, "{:?}", census.nodes());
-        assert!(
-            memory.stats().scouting_folded > 5,
-            "a trimmed list is read again: {:?}",
-            memory.stats()
-        );
+        assert_eq!(nodes(&d).nodes().len(), 2, "the ceiling kept two");
+        assert_eq!(memory.stats().scouting_folded, 5, "{:?}", memory.stats());
+        assert!(!memory.covers_only_what_is_held(&d));
+        // Begun again, it is the census of what is held.
+        memory.begin_again();
+        assert_eq!(memory.nodes(&d), nodes(&d));
+        assert!(memory.covers_only_what_is_held(&d));
     }
 
     /// A multicast JOIN names its sender, so its sender is seated; the group it
