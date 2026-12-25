@@ -9,6 +9,8 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-12"]
 # The images tell each change as it is made and keep no ledger of what a face was told, so none of them holds these bodies.
+# Read at a8284418738 over its merge base 24aba89a32.
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
 estimate = [-40, 40]
 deletes = [
     "the mark a declaration made of every face before any was written",
