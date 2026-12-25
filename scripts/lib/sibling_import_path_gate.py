@@ -74,11 +74,13 @@ covers it). An action with no `inputs` is not read.
 from __future__ import annotations
 
 import ast
-import fnmatch
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bx_patterns import covered  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LIB = "scripts/lib/"
@@ -359,16 +361,6 @@ def bx_actions(text: str) -> list[tuple[str, int, str, list[str] | None]]:
     return [(name, line, run, inputs) for name, line, run, inputs in out]
 
 
-def _covered(path: str, inputs: list[str]) -> bool:
-    """True when an input names `path`, as a path, a directory above it or a pattern."""
-    for entry in inputs:
-        if entry.endswith("/**") and path.startswith(entry[:-2]):
-            return True
-        if path == entry.rstrip("/") or path.startswith(entry.rstrip("/") + "/") or fnmatch.fnmatchcase(path, entry):
-            return True
-    return False
-
-
 def action_findings(bx_text: str | None, files: dict[str, str]) -> list[str]:
     """The findings for the actions of bx.toml's text, over the modules `files`."""
     if bx_text is None:
@@ -382,11 +374,11 @@ def action_findings(bx_text: str | None, files: dict[str, str]) -> list[str]:
             continue
         where = f"{BX}:{line}: [actions.{name}]"
         for stem in ran:
-            if not _covered(modules[stem], inputs):
+            if not covered(inputs, modules[stem]):
                 out.append(f"{where}: its inputs leave out {modules[stem]}, which its run names")
         # The module the run names runs as the program; every other is imported, so its `__main__`
         # block does not run.
-        held = {stem for stem, path in modules.items() if _covered(path, inputs)}
+        held = {stem for stem, path in modules.items() if covered(inputs, path)}
         todo = sorted(set(ran) | held)
         seen = set(todo)
         while todo:
@@ -394,7 +386,7 @@ def action_findings(bx_text: str | None, files: dict[str, str]) -> list[str]:
             for imported in sorted(entry_imports(files[modules[stem]], names - {stem}, stem in ran) - seen):
                 seen.add(imported)
                 todo.append(imported)
-                if not _covered(modules[imported], inputs):
+                if not covered(inputs, modules[imported]):
                     out.append(f"{where}: its inputs leave out {modules[imported]}, which {modules[stem]} "
                                f"imports as it starts: the action ends there with ModuleNotFoundError")
     return out
