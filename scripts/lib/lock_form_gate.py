@@ -78,12 +78,6 @@ import platform_surface_matrix as surface  # noqa: E402 -- the reader of cfg att
 import row_table  # noqa: E402 -- the table of legs, and the form of ROWS
 from git_tree import GitTree, MemoryTree  # noqa: E402 -- the trees of commits
 
-#: What `--check` reads of the tree (changed_gate_selftests.py).
-ARM_READS = {
-    "--check": ("scripts/lib/lock_form_rows.toml", "scripts/lib/nondefault_test_legs.toml",
-                "scripts/run-ci.sh", "crates/**"),
-}
-
 ENGINE = "wz-capi-coop"
 ROWS = "scripts/lib/lock_form_rows.toml"
 RUNCI = "scripts/run-ci.sh"

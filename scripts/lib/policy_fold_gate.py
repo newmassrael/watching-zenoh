@@ -75,9 +75,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rust_comments import strip_comments  # noqa: E402
 
-#: What `--check` reads of the tree (changed_gate_selftests.py).
-ARM_READS = {"--check": ("crates/**/*.rs", "deploy/policy_fold_ratchet.json")}
-
 ROOT = Path(__file__).resolve().parents[2]
 #: The generated policy module: the policies, their variants and the snapshot's accessors.
 GENERATED = "crates/wz-session-core/src/policy_generated.rs"

@@ -141,9 +141,6 @@ import time
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
 
-#: What `--check` reads of the tree (changed_gate_selftests.py).
-ARM_READS = {"--check": (".github/workflows/*.yml", "scripts/lib/lanes.toml")}
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[2]
