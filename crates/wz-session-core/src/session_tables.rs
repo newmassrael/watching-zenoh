@@ -8948,7 +8948,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The next row of the one table of entities at or after `cursor`, the cursor moved past it,
     /// in one call ([`SlotMap::next_from_in`]).
-    fn next_entity(&self, cursor: &mut usize) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
+    pub fn next_entity(&self, cursor: &mut usize) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
         #[cfg(test)]
         plans::WALKED.with(|count| count.set(count.get() + 1));
         self.subscribers
