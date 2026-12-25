@@ -61,6 +61,8 @@ faults! {
     ClosesUnsaid,
     /// It holds that sequence numbers of 8 bits begin again after 255.
     CountsEveryBit,
+    /// It numbers its Fragments apart from its Frames.
+    CountsFragments,
     /// It counts a KeepAlive as a Frame.
     CountsKeepAlive,
     /// It leaves the last Fragment out of the message its Fragments carry.
@@ -151,6 +153,8 @@ faults! {
     LosesObservations,
     /// It makes no entity beside a session.
     MakesNoEntity,
+    /// It marks the first Fragment of a message on a session that agreed on no patch.
+    MarksUnagreed,
     /// A chunk `**` of its key expressions ends them.
     MatchesAnyEnd,
     /// A chunk `**` of its key expressions matches at least one chunk.
@@ -295,6 +299,8 @@ struct Implementation {
     interests: Vec<(u8, u8, String)>,
     /// The sequence number of the next Frame or Fragment it sends.
     numbered: u8,
+    /// The sequence number of the next Fragment of an implementation that counts them apart.
+    cut: u8,
     /// The largest sequence number of its session.
     largest: u64,
     /// The largest batch its peer takes.
@@ -434,10 +440,24 @@ impl Implementation {
         if self.fault == Fault::EndsFragmentsEarly {
             parts.pop();
         }
+        let apart = self.fault == Fault::CountsFragments;
+        if apart {
+            std::mem::swap(&mut self.numbered, &mut self.cut);
+        }
         for (at, part) in parts.iter().enumerate() {
             let number = self.number();
             let more = if at + 1 < parts.len() { 0x40 } else { 0 };
-            self.puts(now, &[&[0x26 | more], &number[..], part].concat());
+            let (marked, marker): (u8, &[u8]) = match self.fault {
+                Fault::MarksUnagreed if at == 0 => (0x80, &[0x02]),
+                _ => (0, &[]),
+            };
+            self.puts(
+                now,
+                &[&[0x26 | more | marked], &number[..], marker, part].concat(),
+            );
+        }
+        if apart {
+            std::mem::swap(&mut self.numbered, &mut self.cut);
         }
     }
 
@@ -1376,6 +1396,7 @@ impl Implementation {
         if self.largest == 0x7f {
             // Near the largest, so that a few Frames pass it.
             self.numbered = 120;
+            self.cut = 120;
         }
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
         let extension = message.get(cookie + COOKIE);
@@ -1524,6 +1545,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         interests: Vec::new(),
         named: Vec::new(),
         numbered: 5,
+        cut: 5,
         largest: 0,
         peer_takes: 0,
         declared: None,

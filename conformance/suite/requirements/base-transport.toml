@@ -847,7 +847,6 @@ strength = "MUST"
 kind = "dynamic"
 aspect = "procedure"
 binds = "both"
-applies = "T-PATCH"
 text = '''
 The first and drop markers of a Fragment are used only on a session whose two sides both stated
 a patch of 1 or more in their Init or Join.

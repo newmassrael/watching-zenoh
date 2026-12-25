@@ -389,6 +389,18 @@ when = "The LT sends the first two Fragments of a Push on a/b, the first with th
 then = "The UT indicates the sample of the second Push, whole, and none of the first."
 
 [[purpose]]
+id = "TP-FRAG-6"
+asks = [
+    { of = "B-SN-1", words = ["On each channel ... on the same channel, and 0 after the largest."] },
+    { of = "B-FRAG-3", words = ["The first and drop markers ... Init or Join."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, a batch size of 512 bytes and no patch, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts 2000 bytes on a/b with congestion control block, again and again, each time once the LT has read the last Fragment of the put before."
+then = "Each Frame and each Fragment the LT reads on a channel is of the number after the one before it, whichever of the two that was, and a Fragment is of 0 after 127; no Fragment has the first or the drop marker."
+
+[[purpose]]
 id = "TP-JOIN-1"
 asks = [
     { of = "B-JOIN-1", words = ["Join: ... two variable-length integers", "then the extensions when Z is set."] },
