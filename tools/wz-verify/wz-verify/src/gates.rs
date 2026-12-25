@@ -59,7 +59,7 @@ mod tests {
 
     /// A wired gate whose port declared nothing would leave what a lane captures of its run
     /// keyed by nothing it reads, run again by every plan; each declares, and its runs over this
-    /// repository are held to the declaration (`over_this_repository`).
+    /// repository are held to the declaration (`reads_only_what_it_declares`).
     #[test]
     fn every_wired_gate_declares_what_a_run_reads() {
         let undeclared: Vec<&str> = ALL

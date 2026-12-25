@@ -714,7 +714,7 @@ mod tests {
     /// the table.
     #[test]
     #[ignore = "prints the census of this repository: run it by name"]
-    fn ssot_value_table_census_of_this_repository() {
+    fn ssot_value_table_prints_its_census_and_judges_nothing() {
         crate::ssot::print_census(&ValueTableGate, &ValueTable);
     }
 }
