@@ -239,8 +239,8 @@ if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 |
     exit 2
 fi
 
-# The items this worktree submitted, one line each: id, number, commit. Waiting moves the branch
-# only for one of them (the header).
+# The items this worktree submitted, one line each: id, number (`-` where bx gave none), commit.
+# Waiting moves the branch only for one of them (the header).
 submitted_file="$(git rev-parse --absolute-git-dir)/wz-land-submitted"
 
 # The record of this run's steps (the header). Microseconds are read as integers: EPOCHREALTIME
@@ -271,7 +271,7 @@ steps_took() {
 # settle <commit> <tip>: move this branch onto main's tip <tip> once the item of <commit> landed
 # (the header); the status is waiting's: 0 moved or not this branch's to move, 4 not moved.
 settle() {
-    local commit="$1" tip="$2" seq other
+    local commit="$1" tip="$2" id seq other
     if [[ -z "$commit" ]]; then
         echo "land: this worktree did not submit the item, so its branch was not moved"
         return 0
@@ -280,7 +280,8 @@ settle() {
         echo "land: this branch no longer carries the item's commit, so it was not moved"
         return 0
     fi
-    while read -r _ seq other; do
+    while read -r id seq other; do
+        [[ "$seq" != - ]] || seq="$id"
         [[ -n "$other" && "$other" != "$commit" ]] || continue
         if git merge-base --is-ancestor "$other" HEAD 2>/dev/null \
             && ! git merge-base --is-ancestor "$other" "$tip" 2>/dev/null; then
@@ -321,6 +322,14 @@ forget() {
 }
 
 if [[ -n "$wait_item" ]]; then
+    # An item is called by its id: bx ends a submission before the queue gives its number, so neither this
+    # worktree's line nor a verdict of the queue's tip need know it.
+    if [[ "$wait_item" =~ ^[0-9]{1,9}$ ]]; then
+        its_id=""
+        [[ ! -f "$submitted_file" ]] || its_id="$(awk -v it="$wait_item" '$2 == it { print $1; exit }' "$submitted_file")"
+        [[ -n "$its_id" ]] || its_id="$(python3 -I -B scripts/lib/land_preflight.py --id-of "$wait_item" --bx "$bx_bin")" || its_id=""
+        wait_item="${its_id:-$wait_item}"
+    fi
     rc=0
     ended=""
     step_begin
@@ -641,9 +650,11 @@ if [[ -f "$submitted_file" ]]; then
     fi
 fi
 printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
-    || echo "land: item $seq could not be kept in $submitted_file; --wait will not move this branch" >&2
+    || echo "land: item $id could not be kept in $submitted_file; --wait will not move this branch" >&2
 echo "LAND_ITEM=$id"
-echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
+numbered="item $seq"
+[[ "$seq" != - ]] || numbered="item $id, which the queue numbers when it takes it in"
+echo "land: submitted as $numbered; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
 python3 -I -B scripts/lib/queue_forms.py --start \
     || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2
 say_main_forms \
