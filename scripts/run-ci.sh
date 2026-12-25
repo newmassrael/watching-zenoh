@@ -5949,8 +5949,8 @@ layer_c0_test_discipline() {
     # One fact is stated in one place (deploy/ssot_census.toml): a type in two crates, a struct
     # copied field by field into another, a constant or table of codes twice, a hand copy of what
     # a generator writes, a declared default restated as a literal. Each kind's items are held to
-    # its section both ways and its red totals exactly, so a copy added fails and a copy removed
-    # lowers the number in the same commit. The selftests drive each rule over fixtures.
+    # its section both ways, and a landing raises neither their number nor the bytes of their copies
+    # past main's (scripts/lib/held_counts.py). The selftests drive each rule over fixtures.
     _runci_leg ssot_type_twin_gate.selftest -- bash scripts/wz-verify.sh ssot_type_twin_gate --selftest
     _runci_leg ssot_type_twin_gate --after ssot_type_twin_gate.selftest -- bash scripts/wz-verify.sh ssot_type_twin_gate --no-new
     _runci_leg ssot_second_form_gate.selftest -- bash scripts/wz-verify.sh ssot_second_form_gate --selftest
