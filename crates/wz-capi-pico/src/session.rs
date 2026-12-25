@@ -8865,7 +8865,7 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each
 /// node that dialled it, and has none to send while nobody did; zenoh-pico's writes it on its
 /// listening socket, which takes no write, and answers that send's failure: the cell
-/// `zp_send_keep_alive 0 scene-listener`. A null session answers
+/// `z_open 0 scene-listener-keep-alive`. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
