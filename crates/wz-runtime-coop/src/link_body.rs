@@ -642,8 +642,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.leave_lent())
     }
 
-    fn let_go_lent(&self) {
-        on_flow!(self, flow => flow.let_go_lent())
+    fn let_go_lent(&self, reads_on: bool) {
+        on_flow!(self, flow => flow.let_go_lent(reads_on))
     }
 
     #[cfg(feature = "transport-lowlatency")]
