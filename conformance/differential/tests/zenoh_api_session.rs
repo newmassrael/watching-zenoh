@@ -1126,10 +1126,18 @@ macro_rules! session_cases {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 out.push(format!("subscription known: {}", watcher.is_ready()));
-                let mut delivered = 0usize;
+                let delivered = std::cell::Cell::new(0usize);
+                let all_arrived = || {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while watcher.lines().len() < delivered.get()
+                        && std::time::Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                };
                 let mut record = |label: &str, result: Result<(), _>, arrives: bool| {
                     out.push(format!("{label}: {}", text(result)));
-                    delivered += usize::from(arrives);
+                    delivered.set(delivered.get() + usize::from(arrives));
                 };
                 record("plain put", subject.put("demo/plain", "v1").wait(), true);
                 record(
@@ -1227,14 +1235,14 @@ macro_rules! session_cases {
                     declarations.push(declared);
                     declarations.push(longer);
                 }
-                // A payload larger than a batch is sent in fragments and arrives whole.
+                // A payload larger than a batch is sent in fragments and arrives whole. A put is dropped
+                // when its link's queue has no batch free in time, and this one needs more than one, so
+                // it is sent once the samples before it have arrived.
+                all_arrived();
                 record("put of 70000 bytes", subject.put("demo/big", vec![7u8; 70_000]).wait(), true);
                 // Refusals made before anything is sent.
                 record("put on an invalid key", subject.put("demo//bad", "x").wait(), false);
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                while watcher.lines().len() < delivered && std::time::Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+                all_arrived();
                 // What may still be on its way, and should not be.
                 std::thread::sleep(Duration::from_millis(300));
                 drop(declarations);
@@ -1242,7 +1250,7 @@ macro_rules! session_cases {
                 // Samples of different priorities are carried by different queues, so their order
                 // is not the order they were sent in.
                 received.sort();
-                out.push(format!("received {} of {delivered}", received.len()));
+                out.push(format!("received {} of {}", received.len(), delivered.get()));
                 out.extend(received.into_iter().map(|line| format!("sample: {line}")));
                 subject.close().wait().expect("closes");
                 out.push(format!("put after close: {}", text(subject.put("demo/after", "x").wait())));

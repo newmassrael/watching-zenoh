@@ -1501,8 +1501,46 @@ the engine asked again without end (`hand_repeats`).
 
 **Left in api and ship**: `QueryMarshal::write_at`, `SampleParts::write_kept`, `send_on_advanced`,
 `lend_view` of a Request and `Record::write`, 85 to 153 bytes each, where the parts of a source are written one by one;
-and the receive buffer's own bodies of `rxs-B4-1` (`shared_head`, `try_clone`, `share_of_cell`). `rxs-S4` is to repay
+and the receive buffer's own bodies of `rxs-B4-1` (`shared_head`, `try_clone`, `share_of_cell`). `rxs-S4` repays
 them. No instruction of a receive was counted on this step.
+
+**S4, a source is its bytes** (`rxs-S4`). The body of the source extension says its own length: a nibble for the zid, then
+two numbers, each a VLE. So `SourceRef` is that body where it lies and nothing else, one slice in place of the zid's slice
+and two numbers, and `SourceInfo` is the same bytes with a place of their own:
+
+| who | S3 | now |
+|---|---|---|
+| a Request, a Response and a Push that state one | wrote its nibble, its zid and its numbers (`Layout::identity`) | lay the run (`Layout::zbuf`) |
+| a record of a cache or of a held sample | three words and the zid's bytes | the run behind the one byte of its length |
+| a kept C sample or query | copied the zid, and the two numbers beside it | copies the run |
+| a source this process states | the parts kept, written at each send | written once, by one body (`SourceInfo::laid`), and lent from there |
+| who asks for a number | read a field | `SourceRef::eid_and_sn`, one walk of the bytes behind the zid by the slice reader (`vle::read_vle_u64`) |
+| whether a body is whole | `read_source_info`, by a cursor for each number | `said`, the same one walk, out of line |
+
+- A source of no node is no value: `SourceInfo::new` takes 1 to 16 bytes of a zid, `z_source_info_t::checked` is the one place
+  that reads the C ABI's null source, and no writer and no reader asks again whether a zid is empty.
+- An answer of a query is lent to the engine (`QueryAnswer` holds a reference), where it was moved by value.
+- A push's metadata takes its source by reference, as its timestamp.
+- A build without `unstable-api` has no source field in any options, and reads none: `SendParts::source_info` is `None` there
+  before a field is looked for.
+- It deletes `sample::read_source_info`, the sequence number `Layout::identity` wrote (which is a replier's identity alone
+  now), the source's numbers in the records' layout, the copies of the zid apart from its numbers in
+  `QueryMarshal::write_at` and `SampleParts::write_kept`, and the filters for an empty zid.
+
+**Measured**, bytes of the images against `74feb83c2f1`, RAM 0 in each; beside it what the three steps before had left:
+
+| image | left by S1 to S3 | S4 | the four steps |
+|---|---:|---:|---:|
+| nostd | -112 | -208 | -320 |
+| pdef | 0 | -984 | -984 |
+| api | +816 | -848 | -32 |
+| ship | +452 | -668 | -216 |
+
+**The 57 and 62 of `read_body`** that S2 owed are not the source's: `source_at` is the same in S1 and S2. What S2 changed on
+that way is `read_stamps`. S1 asked once whether a time or an encoding follows, and S2 asks for the time and then for the
+encoding, a test and a branch more for each record that has neither: 32 of a stretch of sixteen. The other 25 and 30 have
+no line of the source to them and are not explained. S4 leaves that as it is, and the instructions of a receive were not
+counted on this step.
 
 ## 3. Axis 1: the read of the link
 

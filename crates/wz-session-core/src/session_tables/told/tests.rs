@@ -1537,6 +1537,45 @@ fn a_told_sets_write_answers_whether_the_row_is_told_to_a_face() {
     assert!(!named(told.named()));
 }
 
+/// A told set written for the next row of its slot while the retraction of the row before it is
+/// still owed lets go of that retraction, once, in each table; and so do the tables as they end, of
+/// what is owed then. The CONTROL is the key an entity's retraction holds. Turned red by a set
+/// that keeps the mark of a retraction it no longer holds, or a debt dropped twice or never.
+#[test]
+fn a_set_written_for_a_slots_next_row_lets_go_of_the_retraction_before() {
+    use std::rc::Rc;
+    let key = Rc::new(());
+    let mut told = ToldRows::<Rc<()>, 1>::default();
+    let went = |told: &mut ToldRows<Rc<()>, 1>, table, generation| {
+        assert!(told.tell(table, 1, generation, 0));
+        let debt = Debt {
+            table: DeclaredTable::Subscribers,
+            id: 7,
+            facts: Some(Retracting {
+                origin: Locality::Any,
+                wire: crate::declare_form::RetractionKey::literal(),
+                names: None,
+                key: key.clone(),
+            }),
+        };
+        assert!(told.went(table, 1, generation, debt, Quota::Table).is_ok());
+        assert!(told.retracts());
+    };
+    for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
+        went(&mut told, table, 1);
+        let held = if table == ToldTable::Entities { 2 } else { 1 };
+        assert_eq!(Rc::strong_count(&key), held, "CONTROL: {table:?}");
+        assert!(told.tell(table, 1, 2, 3));
+        assert_eq!(Rc::strong_count(&key), 1, "{table:?}: let go of");
+        assert!(told.gone(table, 1, 1).is_none() && told.gone(table, 1, 2).is_none());
+        assert!(!told.retracts(), "{table:?}: no mark is left");
+        assert!(told.told(table, 1, 2).has(3) && !told.told(table, 1, 2).has(0));
+    }
+    went(&mut told, ToldTable::Entities, 2);
+    drop(told);
+    assert_eq!(Rc::strong_count(&key), 1, "the tables end");
+}
+
 /// A row whose retraction is owed already keeps that one and its slot when it is said to go
 /// again, and a row told to no face hands its retraction back, its slot held by none. The CONTROL
 /// is the retraction owed under the row's own id. Turned red by `went` writing the second

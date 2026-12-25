@@ -891,7 +891,7 @@ impl<'a> PublishOptions<'a> {
         PushMetadata {
             timestamp: gated_timestamp(self.timestamp.as_ref()),
             encoding: gated_encoding(self.encoding.as_ref().map(PublishEncoding::view)),
-            source_info: gated_source_info(self.source_info.clone()),
+            source_info: gated_source_info(self.source_info.as_ref()),
             attachment: gated_attachment(self.attachment),
             qos: gated_qos(self.qos),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1102,7 +1102,7 @@ impl<'a> WriteBody<'a> {
         PushMetadata {
             timestamp: gated_timestamp(self.timestamp.as_ref()),
             encoding: gated_encoding(self.encoding),
-            source_info: gated_source_info(self.source_info.clone()),
+            source_info: gated_source_info(self.source_info.as_ref()),
             attachment: gated_attachment(self.attachment),
             qos,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1660,7 +1660,7 @@ macro_rules! metadata_gated {
 
 metadata_gated!(gated_timestamp, "pubsub-timestamp", &TimestampHint);
 metadata_gated!(gated_encoding, "pubsub-encoding", EncodingRef<'_>);
-metadata_gated!(gated_source_info, "pubsub-source-info", SourceInfo);
+metadata_gated!(gated_source_info, "pubsub-source-info", &SourceInfo);
 metadata_gated!(gated_source_info_lent, "pubsub-source-info", SourceRef<'_>);
 metadata_gated!(gated_attachment, "pubsub-attachment", &[u8]);
 metadata_gated!(gated_qos, "pubsub-qos", QosLevel);

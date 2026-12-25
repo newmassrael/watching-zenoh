@@ -51,7 +51,6 @@ wz = { path = "../wz", default-features = false, features = [
 ] }
 # The session the binary runs on.
 wz-e2e-harness = { path = "../wz-e2e-harness" }
-log = "0.4"
 
 [lints]
 workspace = true

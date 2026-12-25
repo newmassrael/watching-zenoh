@@ -927,9 +927,7 @@ pub struct CoopConfig {
     pub reply_keys: ReplyKeyDialect,
     /// The wire the session writes where zenoh and zenoh-pico write the same act apart (a
     /// query's Final, among them): the dialect of the API the session is opened through, which
-    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`]. The session's
-    /// queue is built in it ([`TxQueueConf::spoken_in`], [`CoopConfig::spoken_in`]), so a link's
-    /// end tells its peer with a Close where the dialect's close does.
+    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`].
     pub wire_dialect: WireDialect,
     /// Whether the session's own tokens are told to its own liveliness subscribers, as they are
     /// declared and retracted and in a history, and answer its own liveliness gets, where a
@@ -1164,18 +1162,6 @@ impl CoopConfig {
     /// Whether the dial role's walk looks its node up ([`DialFrom::LookedUp`]).
     pub(crate) const fn looks_up(&self) -> bool {
         self.dial_from.looks_up()
-    }
-}
-
-impl CoopConfig {
-    /// This config as a session that speaks `dialect` is opened with: its wire and its queue's
-    /// tell at a link's end both the dialect's ([`TxQueueConf::spoken_in`]).
-    pub fn spoken_in(self, dialect: WireDialect) -> Self {
-        Self {
-            wire_dialect: dialect,
-            tx_queue: self.tx_queue.spoken_in(dialect),
-            ..self
-        }
     }
 }
 
@@ -14102,8 +14088,7 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Begin the end of every face's link, whatever it is doing, waiting for none: each writes what
     /// it holds before its stream ends, its close drained side by side with the others' after this
     /// (`Session::drain_links`), and an established peer is told with a Close where the session's
-    /// queue says so (`TxQueueConf::tells_its_end`, built at the open in the session's dialect,
-    /// [`WireDialect::tells_peers_of_a_close`], or told by its ABI beyond it). Each face's life
+    /// queue says so (`TxQueueConf::tells_its_end`, its `close-tells-peers` policy). Each face's life
     /// is closed after, by the close of its row, once the session's lock is let go of
     /// (`Session::close_row`).
     fn end_links(&mut self)
@@ -15569,14 +15554,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let config: &mut CoopConfig = config;
         // Read where the input holds them: a copy is their three lists on the assembly's frame.
         let endpoints: &OpenEndpoints<'_> = endpoints;
-        // A link's end tells its peer with a Close where the session's dialect does: its builder
-        // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its
-        // dialect, as the pico ABI's `close-tells-peers` does, so only a queue that tells nothing
-        // in a dialect that tells is refused.
-        debug_assert!(
-            config.tx_queue.tells_its_end || !config.wire_dialect.tells_peers_of_a_close(),
-            "the session's queue is built in its wire dialect"
-        );
         #[cfg(feature = "gossip")]
         let admitted = gossip_admits(*policy, config);
         #[cfg(feature = "gossip")]
@@ -19466,14 +19443,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.answer(generation, query.rid, query::Release::Hold, false);
     }
 
+    /// Whether the session's router speaks for it on its faces, sending its publishes and asking its
+    /// gets by its own tables on every face they name: it limits none to a set of links, offers
+    /// none again to a face with no room, and promises room on all of them for none. A session that
+    /// took such a statement would keep it by nothing, so it refuses each by name.
+    #[cfg(any(feature = "link-sets", feature = "push"))]
+    fn routes_its_own(&self) -> bool {
+        #[cfg(feature = "router")]
+        {
+            self.router().is_some()
+        }
+        #[cfg(not(feature = "router"))]
+        {
+            false
+        }
+    }
+
     /// Whether this session refuses a set of links by name: a build without `link-sets` always,
-    /// and a session opened with its `entity-link-restriction` off. A closed session refuses none
-    /// here, the call that states one being answered as every call on a closed session is.
+    /// a session its router speaks for (`Self::routes_its_own`), and a session opened with its
+    /// `entity-link-restriction` off. A closed session refuses none here, the call that states one
+    /// being answered as every call on a closed session is.
     fn refuses_links(&self) -> bool {
         #[cfg(feature = "link-sets")]
         {
-            self.live()
-                .is_some_and(|core| !core.0.engine.policy.entity_link_restriction())
+            self.routes_its_own()
+                || self
+                    .live()
+                    .is_some_and(|core| !core.0.engine.policy.entity_link_restriction())
         }
         #[cfg(not(feature = "link-sets"))]
         {
@@ -20332,9 +20328,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
         let closing = self.is_closing();
-        // A rule this build reads not is refused by name before anything is taken, as a set the
-        // session does not honour is.
-        if !closing && link_sets::refuses_rule(links) {
+        // A set the session does not honour is refused by name before anything of the declaration
+        // is taken, and so is a rule this build reads not. Judged here, where every kind's
+        // declaration passes.
+        if !closing
+            && ((links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links))
+        {
             return Err(not_taken(Unnamed::SetNotHonoured));
         }
         // What the tables refused or a declaration that failed whole once made took back, the
@@ -23904,11 +23903,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retraction: Option<RetractionKey>,
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
         self.declare_row(
@@ -24200,11 +24194,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: wz_capi_port::FilterOrder<'_>,
         links: EntityLinks,
     ) -> Result<Declared<FilterId>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
         let wz_capi_port::FilterOrder {
             plane,
             keyexpr,

@@ -729,17 +729,17 @@
 "wz-capi-c:session::coop_engine::tests::stated_links:::b6fd1cf8 session-step" = ""
 "wz-capi-c:session::coop_engine::tests::stated_links:::b6fd1cf8 switch-doors" = ""
 
-# A session the cooperative engine opens as a router carries the switch doors' stated links and
-# target, where the tokio engine's node refuses them: `router-node` and `switch-doors` on
-# `os-host`, which no default build has together.
-"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1" = "wz-capi-c|hook|session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target|"
-"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 -default" = ""
-"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 app-transport" = ""
-"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 config-drive" = ""
-"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 os-host" = ""
-"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 router-node" = ""
-"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 session-step" = ""
-"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 switch-doors" = ""
+# A session the cooperative engine opens as a router carries the switch doors' stated target and
+# refuses a stated set of links, a retry and the all-or-none form: `router-node` and
+# `switch-doors` on `os-host`, which no default build has together.
+"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1" = "wz-capi-c|hook|session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target|"
+"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 -default" = ""
+"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 router-node" = ""
+"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 session-step" = ""
+"wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 switch-doors" = ""
 
 # The answer to a peer's Interest on the cooperative engine: a client's liveliness get is
 # answered by its peer's token under the session's `interest-answer` policy and by none with
@@ -3629,6 +3629,16 @@
 "wz-capi-coop:tests::queryable:::e71b3f34 std" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 threads" = ""
 
+# The same answers under the limits a zenoh preset opens with (`wz-session-core/limits-zenoh`, a
+# batch of 65,535 bytes), beside the chains that grow with the peers, which those presets name too.
+"wz-capi-coop:tests::queryable:::f29c92aa" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::f29c92aa grow-with-peers" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa listen" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa push" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa query" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa queryable" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa wz-session-core/limits-zenoh" = ""
+
 # A look that reads a face beside a group's member without a wait (`tests/quiet_read.rs`), which only
 # a build of a group with `multicast-beside-unicast` holds.
 "wz-capi-coop:tests::quiet_read:::57031d1d" = "wz-capi-coop|hook|tests::quiet_read::|"
@@ -3737,6 +3747,15 @@
 "wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
 "wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec router" = ""
 "wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec static-key-ids" = ""
+
+# A routing session refuses a set of links, a retry and the all-or-none form by name, which its
+# router would take and not keep (`link-sets`, `admission-retry` and `atomic-tx` with `router`).
+"wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83" = "wz-capi-coop|hook|tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep|"
+"wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 admission-retry" = ""
+"wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 atomic-tx" = ""
+"wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 link-sets" = ""
+"wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 query" = ""
+"wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 router" = ""
 
 # A routing session's get refuses a report of its links by name (`link-report` with `router`).
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links|"
@@ -5559,10 +5578,9 @@
 "wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 task-attributes" = ""
 "wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 time-base" = ""
 
-# A session's close tells the peer of each of its links with a Close where its session states
-# `close-tells-peers` on, and not where it states off, read off what the closing session's transport
-# hands its program, between sessions of the simulated world of `it` (`files::close_tells_peers::`);
-# the legs of `it` with the policy door and without the capability hold its refusal of on.
+# A session's close tells the peer of each of its links with a Close unless its session states
+# `close-tells-peers` off, read off what the closing session's transport hands its program, between
+# sessions of the simulated world of `it` (`files::close_tells_peers::`).
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5" = "wz-capi-pico|hook|files::close_tells_peers::|"
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 app-transport" = ""
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 close-tells-peers" = ""
@@ -7980,13 +7998,13 @@
 # A vsock locator is its own kind, its widest text written whole (`vsock`).
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole|"
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35 vsock" = ""
-
-# A build that places no socket (`link-socket-place` off) reads nothing of an endpoint's place.
-"wz-runtime-coop:socket_place::tests:::1ed0b3c0" = "wz-runtime-coop|hook|socket_place::tests::|"
-"wz-runtime-coop:socket_place::tests:::1ed0b3c0 quic" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d" = "wz-runtime-coop|hook|socket_place::tests::|"
 "wz-runtime-coop:socket_place::tests:::2356639d link-socket-place" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d quic" = ""
+
+# A build that places no socket (`link-socket-place` off) reads nothing of an endpoint's place.
+"wz-runtime-coop:socket_place::unplaced_tests:::1ed0b3c0" = "wz-runtime-coop|hook|socket_place::unplaced_tests::|"
+"wz-runtime-coop:socket_place::unplaced_tests:::1ed0b3c0 quic" = ""
 
 # The high-water mark of the task table on the slot profile (`pool-monitor`): the most cells held
 # at once, which a build without the feature reports as unknown. The slot profile's row above,

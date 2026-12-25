@@ -217,10 +217,10 @@ fn hold(ids: &[&str], table: &[&str]) {
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
 ///
-/// TP-CLOSE-1 fails on both. zenoh-pico's `z_close` ends the link with no Close: the function that
+/// TP-CLOSE-1 fails on zenoh-pico. Its `z_close` ends the link with no Close: the function that
 /// would send it has no caller (`vendor/zenoh-pico/src/transport/transport.c` @
 /// `z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }`),
-/// and wz's library does as it does.
+/// and wz's library sends it, by the default of the policy `close-tells-peers`.
 ///
 /// TP-FRAG-2 fails on zenoh-pico. zenoh drops what it rejoined of a message with a Fragment missing
 /// and goes on, the source of B-FRAG-5, and wz's library does so too. zenoh-pico reads the
@@ -257,7 +257,7 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-BATCH-2 pass pass",
             "TP-KA-2 pass pass",
             "TP-KA-3 pass pass",
-            "TP-CLOSE-1 fail fail",
+            "TP-CLOSE-1 fail pass",
             "TP-CLOSE-2 pass pass",
             "TP-CLOSE-3 pass pass",
             "TP-SN-1 pass pass",

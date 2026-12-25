@@ -4542,14 +4542,14 @@ config WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO
 
 config WZ_POLICY_CLOSE_TELLS_PEERS
 	bool "close-tells-peers"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
-	depends on WZ_CAP_CLOSE_TELLS_PEERS
+	default y
 	help
 	  Whether a session's close tells the peer of each of its links with a Close
-	  before it lets the link go. Off, as zenoh-pico's close, the close writes nothing
-	  on its links and each peer reads the link's end alone. On, each link is told
-	  the close first, as zenoh's close tells every link. A build without the
-	  close-tells-peers capability has only off.
+	  before it lets the link go. On, each link is told the close first, as zenoh's
+	  close tells every link, so a peer ends the session at once. Off, as zenoh-pico's
+	  close, the close writes nothing on its links and each peer reads the link's end
+	  alone; over a datagram link, which has no end to read, it holds the session until
+	  its lease runs out.
 	  Upstream: zenoh-pico's close writes nothing on its transport and its peer
 	  reads the end of the link alone (`vendor/zenoh-pico/src/session/utils.c` @
 	  `z_result_t _z_session_close(_z_session_t *zn) {`).
@@ -4565,7 +4565,6 @@ config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF
 config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON
 	bool "close-tells-peers allows on" if !WZ_POLICY_CLOSE_TELLS_PEERS
 	default y
-	depends on WZ_CAP_CLOSE_TELLS_PEERS
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

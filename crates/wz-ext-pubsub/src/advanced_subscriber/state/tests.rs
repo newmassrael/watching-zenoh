@@ -1339,7 +1339,7 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
     let delivered = Arc::new(Mutex::new(Vec::<u32>::new()));
     let d = Arc::clone(&delivered);
     let mut state = machine(
-        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().eid)),
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().eid())),
         MissHandlers::default(),
         true,
         0,
@@ -1398,7 +1398,7 @@ fn a_gap_sample_the_ring_has_no_room_for_goes_on_after_what_is_held() {
     let misses = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut state = machine(
-        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().sn)),
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().sn())),
         recording_miss_handlers(Arc::clone(&misses)),
         true,
         0,
@@ -1841,7 +1841,7 @@ unsafe fn over_lent<'p>(
         )
     };
     state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
-        d.lock().unwrap().push(s.source_info.unwrap().sn)
+        d.lock().unwrap().push(s.source_info.unwrap().sn())
     })));
     state.miss_handlers = recording_miss_handlers(Arc::clone(misses));
     state
@@ -1989,7 +1989,7 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
     state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
         into.lock()
             .unwrap()
-            .push((s.source_info.unwrap().sn, s.payload.as_slice().to_vec()))
+            .push((s.source_info.unwrap().sn(), s.payload.as_slice().to_vec()))
     })));
     let sns = || {
         seen.lock()

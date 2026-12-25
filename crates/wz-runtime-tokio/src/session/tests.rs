@@ -2143,9 +2143,7 @@ fn publish_options_with_metadata_setters_chain() {
     assert_eq!(enc.packed_id, 13);
     assert_eq!(enc.schema, Some(&b"application/json"[..]));
     let si = opts.source_info.as_ref().unwrap();
-    assert_eq!(si.zid_len, 4);
-    assert_eq!(si.eid, 7);
-    assert_eq!(si.sn, 42);
+    assert_eq!((si.zid().len(), si.eid(), si.sn()), (4, 7, 42));
     assert_eq!(opts.attachment, Some(&b"meta"[..]));
     assert_eq!(opts.qos.unwrap().raw, 0b0001_1010);
 }
@@ -2568,10 +2566,7 @@ fn publish_loopback_propagates_source_info_to_sample() {
 
     let s = captured.lock().unwrap();
     let got = s[0].source_info.as_ref().unwrap();
-    assert_eq!(got.zid_len, 4);
-    assert_eq!(got.zid_prefix(), &[0xDE, 0xAD, 0xBE, 0xEF][..]);
-    assert_eq!(got.eid, 7);
-    assert_eq!(got.sn, 42);
+    assert_eq!(*got, SourceInfo::new(&[0xDE, 0xAD, 0xBE, 0xEF], 7, 42));
 }
 
 #[cfg(all(feature = "pubsub-allow-loop", feature = "pubsub-attachment"))]
@@ -2800,7 +2795,7 @@ fn publish_loopback_propagates_all_metadata_in_one_chain() {
     assert_eq!(got.reliability, Reliability::BestEffort);
     assert_eq!(got.timestamp.as_ref().unwrap().time, 0x0102_0304);
     assert_eq!(got.encoding.as_ref().unwrap().packed_id, 9);
-    assert_eq!(got.source_info.as_ref().unwrap().eid, 1);
+    assert_eq!(got.source_info.as_ref().unwrap().eid(), 1);
     assert_eq!(got.attachment.as_deref(), Some(&[0xCC, 0xDD][..]));
     assert_eq!(got.qos.unwrap().raw, 0x10);
 }
@@ -13039,7 +13034,9 @@ fn loopback_query_surfaces_body_metadata_to_queryable() {
             "home/temp",
             QueryableOptions::default(),
             move |query: &QueryRef<'_>, responder: &mut dyn ReplyOut| {
-                let si = query.source_info.map(|s| (s.zid.to_vec(), s.eid, s.sn));
+                let si = query
+                    .source_info
+                    .map(|s| (s.zid().to_vec(), s.eid(), s.sn()));
                 *cap.lock().unwrap() = Some((
                     query.parameters.map(<[u8]>::to_vec),
                     query.attachment.map(<[u8]>::to_vec),
@@ -14432,19 +14429,24 @@ fn query_aliased_rolls_back_pending_on_wire_emit_failure() {
     assert_eq!(driver.frame_count(), 0, "gated emit leaves no wire bytes");
 }
 
-/// A query for the session alone whose loopback body the codec refuses (a source info that
-/// names no zid) is refused whole before anything is sent: the caller gets the refusal, no
-/// queryable of the session is called and no pending entry is left. CONTROL: the same query with
-/// a source info that names a zid is answered by the queryable.
+/// A query for the session alone whose loopback body the codec refuses (an encoding whose schema is
+/// past the 255 bytes the codec carries) is refused whole before anything is sent: the caller gets
+/// the refusal, no queryable of the session is called and no pending entry is left. CONTROL: the
+/// same query with a schema the codec carries is answered by the queryable.
 #[cfg(all(
     feature = "declare-queryable",
     feature = "query-get",
     feature = "query-queryable",
-    feature = "query-source-info"
+    feature = "query-value"
 ))]
 #[test]
 fn a_loopback_query_whose_body_the_codec_refuses_is_refused_whole() {
-    use crate::sample::SourceInfo;
+    use crate::sample::EncodingHint;
+
+    let schema_of = |len: usize| EncodingHint {
+        packed_id: 1,
+        schema: Some(vec![b's'; len]),
+    };
 
     let (session, driver) = build_session();
     let fired = Arc::new(AtomicUsize::new(0));
@@ -14462,7 +14464,7 @@ fn a_loopback_query_whose_body_the_codec_refuses_is_refused_whole() {
         "home/temp",
         QueryOptions::get()
             .with_allowed_destination(Locality::SessionLocal)
-            .with_source_info(SourceInfo::default()),
+            .with_encoding(schema_of(256)),
         |_| {},
         |_| {},
     );
@@ -14485,13 +14487,13 @@ fn a_loopback_query_whose_body_the_codec_refuses_is_refused_whole() {
             "home/temp",
             QueryOptions::get()
                 .with_allowed_destination(Locality::SessionLocal)
-                .with_source_info(SourceInfo::new(&[0x5a], 1, 2)),
+                .with_encoding(schema_of(255)),
             move |_reply| {
                 r.fetch_add(1, Ordering::SeqCst);
             },
             |_| {},
         )
-        .expect("CONTROL: a source info that names a zid is carried");
+        .expect("CONTROL: a schema of 255 bytes is carried");
     assert_eq!(
         fired.load(Ordering::SeqCst),
         1,

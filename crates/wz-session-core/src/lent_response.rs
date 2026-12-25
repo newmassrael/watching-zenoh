@@ -211,9 +211,7 @@ impl<'a> ResponseWriter<'a> {
                     // An encoding is a Put's only: a Del has no slot for it.
                     encoding: encoding
                         .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
-                    // One of no zid names no source and is left out, as the owned builder leaves it.
-                    source_info: source_info
-                        .filter(|info| cfg!(feature = "reply-source-info") && !info.zid.is_empty()),
+                    source_info: source_info.filter(|_| cfg!(feature = "reply-source-info")),
                     attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
                 }
             }
@@ -306,7 +304,7 @@ impl ResponseWriter<'_> {
         if let Some((zid, eid)) = parts.responder {
             left = left.saturating_sub(1);
             out.byte(chained(RESPONDER_EXT_HEADER, left));
-            out.identity(zid, eid, None);
+            out.identity(zid, eid);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if let Some(stack) = stack {
@@ -394,7 +392,7 @@ impl ReplyBody<'_> {
         if let Some(info) = self.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-            out.identity(info.zid, info.eid, Some(info.sn));
+            out.zbuf(info.bytes());
         }
         if let Some(attachment) = &self.attachment {
             // The attachment is under the id of the arm it rides.
@@ -656,7 +654,7 @@ mod codec_parts {
                 PartsKind::Reply {
                     source_info: Some(info),
                     ..
-                } if !info.zid.is_empty() => identity_bytes(info.zid, info.eid, Some(info.sn)),
+                } => identity_bytes(info.zid(), info.eid(), Some(info.sn())),
                 _ => Vec::new(),
             };
             #[cfg(feature = "reply-source-info")]
