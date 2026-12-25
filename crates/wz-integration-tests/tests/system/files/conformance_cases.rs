@@ -9,12 +9,13 @@
 //! stops it after, and calls `wz_conformance_run` as any test system does. Each test runs in a
 //! network of its own, where the lower tester's locator is free.
 
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
+use socket2::SockRef;
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_conformance_run::{
     cases, prepare, run, Cancel, Outcome, Over, Pics, Pixit, Selected, WallClock,
@@ -55,8 +56,24 @@ fn tester<'a>(file: &'a UpperTesterFile, id: &str) -> &'a UpperTester {
         .unwrap_or_else(|| panic!("{id} is no upper tester"))
 }
 
-/// The answers of this environment: the lower tester's locator, and every value a session of
-/// zenoh's configuration takes when nothing is configured, since no upper tester configures one.
+/// The batch size zenoh states on a tcp link of this network, whose segments its loopback device
+/// decides: the most whole halves of a segment that stay below what a batch of 65535 bytes leaves
+/// beside the IPv4 and TCP headers (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @
+/// `mtu = (mtu as u32).min(tgt) as BatchSize;`).
+fn batch_size_of_a_link() -> u32 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
+    let address = listener.local_addr().expect("the port the kernel chose");
+    let stream = TcpStream::connect(address).expect("the socket listens");
+    let segment = SockRef::from(&stream)
+        .tcp_mss()
+        .expect("the link's segment size");
+    let (half, most) = (segment / 2, 65535 - 40);
+    (most - 1) / half * half
+}
+
+/// The answers of this environment: the lower tester's locator, the batch size its link makes, and
+/// every other value a session of zenoh's configuration takes when nothing is configured, since no
+/// upper tester configures one.
 fn environment() -> Pixit {
     let cited = CitedAnswers::committed().expect("the cited answers");
     let zenoh = cited.iter().find(|(_, of)| of.implementation == "zenoh");
@@ -66,7 +83,11 @@ fn environment() -> Pixit {
         .iter()
         .filter_map(|row| Some((row.pixit.clone()?, row.default.clone()?)));
     let locator = ("X-LT-LOCATORS".to_owned(), "tcp/127.0.0.1:7447".to_owned());
-    configured.chain([locator]).collect()
+    let batch = (
+        "X-IUT-BATCH-UNICAST".to_owned(),
+        batch_size_of_a_link().to_string(),
+    );
+    configured.chain([locator, batch]).collect()
 }
 
 /// Each test case of the suite with its verdict on the library of the upper tester `id`, or

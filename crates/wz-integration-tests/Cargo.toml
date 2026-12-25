@@ -357,9 +357,10 @@ base64 = "0.22"
 # the shared `wz_host_test_support::refusing_port`, which this crate already
 # depends on, and this crate's two copies of it delegate there. What
 # still reaches socket2 directly is the socket-OPTIONS interop test (client
-# sockets it sets options on before connect) and the join-QoS witness (a raw
-# UDP socket); those are why the dependency stays.
-socket2 = "0.6"
+# sockets it sets options on before connect), the join-QoS witness (a raw
+# UDP socket) and the segment size of a loopback link, which `all` reads
+# (tests/system/files/conformance_cases.rs); those are why the dependency stays.
+socket2 = { version = "0.6", features = ["all"] }
 # R297b — property-based fuzz layer on top of R297's handcrafted
 # Layer 3 keyexpr-intersect fixture. The generator constructs
 # canonical zenoh keyexprs over a bounded alphabet [a,b,c] with
