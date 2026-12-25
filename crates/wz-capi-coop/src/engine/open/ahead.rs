@@ -55,6 +55,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let reserved = plan.reserved_over(storage.memory.link_queues().is_some())?;
             #[cfg(not(wz_queues_parted))]
             let reserved = plan.reserved_bytes()?;
+            #[cfg(wz_links_lent)]
+            let room_at = {
+                const {
+                    assert!(
+                        core::mem::align_of::<R>() <= wz_session_core::byte_cells::CELL_HEAD,
+                        "a buffer lies on its head's alignment"
+                    )
+                };
+                Self::arena_at().saturating_add(plan.first_buffer(core::mem::size_of::<R>())?)
+            };
             let block = crate::image::AheadBlock::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>(
                 rows.past,
                 reserved,
@@ -66,18 +76,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_links_lent))]
             let room = core::marker::PhantomData;
             #[cfg(wz_links_lent)]
-            let room = {
-                const {
-                    assert!(
-                        core::mem::align_of::<R>() <= wz_session_core::byte_cells::CELL_HEAD,
-                        "a buffer lies on its head's alignment"
-                    )
-                };
-                let at = plan.first_buffer(core::mem::size_of::<R>())?;
-                // SAFETY: the plan the block was taken by lays the buffer out that far into its
-                // arena.
-                unsafe { block.byte_at(Self::arena_at().saturating_add(at)) }.cast()
-            };
+            // SAFETY: the plan the block was taken by lays the buffer out that far into its arena,
+            // which lies there in the block.
+            let room = unsafe { block.byte_at(room_at) }.cast();
             // SAFETY: the engine's place lies in the block, aligned for an engine, so the places of
             // its fields lie in it and are not null; no reference to what is not written is made.
             unsafe {

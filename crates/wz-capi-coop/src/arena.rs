@@ -7416,14 +7416,16 @@ mod tests {
                 &policy,
             ));
             assert_eq!(joins.transport.links, 0, "CONTROL: no link");
+            let ring = joins.transport.group_ring_bytes();
             assert_eq!(
-                joins.first_buffer(2048),
+                joins.first_buffer(ring),
                 past(
                     &joins,
                     ArenaPart::LinkGroupTransmitSlots,
                     LentByteCells::links_bytes(1)
                 )
             );
+            assert_eq!(joins.first_buffer(ring + 1), None);
         }
     }
 

@@ -202,9 +202,10 @@ fn a_session_lies_in_the_block_its_config_was_read_into() {
 
 /// What an open holds beside its config while it assembles the session lies in the block it took,
 /// where the session's first link reads into, and leaves it zero before the session opens a link;
-/// a room longer than that buffer lies in a frame, and the config in the block still. Turned red by
-/// a room in a frame where the buffer holds it, by one that runs past the buffer, or by a buffer the
-/// links are lent with what the open held in it.
+/// the room of a session that joins a group alone lies where the group writes its first message; and
+/// an open whose room is longer than that buffer takes no block ahead, nor asks its memory for one.
+/// Turned red by a room in a frame, by one that runs past the buffer, or by a buffer that is lent
+/// with what the open held in it.
 #[cfg(wz_open_ahead)]
 #[test]
 fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
@@ -213,13 +214,19 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
     use core::mem::MaybeUninit;
 
     static PAGES: Paged = Paged(Counted::new());
-    /// Whether the room of an open lay in its block, and whether its bytes were zero once the open
-    /// was assembled.
-    fn held<const BYTES: usize>(seed: u64) -> (bool, bool) {
+    /// Whether the room of an open of what `tune` makes of a client's config lay in its block, and
+    /// whether its bytes were zero once the open was assembled; none where it took no block ahead.
+    /// The session then opens where it `dials`.
+    fn held<const BYTES: usize>(
+        seed: u64,
+        dials: bool,
+        tune: impl Fn(crate::tests::Stated) -> crate::tests::Stated,
+    ) -> Option<(bool, bool)> {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
+        let config = || tune(sim.config());
         let region: &'static ShapeRegion = Box::leak(Box::new(
-            IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
+            IpEngine::open_region(region_of(&config()), HeldPlaces::NONE)
                 .expect("the engine's places lay out"),
         ));
         let over = || OpenStorage {
@@ -229,10 +236,10 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
                 at: 0,
             },
         };
-        let rows = IpEngine::ahead_rows(&sim.config().limits).expect("a build that takes blocks");
+        let rows = IpEngine::ahead_rows(&config().limits).expect("a build that takes blocks");
         let mut ahead: Option<OpenAhead<[MaybeUninit<u8>; BYTES]>> =
             IpEngine::take_ahead(&over(), rows);
-        assert!(ahead.is_some(), "a memory of pages gives one");
+        ahead.as_ref()?;
         let block = PAGES.0.at.load(Ordering::SeqCst) as usize;
         let block = block..block + PAGES.0.last.load(Ordering::SeqCst);
         let mut room_at = None;
@@ -243,7 +250,7 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
             // SAFETY: the place of the room, as long.
             unsafe { room.cast::<u8>().write_bytes(0xa5, BYTES) };
             room_at = Some(room.cast::<u8>());
-            sim.config().open_read_to(places, |input| {
+            config().open_read_to(places, |input| {
                 IpEngine::assemble(
                     sim.ip_links(SESSION_HOST),
                     sim.clock(),
@@ -263,13 +270,50 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
             && unsafe { core::slice::from_raw_parts(room_at, BYTES) }
                 .iter()
                 .all(|byte| *byte == 0);
-        drop(IpEngine::open_assembled(engine).expect("the session opens"));
-        (within, zero)
+        if dials {
+            drop(IpEngine::open_assembled(engine).expect("the session opens"));
+        }
+        Some((within, zero))
     }
     let lent = cfg!(wz_links_lent);
-    assert_eq!(held::<256>(0x5eed_9e67), (lent, lent));
+    assert_eq!(
+        held::<256>(0x5eed_9e67, true, |config| config),
+        Some((lent, lent))
+    );
+    #[cfg(feature = "group")]
+    assert_eq!(
+        held::<256>(0x5eed_9e69, false, |mut config| {
+            config.set_dial(core::iter::empty::<&str>());
+            config.joining([wz_capi_port::group::GroupJoin {
+                endpoint: "udp/224.0.0.1:7447#iface=lo".to_owned(),
+                profile: wz_capi_port::group::GroupProfile {
+                    lease_ms: 10_000,
+                    join_interval_ms: 100,
+                    max_sessions: None,
+                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                    req_id_res: 0x02,
+                    batch_size: 2_048,
+                    is_qos: false,
+                    compression: false,
+                },
+                is_shm: false,
+                declarations: wz_capi_port::group::GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
+            }])
+        }),
+        Some((lent, lent)),
+        "a session of a group alone"
+    );
     const PAST: usize = 1 << 18;
-    assert_eq!(held::<PAST>(0x5eed_9e68), (false, false));
+    let counted = PAGES.0.counts();
+    let past = held::<PAST>(0x5eed_9e68, true, |config| config);
+    if lent {
+        assert_eq!(past, None, "no buffer holds it");
+        assert_eq!(PAGES.0.counts(), counted, "and no block was asked for");
+    } else {
+        assert_eq!(past, Some((false, false)));
+    }
 }
 
 /// A session of another size than the block its open took ahead opens in a memory with room for one
