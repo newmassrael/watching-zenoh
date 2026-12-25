@@ -4668,10 +4668,6 @@ mod repeats_tests {
             self.handed + self.repeated < self.room
         }
 
-        fn leaves_request(&mut self) -> bool {
-            true
-        }
-
         fn end_records(&mut self) {
             self.ended += 1;
         }
