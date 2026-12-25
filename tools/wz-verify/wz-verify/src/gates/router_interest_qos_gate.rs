@@ -32,7 +32,10 @@
 //!    source (each `out.push(` in `fn findings`, its first literal chunk of twelve characters or
 //!    more, cut at forty), where Python reads its own syntax tree. The messages are the same, so
 //!    the fragments and their count are.
-//! 3. Any argument but `--selftest` is ignored, as Python's `"--selftest" in sys.argv` ignores it;
+//! 3. Which files are tests is what the module declarations say of the whole tree
+//!    ([`Corpus::test_only_files`]): the script read the one file that declares a module, so a
+//!    module of a test module, and one in a directory's `mod.rs`, were production to it.
+//! 4. Any argument but `--selftest` is ignored, as Python's `"--selftest" in sys.argv` ignores it;
 //!    there is no usage error.
 
 use std::collections::BTreeSet;
@@ -109,14 +112,6 @@ fn parts(rel: &str) -> Vec<&str> {
         .collect()
 }
 
-/// `Path.stem` of a file name.
-fn stem(name: &str) -> &str {
-    match name.rfind('.') {
-        Some(at) if at > 0 && at + 1 < name.len() => &name[..at],
-        _ => name,
-    }
-}
-
 /// The 1-based lines inside a test module.
 fn test_lines(rel: &str, lines: &[&str]) -> BTreeSet<usize> {
     let p = parts(rel);
@@ -158,66 +153,6 @@ fn test_lines(rel: &str, lines: &[&str]) -> BTreeSet<usize> {
         pending.clear();
     }
     inside
-}
-
-/// `Path(parent).with_suffix(".rs")`.
-fn with_rs_suffix(parent: &str) -> String {
-    let (dir, name) = match parent.rsplit_once('/') {
-        Some((dir, name)) => (format!("{dir}/"), name),
-        None => (String::new(), parent),
-    };
-    format!("{dir}{}.rs", stem(name))
-}
-
-/// Whether the file that declares `rel` gates it behind `test`.
-fn declared_as_test_module(corpus: &Corpus, rel: &str) -> bool {
-    let p = parts(rel);
-    let Some(name) = p.last() else {
-        return false;
-    };
-    let file_stem = stem(name);
-    if matches!(file_stem, "mod" | "lib" | "main") {
-        return false;
-    }
-    let decl = Re::new(
-        &format!(
-            r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+{}\s*;",
-            pyre::escape(file_stem)
-        ),
-        pyre::NONE,
-    );
-    let parent = p[..p.len() - 1].join("/");
-    let parent = if parent.is_empty() {
-        ".".to_string()
-    } else {
-        parent
-    };
-    for candidate in [with_rs_suffix(&parent), format!("{parent}/mod.rs")] {
-        let Some(text) = read_text(corpus, &candidate) else {
-            continue;
-        };
-        let mut attr_buf = String::new();
-        let mut pending = String::new();
-        for line in py::splitlines(&text) {
-            if !attr_buf.is_empty() || ATTR_OPEN.match_(line).is_some() {
-                attr_buf.push_str(line);
-                if attr_buf.matches('[').count() <= attr_buf.matches(']').count() {
-                    pending.push_str(&attr_buf);
-                    attr_buf.clear();
-                }
-                continue;
-            }
-            let stripped = py::strip(line);
-            if stripped.is_empty() || stripped.starts_with("//") {
-                continue;
-            }
-            if decl.match_(line).is_some() {
-                return pending.contains("test");
-            }
-            pending.clear();
-        }
-    }
-    false
 }
 
 fn is_comment(line: &str) -> bool {
@@ -297,14 +232,14 @@ fn crate_of(rel: &str) -> String {
 
 /// Whether the router's `FaceId` is declared where `ROUTER_FACE_ID_FILE` says, and the crates
 /// that declare a `FaceId` of their own.
-fn face_id_definitions(corpus: &Corpus) -> (bool, BTreeSet<String>) {
+fn face_id_definitions(corpus: &Corpus, test_only: &BTreeSet<String>) -> (bool, BTreeSet<String>) {
     let mut router_defined = false;
     let mut own = BTreeSet::new();
     for rel in tracked_rust(corpus) {
         let Some(text) = read_text(corpus, &rel) else {
             continue;
         };
-        if !text.contains("FaceId") || declared_as_test_module(corpus, &rel) {
+        if !text.contains("FaceId") || test_only.contains(&rel) {
             continue;
         }
         let lines = py::splitlines(&text);
@@ -330,7 +265,11 @@ type CallSite = (String, usize, String, bool);
 
 /// Every production builder call outside the builder file, and the router-plane files that
 /// construct an `InterestOwned` literal in production.
-fn call_sites(corpus: &Corpus, own_face_crates: &BTreeSet<String>) -> (Vec<CallSite>, Vec<String>) {
+fn call_sites(
+    corpus: &Corpus,
+    test_only: &BTreeSet<String>,
+    own_face_crates: &BTreeSet<String>,
+) -> (Vec<CallSite>, Vec<String>) {
     let mut sites = Vec::new();
     let mut direct = Vec::new();
     for rel in tracked_rust(corpus) {
@@ -343,7 +282,7 @@ fn call_sites(corpus: &Corpus, own_face_crates: &BTreeSet<String>) -> (Vec<CallS
         if !text.contains("build_interest_") && !text.contains("InterestOwned") {
             continue;
         }
-        if declared_as_test_module(corpus, &rel) {
+        if test_only.contains(&rel) {
             continue;
         }
         let lines = py::splitlines(&text);
@@ -376,7 +315,7 @@ struct Counts {
 }
 
 /// Every problem this gate can report, and the counts it prints (none when the builder file
-/// is not there).
+/// is not there, or when which files are tests cannot be read).
 fn findings(corpus: &Corpus) -> (Vec<String>, Option<Counts>) {
     let mut out: Vec<String> = Vec::new();
     let Some(builder_text) = corpus
@@ -405,7 +344,16 @@ fn findings(corpus: &Corpus) -> (Vec<String>, Option<Counts>) {
              diverges -- the stamp has been applied a layer too low."
         ));
     }
-    let (router_defined, own) = face_id_definitions(corpus);
+    let test_only = match corpus.test_only_files("crates") {
+        Ok(test_only) => test_only,
+        Err(error) => {
+            out.push(format!(
+                "which files under crates/ only a test build compiles is unknown: {error}"
+            ));
+            return (out, None);
+        }
+    };
+    let (router_defined, own) = face_id_definitions(corpus, &test_only);
     if !router_defined {
         out.push(format!(
             "the router's `FaceId` is not declared in {ROUTER_FACE_ID_FILE}, so which `FaceId` \
@@ -413,7 +361,7 @@ fn findings(corpus: &Corpus) -> (Vec<String>, Option<Counts>) {
              the router's. Point ROUTER_FACE_ID_FILE at where it moved."
         ));
     }
-    let (sites, direct) = call_sites(corpus, &own);
+    let (sites, direct) = call_sites(corpus, &test_only, &own);
     let router_sites: Vec<&CallSite> = sites.iter().filter(|s| s.3).collect();
     let api_sites: Vec<&CallSite> = sites.iter().filter(|s| !s.3).collect();
     if sites.is_empty() {
@@ -692,18 +640,32 @@ fn out_of_line_failures() -> Vec<String> {
             "crates/x/src/fwd.rs".to_string(),
             "#[cfg(test)]\nmod fwd_tests;\n\n#[cfg(all(\n    test,\n    feature = \"q\",\n))]\nmod fwd_split_tests;\n\nmod fwd_prod;\n".to_string(),
         ),
-        ("crates/x/src/fwd/fwd_tests.rs".to_string(), BARE_CALL.to_string()),
+        (
+            "crates/x/src/fwd/fwd_prod/mod.rs".to_string(),
+            BARE_CALL.to_string(),
+        ),
+        (
+            "crates/x/src/fwd/fwd_tests.rs".to_string(),
+            format!("mod benches;\n{BARE_CALL}"),
+        ),
+        (
+            "crates/x/src/fwd/fwd_tests/benches/mod.rs".to_string(),
+            BARE_CALL.to_string(),
+        ),
         ("crates/x/src/fwd/fwd_split_tests.rs".to_string(), BARE_CALL.to_string()),
-        ("crates/x/src/fwd/fwd_prod.rs".to_string(), BARE_CALL.to_string()),
     ]);
-    let (_, own) = face_id_definitions(&corpus);
-    let (sites, _) = call_sites(&corpus, &own);
+    let test_only = match corpus.test_only_files("crates") {
+        Ok(test_only) => test_only,
+        Err(error) => return vec![format!("out-of-line test modules: {error}")],
+    };
+    let (_, own) = face_id_definitions(&corpus, &test_only);
+    let (sites, _) = call_sites(&corpus, &test_only, &own);
     let flagged: BTreeSet<&str> = sites
         .iter()
         .filter(|s| s.2 == "build_interest_bare")
         .map(|s| s.0.as_str())
         .collect();
-    if flagged != BTreeSet::from(["crates/x/src/fwd/fwd_prod.rs"]) {
+    if flagged != BTreeSet::from(["crates/x/src/fwd/fwd_prod/mod.rs"]) {
         return vec![format!(
             "out-of-line test modules: bare sites in {}, want only the undecorated `mod fwd_prod;`",
             py_str_list(&flagged.into_iter().collect::<Vec<_>>())
@@ -738,7 +700,11 @@ fn own_face_failures() -> Vec<String> {
         ),
     ]);
     let mut failures = Vec::new();
-    let (router_defined, own) = face_id_definitions(&corpus);
+    let test_only = match corpus.test_only_files("crates") {
+        Ok(test_only) => test_only,
+        Err(error) => return vec![format!("a crate's own FaceId: {error}")],
+    };
+    let (router_defined, own) = face_id_definitions(&corpus, &test_only);
     if !router_defined || own != BTreeSet::from(["crates/own".to_string()]) {
         failures.push(format!(
             "FaceId declarations: router declared {}, own-face crates {}, want True and ['crates/own']",
@@ -746,7 +712,7 @@ fn own_face_failures() -> Vec<String> {
             py_str_list(&own.iter().collect::<Vec<_>>())
         ));
     }
-    let (sites, _) = call_sites(&corpus, &own);
+    let (sites, _) = call_sites(&corpus, &test_only, &own);
     let flagged: Vec<&str> = sites
         .iter()
         .filter(|s| s.2 == "build_interest_bare" && s.3)
@@ -775,6 +741,13 @@ fn branch_fixtures() -> Vec<(&'static str, Vec<(String, String)>)> {
     vec![
         ("gone", vec![s("crates/x/src/a.rs", "fn a() {}\n")]),
         ("nostamp", vec![s(BUILDER_FILE, BARE_BUILDER)]),
+        (
+            "unparsed",
+            vec![
+                s(BUILDER_FILE, &both_builders()),
+                s("crates/x/src/y_forward.rs", "fn p(\n"),
+            ],
+        ),
         (
             "allstamp",
             vec![s(BUILDER_FILE, STAMPING_BUILDER), s("crates/x/src/y_forward.rs", ROUTER_CALL)],
@@ -1026,7 +999,7 @@ mod tests {
         let mut failures = Vec::new();
         let (reported, total) = branch_failures(&mut failures);
         assert_eq!(failures, Vec::<String>::new());
-        assert_eq!(total, 14);
+        assert_eq!(total, 15);
         assert!(reported >= total);
     }
 
@@ -1035,14 +1008,12 @@ mod tests {
         let report = selftest();
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert!(report.stdout.starts_with(
-            "  router-interest-qos: selftest 17 predicate case(s) OK, plus every one of 14 "
+            "  router-interest-qos: selftest 17 predicate case(s) OK, plus every one of 15 "
         ));
     }
 
     #[test]
     fn router_interest_qos_reads_a_path_as_pathlib_does() {
-        assert_eq!(with_rs_suffix("crates/x/src/fwd"), "crates/x/src/fwd.rs");
-        assert_eq!(with_rs_suffix("crates/a.b"), "crates/a.rs");
         assert_eq!(crate_of("crates/x/src/y.rs"), "crates/x");
         assert_eq!(test_lines("crates/x/tests/a.rs", &["a", "b"]).len(), 2);
     }

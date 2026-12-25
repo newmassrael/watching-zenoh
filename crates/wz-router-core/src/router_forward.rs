@@ -410,6 +410,8 @@ macro_rules! route_event {
     }};
 }
 
+#[cfg(all(test, feature = "transport-fragmentation"))]
+mod kept_offloads;
 #[cfg(test)]
 mod test_engine;
 #[cfg(test)]
@@ -5790,6 +5792,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// The bounds a hosted queryable's replies are staged under ([`Self::with_limits`]).
     fn reply_bounds(&self) -> wz_session_core::reply_stage::ReplyBounds {
         wz_session_core::reply_stage::ReplyBounds::of(&self.limits)
+    }
+
+    /// Stamp with `clock` in place of the clock over the host's time the router is built with
+    /// (builder): for an engine whose own clock tells the wall clock's time. Before
+    /// [`Self::with_drop_future_timestamp`], which sets the clock the router holds.
+    pub fn with_node_clock(mut self, clock: wz_node_time::node_clock::NodeHlc) -> Self {
+        self.node_hlc = clock;
+        self
     }
 
     /// R2626 — set zenoh's `timestamping.drop_future_timestamp` (builder).

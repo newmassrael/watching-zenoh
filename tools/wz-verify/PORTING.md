@@ -130,8 +130,8 @@ port's commit against the whole script. It follows five rules, in this order.
    pre-push hook of the landing, until it is carried into the port.
    A sweep that grades scripts (`bump_sweep.py`) runs a script of the register as its port.
    Text taken out of the script can move a count of a gate that reads the whole tree (an
-   upstream path, or a file name with a line number, in a comment); its budget moves in the same
-   commit.
+   upstream path, or a file name with a line number, in a comment); what it takes out is said by
+   nothing, and what it adds refuses the landing (`scripts/lib/held_counts.py`).
 4. Bookkeeping agrees, each in its own terms, and no exemption list grows. The hook's
    default-region table (the port `hook_default_region_gate`) names the call by
    `scripts/wz-verify.sh` and the module. A script whose selftest is gone leaves

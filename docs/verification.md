@@ -192,3 +192,6 @@ bx --checks ci -- python3 scripts/lib/runci_plan.py --only Vcov,Vtsan,Vasan,Vmir
 The first measurement fills `deploy/coverage_floor.json`: after a Vcov run, `bash
 scripts/wz-verify.sh coverage_floor_gate --fill target/verify/coverage/export.json` prints the `crates`
 and `modules` objects to commit. A row is never written by hand, and `--fill` never loosens a filled one.
+Where a unit of the run fails, the lane is red and judges no floor, and what the units that passed
+reach is exported all the same (`export-passed.json`) with the rows it writes (`rows-passed.txt`,
+uploaded with the artifact): a floor under what a whole run reaches, which the next green run tightens.

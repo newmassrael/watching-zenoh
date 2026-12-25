@@ -73,7 +73,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
   the landing's first forms compiled (1l, below), no crate's tests waiting on the host outside the
-  one guard in more places than main's do (1n), and the SSOT (2)
+  one guard in more places than main's do (1n), no count of what the tree owes past main's
+  (1o; `scripts/lib/held_counts.py`, where a gate states no number and a rise is a row with
+  its reason), and the SSOT (2)
   (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's

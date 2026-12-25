@@ -1947,13 +1947,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// A Declare lent where its frame lies, for a caller that matched the record's kind once and
     /// hands each kind to its own entry (a Push's sample handed out one subscriber at a time,
     /// `SubscriberPeer::lend_in_place_apart`): the subscribers' side binds the aliases it declares
-    /// (`SubscriberPeer::take_declare`), which the declaration planes after it resolve
+    /// (`SubscriberPeer::take_key_declare`), which the declaration planes after it resolve
     /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
     /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
-    /// session reads the peer's declarations for (`Told::moves`): a declaration or an
+    /// session reads the peer's declarations for: a declaration or an
     /// undeclaration whose key meets none of the session's own write filters moves nothing their
-    /// verdicts or listeners read, nor does a key's own record, which no plane is handed.
+    /// verdicts or listeners read, nor does a token's, nor a Final but the one that ends the peer's
+    /// first declarations, nor a key's own record, which no plane is handed.
     #[inline(never)]
     #[cfg(all(wz_lent_records, feature = "codec-declare"))]
     pub fn dispatch_declare_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
@@ -1968,13 +1969,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // A key's own record is the aliases' alone: a row keeps the text its key resolved to as it
         // was declared, so an alias bound or unbound after it moves no row. What it says beside
         // its body, that the peer answers Interests, is read of it as of any Declare.
-        let mut frame = Default::default();
-        if peers.subscribers.take_declare(
-            &peers.keys,
-            &mut self.tables,
-            declare,
-            self.room.buffer(&mut frame),
-        ) {
+        if declare.of_key() {
+            let mut frame = Default::default();
+            peers.subscribers.take_key_declare(
+                &peers.keys,
+                &mut self.tables,
+                declare,
+                self.room.buffer(&mut frame),
+            );
             let interest_id = declare.view().interest_id.as_option().copied();
             return peers.remote.interest_named(interest_id);
         }
@@ -2461,7 +2463,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // One place reads the record into the table of the kind its plane is, the subscribers' and
         // the queryables' being one table's body.
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
-        let told = {
+        let moved = {
             #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
             let (kind, table) = if by_queryables {
                 (DeclKind::Queryable, &mut self.remote_queryables.0)
@@ -2490,8 +2492,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 self.room.buffer(&mut frame),
             )
         };
+        // A build that keeps no table of a peer's declarations reads none.
         #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
-        let told = crate::declare::remote::Told::Elsewhere;
+        let moved = false;
         #[cfg(feature = "liveliness-token")]
         if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
             && named == Some(DeclKind::Token)
@@ -2509,7 +2512,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // Read by the planes the build has, which a build with none of them lacks.
         let _ = (&cx, &peers, &requesters, declare, others, taken.ahead);
-        told.moves()
+        moved
     }
 
     /// The pending gets' plane of a Response or a ResponseFinal lent where its frame lies, unless
@@ -3547,11 +3550,11 @@ mod tests {
     }
 
     /// A Declare's own entry answers whether it moved what the session reads the peer's
-    /// declarations for (`Told::moves`): a subscriber on a key none of the session's write filters
+    /// declarations for: a subscriber on a key none of the session's write filters
     /// meets moves nothing, nor does its undeclaration; one on a key a publisher's filter meets
     /// moves it, as does its undeclaration; a key's own declaration and undeclaration move nothing,
-    /// though a filter meets the key; and the first record that tells the peer answers Interests
-    /// moves it, whatever it declares.
+    /// though a filter meets the key, and so do a token's; and the first record that tells the peer
+    /// answers Interests moves it, whatever it declares.
     /// The CONTROL is the subscriber on a key the filter meets. Turned red by an entry that answers
     /// a move whatever key it read, tables that read every key as met
     /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
@@ -3657,6 +3660,26 @@ mod tests {
             !moves(&mut observer, unkexpr, None),
             "nor does its undeclaration"
         );
+        let token = |id| {
+            DeclareViewVariant::CodecZenohDeclToken(wz_codecs::decl_token::DeclTokenView {
+                id,
+                keyexpr: key("topic/a"),
+                ..Default::default()
+            })
+        };
+        assert!(
+            !moves(&mut observer, token(20), None),
+            "a token moves no row, though a filter meets its key"
+        );
+        let untoken =
+            DeclareViewVariant::CodecZenohUndeclToken(wz_codecs::undecl_token::UndeclTokenView {
+                id: 20,
+                ..Default::default()
+            });
+        assert!(
+            !moves(&mut observer, untoken, None),
+            "nor does its undeclaration"
+        );
         assert!(
             moves(&mut observer, kexpr(10), Some(5)),
             "the first record that tells the peer answers Interests"
@@ -3741,9 +3764,12 @@ mod tests {
     /// One plane takes a Declare, and reads of the peer what the record says beside its
     /// declaration: a queryable's lands among the peer's queryables and no subscriber of its id
     /// stands, its undeclaration takes it out, and the Interest it answers is learnt from it; the
-    /// initial interest's Final ends the peer's first declarations. The CONTROL is a subscriber of
-    /// the same id, which the undeclared queryable leaves. Turned red by an entry that hands a
-    /// queryable's record to the subscribers' plane, or a Final to the queryables'.
+    /// initial interest's Final ends the peer's first declarations, which it moves once, and another
+    /// interest's moves nothing. The CONTROL is a subscriber of
+    /// the same id, which the undeclared queryable leaves. Another peer learnt to answer Interests by
+    /// a token's record moves what is watched once. Turned red by an entry that hands a queryable's
+    /// record to the subscribers' plane, or a Final to the queryables', or a token's record answered
+    /// before what it says of the peer is read.
     #[cfg(all(
         feature = "rx-control",
         feature = "declare-subscriber",
@@ -3823,12 +3849,38 @@ mod tests {
         assert_eq!(held(&peers), (1, 0), "CONTROL: the subscriber stands");
         assert!(!peers.remote_subscribers().initial_declarations_final());
         let ended = DeclareViewVariant::CodecZenohDeclFinal(DeclFinalView::default());
-        assert!(take(
-            &mut peers,
-            ended,
-            Some(crate::extbound::INITIAL_INTEREST_ID)
-        ));
+        let initial = Some(crate::extbound::INITIAL_INTEREST_ID);
+        assert!(
+            !take(&mut peers, ended.clone(), Some(5)),
+            "another interest's Final ends no first declarations"
+        );
+        assert!(!peers.remote_subscribers().initial_declarations_final());
+        assert!(take(&mut peers, ended.clone(), initial));
         assert!(peers.remote_subscribers().initial_declarations_final());
+        assert!(
+            !take(&mut peers, ended, initial),
+            "ended once, and a Final after it moves nothing"
+        );
+        #[cfg(feature = "liveliness-token")]
+        {
+            let mut other = PeerTables::new();
+            let token = |id| {
+                DeclareViewVariant::CodecZenohDeclToken(wz_codecs::decl_token::DeclTokenView {
+                    id,
+                    keyexpr: key(),
+                    ..Default::default()
+                })
+            };
+            assert!(
+                take(&mut other, token(1), Some(5)),
+                "a token's record as the first that tells it"
+            );
+            assert!(
+                !take(&mut other, token(2), Some(5)),
+                "and one after it tells nothing"
+            );
+            assert_eq!(held(&other), (0, 0), "a token is no row of either kind");
+        }
     }
 
     /// The planes that tell a peer's declarations to observers leave a build whose sink types make
@@ -3851,7 +3903,7 @@ mod tests {
     /// A Declare's own entry, which a caller that matched the record's kind once hands it, still
     /// takes its subscribers' side: the alias a lent `DeclKexpr` binds there resolves a later Push
     /// the whole fan delivers, and the context is handed no sample of the record. Turned red by an
-    /// entry that leaves the subscribers' side out (`SubscriberPeer::take_declare`),
+    /// entry that leaves the subscribers' side out (`SubscriberPeer::take_key_declare`),
     /// which leaves the later Push unresolved.
     #[cfg(feature = "rx-control")]
     #[test]

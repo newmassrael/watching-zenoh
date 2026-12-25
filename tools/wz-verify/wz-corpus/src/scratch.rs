@@ -15,13 +15,18 @@ pub struct TempDir {
 
 impl TempDir {
     pub fn new(prefix: &str) -> std::io::Result<TempDir> {
+        TempDir::within(&std::env::temp_dir(), prefix)
+    }
+
+    /// One in `parent`, for what is to stand on the disk `parent` does.
+    pub fn within(parent: &Path, prefix: &str) -> std::io::Result<TempDir> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
+        let path = parent.join(format!(
             "{prefix}{}-{nanos}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)

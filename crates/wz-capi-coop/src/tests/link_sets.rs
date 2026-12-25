@@ -943,7 +943,7 @@ fn bare_put(
         engine,
         filter,
         payload,
-        wz_capi_port::FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE),
+        wz_capi_port::FilteredWrite::Bare(facts, wz_session_core::publish_options::WriteOwn::NONE),
     )
 }
 

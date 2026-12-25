@@ -20,9 +20,8 @@
 //!   each with the file that defines it. A store's own storage is no holder: what it holds is
 //!   its user's.
 //! - `repay`: the holders that keep a fact another layer owns, each group with the fact and the
-//!   section of the design (or the debt) that moves it. Its size is held to `REPAY_CEILING`,
-//!   lowered in the commit that moves one; a holder that is not listed is a finding, and so is
-//!   one listed past the ceiling.
+//!   section of the design (or the debt) that moves it. A holder that is not listed is a finding.
+//!   How many are listed is a count of [`Gate::counts`]: a landing that raises main's is refused.
 //! - `paid`: the holders that left `repay`. One that comes back outside its owner's module
 //!   is a finding, listed or not.
 //!
@@ -121,7 +120,7 @@ use wz_corpus::type_graph::{
 };
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report, Tallies, Tally, NO_BASE};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 /// Its designs are those the register quotes; one it comes to quote is added here, or the run
@@ -151,9 +150,6 @@ pub const SELFTEST_READS: Reads = Reads {
 
 /// The register, relative to the root.
 pub const REGISTER: &str = "deploy/fact_owners.json";
-
-/// How many holders may wait in `repay`. Lowered in the commit that moves one; never raised.
-const REPAY_CEILING: usize = 146;
 
 /// The prefixes of the crates the register must place, above L3 or outside it.
 const HELD_PREFIXES: &[&str] = &["wz-capi-", "wz-runtime-"];
@@ -945,13 +941,13 @@ fn holders(
     Ok(out)
 }
 
-/// The tree held to the register, `ceiling` the most holders `repay` may list.
-pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
-    grade_in(corpus, ceiling, Scope::Whole)
+/// The tree held to the register.
+pub fn grade(corpus: &Corpus) -> Result<Graded, String> {
+    grade_in(corpus, Scope::Whole)
 }
 
 /// [`grade`] of what `scope` reads.
-fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, String> {
+fn grade_in(corpus: &Corpus, scope: Scope) -> Result<Graded, String> {
     let mut findings = Vec::new();
     let register = read_register(corpus, scope, &mut findings)?;
     let layer_of: BTreeMap<&str, &str> = register
@@ -1016,7 +1012,6 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
 
     let holders = holders(corpus, &register, scope, &mut findings)?;
     let mut waiting_keys: BTreeMap<String, &Repay> = BTreeMap::new();
-    let mut waiting = 0;
     for group in &register.repay {
         match facts.get(group.fact.as_str()) {
             None => findings.push(format!(
@@ -1035,7 +1030,6 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
             }
         }
         for site in &group.sites {
-            waiting += 1;
             let key = format!("{}::{site}", group.module);
             if waiting_keys.insert(key.clone(), group).is_some() {
                 findings.push(format!("repay: {key} is listed twice"));
@@ -1059,8 +1053,7 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
             owned += 1;
             if waiting_keys.contains_key(&key) {
                 findings.push(format!(
-                    "repay: {key} is in a module its layer owns a fact in: take it off the list \
-                     and lower the ceiling"
+                    "repay: {key} is in a module its layer owns a fact in: take it off the list"
                 ));
             }
             continue;
@@ -1098,20 +1091,9 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
                 .any(|h| kept_by_its_layer(&register, h) && &h.key() == key)
         {
             findings.push(format!(
-                "repay: {key} keeps no rows there now: move it to paid and lower the ceiling"
+                "repay: {key} keeps no rows there now: move it to paid"
             ));
         }
-    }
-    if waiting > ceiling {
-        findings.push(format!(
-            "repay lists {waiting} holder(s), past its ceiling {ceiling}: a holder found where its \
-             fact is not owned is moved to the layer that owns it, not filed"
-        ));
-    } else if waiting < ceiling {
-        findings.push(format!(
-            "repay lists {waiting} holder(s) under its ceiling {ceiling}: lower REPAY_CEILING to \
-             {waiting} in this commit"
-        ));
     }
     // The entity stage reads every crate of an image, so a screen of moved files or crates
     // leaves it to the whole grade.
@@ -1125,7 +1107,7 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
     Ok(Graded {
         findings,
         owned,
-        waiting,
+        waiting: waiting(&register).len(),
         crates: register.layers.len(),
         holders,
         entities,
@@ -1982,7 +1964,7 @@ pub const GATE: &dyn Gate = &FactOwnerGate;
 
 /// The findings of a grade of what `scope` reads.
 fn found_in(tree: &Corpus, scope: Scope) -> Result<Vec<Found>, String> {
-    let graded = grade_in(tree, REPAY_CEILING, scope)?;
+    let graded = grade_in(tree, scope)?;
     Ok(graded
         .findings
         .into_iter()
@@ -2065,7 +2047,12 @@ fn standings(corpus: &Corpus, graded: &Graded) -> (BTreeSet<String>, BTreeSet<St
         .filter(|holder| kept_by_its_layer(&register, holder))
         .map(Holder::key)
         .collect();
-    let waiting = register
+    (owned, waiting(&register))
+}
+
+/// The keys of the holders `register` lists in repay.
+fn waiting(register: &Register) -> BTreeSet<String> {
+    register
         .repay
         .iter()
         .flat_map(|group| {
@@ -2074,14 +2061,24 @@ fn standings(corpus: &Corpus, graded: &Graded) -> (BTreeSet<String>, BTreeSet<St
                 .iter()
                 .map(move |s| format!("{}::{s}", group.module))
         })
-        .collect();
-    (owned, waiting)
+        .collect()
+}
+
+/// The holders the register of `corpus` lists in repay, as the count a landing does not raise.
+fn repay_tallies(corpus: &Corpus) -> Result<Tallies, String> {
+    let none = BTreeSet::new();
+    let register = read_register(corpus, Scope::Files(&none), &mut Vec::new())?;
+    let tally = Tally {
+        held: waiting(&register).into_iter().map(|key| (key, 1)).collect(),
+        repair: "move the holder to the layer that owns its fact, and list it nowhere".to_string(),
+    };
+    Ok(Tallies::from([("waiting in repay".to_string(), tally)]))
 }
 
 /// The check of the whole tree: the holders of rows against the register, exit 1 on a finding, and
 /// the verdict of every entity.
-fn checked(corpus: &Corpus, ceiling: usize) -> Report {
-    let graded = match grade(corpus, ceiling) {
+fn checked(corpus: &Corpus) -> Report {
+    let graded = match grade(corpus) {
         Ok(graded) => graded,
         Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot grade: {e}")),
     };
@@ -2100,7 +2097,7 @@ fn checked(corpus: &Corpus, ceiling: usize) -> Report {
     let mut report = Report::default();
     report.out(format!(
         "fact-owner: OK -- {} holder(s) of rows in {} crate(s) above L3: {} in the layer that \
-             owns their fact, {} waiting to move to it (ceiling {ceiling})",
+             owns their fact, {} waiting to move to it; {NO_BASE}",
         graded.holders.len(),
         graded.crates,
         graded.owned,
@@ -2135,7 +2132,7 @@ impl Gate for FactOwnerGate {
 
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
-            Ok(corpus) => checked(corpus, REPAY_CEILING),
+            Ok(corpus) => checked(corpus),
             Err(e) => Report::refused(format!("fact-owner: FAIL -- cannot grade: {e}")),
         }
     }
@@ -2172,6 +2169,10 @@ impl Gate for FactOwnerGate {
         })
     }
 
+    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+        Some(repay_tallies(tree))
+    }
+
     /// Every holder, of the crate `which` names or of all: its key, what keeps its rows, where it
     /// stands and where it is. `entities` lists what the entity stage finds instead, a line for
     /// each holder of each entity and for each group of types kept twice, as the register lists
@@ -2184,7 +2185,7 @@ impl Gate for FactOwnerGate {
         if which == "entities" {
             return entity_list(corpus);
         }
-        let graded = match grade(corpus, REPAY_CEILING) {
+        let graded = match grade(corpus) {
             Ok(graded) => graded,
             Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot list: {e}")),
         };
@@ -2368,12 +2369,11 @@ const ENGINE: &str = "crates/wz-capi-demo/src/engine.rs";
 /// The fixture's one holder of the link outside its owner.
 const CAPI_LINK: &str = "crates/wz-capi-demo/src/link.rs";
 
-/// One case: its name, the change, the ceiling, and words a finding must hold (none: no
-/// finding at all).
-type Case = (&'static str, Change, usize, Option<&'static str>);
+/// One case: its name, the change, and words a finding must hold (none: no finding at all).
+type Case = (&'static str, Change, Option<&'static str>);
 
-fn case(name: &'static str, change: Change, ceiling: usize, want: Option<&'static str>) -> Case {
-    (name, change, ceiling, want)
+fn case(name: &'static str, change: Change, want: Option<&'static str>) -> Case {
+    (name, change, want)
 }
 
 /// Every case of the selftest.
@@ -2382,7 +2382,6 @@ fn cases() -> Vec<Case> {
         case(
             "a holder planted where its layer owns no fact",
             |f| append(f, ENGINE, "pub struct Extra {\n    queue: std::collections::VecDeque<Sub>,\n}\n"),
-            1,
             Some("wz-capi-demo::engine::Extra.queue keeps rows (VecDeque) in wz-capi-demo (L4)"),
         ),
         case(
@@ -2391,70 +2390,54 @@ fn cases() -> Vec<Case> {
                 append(f, ENGINE, "pub struct Kept {\n    queue: Vec<Sub>,\n}\n");
                 edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Kept\"]");
             },
-            1,
             None,
         ),
         case(
             "a fact kept in one field of a type, which a repay group still lists",
             |f| edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Engine.subscribers\"]"),
-            1,
             Some("repay: wz-capi-demo::engine::Engine.subscribers is in a module its layer owns a fact in"),
         ),
         case(
             "a fact kept in a field its type does not have",
             |f| edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Engine.subscriber\"]"),
-            1,
             Some("wz-capi-demo::engine::Engine.subscriber, which is no module of the tree and no type of one"),
         ),
         case(
             "a fact kept in a type its module does not define",
             |f| edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Kep\"]"),
-            1,
             Some("wz-capi-demo::engine::Kep, which is no module of the tree and no type of one"),
         ),
         case(
             "the same holder in a module its layer owns a fact in",
             |f| append(f, "crates/wz-capi-demo/src/places.rs", "pub struct More {\n    held: BTreeMap<u32, Place>,\n}\n"),
-            1,
             None,
         ),
         case(
             "a holder that was paid comes back",
             |f| edit(f, ENGINE, "    scratch: Vec<u8>,\n", "    scratch: Vec<u8>,\n    gone: Vec<Sub>,\n"),
-            1,
             Some("wz-capi-demo::engine::Engine.gone keeps rows (Vec) again"),
         ),
         case(
             "a listed holder that left",
             |f| edit(f, ENGINE, "    subscribers: Vec<\n        Sub,\n    >,\n", ""),
-            1,
             Some("repay: wz-capi-demo::engine::Engine.subscribers keeps no rows there now"),
         ),
         case(
-            "a new entry of repay, past the ceiling",
+            "a new entry of repay, which a landing counts and this tree does not refuse",
             |f| {
                 append(f, ENGINE, "pub struct Extra {\n    queue: Vec<Sub>,\n}\n");
                 edit(f, REGISTER, "\"sites\": [\"Engine.subscribers\"]", "\"sites\": [\"Engine.subscribers\", \"Extra.queue\"]");
             },
-            1,
-            Some("repay lists 2 holder(s), past its ceiling 1"),
-        ),
-        case(
-            "a ceiling not lowered",
-            |_| {},
-            2,
-            Some("lower REPAY_CEILING to 1"),
+            None,
         ),
         case(
             "a basis whose sentence changed",
             |f| edit(f, "docs/design.md", "The driver keeps the timer", "The driver holds the timer"),
-            1,
             Some("holds \"The driver keeps\" on no line"),
         ),
         case(
             "a basis whose line moved",
             |f| edit(f, "docs/design.md", "# Design\n", "# Design\n\n"),
-            1,
             Some("line 3 of docs/design.md does: move the line"),
         ),
         case(
@@ -2462,79 +2445,66 @@ fn cases() -> Vec<Case> {
             |f| {
                 f.insert("crates/wz-capi-new/Cargo.toml", "[package]\n".to_string());
             },
-            1,
             Some("wz-capi-new is placed neither above L3 nor outside"),
         ),
         case(
             "a fact kept in a module the tree does not have",
             |f| edit(f, REGISTER, "\"wz-runtime-demo::timer\"", "\"wz-runtime-demo::timers\""),
-            1,
             Some("is kept in wz-runtime-demo::timers, which is no module of the tree"),
         ),
         case(
             "a row store of the core, named by its primitive",
             |f| append(f, ENGINE, "pub struct Lent {\n    rows: wz_core::SlotMap<Sub, 2>,\n}\n"),
-            1,
             Some("wz-capi-demo::engine::Lent.rows keeps rows (SlotMap)"),
         ),
         case(
             "a collection behind an alias",
             |f| append(f, ENGINE, "type Queue = Vec<Sub>;\npub struct Aliased {\n    q: Option<Queue>,\n}\n"),
-            1,
             Some("wz-capi-demo::engine::Aliased.q keeps rows (Queue = Vec)"),
         ),
         case(
             "a static a macro declares",
             |f| append(f, ENGINE, "thread_local! {\n    static SEEN: RefCell<Vec<Sub>> = RefCell::new(Vec::new());\n}\n"),
-            1,
             Some("wz-capi-demo::engine::SEEN keeps rows (Vec)"),
         ),
         case(
             "a repay group whose fact its own layer owns",
             |f| edit(f, REGISTER, "\"fact\": \"subscribers\"", "\"fact\": \"places\""),
-            1,
             Some("keeps places, which its own layer L4 owns"),
         ),
         case(
             "a fact of the driver kept in a crate of the doors",
             |f| edit(f, REGISTER, "\"wz-runtime-demo::timer\"", "\"wz-capi-demo::places\""),
-            1,
             Some("timers is owned by L0, and its module wz-capi-demo::places is in wz-capi-demo, which is L4"),
         ),
         case(
             "a destination that names no section",
             |f| edit(f, REGISTER, "\"docs/design.md the session\"", "\"docs/design.md\""),
-            1,
             Some("names a document and no section of it"),
         ),
         case(
             "an entity's record kept by value in another crate, not listed",
             |f| append(f, ENGINE, "pub struct Twin {\n    flow: wz_core_demo::link::Flow,\n}\n"),
-            1,
             Some("entity link: wz-capi-demo::engine::Twin keeps its state and is not among its holders"),
         ),
         case(
             "one id of an entity by value is a handle, no holder",
             |f| append(f, ENGINE, "pub struct Handle {\n    face: wz_core_demo::link::FaceId,\n}\n"),
-            1,
             None,
         ),
         case(
             "ids of an entity in a collection are handles, no table of it",
             |f| append(f, "crates/wz-core-demo/src/link.rs", "pub struct Told {\n    faces: Vec<FaceId>,\n}\n"),
-            1,
             None,
         ),
         case(
             "a listed holder that keeps none of the state now",
             |f| edit(f, CAPI_LINK, "flow: wz_core_demo::link::Flow", "flow: u32"),
-            1,
             Some("entity link: wz-capi-demo::link::Face is listed among its holders and is none now"),
         ),
         case(
             "a shared pointer to an entity's record is a view, no holder",
             |f| append(f, ENGINE, "pub struct Shared {\n    peer: std::sync::Arc<wz_core_demo::link::Peer>,\n}\n"),
-            1,
             None,
         ),
         case(
@@ -2547,43 +2517,36 @@ fn cases() -> Vec<Case> {
                      pub struct Kept {\n    room: Room<wz_core_demo::link::Flow>,\n}\n",
                 );
             },
-            1,
             Some("entity link: wz-capi-demo::engine::Kept keeps its state"),
         ),
         case(
             "a record named through a glob of the dependency",
             |f| append(f, ENGINE, "use wz_core_demo::link::*;\npub struct Glob {\n    peer: Peer,\n}\n"),
-            1,
             Some("entity link: wz-capi-demo::engine::Glob keeps its state"),
         ),
         case(
             "a type of a test build keeps no entity's state",
             |f| append(f, "crates/wz-capi-demo/src/tests.rs", "struct Probe {\n    flow: wz_core_demo::link::Flow,\n}\n"),
-            1,
             None,
         ),
         case(
             "a seed the tree defines no more is gone, no finding",
             |f| edit(f, REGISTER, "\"seeds\": [\"wz-core-demo::link::Flow\"]", "\"seeds\": [\"wz-core-demo::link::Flow\", \"wz-core-demo::link::Folded\"]"),
-            1,
             None,
         ),
         case(
             "an id that is not Copy",
             |f| edit(f, "crates/wz-core-demo/src/link.rs", "#[derive(Clone, Copy)]\n", ""),
-            1,
             Some("identity wz-core-demo::link::FaceId is not Copy"),
         ),
         case(
             "an entity whose pico record is not placed",
             |f| edit(f, REGISTER, "transport.h` @ `} _z_transport", "transport.h:117 } _z_transport"),
-            1,
             Some("entities: link: pico"),
         ),
         case(
             "two crates that each define a type of one name, not listed",
             |f| append(f, ENGINE, "pub struct Peer {\n    n: u8,\n}\n"),
-            1,
             Some("duplicates: name wz-capi-demo::engine::Peer, wz-core-demo::link::Peer keep one state twice"),
         ),
         case(
@@ -2596,7 +2559,6 @@ fn cases() -> Vec<Case> {
                 );
                 edit(f, REGISTER, "\"wz-capi-demo::link::Face\",", "\"wz-capi-demo::link::Face\", \"wz-capi-demo::engine::Mirror\",");
             },
-            1,
             Some("duplicates: fields wz-capi-demo::engine::Mirror, wz-core-demo::link::Peer keep one state twice"),
         ),
         case(
@@ -2609,13 +2571,11 @@ fn cases() -> Vec<Case> {
                     "\"duplicates\": [{\"kind\": \"name\", \"types\": [\"wz-capi-demo::engine::Gone\", \"wz-core-demo::link::Gone\"]}]",
                 );
             },
-            1,
             Some("duplicates: name wz-capi-demo::engine::Gone, wz-core-demo::link::Gone is listed and is found no more"),
         ),
         case(
             "a type of borrows of an entity's records views them, no holder",
             |f| append(f, ENGINE, "pub struct Lend<'a> {\n    flow: &'a mut wz_core_demo::link::Flow,\n    peer: &'a wz_core_demo::link::Peer,\n}\n"),
-            1,
             None,
         ),
         case(
@@ -2630,31 +2590,26 @@ fn cases() -> Vec<Case> {
                      pub struct Around {\n    flows: Flows,\n}\n",
                 );
             },
-            1,
             Some("entity link: wz-capi-demo::engine::Flows keeps its state and is not among its holders (Flows holds wz-core-demo::link::Flow in a collection"),
         ),
         case(
             "the owner placed where the register does not place it",
             |f| append(f, ENGINE, "pub struct Home {\n    peers: wz_core_demo::link::Peers,\n}\n"),
-            1,
             Some("entity link: wz-capi-demo::engine::Home.peers places its owner and is not its placement"),
         ),
         case(
             "a listed placement that places the owner no more",
             |f| edit(f, REGISTER, "\"placement\": [],\n     \"lane\": \"ONE-link\"", "\"placement\": [\"wz-capi-demo::engine::Gone.peers\"],\n     \"lane\": \"ONE-link\""),
-            1,
             Some("entity link: wz-capi-demo::engine::Gone.peers is listed as its placement and places it no more"),
         ),
         case(
             "a value carried again under another name",
             |f| append(f, ENGINE, "pub struct Buf(wz_core_demo::key::Bytes);\n"),
-            1,
             Some("entity value: wz-capi-demo::engine::Buf is a form of it and is not among its forms"),
         ),
         case(
             "a value contained in a type of more fields is no form of it",
             |f| append(f, ENGINE, "pub struct Sample {\n    payload: wz_core_demo::key::Bytes,\n    n: u8,\n}\n"),
-            1,
             None,
         ),
         case(
@@ -2663,28 +2618,26 @@ fn cases() -> Vec<Case> {
                 edit(f, "crates/wz-core-demo/src/link.rs", "pub struct Peer {\n", "pub struct Common {\n    n: u8,\n}\npub struct Peer {\n    common: Common,\n");
                 append(f, ENGINE, "pub struct Member {\n    common: wz_core_demo::link::Common,\n    n: u8,\n}\n");
             },
-            1,
             None,
         ),
         case(
             "a value given a placement",
             |f| edit(f, REGISTER, "\"owner\": [\"wz-core-demo::key::Bytes\"], \"placement\": []", "\"owner\": [\"wz-core-demo::key::Bytes\"], \"placement\": [\"x.y\"]"),
-            1,
             Some("entities: value: a value is carried in its form, placed nowhere"),
         ),
     ]
 }
 
 /// The fixture with `change` made, graded.
-fn graded_with(change: Change, ceiling: usize) -> Result<Graded, String> {
+fn graded_with(change: Change) -> Result<Graded, String> {
     let mut files = fixture();
     change(&mut files);
-    grade(&Corpus::in_memory(files), ceiling)
+    grade(&Corpus::in_memory(files))
 }
 
 /// Why a case does not hold, if it does not.
-fn case_failure(name: &str, change: Change, ceiling: usize, want: Option<&str>) -> Option<String> {
-    let graded = match graded_with(change, ceiling) {
+fn case_failure(name: &str, change: Change, want: Option<&str>) -> Option<String> {
+    let graded = match graded_with(change) {
         Ok(graded) => graded,
         Err(e) => return Some(format!("{name}: cannot grade: {e}")),
     };
@@ -2705,14 +2658,14 @@ fn case_failure(name: &str, change: Change, ceiling: usize, want: Option<&str>) 
 fn selftest_failures() -> Vec<String> {
     let mut failures: Vec<String> = cases()
         .into_iter()
-        .filter_map(|(name, change, ceiling, want)| case_failure(name, change, ceiling, want))
+        .filter_map(|(name, change, want)| case_failure(name, change, want))
         .collect();
     let mut files = fixture();
     files.remove(REGISTER);
-    if grade(&Corpus::in_memory(files), 1).is_ok() {
+    if grade(&Corpus::in_memory(files)).is_ok() {
         failures.push("a tree without its register is graded".to_string());
     }
-    let said = grade(&Corpus::in_memory(fixture()), 1)
+    let said = grade(&Corpus::in_memory(fixture()))
         .map(|graded| graded.entities.iter().flat_map(entity_lines).collect())
         .unwrap_or_else(|e| vec![e])
         .join("\n");
@@ -2737,7 +2690,7 @@ mod tests {
 
     #[test]
     fn fact_owner_gate_fixture_holds_each_holder_where_the_register_puts_it() {
-        let graded = graded_with(|_| {}, 1).expect("the fixture grades");
+        let graded = graded_with(|_| {}).expect("the fixture grades");
         assert_eq!(graded.findings, Vec::<String>::new());
         let keys: Vec<(String, String)> = graded
             .holders
@@ -2776,7 +2729,7 @@ mod tests {
 
     #[test]
     fn fact_owner_gate_says_a_red_entity_and_fails_on_a_finding_alone() {
-        let report = checked(&Corpus::in_memory(fixture()), 1);
+        let report = checked(&Corpus::in_memory(fixture()));
         // Red when an entity the register lists as kept twice fails the check, or goes unsaid.
         assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
         assert!(
@@ -2787,7 +2740,7 @@ mod tests {
         // A holder the register does not list is a finding, and the entities are said beside it.
         let mut files = fixture();
         edit(&mut files, REGISTER, "\"wz-capi-demo::link::Face\", ", "");
-        let report = checked(&Corpus::in_memory(files), 1);
+        let report = checked(&Corpus::in_memory(files));
         assert_eq!(report.code, 1, "{}", report.stdout);
         assert!(
             report.stderr.contains("wz-capi-demo::link::Face"),
@@ -2803,17 +2756,45 @@ mod tests {
 
     #[test]
     fn fact_owner_gate_selftest_cases_each_hold() {
-        for (name, change, ceiling, want) in cases() {
-            assert_eq!(case_failure(name, change, ceiling, want), None, "{name}");
+        for (name, change, want) in cases() {
+            assert_eq!(case_failure(name, change, want), None, "{name}");
         }
-        assert_eq!(cases().len(), 42);
+        assert_eq!(cases().len(), 41);
+    }
+
+    #[test]
+    fn fact_owner_gate_counts_each_holder_repay_lists() {
+        let held = |files| {
+            let tallies = GATE
+                .counts(&Corpus::in_memory(files))
+                .expect("the gate holds a count")
+                .expect("the register reads");
+            let keys: Vec<String> = tallies["waiting in repay"].held.keys().cloned().collect();
+            assert_eq!(tallies["waiting in repay"].total(), keys.len());
+            keys
+        };
+        let one = "wz-capi-demo::engine::Engine.subscribers";
+        assert_eq!(held(fixture()), [one]);
+        let mut files = fixture();
+        let sites = "\"sites\": [\"Engine.subscribers\"]";
+        let more = "\"sites\": [\"Engine.subscribers\", \"Extra.queue\"]";
+        edit(&mut files, REGISTER, sites, more);
+        // Red when a holder is counted only where the tree still holds it: the register lists it.
+        assert_eq!(held(files), [one, "wz-capi-demo::engine::Extra.queue"]);
+        // Red when a register that is not there counts as one that lists none.
+        let mut files = fixture();
+        files.remove(REGISTER);
+        assert!(matches!(
+            GATE.counts(&Corpus::in_memory(files)),
+            Some(Err(_))
+        ));
     }
 
     #[test]
     fn fact_owner_gate_refuses_a_tree_without_its_register() {
         let mut files = fixture();
         files.remove(REGISTER);
-        let refused = grade(&Corpus::in_memory(files), 1).map(|g| g.findings);
+        let refused = grade(&Corpus::in_memory(files)).map(|g| g.findings);
         assert_eq!(
             refused,
             Err("no register at deploy/fact_owners.json".to_string())
@@ -2869,10 +2850,7 @@ mod tests {
         let cx = Context::new(crate::gate::this_repository());
         let report = FactOwnerGate.list(&cx, "");
         println!("{}", report.stdout);
-        let graded = cx
-            .corpus()
-            .map_err(|e| e.to_string())
-            .and_then(|c| grade(c, REPAY_CEILING));
+        let graded = cx.corpus().map_err(|e| e.to_string()).and_then(grade);
         match graded {
             Ok(graded) => {
                 for finding in &graded.findings {

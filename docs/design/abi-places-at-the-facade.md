@@ -267,8 +267,8 @@ the C ABI's coop image, the families the dyn crossing and the place parts lie in
 - **6a-1b.** The pico ABI's places type over its two object tables, its handle and its hub value;
   its object slots and hub call `with_places`. The engine's `EntityPlaces`, `PlaceTables`,
   `HeldPlaces` (but the lookup's layout), `AbiValue`, `handle_place` and the port's
-  `PlaceLender`, `EntityPlace`, `keeps_place` go. The abi-places row's six sites paid and
-  `REPAY_CEILING` lowered by six in the same commit, the lookup's among them (section 3.5).
+  `PlaceLender`, `EntityPlace`, `keeps_place` go. The abi-places row's six sites paid, the
+  lookup's among them (section 3.5).
   6a-1a and 6a-1b built.
 - **6a-1d.** After m2b2: the advanced caches' chunk table becomes a kind of the pico ABI's
   places, the port's chunk trait absorbed, the register's replay row paid (section 3.6). Built.

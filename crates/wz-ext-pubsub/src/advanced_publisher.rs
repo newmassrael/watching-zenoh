@@ -944,7 +944,7 @@ impl PublisherBlock {
     /// (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`).
     pub fn put_with(
         &self,
-        hlc: NodeHlcRef<'_>,
+        hlc: impl ProposesStamp,
         payload: &[u8],
         options: AdvancedPutOptions<'_>,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
@@ -964,7 +964,7 @@ impl PublisherBlock {
     #[cfg(feature = "transport-shm")]
     pub fn put_shm_with(
         &self,
-        hlc: NodeHlcRef<'_>,
+        hlc: impl ProposesStamp,
         payload: &Arc<dyn ShmChunk>,
         options: AdvancedPutOptions<'_>,
         send: impl FnOnce(PublishOptions<'_>) -> Result<usize, PublishError>,
@@ -983,7 +983,7 @@ impl PublisherBlock {
     /// attachment (`message.c:263,269-276`).
     pub fn delete(
         &self,
-        hlc: NodeHlcRef<'_>,
+        hlc: impl ProposesStamp,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
     ) -> Result<usize, PublishError> {
         self.delete_at(hlc, None, send)
@@ -993,7 +993,7 @@ impl PublisherBlock {
     /// where it is `Some`, as [`AdvancedPutOptions::timestamp`] does for a put.
     pub fn delete_at(
         &self,
-        hlc: NodeHlcRef<'_>,
+        hlc: impl ProposesStamp,
         timestamp: Option<TimestampHint>,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
     ) -> Result<usize, PublishError> {
@@ -1014,7 +1014,7 @@ impl PublisherBlock {
     /// ([`publish_sample`]).
     fn put_sample(
         &self,
-        hlc: NodeHlcRef<'_>,
+        hlc: impl ProposesStamp,
         payload: SamplePayload<'_>,
         options: AdvancedPutOptions<'_>,
         kind: SampleKind,
@@ -1034,7 +1034,7 @@ impl PublisherBlock {
                 order: NumberOrder::AfterTime,
             },
             self.cache.as_ref(),
-            || proposed_stamp(hlc),
+            || hlc.proposed_stamp(),
             &mut self.qos.apply(PublishOptions::put()),
             // A host's publish takes its options whole, and the cache keeps the stamps of the
             // options the put wrote, which the copy carries unchanged.
@@ -1108,6 +1108,20 @@ impl PublisherBlock {
             }),
             None => false,
         }
+    }
+}
+
+/// What proposes the time of an advanced publisher's next sample: the node's clock, and where the
+/// node holds none the wall clock its session reads.
+pub trait ProposesStamp {
+    /// The time word proposed, taken only for a sample that goes out with the publisher's stamp.
+    fn proposed_stamp(self) -> Result<u64, PublishError>;
+}
+
+/// The node's clock lent as it is, on a session whose wall clock is the host's.
+impl ProposesStamp for NodeHlcRef<'_> {
+    fn proposed_stamp(self) -> Result<u64, PublishError> {
+        proposed_stamp(self)
     }
 }
 

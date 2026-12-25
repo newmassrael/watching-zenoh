@@ -1546,5 +1546,53 @@ mod tests {
                 );
             });
         }
+
+        /// Of the links to one node that race for it on threads of their own, a node's admission
+        /// behind this runtime's lock keeps one in every schedule, not two and not none, and holds
+        /// a row for each until it is released: a link's question and what it leaves in the table
+        /// are one hold of the lock. The CONTROL is that every racer was the one kept in some
+        /// schedule. Turned red by an admission that judges under one hold and records under
+        /// another.
+        #[cfg(all(feature = "alloc", feature = "session-unicast"))]
+        #[test]
+        fn links_that_race_for_one_node_admit_exactly_one() {
+            use core::sync::atomic::AtomicUsize;
+            use wz_session_core::limit_binding::Quota;
+            use wz_session_core::link_admission::{LinkAdmission, LinkRegistry};
+            use wz_session_core::policy::SessionPolicy;
+
+            const RACERS: usize = 3;
+            let kept = Arc::new([const { AtomicUsize::new(0) }; RACERS]);
+            let counted = Arc::clone(&kept);
+            check(move || {
+                let node = LinkRegistry::<CoopRuntime<NopClock>>::with_order(
+                    &[1],
+                    SessionPolicy::defaults().link_tie_order(),
+                    Quota::at_most(RACERS),
+                );
+                let admitted = scope(|threads| {
+                    let race = || {
+                        let link = node.open(false);
+                        node.reserve(link, &[2])
+                    };
+                    [(); RACERS]
+                        .map(|()| threads.spawn(race))
+                        .map(|racer| racer.join())
+                });
+                assert_eq!(
+                    admitted.iter().filter(|admitted| **admitted).count(),
+                    1,
+                    "{admitted:?}"
+                );
+                assert_eq!(node.len(), RACERS);
+                for (count, admitted) in counted.iter().zip(admitted) {
+                    count.fetch_add(usize::from(admitted), Ordering::Relaxed);
+                }
+            });
+            assert!(
+                kept.iter().all(|count| count.load(Ordering::Relaxed) > 0),
+                "CONTROL: {kept:?}"
+            );
+        }
     }
 }

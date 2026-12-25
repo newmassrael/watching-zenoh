@@ -92,7 +92,7 @@ CAPABILITY_MANIFESTS = ("crates/wz-capi-core/Cargo.toml", "crates/wz-capi-pico/C
                         "crates/wz-capi-c/Cargo.toml")
 #: The citations an `upstream:` basis may stand on: the anchored forms, each resolved at the pin.
 ANCHORED = (anchors.ANCHOR_CITE, anchors.PICO_ANCHOR_CITE, anchors.ZENOH_C_ANCHOR_CITE)
-#: A path and a line, which the citation gate holds to a budget that only falls.
+#: A path and a line, a form the citation gate counts and no landing may add to.
 LINE_FORM = re.compile(r"\.(?:rs|c|h):\d")
 #: A sentence that ends and another that starts.
 SENTENCE_BREAK = re.compile(r"[.!?]\s+[A-Z\x60]")

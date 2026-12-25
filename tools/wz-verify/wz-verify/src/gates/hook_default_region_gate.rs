@@ -187,6 +187,16 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/held_counts.py --range"],
+        seconds: "not timed; it counts two commits read from git, and builds the gates binary \
+                  where the store does not hold this checkout's",
+        why: "a count of what the tree owes was a number written in its gate: two items that each \
+              repaid one met in its line, a repayment was refused until the number was lowered, \
+              and main was red where the two were not moved together; the gates state none and \
+              this refuses a landing that raises a count of main's tip",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/lib/runci_plan.py --check --tree"],
         seconds: "not timed; six texts read from git and three workflows parsed, and no part \
                   lister runs",

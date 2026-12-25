@@ -20,19 +20,44 @@ use std::ffi::CString;
 #[cfg(feature = "link-tcp")]
 use std::io::Read;
 #[cfg(feature = "link-tcp")]
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 #[cfg(feature = "link-tcp")]
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Sender};
 #[cfg(feature = "link-tcp")]
 use std::time::Duration;
 
 #[cfg(feature = "link-tcp")]
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_OK,
+    z_owned_session_t, z_session_drop, z_session_move, zp_config_insert, ZResult,
+    Z_CONFIG_CONNECT_KEY, Z_OK,
 };
 use wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
+
+/// The end of a session's open, however it ends, for a test that plays the peer the session dials
+/// with a bare listener: what the open answered, or none for a thread that panicked before, told
+/// to the listening side as this is dropped, and then, for an open that did not come up, a
+/// connection to the listener of its own, so an accept still waiting for the session's dial
+/// returns and reads that the open ended rather than waiting on a dial that never comes. An open
+/// that came up dialled, so the listener waits for nothing of its end.
+#[cfg(feature = "link-tcp")]
+pub(super) struct OpenerEnd {
+    pub(super) told: Sender<Option<ZResult>>,
+    /// The listener's port at `127.0.0.1`.
+    pub(super) port: u16,
+    pub(super) answer: Option<ZResult>,
+}
+
+#[cfg(feature = "link-tcp")]
+impl Drop for OpenerEnd {
+    fn drop(&mut self) {
+        let _ = self.told.send(self.answer);
+        if self.answer != Some(Z_OK) {
+            // Refused once the listener is gone, after it read the handshake: nothing waits then.
+            let _ = TcpStream::connect(("127.0.0.1", self.port));
+        }
+    }
+}
 
 /// zenoh's INIT message id, the low five bits of the header.
 #[cfg(feature = "link-tcp")]
@@ -54,7 +79,7 @@ const PROTOCOL_DEFAULT_RESOLUTIONS: u8 = 0x0A;
 /// length. The batch size, and the byte of the two resolutions (`|x|x|x|x|RID|FSN|`, zenoh's
 /// default `0x0A` when `S` is clear) that follows the zid.
 #[cfg(feature = "link-tcp")]
-fn advertised_numbers(stream: &mut std::net::TcpStream) -> (u16, u8) {
+fn advertised_numbers(stream: &mut TcpStream) -> (u16, u8) {
     let mut len = [0u8; 2];
     stream.read_exact(&mut len).expect("the frame's length");
     let mut frame = vec![0u8; u16::from_le_bytes(len) as usize];
@@ -101,6 +126,11 @@ fn advertised_by(state: fn(&mut z_owned_config_t)) -> (u16, u8) {
 
     let (done_tx, done_rx) = channel();
     let opener = std::thread::spawn(move || unsafe {
+        let mut end = OpenerEnd {
+            told: done_tx,
+            port,
+            answer: None,
+        };
         let mut config: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
         state(&mut config);
@@ -115,13 +145,18 @@ fn advertised_by(state: fn(&mut z_owned_config_t)) -> (u16, u8) {
         );
         let mut session: z_owned_session_t = std::mem::zeroed();
         // The peer closes after the InitSyn, so the open fails: what it sent is the subject.
-        if z_open(&mut session, z_config_move(&mut config), std::ptr::null()) == Z_OK {
+        let answer = z_open(&mut session, z_config_move(&mut config), std::ptr::null());
+        if answer == Z_OK {
             z_session_drop(z_session_move(&mut session));
         }
-        let _ = done_tx.send(());
+        end.answer = Some(answer);
     });
 
     let (mut stream, _) = listener.accept().expect("the session dials");
+    // The end is told before its connection, so an open that ended by now dialled nothing here.
+    if let Ok(answer) = done_rx.try_recv() {
+        panic!("the open ended ({answer:?}) before it dialled");
+    }
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("a read timeout");

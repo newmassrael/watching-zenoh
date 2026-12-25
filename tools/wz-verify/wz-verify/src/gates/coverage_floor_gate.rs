@@ -1245,14 +1245,28 @@ impl Gate for CoverageFloor {
         CLI
     }
 
-    /// The coverage lane's judgement and fill of the export it wrote.
+    /// The coverage lane's judgement and fill of the export it wrote: here one in which every
+    /// source of every row of the committed table is covered whole, since a row the export does not
+    /// reach is a finding.
     #[cfg(test)]
     fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
-        let export = lane_file(
-            scratch,
-            "export.json",
-            &format!(r#"{{"type": "{EXPORT_TYPE}", "data": [{{"files": [], "functions": []}}]}}"#),
-        );
+        let tree = Context::new(crate::gate::this_repository());
+        let text = tree.corpus().and_then(|corpus| corpus.text(TABLE));
+        let table = load_table(text.ok().flatten().expect("the committed table"))
+            .expect("the committed table reads");
+        let whole = |path: String| fixture_file(&path, (1, 1), (1, 1), (1, 1));
+        let crates = table.crates.iter();
+        let files = crates
+            .map(|(name, _)| whole(format!("/r/crates/{name}/src/lib.rs")))
+            .chain(
+                table
+                    .modules
+                    .iter()
+                    .map(|(path, _)| whole(format!("/r/{path}"))),
+            )
+            .collect();
+        let doc = fixture_export(files, Vec::new(), EXPORT_TYPE);
+        let export = lane_file(scratch, "export.json", &dumps(&doc));
         let summary = scratch.join("summary.json").display().to_string();
         let uncovered = scratch.join("uncovered.txt").display().to_string();
         vec![

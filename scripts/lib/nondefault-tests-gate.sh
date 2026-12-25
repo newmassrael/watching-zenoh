@@ -172,6 +172,10 @@ SKIPS=(
     # build than this leg makes.
     "wz-runtime-tokio|session::tests::declare_adminspace_metrics_get_returns_openmetrics_text|\
 the pinned OpenMetrics text describes a build without transport-stats' four counters"
+    # A session over the kernel's loopback vsock transport (`vsock_loopback`), which the machines of
+    # the legs do not load: `bx --require module:vsock_loopback --command vsock-loopback` runs it.
+    "wz-capi-c|files::links::a_client_reaches_a_peer_over_vsock|\
+needs the vsock_loopback kernel module, run by the bx command vsock-loopback"
     # The `tls/` link of the COOPERATIVE engine through the pico ABI
     # (`tests/it/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the merged target `it`,
     # so a row names its test by the path `-- --list` reports there). `run-ci.sh` runs the file
