@@ -219,6 +219,12 @@ fn hold(ids: &[&str], table: &[&str]) {
 /// `z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }`),
 /// and wz's library does as it does.
 ///
+/// TP-FRAG-2 fails on zenoh-pico. zenoh drops what it rejoined of a message with a Fragment missing
+/// and goes on, the source of B-FRAG-5, and wz's library does so too. zenoh-pico reads the
+/// Fragments after the gap as a message and ends the session when they are none
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+/// `ret = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;`).
+///
 /// TP-OPEN-2 and TP-INT-1 fail on both. A listening zenoh-pico states an empty cookie and reads none
 /// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `_z_slice_t cookie = _z_slice_null();`), and it takes an Interest over a unicast link without an
