@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What each file gives the citation counts is kept by its content, so a landing reads the files it moved and no other.
+
+The citations with no anchor were the one count of gate 1o that a landing still made over the whole tree, since whether a token counts depends on the names and the directories of every file. What a file holds by itself, its citations by form, the names and the segments its tokens begin with and the directories its rooted citations name, depends on that file alone. That is now kept, and the tree's names and directories are applied to it each time. The files are dealt by their paths into 256 sets, one record each, because the store keeps fewer records than a tree has files.
+'''
+changes = '''
+- wz-verify counts hands each gate Parts, where a count that reads the whole tree keeps what each file gave it
+- upstream_citation_anchor_gate counts from what each file holds; the four separate passes over the files that made the same numbers are one
+'''
+verification = '''
+- wz-verify tests of the counts, the kept reports, the five counting gates and the runs over this repository of them and of three gates: 104 passed, 0 failed, on the commit before main was merged in, which moves none of tools/wz-verify
+- A test of 600 files holds that one moved file has its own set read again and no other, that another gate is told nothing of it, and that a record which does not read is counted over
+- clippy of wz-verify, all targets, warnings denied: exit 0 on that commit
+- Not run: gate 1o on a landing with these counts kept, which the hook's own lines say (counts: ... counted ... anew), and the whole Layer C0
+'''
+carry = '''
+- The totals of deploy/ssot_census.toml are still written numbers held both ways
+'''
