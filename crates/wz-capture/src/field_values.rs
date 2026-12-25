@@ -173,16 +173,17 @@ impl<'a> From<&'a str> for Asked<'a> {
 }
 
 /// What a call asks for, read: each path once, with the keys it is asked of.
-struct Questions<'a> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Questions {
     /// Each path once, in the order first asked, which is what the document
     /// lists.
     paths: Vec<String>,
     /// The questions, a path without a key among them asked of every message.
-    asked: Vec<(usize, Option<&'a str>)>,
+    asked: Vec<(usize, Option<String>)>,
 }
 
-impl<'a> Questions<'a> {
-    fn read(asked: Asked<'a>) -> Result<Self, ValuesRefusal> {
+impl Questions {
+    fn read(asked: Asked<'_>) -> Result<Self, ValuesRefusal> {
         let questions = match asked {
             Asked::Paths(text) => {
                 let paths = read_paths(text)?;
@@ -216,7 +217,7 @@ impl<'a> Questions<'a> {
                     read.paths.len() - 1
                 }
             };
-            read.asked.push((at, question.keyexpr));
+            read.asked.push((at, question.keyexpr.map(String::from)));
         }
         Ok(read)
     }
@@ -235,7 +236,7 @@ impl<'a> Questions<'a> {
         self.asked
             .iter()
             .filter(move |(_, asked)| {
-                asked.is_none_or(|pattern| {
+                asked.as_deref().is_none_or(|pattern| {
                     wz_session_core::keyexpr_match::keyexpr_matches(pattern, keyexpr)
                 })
             })
@@ -754,7 +755,7 @@ impl PayloadPieces for Rest<'_> {
 /// What a call reads its records with.
 struct Reading<'a> {
     map: &'a FormatMap<'a>,
-    questions: &'a Questions<'a>,
+    questions: &'a Questions,
     /// The lists of the capture, in the order the fold names them by.
     lists: &'a [crate::messages::Messages<'a>],
 }
@@ -961,8 +962,7 @@ impl Reading<'_> {
 struct Asker {
     declarations: String,
     selector: String,
-    paths: Vec<String>,
-    asked: Vec<(usize, Option<String>)>,
+    questions: Questions,
 }
 
 /// The walk one asker's calls go on with.
@@ -1183,12 +1183,7 @@ pub fn field_values_since(
     let asker = Asker {
         declarations: String::from(ask.declarations),
         selector: String::from(ask.selector),
-        paths: questions.paths.clone(),
-        asked: questions
-            .asked
-            .iter()
-            .map(|(path, key)| (*path, key.map(String::from)))
-            .collect(),
+        questions,
     };
     let mut known = None;
     let (walk, found) = walks.touch_from(
@@ -1258,7 +1253,7 @@ pub fn field_values_since(
     let lists: Vec<_> = dissection.message_lists().map(|(_, list)| list).collect();
     let reading = Reading {
         map: &map,
-        questions: &questions,
+        questions: &asker.questions,
         lists: &lists,
     };
     map.lend_buffer(core::mem::take(buffer));
