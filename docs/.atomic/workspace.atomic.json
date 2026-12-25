@@ -7299,6 +7299,26 @@
         "a joined link's sends hold their own row's place while the conduits they write by are the face's, so two threads can write them at once; the close was seen to (the lockset check of a debug build), the KeepAlive and the batch window were read to; it needs a link count over 1 with a read task; the next item takes the face's place for all three",
         "the test of a scouted peer's links is read on the test's own thread for that reason"
       ]
+    },
+    "Round 7623": {
+      "decision_summary": "The conformance suite says which test case asks each sentence of its requirements, and why none\ndoes where none does. The table is made from the suite's files and counts nothing by hand.",
+      "changes_bullets": [
+        "conformance/suite/unasked.toml holds what no test case asks: a requirement whole, or words of one within one sentence, each with whether it is unwritten, waits for something or cannot be observed, and why.",
+        "wz_conformance_suite::coverage joins that file to the purposes and the test cases, and refuses a requirement with neither a test case nor a reason, a reason for what a test case took up whole, and words the requirement does not have.",
+        "The example requirement_coverage prints the table of every sentence. Of 164 sentences 81 are asked, 43 in part and 40 not.",
+        "Purposes name the requirements their test cases judged and did not name."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: every unit test passed, 5 of them of the table.",
+        "cargo test -p wz-conformance-run tests: every unit test passed.",
+        "clippy with -D warnings of wz-conformance-suite: clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A test case that names a requirement and leaves words of it out with no row is not seen: the file is a judgement of what each case asks, held to the purposes and not made from the cases."
+      ]
     }
   },
   "inventory_entries": {
