@@ -1089,7 +1089,8 @@ pub(crate) enum RecordView<'a, 'f> {
     #[cfg(wz_asked_requests)]
     Left,
     /// A Response as what it says (`EventSink::takes_asks`), its view let go of; the view itself of
-    /// one the lent form does not represent or no get is handed, which is handed under its read.
+    /// one the lent form does not represent or no get is handed, which is handed under its read
+    /// where the build has an owned projection to make of it ([`OwedToProjection::BUILT`]).
     #[cfg(wz_asked_replies)]
     Replied(Result<&'a crate::reply::ReplyAsk<'f>, &'a crate::network_message::ResponseRead<'f>>),
     /// A Request whose body is a Put or a Del, lent to the subscribers as the Push of that body
@@ -2409,10 +2410,12 @@ impl AskPlace {
                     Asked::Reply(ask) => ask.read_said(read) == Ok(true),
                     _ => false,
                 };
-                if !said {
+                // Its view is owed to its owned projection alone; with none, it is left with its id.
+                let by_view = !said && OwedToProjection::BUILT;
+                if by_view {
                     left.ask = Asked::Viewed;
                 }
-                !said
+                by_view
             }
             #[cfg(wz_asked_replies)]
             RecordView::ResponseFinal(view) => {
@@ -2460,6 +2463,8 @@ impl AskPlace {
                     let said = match answer {
                         Asked::Reply(ask) => Some(RecordView::Replied(Ok(ask))),
                         Asked::End(view) => Some(RecordView::ResponseFinal(view)),
+                        // No view is kept where no owned projection is made of one (`Self::leave`).
+                        _ if !OwedToProjection::BUILT => None,
                         _ => left
                             .record
                             .response_read()
@@ -5831,15 +5836,17 @@ mod kept_request_tests {
 
     /// A reply is handed once, its view let go of, and the end of a request's replies after it, to a
     /// host that takes what it asks so; the CONTROL, a host that does not, is handed the reply's
-    /// view. A reply the lent form does not represent, one that carries a timestamp stack, is handed
-    /// its view by both. Each is of its own kind and id whichever way it is handed. Turned red by a
+    /// view. A reply the lent form does not represent, one that carries a timestamp stack, and one of
+    /// a body no get is handed are handed their view by both, but for a build with no owned
+    /// projection to make of it, whose host is handed their id. Each is of its own kind and id
+    /// whichever way it is handed, and none but an error tells one. Turned red by a
     /// walk that hands a reply it left twice or not at all (`LentRecords::asked_read`), by a kind
     /// `is_left` passes over, by a place that hands a reply its view (`AskPlace::hand`), and by one
     /// that leaves a reply it could not read whole as what it says (`AskPlace::leave`).
     #[cfg(all(wz_asked_replies, feature = "query-reply"))]
     #[test]
     fn a_reply_is_handed_as_what_it_says_to_a_host_that_takes_one_so() {
-        use crate::driver_loop::{AskPlace, AskRoom, InPlaceRecord};
+        use crate::driver_loop::{AskPlace, AskRoom, InPlaceRecord, OwedToProjection};
 
         struct Answered {
             place: Option<AskPlace>,
@@ -5853,6 +5860,7 @@ mod kept_request_tests {
                 let ends = record.response_final().map(|end| end.request_id);
                 let id = record.response_id().or(ends).expect("a reply or its end");
                 assert!(record.is_reply());
+                assert!(!record.tells_error(), "none of these is an error");
                 self.handed
                     .push((record.kind(), id, record.response().is_some()));
             }
@@ -5899,6 +5907,8 @@ mod kept_request_tests {
                     .encode_to_vec(),
             );
         }
+        // Id 8, key id 5, and a body of a tag no Response names, read as a Reply of one byte.
+        wire.extend_from_slice(&[0x1b, 8, 5, 0x06, 0x01, 1, b'd']);
         wire.extend_from_slice(
             &crate::response_final_build::build_response_final(6, crate::sample::QosLevel::DEFAULT)
                 .try_as_borrowed()
@@ -5933,7 +5943,8 @@ mod kept_request_tests {
                 [
                     (RecordKind::Response, 5, !takes),
                     #[cfg(feature = "pubsub-ts-stack")]
-                    (RecordKind::Response, 7, true),
+                    (RecordKind::Response, 7, !takes || OwedToProjection::BUILT),
+                    (RecordKind::Response, 8, !takes || OwedToProjection::BUILT),
                     (RecordKind::ResponseFinal, 6, false)
                 ],
                 "takes {takes}"
