@@ -117,7 +117,7 @@ use crate::slot_map::{
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
 use row_fact::RowFact;
-use told::{Quota, RowTold, Telling, ToldTable};
+use told::{Quota, RowTold, Telling, ToldOn, ToldTable};
 
 /// The markers that keep one table's handles from being taken by another.
 pub mod kind {
@@ -1293,6 +1293,10 @@ pub struct KeyDeclarationRow<Key> {
     /// ([`KeyexprRow::held_at`]) outlives the table's borrow of it, and a `&mut` of the row would
     /// end what the pointer may reach. The session's lock orders every access.
     stage: core::cell::Cell<KeyexprStage>,
+    /// Whether its id is the one the dictionary every node holds names the key by
+    /// ([`KeyIdRule::own_id`]): a peer that names keys by those ids is told nothing of it.
+    #[cfg(feature = "shared-key-ids")]
+    in_dictionary: bool,
     /// The faces the declaration was told to, and its going while one of them is owed its retraction.
     faces: RowTold,
 }
@@ -1416,6 +1420,14 @@ impl<'a, Key, Len: crate::bounded::KeyLength> KeyexprRow<'a, Key, Len> {
     /// The links the declaration is told to: every link for one declared on none.
     pub fn links(&self) -> RowLinks {
         self.head().links()
+    }
+
+    /// The faces the declaration is told to.
+    pub fn told_on(&self) -> ToldOn {
+        let on = ToldOn::from(self.links());
+        #[cfg(feature = "shared-key-ids")]
+        let on = on.of_dictionary(self.row().in_dictionary);
+        on
     }
 }
 
@@ -4842,6 +4854,14 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
     }
 }
 
+/// The id a new key expression declaration takes ([`SessionTables::mint_expr`]).
+struct MintedId {
+    id: ExprId,
+    /// Whether it is the key's own by the rule asked ([`KeyIdRule::own_id`]).
+    #[cfg(feature = "shared-key-ids")]
+    in_dictionary: bool,
+}
+
 /// Which ids a key expression declaration of the session's own may take
 /// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or [`OwnIds`], one type for
 /// every caller of the engine so the key step is one body whichever asks it.
@@ -5093,8 +5113,8 @@ pub struct KeyexprGone {
     pub handle: KeyexprHandle,
     /// The id its retraction names.
     pub id: ExprId,
-    /// The links it was told to.
-    pub links: RowLinks,
+    /// The faces it was told to.
+    pub on: ToldOn,
     /// Whether the peers were told it ([`KeyDeclarationRow::told`]), so its retraction goes on the
     /// wire; one that never left the session goes with nothing sent.
     pub told: bool,
@@ -5241,7 +5261,7 @@ fn give_back_hold<Key, Len: crate::bounded::KeyLength>(
     let gone = KeyexprGone {
         handle,
         id: row.id(),
-        links: row.links(),
+        on: row.told_on(),
         told: row.told(),
     };
     if retires && row.stage() == KeyexprStage::OnWire {
@@ -5863,7 +5883,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
         let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
-        let id = self
+        let MintedId {
+            id,
+            #[cfg(feature = "shared-key-ids")]
+            in_dictionary,
+        } = self
             .mint_expr(key, usable)
             .ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
@@ -5878,6 +5902,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (handle, row) = vacant.insert(KeyDeclarationRow {
             key: kept,
             stage: core::cell::Cell::new(self.keyexpr_rules.made()),
+            #[cfg(feature = "shared-key-ids")]
+            in_dictionary,
             faces: RowTold::default(),
         });
         let (_, row) = KeyexprRow::of((handle, row, head));
@@ -6037,7 +6063,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let gone = KeyexprGone {
             handle,
             id: row.id(),
-            links: row.links(),
+            on: row.told_on(),
             told: true,
         };
         told::owe_if_told(
@@ -6253,10 +6279,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// and any of the build's table, which every node holds declared already; `None` when every id
     /// is one of those. The rows are searched for the next id only once ids are minted again: two
     /// keys share none before then.
-    fn mint_expr(&mut self, key: &str, usable: impl KeyIdRule) -> Option<ExprId> {
+    fn mint_expr(&mut self, key: &str, usable: impl KeyIdRule) -> Option<MintedId> {
         let own = usable.own_id(key);
         if let Some(id) = own.filter(|id| keyexpr_row_by_id(self.keyexprs(), *id).is_none()) {
-            return Some(id);
+            return Some(MintedId {
+                id,
+                #[cfg(feature = "shared-key-ids")]
+                in_dictionary: true,
+            });
         }
         // Every id once, those `usable` passes at once among them.
         let mut left = usize::from(ExprId::MAX).saturating_add(1);
@@ -6277,7 +6307,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 continue;
             }
             if found.is_some() && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
-                return found;
+                return Some(MintedId {
+                    id,
+                    #[cfg(feature = "shared-key-ids")]
+                    in_dictionary: false,
+                });
             }
         }
         None
