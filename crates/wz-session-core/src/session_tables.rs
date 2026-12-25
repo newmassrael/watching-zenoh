@@ -3013,6 +3013,19 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         met
     }
 
+    /// Whether a peer's declaration on `key`, which meets the filter's, is enough for it to let a
+    /// write through whatever else the peers declared: not one that counts one node's peer alone,
+    /// nor one that counts a queryable by more than its key meeting the filter's (a complete one, or
+    /// one whose key includes it), nor one that asked for an aggregated answer, unless on its own
+    /// key.
+    fn opened_by(&self, key: &str) -> bool {
+        let by_meeting = match self.plane {
+            Plane::Subscribers => true,
+            Plane::Queryables { complete_required } => !complete_required && self.is_entitys(),
+        };
+        by_meeting && self.node().is_none() && (!self.asks_aggregated() || text(&self.key) == key)
+    }
+
     /// What it counts.
     pub fn plane(&self) -> Plane {
         self.plane
@@ -9252,20 +9265,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// which every rule a filter counts the peers' declarations by implies (equality, inclusion).
     /// A declaration that meets none moves no filter's verdict and none of its listeners. A token
     /// is no filter's kind, and is read as meeting them, since what reads it is not a filter.
-    pub fn write_filters_meet(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
+    ///
+    /// A declaration can only open a filter, so one a peer makes now answers each filter it opens
+    /// (`WriteFilterRow::opened_by`) with no row of a peer's walked: `opens` is the count the peers'
+    /// answer is kept under ([`PeerDeclarations::written`]), and `None` keeps none.
+    pub fn write_filters_meet(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+        opens: Option<core::num::NonZeroU64>,
+    ) -> bool {
         use crate::declare::remote::DeclKind;
         let Some(table) = self.write_filters_table() else {
             return false;
         };
+        let mut met = false;
         table.any_in(self.write_filters_lend(), |row| {
-            let planes = match (kind, row.plane) {
+            let meets = match (kind, row.plane) {
                 (DeclKind::Subscriber, Plane::Subscribers)
-                | (DeclKind::Queryable, Plane::Queryables { .. }) => true,
-                (DeclKind::Token, _) => return true,
+                | (DeclKind::Queryable, Plane::Queryables { .. }) => row.meets(key),
+                (DeclKind::Token, _) => {
+                    met = true;
+                    return true;
+                }
                 _ => false,
             };
-            planes && row.meets(key)
-        })
+            met |= meets;
+            // Every filter is asked where one opened keeps its answer, and the first met ends the
+            // walk where none does.
+            match opens {
+                Some(at) => {
+                    if meets && row.opened_by(key) {
+                        row.verdict.set(Some((at.get(), true)));
+                    }
+                    false
+                }
+                None => meets,
+            }
+        });
+        met
     }
 
     /// How many times the write filters were declared or undeclared: under one count a key's answer

@@ -1831,9 +1831,9 @@ impl<'r> Watches<'r> {
         Self::new(KeyMeets::new(&met_by_every_key), FilterMoves::UNCOUNTED)
     }
 
-    /// Whether `key` meets a filter.
+    /// Whether `key`, which a peer declares now, meets a filter.
     fn meets(&self, key: &str) -> bool {
-        self.meets.call(key)
+        self.meets.call(key, true)
     }
 
     /// What a row declared now keeps of `met`, its key's answer.
@@ -1843,21 +1843,23 @@ impl<'r> Watches<'r> {
 
     /// Whether the key `key` of a row that kept `met` meets a filter.
     fn of_row(&self, met: Met, key: &str) -> bool {
-        met.under(self.at).unwrap_or_else(|| self.meets(key))
+        met.under(self.at)
+            .unwrap_or_else(|| self.meets.call(key, false))
     }
 }
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 crate::thin_fn! {
     /// Whether a key meets one of the session's write filters, as a dispatch reads each row it
-    /// moves: a thin callback, so the closure a caller hands is one body in the image
+    /// moves, and whether that row is one the peer declares now (`declared`), which opens each filter
+    /// it meets: a thin callback, so the closure a caller hands is one body in the image
     /// and not a second copy behind a vtable's `call_once`.
-    pub struct KeyMeets: Fn(key: &str) -> bool;
+    pub struct KeyMeets: Fn(key: &str, declared: bool) -> bool;
 }
 
 /// Every key read as met (`Reads::every`).
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-fn met_by_every_key(_: &str) -> bool {
+fn met_by_every_key(_: &str, _: bool) -> bool {
     true
 }
 
@@ -2196,7 +2198,7 @@ mod tests {
             MappingSpaces::with_own(&theirs, &own),
             Reads {
                 local: LocalMatch::new(&|_| false),
-                watches: Watches::new(KeyMeets::new(&meets), at),
+                watches: Watches::new(KeyMeets::new(&|key: &str, _: bool| meets(key)), at),
             },
             (&mut KeyexprBuf::new()).into(),
         )
@@ -2445,7 +2447,7 @@ mod tests {
             MappingSpaces::with_own(&theirs, own),
             Reads {
                 local: LocalMatch::new(&|_| false),
-                watches: Watches::new(KeyMeets::new(&|_| false), FilterMoves::UNCOUNTED),
+                watches: Watches::new(KeyMeets::new(&|_, _| false), FilterMoves::UNCOUNTED),
             },
             (&mut KeyexprBuf::new()).into(),
         )

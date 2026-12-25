@@ -11,7 +11,7 @@ use wz_capi_port::{FilterPlane, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 
-use super::sim::Sim;
+use super::sim::{IpEngine, Sim};
 use super::{CatchAll, Command};
 use crate::engine::BetweenLetGoes;
 
@@ -147,6 +147,19 @@ fn a_peers_key_declaration_marks_nothing_written() {
         marked, 1,
         "the subscriber on the second filter's key alone marks the faces' tables written"
     );
+}
+
+/// A peer's declaration answers the filter it opens where it meets it, so the judging after it
+/// searches what the peers declared for the other filter alone, whose answer the count moved past.
+/// A router answers the filters in the faces' stead, so a build with one searches for both.
+/// Turned red by a dispatch that tells the planes no count (`TakenAhead::written`), or by one
+/// that tells another than the one write it counts.
+#[cfg(feature = "push")]
+#[test]
+fn a_peers_declaration_answers_the_filter_it_opens_with_no_search() {
+    let (before, after) = counted_by([], |engine| engine.peer_looks());
+    let searched = if cfg!(feature = "router") { 2 } else { 1 };
+    assert_eq!(after - before, searched);
 }
 
 /// A peer's token moves no row its write filters' verdicts are read off, so its declaration and its
@@ -327,6 +340,18 @@ fn writes_marked_with(declared: impl IntoIterator<Item = Command>) -> u64 {
 
 /// [`writes_marked_with`], and how often the filters' verdicts were judged meanwhile.
 fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
+    let (before, after) = counted_by(declared, |engine| {
+        (engine.faces_written(), engine.verdict_writes())
+    });
+    (after.0 - before.0, after.1 - before.1)
+}
+
+/// What `count` reads of the session once the filter on [`FIRST`] opened, and once it read
+/// `declared` and then the subscriber on [`SECOND`] that opens the other filter.
+fn counted_by<T>(
+    declared: impl IntoIterator<Item = Command>,
+    count: impl Fn(&IpEngine) -> T,
+) -> (T, T) {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
@@ -355,7 +380,7 @@ fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
     sim.steps_until(&engine, 0, "the first filter to open", || {
         !engine.write_filter_active(first)
     });
-    let before = (engine.faces_written(), engine.verdict_writes());
+    let before = count(&engine);
     for command in declared {
         router.send(command);
     }
@@ -363,8 +388,5 @@ fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
     sim.steps_until(&engine, 0, "the second filter to open", || {
         !engine.write_filter_active(second)
     });
-    (
-        engine.faces_written() - before.0,
-        engine.verdict_writes() - before.1,
-    )
+    (before, count(&engine))
 }

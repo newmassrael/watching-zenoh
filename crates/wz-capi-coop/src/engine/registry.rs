@@ -1754,6 +1754,17 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         // read of them: a peer's declaration on a key no filter meets moves no verdict and no
         // listener, so the let-go after it publishes nothing again (`MatchingRead::written`).
         let mut moves = false;
+        let taken = TakenAhead {
+            // The one write counted below, where the record moved what the filters read. A router
+            // answers the filters in the faces' stead once it speaks for the session.
+            written: match () {
+                #[cfg(not(feature = "router"))]
+                () => core::num::NonZeroU64::new(self.matching.written().wrapping_add(1)),
+                #[cfg(feature = "router")]
+                () => None,
+            },
+            ..READ_TAKES
+        };
         self.with_face(face, false, |app, delivery, set, asks, others| {
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
@@ -1773,14 +1784,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     return;
                 }
             }
-            moves = app.dispatch_declare_record(
-                delivery,
-                &mut set.peer,
-                asks,
-                declare,
-                &others,
-                READ_TAKES,
-            );
+            moves =
+                app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
         });
         if moves {
             self.matching.wrote();
@@ -2229,6 +2234,7 @@ const READ_TAKES: TakenAhead = TakenAhead {
     queries: true,
     tokens: cfg!(feature = "liveliness"),
     declares: false,
+    written: None,
 };
 
 /// What the tests count of the dispatches of the faces' records and of the searches of what the
