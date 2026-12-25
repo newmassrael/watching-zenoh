@@ -4034,6 +4034,7 @@ layer_c0_test_discipline() {
     # fabricated target by unit (deps, build, fingerprint, every profile).
     _runci_leg artifact_filenames.selftest -- python3 scripts/lib/artifact_filenames.py --selftest
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
+    _runci_leg run_tests.selftest --after artifact_reap.selftest -- python3 scripts/lib/run_tests.py --selftest
     # The layout those trees are fabricated in is cargo's, and a toolchain may change it: this
     # builds a package with the cargo of this tree and holds the reap and the eviction to it.
     _runci_leg artifact_reap --after artifact_reap.selftest -- python3 scripts/lib/artifact_reap.py --check

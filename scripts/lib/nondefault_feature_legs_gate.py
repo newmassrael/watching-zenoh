@@ -11,7 +11,7 @@ on by a leg of the non-default tests gate, or a row here says where else it is e
 
 ## The defect, measured
 
-`nondefault-tests-census.sh --census` asks whether every TEST that only a feature build reaches is run
+`nondefault-tests-gate.sh --census` asks whether every TEST that only a feature build reaches is run
 by a leg. It cannot ask whether every FEATURE is: a feature whose effect is a different answer from a
 test that the default build already has (`limits-lent-at-open` flips one constant a default test
 reads), or a feature that changes code and has no test at all (`connect-endpoints` had none), adds
