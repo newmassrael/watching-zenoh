@@ -40,7 +40,7 @@ fn a_let_go_writes_again_where_any_one_part_moved() {
 }
 
 /// A let-go right after another, with nothing moved between them, writes nothing. Turned red by a
-/// let-go that publishes and writes the due whatever it reads (`LetGoInputs` compared no more).
+/// let-go that publishes and writes the due whatever it reads (`CoreGuard::let_go_unmoved` answering `false`).
 #[test]
 fn a_let_go_after_a_hold_that_moved_nothing_writes_nothing() {
     let sim = Sim::new(SEED);
@@ -50,7 +50,8 @@ fn a_let_go_after_a_hold_that_moved_nothing_writes_nothing() {
 }
 
 /// A write of the faces' peer tables moves what the verdicts and the due are read off, so the
-/// let-go after it writes both. Turned red by `LetGoInputs` leaving out the count of those writes.
+/// let-go after it writes both. Turned red by the verdicts' and the
+/// due's inputs leaving out the count of those writes.
 #[test]
 fn a_let_go_after_the_faces_were_written_writes_again() {
     let sim = Sim::new(SEED);

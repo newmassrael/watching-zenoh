@@ -4986,15 +4986,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 {
     /// What a hold does before the lock is let go of, by its drop or by a wait: the filters'
     /// verdicts published and the session's due written where what they are read off moved since
-    /// the last let-go that wrote them (`LetGoInputs`), and the key arena marked let go.
+    /// they were last written (`EngineHalf::verdicts_at`, `EngineHalf::due_at`), and the key arena
+    /// marked let go.
     #[inline(always)]
     fn letting_go(&mut self) {
         let lock = self.lock;
-        // Each part of what both are read off compared, as it is read, with what the last writing
-        // let-go read: a hold that moved none of it, as most holds of a get do, writes neither
-        // again, as zenoh-pico's unlock writes nothing, and keeps no copy of what it read. The memo
-        // is the session's, not the hold's, so what the last writing let-go left is what this one
-        // would write.
+        // Each part of what both are read off compared, as it is read, with what it was last
+        // written at: a hold that moved none of it, as most holds of a get do, writes neither
+        // again, as zenoh-pico's unlock writes nothing, and keeps no copy of what it read. The memos
+        // are the session's, not the hold's, so what they name is what this let-go would write.
         if Self::let_go_unmoved(&self.0) {
             #[cfg(all(test, feature = "std"))]
             Self::check_let_go_skipped(&self.0, lock);
@@ -5031,55 +5031,43 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
     }
 
-    /// Whether what the verdicts and the session's own due are read off stands as the last let-go
-    /// that wrote them read it (`EngineHalf::let_go_at`): `false` where none wrote them since
-    /// they were asked to be written again.
+    /// Whether what the verdicts and the session's own due are read off stands as each was last
+    /// written at (`EngineHalf::verdicts_at`, `EngineHalf::due_at`): `false` where one was not
+    /// written since it was asked to be written again.
     #[inline(always)]
     fn let_go_unmoved(core: &EngineState<L, C, Abi>) -> bool {
-        let Some(LetGoInputs {
-            verdicts,
-            #[cfg(any(feature = "listen", feature = "group"))]
-            due,
-        }) = core.engine.let_go_at.get()
-        else {
-            return false;
-        };
         #[cfg(any(feature = "listen", feature = "group"))]
-        if !core.due_unmoved(&due) {
+        if !core
+            .engine
+            .due_at
+            .get()
+            .is_some_and(|at| core.due_unmoved(&at))
+        {
             return false;
         }
-        core.verdicts_unmoved(&verdicts)
+        core.engine
+            .verdicts_at
+            .get()
+            .is_some_and(|at| core.verdicts_unmoved(&at))
     }
 
-    /// What the verdicts and the session's own due are read off as this hold leaves the session.
-    #[inline(always)]
-    fn let_go_inputs(core: &EngineState<L, C, Abi>) -> LetGoInputs {
-        LetGoInputs {
-            verdicts: core.verdict_inputs(),
-            #[cfg(any(feature = "listen", feature = "group"))]
-            due: core.due_inputs(),
-        }
-    }
-
-    /// The let-go of a hold that moved what the verdicts or the due are read off: what they are
-    /// read off read whole, and each written where its own moved
-    /// (`Declarations::write_verdicts_at`, `direct::SessionDue`), before the lock is let go of,
-    /// so a put that finds the session held by a later holder, and a read of the due's word, read
-    /// at least what this hold left.
+    /// The let-go of a hold that moved what the verdicts or the due are read off: each written
+    /// where its own moved (`Declarations::publish_verdicts`, `direct::SessionDue`), before the
+    /// lock is let go of, so a put that finds the session held by a later holder, and a read of the
+    /// due's word, read at least what this hold left.
     // Out of line: every hold's drop inlines the let-go, and only a hold that moved something
     // comes here, so the copy of what it read is made here alone.
     #[inline(never)]
     fn let_go_moved(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>) {
-        let inputs = Self::let_go_inputs(core);
-        let left = core.engine.let_go_at.replace(Some(inputs));
-        if left.is_none_or(|left| left.verdicts != inputs.verdicts) {
-            core.write_verdicts_at(inputs.verdicts, lock.published());
-        }
+        core.publish_verdicts(lock.published());
         // The due is no part of what a declaration moves: a hold that moved the verdicts' inputs
         // alone leaves its word as the last that moved it wrote it.
         #[cfg(any(feature = "listen", feature = "group"))]
-        if left.is_none_or(|left| left.due != inputs.due) {
-            lock.due.leave(core);
+        {
+            let due = Some(core.due_inputs());
+            if core.engine.due_at.replace(due) != due {
+                lock.due.leave(core);
+            }
         }
         #[cfg(all(test, feature = "std"))]
         core.engine
@@ -8142,25 +8130,22 @@ pub(crate) enum BetweenLetGoes {
     FacesWritten,
     /// What a write of a filter's row asks: the next let-go publishes (`EngineHalf::republish`).
     Republished,
-    /// The part at this index of what the let-go's memo holds moved alone, the session left as it
+    /// The part at this index of what the let-go's memos hold moved alone, the session left as it
     /// was: what a let-go that compares that part reads as moved.
     PartMoved(usize),
 }
 
 #[cfg(all(test, feature = "std"))]
 impl BetweenLetGoes {
-    /// How many parts of the let-go's memo this build reads (`Self::PartMoved`).
+    /// How many parts of the let-go's memos this build reads (`Self::PartMoved`).
     pub(crate) fn parts() -> usize {
         LetGoInputs::PARTS.len()
     }
 }
 
-/// What a hold's let-go reads off the session (`CoreGuard::letting_go`): what the write filters'
-/// verdicts are read off and what the session's own due is. Equal at two let-goes, the second
-/// would publish the verdicts the first did and write the due it wrote, so it does neither. It is
-/// compared part by part where the parts lie (`Declarations::verdicts_unmoved`,
-/// `Timing::due_unmoved`), not whole.
-#[derive(Clone, Copy)]
+/// The memos a hold's let-go compares the session with (`EngineHalf::verdicts_at`,
+/// `EngineHalf::due_at`), as a test moves one part of them.
+#[cfg(all(test, feature = "std"))]
 struct LetGoInputs {
     verdicts: VerdictInputs,
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -8287,12 +8272,15 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// the puts themselves forgets them with the verdicts (`HeldPuts::forget_all`).
     #[cfg(not(wz_prepared_puts))]
     plans_at: core::cell::Cell<Option<PlanInputs>>,
-    /// What the verdicts and the session's own due were read off as each was last written
-    /// ([`LetGoInputs`]), the verdicts under a hold too ([`Declarations::publish_verdicts`]): a
-    /// let-go that reads a part equal writes it not. `None` before the first, and from a write that
-    /// asks the next let-go to publish, a filter's plain way or node kept, ([`Self::republish`])
-    /// until the let-go that writes.
-    let_go_at: core::cell::Cell<Option<LetGoInputs>>,
+    /// What the write filters' verdicts were read off as they were last written, by a let-go or
+    /// under a hold ([`Declarations::write_verdicts_at`]): a let-go that reads it equal writes them
+    /// not. `None` before the first, and from a write that asks the next let-go to publish, a
+    /// filter's plain way or node kept ([`Self::republish`]), until the let-go that writes.
+    verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
+    /// What the session's own due was read off at the last let-go that wrote its word, `None`
+    /// before the first: a let-go that reads it equal leaves the word as it stands.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    due_at: core::cell::Cell<Option<DueInputs>>,
     /// How many let-goes wrote the verdicts and the due, which the tests count.
     #[cfg(all(test, feature = "std"))]
     let_go_runs: core::cell::Cell<usize>,
@@ -11878,15 +11866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     /// Have the next let-go publish the verdicts whatever it reads their inputs at: what a write of
     /// a filter's row that its word or a prepared put reads (its plain way, its set, its node) asks.
     fn republish(&self) {
-        self.let_go_at.set(None);
-    }
-
-    /// Whether the verdicts were last written at `inputs`.
-    #[inline(always)]
-    fn verdicts_stand_at(&self, inputs: &VerdictInputs) -> bool {
-        self.let_go_at
-            .get()
-            .is_some_and(|at| at.verdicts == *inputs)
+        self.verdicts_at.set(None);
     }
 
     /// The row an entity's statement `links` makes: its set, read by its rule against the slots
@@ -13320,17 +13300,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     #[inline(always)]
     fn publish_verdicts(&self, published: Published<'_>) {
         let inputs = self.verdict_inputs();
-        if self.engine.verdicts_stand_at(&inputs) {
-            return;
+        if self.engine.verdicts_at.get() != Some(inputs) {
+            self.write_verdicts_at(inputs, published);
         }
-        self.write_verdicts_at(inputs, published);
-        // The let-go after this may read them otherwise, and writes them again where it does; the
-        // due stands as it was written.
-        let at = &self.engine.let_go_at;
-        at.set(at.get().map(|mut at| {
-            at.verdicts = inputs;
-            at
-        }));
     }
 
     #[inline(always)]
@@ -13383,6 +13355,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         self.engine
             .verdict_writes
             .set(self.engine.verdict_writes.get() + 1);
+        // Under a hold the let-go after this may read them otherwise, and writes them again there.
+        self.engine.verdicts_at.set(Some(inputs));
         let tables = tables(&self.app);
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
         // which a hold that moved one of them writes through here too: every one is forgotten, and
@@ -16184,7 +16158,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.faces_up).write(wz_session_core::handed::FacesUp::new());
             #[cfg(not(wz_prepared_puts))]
             addr_of_mut!((*at).engine.plans_at).write(core::cell::Cell::new(None));
-            addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
+            addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
+            #[cfg(any(feature = "listen", feature = "group"))]
+            addr_of_mut!((*at).engine.due_at).write(core::cell::Cell::new(None));
             #[cfg(all(test, feature = "std"))]
             left_empty(addr_of_mut!((*at).engine.let_go_runs));
             #[cfg(all(test, feature = "std"))]
@@ -16331,7 +16307,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             faces_up: _,
                         #[cfg(not(wz_prepared_puts))]
                             plans_at: _,
-                        let_go_at: _,
+                        verdicts_at: _,
+                        #[cfg(any(feature = "listen", feature = "group"))]
+                            due_at: _,
                         #[cfg(all(test, feature = "std"))]
                             let_go_runs: _,
                         #[cfg(all(test, feature = "std"))]
@@ -17767,7 +17745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &held.0;
         (
             row_of(id).and_then(|filter| self.verdicts.holds_back(filter)),
-            core.engine.verdicts_stand_at(&core.verdict_inputs()),
+            core.engine.verdicts_at.get() == Some(core.verdict_inputs()),
         )
     }
 
@@ -17841,11 +17819,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             BetweenLetGoes::FacesWritten => core.0.matching.wrote(),
             BetweenLetGoes::Republished => core.0.engine.republish(),
             BetweenLetGoes::PartMoved(part) => {
-                let moved = core.0.engine.let_go_at.get().map(|mut at| {
-                    LetGoInputs::PARTS[part](&mut at);
-                    at
-                });
-                core.0.engine.let_go_at.set(moved);
+                let engine = &core.0.engine;
+                let mut at = LetGoInputs {
+                    verdicts: engine
+                        .verdicts_at
+                        .get()
+                        .expect("the first let-go wrote them"),
+                    #[cfg(any(feature = "listen", feature = "group"))]
+                    due: engine.due_at.get().expect("the first let-go wrote it"),
+                };
+                LetGoInputs::PARTS[part](&mut at);
+                engine.verdicts_at.set(Some(at.verdicts));
+                #[cfg(any(feature = "listen", feature = "group"))]
+                engine.due_at.set(Some(at.due));
             }
         }
         core.letting_go();

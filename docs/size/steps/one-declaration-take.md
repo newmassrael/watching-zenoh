@@ -43,7 +43,7 @@ The bar is 2,987, so about 200 is to spare (E), which is thin: it is judged by a
 | step | what goes | bodies deleted |
 |---|---|---|
 | OD-1 | the take that asks for a lost link before the declaration, and the take that lends the handle its key after it | `write_row_owner`, `EntityHandle::keyless`, `EntityFacts::lends_key` |
-| OD-2 | a declaration announced while no face is up and no group is joined; the verdicts' memo beside the deadline's | `verdicts_at`, `publish_verdicts_at` |
+| OD-2 | a declaration announced while no face is up and no group is joined; the deadline written again by a hold that moved the verdicts alone | `let_go_at`, `publish_verdicts_at` |
 | OD-3 | a free slot hung on the free list to be taken off it; the walk of the key rows a number is made by | `add_free_span_slot`'s use by a declaration |
 | OD-4 | four layers of the door, each with a copy of what is asked | `declare_stated`, `declare_entity`, `declare_read`, `declare_by` |
 
@@ -53,8 +53,8 @@ told before the lost link is, where the link was told first; each kind keeps its
 
 **OD-2.** A row waits in the table for the face that comes up: its replay is what tells it. So a
 declaration asks once whether anyone hears, and tells no one when none does. This moves the first cell
-alone; the other four have a face up. What a let go wrote last is one memo of two parts, and a part is
-written only where its own inputs moved.
+alone; the other four have a face up. The verdicts and the deadline each keep what they were last
+written at, and a let go writes the one whose own inputs moved.
 
 **OD-3.** No two keys share a number before the counter has gone round, so the rows are walked for one in
 use only after it has.

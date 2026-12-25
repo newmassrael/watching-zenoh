@@ -381,7 +381,9 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("history_gates", offset_of!(Half, history_gates)));
     #[cfg(not(wz_prepared_puts))]
     half.push(("plans_at", offset_of!(Half, plans_at)));
-    half.push(("let_go_at", offset_of!(Half, let_go_at)));
+    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    half.push(("due_at", offset_of!(Half, due_at)));
     #[cfg(all(test, feature = "std"))]
     half.push(("let_go_runs", offset_of!(Half, let_go_runs)));
     #[cfg(all(test, feature = "std"))]

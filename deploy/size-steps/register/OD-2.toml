@@ -1,4 +1,4 @@
-title = "a declaration told to no one while no face is up, and one memo of a let go"
+title = "a declaration told to no one while no face is up, and a deadline it did not move left as written"
 design = "docs/size/steps/one-declaration-take.md"
 section = "3"
 status = "branch"
@@ -8,6 +8,6 @@ families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-declaration-1225"
 # Step 2 of 4 of the replacement OD: about 490 instructions of each declaration made before a peer is
-# up (an estimate, not a reading). With a face up it moves nothing but the memo.
-deletes = ["EngineCell::verdicts_at", "EngineHalf::publish_verdicts_at"]
+# up (an estimate, not a reading). With a face up it moves the deadline's write alone.
+deletes = ["EngineHalf::let_go_at", "Declarations::publish_verdicts_at"]
 after = ["OD-1"]
