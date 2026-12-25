@@ -945,6 +945,47 @@ where
     }
 }
 
+/// A simulated world's hold of the thread it was made on: while one stands, a buffer that the watchdog
+/// would watch (`ShmProvider::is_watched`) is refused there, since whether its receiver reads it would
+/// be the host's clock's to say. A world that ends on another thread lets go of the one it was made on.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub struct WorldThread(std::thread::ThreadId);
+
+/// The threads the worlds of the process hold, each as many times as worlds do.
+#[cfg(feature = "test-support")]
+static WORLD_THREADS: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "test-support")]
+impl WorldThread {
+    /// Hold the calling thread.
+    pub fn hold() -> Self {
+        let here = std::thread::current().id();
+        Self::held().push(here);
+        Self(here)
+    }
+
+    fn is_here() -> bool {
+        Self::held().contains(&std::thread::current().id())
+    }
+
+    fn held() -> std::sync::MutexGuard<'static, Vec<std::thread::ThreadId>> {
+        WORLD_THREADS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for WorldThread {
+    fn drop(&mut self) {
+        let mut held = Self::held();
+        if let Some(at) = held.iter().position(|thread| *thread == self.0) {
+            held.swap_remove(at);
+        }
+    }
+}
+
 // PRIVATE impls
 impl<Backend> ShmProvider<Backend> {
     fn new(backend: Backend) -> Self {
@@ -1047,6 +1088,12 @@ where
 
         // add watchdog to validator
         if self.is_watched() {
+            #[cfg(feature = "test-support")]
+            assert!(
+                !WorldThread::is_here(),
+                "a buffer the watchdog watches by the host's clock is taken on a simulated world's \
+                 thread: take the buffers of a world from a provider left `unwatched`"
+            );
             GLOBAL_VALIDATOR
                 .read()
                 .add(confirmed_metadata.owned.clone());

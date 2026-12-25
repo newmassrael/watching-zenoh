@@ -1140,7 +1140,7 @@ zenoh-config:*:3f76efba 16 zenoh-config:dac40cc8
 zenoh-config:dac40cc8 8
 zenoh-ext:*:2aa40a21 50 zenoh-ext:51336d79
 zenoh-ext:*:3f76efba 52 zenoh-ext:61c650bf
-zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 74 zenoh-ext:a5690a34
+zenoh-ext:link_gates:::140143c2 74 zenoh-ext:a5690a34
 zenoh-ext:serialization::tests:::7a87c73a 68 zenoh-ext:c1102adb
 zenoh-keyexpr:*:43253f51 3 zenoh-keyexpr:f24022ae
 zenoh-keyexpr:*:9baf38c1 7 zenoh-keyexpr:81d405e4
@@ -1165,15 +1165,9 @@ zenoh:api::session::advanced_host:::949961f5 69 zenoh:6693ceaf
 zenoh:api::session::coop_engine:::72f83dc3 57 zenoh:926661e9
 zenoh:api::session::coop_engine:::c7d90385 61 zenoh:0139c797
 zenoh:api::session::coop_engine::group::tests:::9aa07ca0 55 zenoh:a9230d61
-zenoh:api::session::coop_engine::links:::17453042 72 zenoh:f7743964
-zenoh:api::session::coop_engine::links:::323764d9 57 zenoh:543d799a
-zenoh:api::session::coop_engine::links::family_tests:::c507bb3f 45 zenoh:f4065f21
 zenoh:api::session::coop_engine::tests::gossip:::3057e504 69 zenoh:8d55d653
 zenoh:api::session::coop_engine::tests::handshake:::908a7560 46 zenoh:011e47a7
 zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 59 zenoh:6cda65e2
-zenoh:api::session::span_witness:::95a1ff24 44 zenoh:b7c5abcb
-zenoh:api::session::span_witness:::be04c196 47 zenoh:ca69d08d
-zenoh:api::session::span_witness:::e90a09c9 63 zenoh:1d67e508
 zenoh:api::session::tests:::393d45d5 47 zenoh:e4d34a3b
 zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e 71 zenoh:4d9c0a36
 zenoh:api::session::tests::admin_bytes:::3057e504 53 zenoh:825cf0a2
@@ -1181,3 +1175,7 @@ zenoh:api::time_base::tests:::0a17fd74 50 zenoh:cc4e9841
 zenoh:e4d34a3b 52
 zenoh:f7743964 53
 zenoh:fe07958a 31
+zenoh:files::spans:::04183806 44 zenoh:b7c5abcb
+zenoh:files::spans:::e90a09c9 63 zenoh:1d67e508
+zenoh:links:::1b663ecf 72 zenoh:f7743964
+zenoh:links:::2043d774 57 zenoh:543d799a
