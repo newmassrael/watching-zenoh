@@ -23,6 +23,7 @@ scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached b
 scripts/lib/capi_abi_baseline_gate.py	system	process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
 scripts/lib/capi_library_build.py	system	process	its subject is a manifest as git holds it: the selftest commits a fixture repository it makes and reads the manifest of its index and of its commit back through git
 scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/cargo_locks.py	system	process	its subject is a lock as cargo resolves it: the selftest has cargo resolve the lock of a fixture workspace it makes from crates it writes into a download cache of its own
 scripts/lib/cargo_workspaces.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/changed_crate_packages.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/commit_verdict.py	pending	clock,thread,process	owed a seam: the selftest runs main, which asks git of this checkout for the commit it reads, and reads its prints through lane_digest's planner, whose own row is pending
