@@ -33,6 +33,14 @@ enum Fault {
     OtherSizes,
     /// It dials and says nothing.
     Silent,
+    /// It takes an OpenSyn of another cookie than its InitAck's.
+    TakesOtherCookie,
+    /// It sends a message of a session on a link that has none.
+    SpeaksUnopened,
+    /// Its cookie is the one a test case holds for another.
+    GivesHeldCookie,
+    /// It declares to an Interest what the Interest does not match, too.
+    DeclaresUnmatched,
     /// It opens over an InitAck wider than its InitSyn.
     TakesWider,
     /// Its OpenSyn states a lease the PICS does not.
@@ -103,7 +111,8 @@ enum Fault {
     NoUpperTester,
 }
 
-/// A client of a pico-family build that dials when it is told to, and the upper tester beside it.
+/// A client of a pico-family build that dials when it is told to, or a peer of one that listens,
+/// and the upper tester beside it.
 /// Its octets are written here by hand, by no codec of the suite.
 struct Implementation {
     fault: Fault,
@@ -111,8 +120,12 @@ struct Implementation {
     sent: Vec<(Instant, &'static str, Vec<u8>)>,
     /// The handle of the last entity it made.
     handle: u8,
-    /// The key expression of its subscriber, whose handle is 2.
+    /// Whether it listens, and the lower tester opens the session.
+    listens: bool,
+    /// The key expression of its last subscriber, whose handle is 2 where it has one.
     subscribed: String,
+    /// The key expression of each subscriber it made before its peer opened the session.
+    before: Vec<String>,
     /// The sequence number of the last Frame or Fragment it sent.
     numbered: u8,
     /// The largest batch its peer takes.
@@ -131,6 +144,8 @@ const ZID: [u8; 4] = [1, 2, 3, 4];
 /// The resolutions and the batch size of the InitSyn: 32 bits each, and 2048.
 const SIZES: [u8; 3] = [0x0a, 0x00, 0x08];
 const COOKIE: usize = 32;
+/// The cookie TP-OPEN-2 gives back for another.
+const HELD_COOKIE: &[u8; COOKIE] = b"the cookie of no InitAck at all.";
 
 impl Implementation {
     fn says(&mut self, port: &'static str, now: Instant, octets: Vec<u8>) {
@@ -366,6 +381,10 @@ impl Implementation {
             let (version, name) = (text("tmp_version"), text("implementation"));
             let record: [&[u8]; 5] = [&[0xa2], &version, &[4], &name, &text("made")];
             self.answers(now, "hello_reply", &record);
+        } else if holds("listen_on") {
+            self.listens = true;
+            self.handle = 1;
+            self.confirms_made(now, number, 1);
         } else if holds("SESSION_OPEN") {
             let version = if self.fault == Fault::OtherVersion {
                 8
@@ -387,7 +406,10 @@ impl Implementation {
             }
         } else if holds("SUBSCRIBER_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            if self.makes(now, number) && self.fault != Fault::SendsNothing {
+            let made = self.makes(now, number);
+            if self.listens {
+                self.before.push(keyexpr.clone());
+            } else if made && self.fault != Fault::SendsNothing {
                 let (flags, key) = self.names(now, &keyexpr);
                 self.frames(now, &[&[0x1e, 0x02 | flags, 1], &key[..]].concat());
             }
@@ -453,6 +475,77 @@ impl Implementation {
         of.expect("a query it indicated").1
     }
 
+    /// Answers the Interest `message`, current and future, in the subscribers on `a/**`.
+    fn answers_interest(&mut self, message: &[u8], now: Instant) {
+        const CURRENT_AND_FUTURE: u8 = 0x79;
+        const SUBSCRIBERS_ON_A_KEY: u8 = 0x32;
+        assert_eq!(message[0], CURRENT_AND_FUTURE);
+        assert_eq!(
+            message[2..],
+            [SUBSCRIBERS_ON_A_KEY, 0, 4, b'a', b'/', b'*', b'*']
+        );
+        if self.fault == Fault::SendsNothing {
+            return;
+        }
+        let interest = match self.fault {
+            Fault::AnswersOtherId => message[1] + 2,
+            _ => message[1],
+        };
+        let ends = [0x3e, interest, 0x1a];
+        if self.fault == Fault::EndsFirst {
+            self.frames(now, &ends);
+        }
+        for (id, key) in (1..).zip(self.before.clone()) {
+            if key.starts_with("a/") || self.fault == Fault::DeclaresUnmatched {
+                let (flags, key) = self.names(now, &key);
+                self.frames(
+                    now,
+                    &[&[0x3e, interest, 0x02 | flags, id], &key[..]].concat(),
+                );
+            }
+        }
+        if !matches!(self.fault, Fault::EndsFirst | Fault::NeverEnds) {
+            self.frames(now, &ends);
+        }
+    }
+
+    /// Takes a message of the establishment its peer began, or of the session after it.
+    fn accepts(&mut self, message: &[u8], now: Instant) {
+        const INIT_SYN: u8 = 0x41;
+        const OPEN_SYN: u8 = 0x42;
+        const FRAME: u8 = 0x25;
+        let cookie = match self.fault {
+            Fault::GivesHeldCookie => HELD_COOKIE,
+            _ => &[7; COOKIE],
+        };
+        match message[0] {
+            INIT_SYN if self.fault == Fault::Silent => {}
+            INIT_SYN => {
+                assert_eq!(message[1..3], [9, 0x72], "a client's");
+                let sizes = &message[11..];
+                assert_eq!(sizes, SIZES);
+                self.peer_takes = usize::from(u16::from_le_bytes([sizes[1], sizes[2]]));
+                let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &SIZES, &[COOKIE as u8], cookie];
+                self.puts(now, &ack.concat());
+            }
+            OPEN_SYN => {
+                assert_eq!(message[1..4], [100, 1, COOKIE as u8]);
+                if message[4..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
+                    self.puts(now, &[0x62, 0x0a, 0x05]);
+                } else if self.fault == Fault::SpeaksUnopened {
+                    self.puts(now, &[0x04]);
+                } else if self.fault != Fault::SendsNothing {
+                    self.puts(now, &[0x23, 0x02]);
+                }
+            }
+            FRAME => {
+                assert_eq!(message[1], 1, "the initial sequence number");
+                self.answers_interest(&message[2..], now);
+            }
+            other => panic!("{other} is not sent to a node that listens"),
+        }
+    }
+
     /// Takes one network message, which ends what holds it.
     fn takes(&mut self, message: &[u8], now: Instant) {
         const DECLARE: u8 = 0x1e;
@@ -516,6 +609,9 @@ impl Implementation {
     }
 
     fn receives(&mut self, message: &[u8], now: Instant) {
+        if self.listens {
+            return self.accepts(message, now);
+        }
         const INIT_ACK: u8 = 0x21;
         const OPEN_ACK: u8 = 0x22;
         const CLOSE: u8 = 0x03;
@@ -659,7 +755,9 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         fault,
         sent: Vec::new(),
         handle: 0,
+        listens: false,
         subscribed: String::new(),
+        before: Vec::new(),
         numbered: 0,
         peer_takes: 0,
         declared: None,
@@ -724,6 +822,18 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::LeaseInSeconds, Verdict::Pass),
             (Fault::OtherLease, Verdict::Fail),
             (Fault::OtherCookie, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-OPEN-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::SendsNothing, Verdict::Pass),
+            (Fault::TakesOtherCookie, Verdict::Fail),
+            (Fault::SpeaksUnopened, Verdict::Fail),
+            (Fault::GivesHeldCookie, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],
@@ -878,6 +988,24 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
             (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-INT-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::NamesOther, Verdict::Fail),
+            (Fault::NamesUndeclared, Verdict::Fail),
+            (Fault::DeclaresUnmatched, Verdict::Fail),
+            (Fault::AnswersOtherId, Verdict::Fail),
+            (Fault::EndsFirst, Verdict::Fail),
+            (Fault::NeverEnds, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],
