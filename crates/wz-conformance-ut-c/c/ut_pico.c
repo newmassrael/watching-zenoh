@@ -11,8 +11,9 @@
  *
  * It listens for the lower tester's TMP connection on <tmp-listen-address> (host:port, an
  * interface other than the test link's, or "-" for the listening socket that is its standard
- * input) and serves it until the lower tester closes it. Each function maps one abstract service primitive to the pico calls a pico program makes for it, and answers a
- * field the pico API has no place for with unsupported, naming the field.
+ * input) and serves it until the lower tester closes it. Each function maps one abstract service
+ * primitive to the pico calls a pico program makes for it, and answers a field the pico API has no
+ * place for with unsupported, naming the field.
  *
  * pico's undeclarations take their entity whatever they answer, so an undeclaration that fails
  * leaves no entity: it answers failed, and its handle is gone.
@@ -118,7 +119,10 @@ static int session_open(void *context, wzut_observer *observer, uint64_t handle,
         return say(detail, UT_INVALID_ARGUMENT, "zp_config_insert", code);
     }
     ut_session *made = malloc(sizeof *made);
-    if (made == NULL) return refuse(detail, UT_RESOURCES_EXHAUSTED, "malloc");
+    if (made == NULL) {
+        z_drop(z_move(config));
+        return refuse(detail, UT_RESOURCES_EXHAUSTED, "malloc");
+    }
     code = z_open(&made->session, z_move(config), NULL);
     if (code < 0) {
         free(made);

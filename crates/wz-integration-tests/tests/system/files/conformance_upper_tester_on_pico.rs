@@ -434,6 +434,40 @@ impl Node {
     }
 }
 
+/// A TCP address of the loopback for a program to listen on, and the socket that keeps its number.
+/// The socket listens to nobody and lets others share its number (`SO_REUSEADDR`), so a listener
+/// that asks the same, as zenoh-pico's does, binds beside it and the number is free at no moment.
+fn kept_address() -> (socket2::Socket, String) {
+    let keeper = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+        .expect("a TCP socket");
+    keeper
+        .set_reuse_address(true)
+        .expect("a number others may share");
+    keeper
+        .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
+        .expect("a port of the kernel's");
+    let address = keeper.local_addr().expect("the port the kernel chose");
+    let address = address.as_socket().expect("an address of the internet");
+    (keeper, format!("tcp/{address}"))
+}
+
+/// A peer dials `at`, and has the session whose identifier is `zid` for a peer.
+fn a_peer_reaches(at: &str, zid: &[u8]) {
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "peer",
+              listen: {{ endpoints: [] }},
+              connect: {{ endpoints: ["{at}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    ))
+    .expect("a configuration zenoh reads");
+    let dialling = zenoh::open(config).wait().expect("the dialling peer opens");
+    until("the peer that listens, at the one that dials", || {
+        let mut peers = dialling.info().peers_zid().wait();
+        peers.any(|peer| peer.to_le_bytes() == zid)
+    });
+    dialling.close().wait().expect("the dialling peer closes");
+}
+
 /// What a sample carried apart from its quality of service.
 fn carried(sample: &Sample) -> (SampleKind, String, Vec<u8>, Encoding, Option<Vec<u8>>) {
     (
@@ -508,11 +542,8 @@ fn every_primitive(arm: PicoHeaderArm, program: &Path) -> Vec<(&'static str, Str
         )
         .handle
         .expect("the session every row below needs");
-    let zid = rows.ask(
-        &mut upper,
-        "SESSION-ZID",
-        TmpRequest::SESSIONZID(TmpReqSessionZidPayload { session }),
-    );
+    let zid_of = |session| TmpRequest::SESSIONZID(TmpReqSessionZidPayload { session });
+    let zid = rows.ask(&mut upper, "SESSION-ZID", zid_of(session));
     assert_eq!(zid.answer.map(|zid| zid.as_slice().len()), Some(16));
 
     let keyexpr = |session| {
@@ -566,19 +597,21 @@ fn every_primitive(arm: PicoHeaderArm, program: &Path) -> Vec<(&'static str, Str
         undeclared(left_key),
     );
 
-    let listening = rows.ask(
+    let peer = |at: &str| open(TmpReqSessionOpenSessionMode::Peer, None, Some(text(at)));
+    rows.ask(
         &mut upper,
-        "SESSION-OPEN peer listen-on",
-        open(
-            TmpReqSessionOpenSessionMode::Peer,
-            None,
-            Some(text("tcp/127.0.0.1:0")),
-        ),
+        "SESSION-OPEN peer listen-on port 0",
+        peer("tcp/127.0.0.1:0"),
     );
-    if let Some(session) = listening.handle {
-        upper.made(keyexpr(session));
-        upper.made(subscriber_of(session, "node/left", None));
-    }
+    let (_keeper, address) = kept_address();
+    let listening = rows
+        .done(&mut upper, "SESSION-OPEN peer listen-on", peer(&address))
+        .handle
+        .expect("the session that listens");
+    let zid = upper.ask(zid_of(listening)).answer.expect("its identifier");
+    a_peer_reaches(&address, zid.as_slice());
+    upper.made(keyexpr(listening));
+    upper.made(subscriber_of(listening, "node/left", None));
     let reset = upper.confirmed(|sequence_number| {
         TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number })
     });
@@ -1022,6 +1055,7 @@ fn expected(unstable: bool, local: bool) -> Vec<(&'static str, &'static str)> {
             "KEYEXPR-UNDECLARE after SESSION-CLOSE",
             "Failed: the session is closed",
         ),
+        ("SESSION-OPEN peer listen-on port 0", "Failed: z_open: -92"),
         ("SESSION-OPEN peer listen-on", "Ok"),
         ("reset", "Ok"),
     ]
@@ -1042,7 +1076,7 @@ fn answers(arm: PicoHeaderArm, libdir: &Path, rows: &[(&str, &str)]) {
 }
 
 /// zenoh-pico as its own CMake configures it, the build the suite's answers for it state.
-// wz-proves: none -- grades the suite's upper tester on zenoh-pico's library: no wz side to witness
+// wz-proves: none -- grades the suite's upper tester on zenoh-pico's library: the wz node beside it is the means
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so; run by run-ci Layer E"]
 fn each_primitive_on_the_default_build_of_zenoh_pico() {
@@ -1054,7 +1088,7 @@ fn each_primitive_on_the_default_build_of_zenoh_pico() {
 }
 
 /// The unstable API on and local delivery off.
-// wz-proves: none -- grades the suite's upper tester on zenoh-pico's library: no wz side to witness
+// wz-proves: none -- grades the suite's upper tester on zenoh-pico's library: the wz node beside it is the means
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so; run by run-ci Layer E"]
 fn each_primitive_on_the_reference_build_of_zenoh_pico() {
@@ -1066,7 +1100,7 @@ fn each_primitive_on_the_reference_build_of_zenoh_pico() {
 }
 
 /// Both switches on: nothing is refused for how the library was built.
-// wz-proves: none -- grades the suite's upper tester on zenoh-pico's library: no wz side to witness
+// wz-proves: none -- grades the suite's upper tester on zenoh-pico's library: the wz node beside it is the means
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so; run by run-ci Layer E"]
 fn each_primitive_on_the_integration_build_of_zenoh_pico() {
