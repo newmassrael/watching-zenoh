@@ -221,6 +221,8 @@ impl<T> Rows<T> {
     }
 
     /// The row at `place`, which may be of a row taken out: `None`, or the row put there since.
+    // The face table alone reads a place that may be past.
+    #[cfg(feature = "router")]
     #[inline]
     pub(crate) fn get(&self, place: Place) -> Option<&T> {
         if place.at() >= self.slots.len {
