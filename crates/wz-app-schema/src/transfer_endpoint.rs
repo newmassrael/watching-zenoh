@@ -283,7 +283,8 @@ pub enum End {
     Sent,
     /// Every piece was sent, and it never said it has the message.
     Unconfirmed,
-    /// It refused the message.
+    /// It refused the message: its offer, or the message itself once every piece was sent, by an
+    /// answer to the end other than that it has it.
     Refused,
     /// It never answered the offer.
     Unanswered,
