@@ -191,9 +191,10 @@ def stack(root: Path, base: str, queue: list[Queued], known: dict[str, dict], cl
     with scratch_objects(root):
         merge = preflight.merging(root, base, preflight.checkout_land_merges(root), clock() + MERGE_SECS, clock, rows)
         tip = base
+        here = preflight._commits_here(root, (i.commit for i in queue))
         for new, items in ((False, judged), (True, [i for i in queue if i not in judged and i not in red])):
             for item in items:
-                if not preflight._has_commit(root, item.commit):
+                if item.commit not in here:
                     got.out[item.id] = f"its commit {item.commit[:12]} is not in this clone"
                     continue
                 if preflight._is_ancestor(root, item.commit, tip):
@@ -243,6 +244,8 @@ def at_tree(form: leg_forms.Form, tree: GitTree) -> leg_forms.Form | None:
             has = set(model.features) | {d.name for d in model.deps if d.optional}
             if any("/" not in f and f not in has for f in form.features):
                 return None
+        if form.run and form.run not in {f.run for f in leg_forms.shipped_forms(tree, form.root, space)}:
+            return None
         return dataclasses.replace(form, key=key)
     return None
 
@@ -369,9 +372,10 @@ def main_reds(root: Path, doc: dict, main: str) -> dict:
     """The verdicts 'doc' with the red forms of each item 'main' holds kept as main's, once."""
     held = dict(doc.get("main", {}))
     items = dict(doc["items"])
-    for i, row in items.items():
-        if row["state"] != RED or row.get("landed") or not preflight._has_commit(root, row["commit"]) \
-                or not preflight._is_ancestor(root, row["commit"], main):
+    asked = {i: row for i, row in items.items() if row["state"] == RED and not row.get("landed")}
+    here = preflight._commits_here(root, (row["commit"] for row in asked.values()))
+    for i, row in asked.items():
+        if row["commit"] not in here or not preflight._is_ancestor(root, row["commit"], main):
             continue
         items[i] = {**row, "landed": True}
         for told in row["forms"]:
@@ -788,6 +792,10 @@ def selftest() -> int:
         expect("a form whose feature is not there yet has nothing to fail, and is not compiled",
                compiled(root, main, [form], fleet) == {form.unit_id(): True} and asked == []
                and compiled(root, fresh, [form], fleet) == {form.unit_id(): True} and len(asked) == 1, asked)
+        # Red if a commit whose program cannot check the shipped library is charged with it.
+        ships = leg_forms.Form("w", "", "engine", (), run=("python3", leg_forms.SHIPPED_PROGRAM, "--type-check-shipped", "p"))
+        expect("so has a build of the shipped library at a commit whose program does not make it",
+               compiled(root, fresh, [ships], fleet) == {ships.unit_id(): True} and len(asked) == 1, asked)
 
         # The clone's file, who is told of it, and whose turn it is.
         at = home(root)

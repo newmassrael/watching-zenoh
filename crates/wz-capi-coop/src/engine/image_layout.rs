@@ -246,7 +246,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("longest_key", offset_of!(Engine, longest_key)));
     engine.push(("arena_bytes", offset_of!(Engine, arena_bytes)));
     #[cfg(feature = "memory-rows")]
-    engine.push(("memory", offset_of!(Engine, memory)));
+    engine.push(("plan_again", offset_of!(Engine, plan_again)));
     engine.push(("verdicts", offset_of!(Engine, verdicts)));
     #[cfg(feature = "threads")]
     engine.push(("changed", offset_of!(Engine, changed)));
@@ -382,10 +382,11 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("link_came_up", offset_of!(Half, link_came_up)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
-    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
     #[cfg(not(wz_prepared_puts))]
     half.push(("plans_at", offset_of!(Half, plans_at)));
-    half.push(("let_go_at", offset_of!(Half, let_go_at)));
+    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    half.push(("due_at", offset_of!(Half, due_at)));
     #[cfg(all(test, feature = "std"))]
     half.push(("let_go_runs", offset_of!(Half, let_go_runs)));
     #[cfg(all(test, feature = "std"))]

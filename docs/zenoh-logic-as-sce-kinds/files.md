@@ -284,6 +284,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/faces_added.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/filter_scope.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/get.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/get_room.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip/grown.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
@@ -776,6 +777,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/world_time.rs` | excluded: test | The time base a unit test's sessions and scouts run on; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
 | `crates/wz-capi-pico/src/zext_headers.rs` | excluded: test | Where this crate's tests read the headers of its own doors; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/zext_headers/place.rs` | excluded: test | The directory of those headers, compiled for the tests of this crate and of the doors' library alone (`#[cfg(test)]` in both). |
 | `crates/wz-capi-pico/src/zid.rs` | S7 | |
 | `crates/wz-capi-port/src/abi_places.rs` | S7 | |
 | `crates/wz-capi-port/src/answering.rs` | S7 | |
@@ -917,6 +919,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-link-lwip/src/tcp.rs` | S9 | |
 | `crates/wz-link-lwip/src/tx_pool.rs` | S9 | |
 | `crates/wz-link-quic/src/lib.rs` | S9 | |
+| `crates/wz-link-quic/src/tuning.rs` | S9 | |
 | `crates/wz-link-quic/src/wire.rs` | S9 | |
 | `crates/wz-link-quic/src/wire/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-mcu-clock/src/lib.rs` | S9 | |
@@ -1024,6 +1027,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/future_interest.rs` | S4 | |
 | `crates/wz-router-core/src/gossip.rs` | S4 | |
 | `crates/wz-router-core/src/gossip/rows.rs` | S4 | |
+| `crates/wz-router-core/src/handled_lists.rs` | S4 | |
 | `crates/wz-router-core/src/hash.rs` | S4 | |
 | `crates/wz-router-core/src/host_router.rs` | S4 | |
 | `crates/wz-router-core/src/host_router/schedule_tests.rs` | excluded: test | Test-only file by its name. |
@@ -1051,6 +1055,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |
 | `crates/wz-router-core/src/router_engine.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/behind_gateways.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/behind_gateways_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/brokered_interest.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/client_hat_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/declaration_ids.rs` | S4 | |
@@ -2225,6 +2231,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/querier.rs` | S6 | |
 | `crates/wz-zenoh/src/api/query.rs` | S6 | |
 | `crates/wz-zenoh/src/api/queryable.rs` | S6 | |
+| `crates/wz-zenoh/src/api/receive_watch.rs` | S6 | |
 | `crates/wz-zenoh/src/api/runtime.rs` | S6 | |
 | `crates/wz-zenoh/src/api/runtime_admin.rs` | S6 | |
 | `crates/wz-zenoh/src/api/sample.rs` | S6 | |

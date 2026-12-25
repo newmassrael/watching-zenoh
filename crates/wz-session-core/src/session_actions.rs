@@ -465,11 +465,11 @@ impl<R: SessionRuntime> core::future::Future for OutOfBandSignalled<'_, R> {
 ))]
 const HANDSHAKE_LANE: Priority = Priority::Control;
 
-/// What the cookie-nonce slot holds under a held `handshake-cookie` (`fixed` or `unchecked`)
-/// between the InitAck and the OpenSyn admitted after it: no nonce is minted there, and the slot
-/// says that an accept is pending, so one OpenSyn is admitted per InitAck and none after the
-/// establishment (the admission spends the slot as it spends a nonce).
-#[cfg(feature = "session-unicast-accept")]
+/// What the cookie-nonce slot holds under a held `handshake-cookie` that draws none (`fixed` or
+/// `unchecked`) between the InitAck and the OpenSyn admitted after it: no nonce is minted there, and
+/// the slot says that an accept is pending, so one OpenSyn is admitted per InitAck and none after
+/// the establishment (the admission spends the slot as it spends a nonce).
+#[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
 const FIXED_COOKIE_PENDING: u64 = 0;
 
 /// `SessionLinkActions::peer_sync_bits`: this node accepted the link.
@@ -2372,24 +2372,8 @@ impl<R: SessionRuntime> LinkState<R> {
     /// only ever the any-tier fallback, which is fail-closed rather than a
     /// guess.
     ///
-    /// Gated on the EXACT union of its sole caller, [`TxRoute::select_link`],
-    /// and not on `transport-multilink` alone. The field it reads and the setter
-    /// that writes it need only that feature, but this reader has one caller, and
-    /// a `transport-multilink`-only build with no data-send codec omits that
-    /// caller (see its own doc), which left this method dead under `-D warnings`
-    /// and reddened Layer C1ba's standalone clippy leg. The two move together.
-    #[cfg(all(
-        feature = "transport-multilink",
-        feature = "session-unicast",
-        any(
-            all(
-                not(feature = "tx-lend-only"),
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            wz_data_send
-        )
-    ))]
+    /// Built where [`SessionLinkActions::holds_link_as`], its caller in every such build, is.
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     pub(crate) fn reliability(&self) -> Option<crate::reliability::Reliability> {
         self.class.reliability().or_else(|| {
             self.tx.facts().kind().map(|kind| {
@@ -2982,23 +2966,23 @@ impl PushParts<'_> {
         None
     }
 
-    /// `head`, the head its publisher's plain way wrote, kept for every write of that publisher on
-    /// `key` that brings no more than its body ([`SessionLinkActions::send_kept`]), judged once by a
-    /// Push of the publisher's: `None` for a head that does not name `key` by its declaration alone
-    /// or carries another QoS byte, for a Push the build does not write from its parts, and for one
-    /// that starts a timestamp stack, which lies before the body. A session that rewrites the keys it
-    /// originates ([`SessionLinkActions::rewrites_originated_keys`]) writes none from a head, which
-    /// its caller asks of the session.
+    /// The head kept for every write of a publisher on `key`, as the links it reaches name it,
+    /// that brings no more than its body ([`SessionLinkActions::send_kept`]), judged once by a Push
+    /// of the publisher's: `None` for a key an id does not name whole, for a Push the build does not
+    /// write from its parts, and for one that starts a timestamp stack, which lies before the body.
+    /// A session that rewrites the keys it originates
+    /// ([`SessionLinkActions::rewrites_originated_keys`]) writes none from a head, which its caller
+    /// asks of the session.
     pub fn kept_head(
         &self,
         key: crate::named_key::NamedKey<'_>,
-        head: crate::lent_push::PutHead,
     ) -> Option<crate::lent_push::KeptHead> {
         self.form()?;
-        let own = head.names(key.wire())
-            && head.qos() == push_qos(self.meta.qos)
-            && self.meta.carries_no_ts_stack();
-        own.then_some(crate::lent_push::KeptHead(head))
+        if !self.meta.carries_no_ts_stack() {
+            return None;
+        }
+        crate::lent_push::PutHead::on(key.wire(), push_qos(self.meta.qos))
+            .map(crate::lent_push::KeptHead)
     }
 }
 
@@ -3782,13 +3766,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
 
     #[cfg(all(feature = "transport-batching", wz_data_send))]
     fn end_burst(&self, opened: bool) {
-        if opened {
-            self.tx
-                .conduits
-                .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
-                    let _ = self.flush_open_batch();
-                });
-        }
+        let _ = self.close_burst(opened);
     }
 }
 
@@ -8297,6 +8275,51 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         links.len()
     }
 
+    /// Whether a link of the session carries the priorities and delivers with the reliability a
+    /// link to `locator` would: what upstream asks of the transport it holds to a node before it
+    /// opens another link to it (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `l.priorities == priorities`). The priorities are those `prio=` states, and the class what
+    /// `rel=` states, else what the scheme's link delivers with; a locator whose metadata does not
+    /// read states neither.
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+    pub fn holds_link_as(&self, locator: &str) -> bool {
+        use crate::reliability::Reliability;
+        let view = crate::endpoint::read_endpoint(locator);
+        #[cfg(feature = "session-extqos")]
+        let stated = crate::extqos::qos_link_from_metadata(view.metadata)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        #[cfg(feature = "session-extqos")]
+        let class = stated.reliability;
+        let of_scheme = || {
+            if crate::link::LinkKind::scheme_is_reliable(view.scheme.as_str()) {
+                Reliability::Reliable
+            } else {
+                Reliability::BestEffort
+            }
+        };
+        #[cfg(feature = "session-extqos")]
+        let class = class.unwrap_or_else(of_scheme);
+        #[cfg(not(feature = "session-extqos"))]
+        let class = of_scheme();
+        let same = |link: &LinkState<R>| {
+            #[cfg(feature = "session-extqos")]
+            if link.class.band() != stated.priorities {
+                return false;
+            }
+            link.reliability() == Some(class)
+        };
+        let links = self
+            .links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if links.is_empty() {
+            return same(&self.link);
+        }
+        links.iter().any(|link| same(link))
+    }
+
     /// Total links in the aggregation set (alive or not). `0` for a single-link
     /// (non-aggregating) session. The multilink join's `max_links` room check
     /// reads this.
@@ -10129,9 +10152,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "session-extshm")]
     pub fn shm_take_handoff_update(
         &self,
-    ) -> Option<Option<alloc::boxed::Box<dyn crate::extshm::ShmHandoff>>> {
+    ) -> Option<Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>> {
         // R3123 -- this link's, whichever link of the session asks.
         R::with_mutex_mut(&self.link.shm_rx, |slot| slot.take_update())
+    }
+
+    /// The means of acknowledging the shared-memory slices THIS link's peer sends, shared and left
+    /// with the link ([`ShmRxSlot::handoff`](crate::extshm::ShmRxSlot::handoff)): what the tables
+    /// that read this link's records acknowledge their slices through, beside a forwarder that
+    /// acknowledges the ones it reads through the link ([`Self::acknowledge_shm_slice`]).
+    #[cfg(feature = "session-extshm")]
+    pub fn shm_rx_handoff(&self) -> Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>> {
+        R::with_mutex_mut(&self.link.shm_rx, |slot| slot.handoff())
     }
 
     #[cfg(feature = "action-trace")]
@@ -12662,6 +12694,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Ok(())
     }
 
+    /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
+    /// gathered: what a message of it is answered whose frame the link failed
+    /// ([`Self::answer_loss`]), which the send that joined it could not answer yet.
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    pub fn close_burst(&self, opened: bool) -> Result<(), SendWireError> {
+        let mut lost = false;
+        if opened {
+            self.tx
+                .conduits
+                .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
+                    lost = self.flush_open_batch();
+                });
+        }
+        self.answer_loss(lost)
+    }
+
     /// Whether a frame the link lost was one its stream took nothing of for the whole wait
     /// ([`crate::link::LinkDropCause::NoRoom`]), and no failure of the link: where each send ends in
     /// its call, the link then still takes sends. It costs what a message refused for want of room
@@ -14143,16 +14191,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "codec-push"))]
         let _ = push_priority;
-        // A Request's and a Response's descriptors are read off the message; a build with neither
-        // routes nothing else here.
-        #[cfg(any(feature = "codec-request", feature = "codec-response"))]
+        #[cfg(feature = "codec-response")]
+        if let NetworkMessage::Response(response) = msg {
+            return self.open_shm_tx_response(response, reliable);
+        }
+        // A Request's descriptors are read off the message; a build without it routes nothing
+        // else here.
+        #[cfg(feature = "codec-request")]
         {
             let (descriptors, extensions, route): (
                 alloc::vec::Vec<&[u8]>,
                 &[wz_codecs::ext_entry::ExtEntryOwned<crate::wire::WireStorage>],
                 Priority,
             ) = match msg {
-                #[cfg(feature = "codec-request")]
                 NetworkMessage::Request(request) => match &request.body {
                     #[cfg(feature = "request-query")]
                     crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => (
@@ -14162,21 +14213,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ),
                     _ => return None,
                 },
-                #[cfg(feature = "codec-response")]
-                NetworkMessage::Response(response) => (
-                    crate::response_build::response_shm_descriptors(response),
-                    crate::held_list::HeldList::entries(&response.extensions).unwrap_or(&[]),
-                    crate::declare_ext_qos::read_response_qos(response).priority(),
-                ),
                 _ => return None,
             };
             self.shm_tx_over(descriptors, extensions, route, reliable)
         }
-        #[cfg(not(any(feature = "codec-request", feature = "codec-response")))]
+        #[cfg(not(feature = "codec-request"))]
         {
             let _ = (msg, reliable);
             None
         }
+    }
+
+    /// [`Self::open_shm_tx`] of a Response, read off the Response itself: what a sender that
+    /// answers with the Response and never wraps it in a message asks for
+    /// ([`Self::send_response_admitted`]).
+    #[cfg(all(
+        feature = "session-extshm",
+        feature = "codec-response",
+        feature = "alloc"
+    ))]
+    fn open_shm_tx_response(
+        &self,
+        response: &ResponseOwned,
+        reliable: bool,
+    ) -> Option<alloc::boxed::Box<dyn crate::extshm::ShmTxTransaction>> {
+        self.shm_tx_over(
+            crate::response_build::response_shm_descriptors(response),
+            crate::held_list::HeldList::entries(&response.extensions).unwrap_or(&[]),
+            crate::declare_ext_qos::read_response_qos(response).priority(),
+            reliable,
+        )
     }
 
     /// [`Self::open_shm_tx`] of a Push, read off the Push itself: what a sender that holds the
@@ -14653,8 +14719,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_key_beside)]
         {
             #[cfg(feature = "key-wire-forms")]
-            if self.with_facts(|facts| facts.link_keys.form())
-                != crate::policy::KeyWireForm::Declared
+            if self
+                .with_facts(|facts| facts.link_keys.form() != crate::policy::KeyWireForm::Declared)
             {
                 return false;
             }
@@ -16990,12 +17056,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         key: crate::named_key::NamedKey<'k>,
     ) -> crate::named_key::NamedKey<'k> {
+        let known = self.known_on_link(key);
         #[cfg(feature = "keyexpr-declare-on-use")]
-        if let Some(named) = self.named_on_use(key) {
-            return named;
-        }
+        return known.unwrap_or_else(|| self.named_on_use(key));
+        #[cfg(not(feature = "keyexpr-declare-on-use"))]
+        known.unwrap_or(key)
+    }
+
+    /// [`Self::named_on_link`] with nothing sent: `None` where the link owes its peer the
+    /// declaration `key` is named by first, which only a send made then can pay (`on-use`). What
+    /// every put of the key names it by on this link until the link is told otherwise, so what a
+    /// plan of those puts asks.
+    #[cfg(feature = "key-wire-forms")]
+    pub fn known_on_link<'k>(
+        &self,
+        key: crate::named_key::NamedKey<'k>,
+    ) -> Option<crate::named_key::NamedKey<'k>> {
         let text = key.text();
-        match self.key_wire_on_link(text) {
+        let wire = self.with_facts(|facts| {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            if facts.link_keys.declares_on_use() {
+                let id = key.wire().id();
+                let told = id == 0 || facts.own_keyexprs.was_told(id);
+                return told.then_some(crate::shared_key_ids::KeyWire::Declared);
+            }
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            Some(facts.link_keys.key_wire(text, to_router))
+        })?;
+        Some(match wire {
             crate::shared_key_ids::KeyWire::Declared => key,
             crate::shared_key_ids::KeyWire::Literal => {
                 crate::named_key::NamedKey::literal(text).unwrap_or(key)
@@ -17013,7 +17101,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     })
                     .unwrap_or(key)
             }
-        }
+        })
     }
 
     /// What an entity's retraction names on this link, `names` being what it names as the session
@@ -17052,23 +17140,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// `key` as a link under `on-use` names it, `None` on a link of another form: as the session
-    /// names it, the declaration it is named by sent first where the link was not told it yet,
-    /// so the peer holds the declaration before the message that names it; whole where that
-    /// declaration cannot be sent. Called only by a send that names the key next.
+    /// `key` as a link under `on-use` that was not told the declaration it is named by names it:
+    /// as the session names it, that declaration sent first, so the peer holds it before the
+    /// message that names it; whole where it cannot be sent. Called only by a send that names the
+    /// key next.
     #[cfg(feature = "keyexpr-declare-on-use")]
     fn named_on_use<'k>(
         &self,
         key: crate::named_key::NamedKey<'k>,
-    ) -> Option<crate::named_key::NamedKey<'k>> {
+    ) -> crate::named_key::NamedKey<'k> {
         let id = key.wire().id();
-        let on_use = self.with_facts(|facts| facts.link_keys.declares_on_use());
-        if !on_use {
-            return None;
-        }
-        if id == 0 || self.told_on_link(id) {
-            return Some(key);
-        }
         let text = key.text();
         let rest = key.wire().suffix().map_or(0, str::len);
         let declared = text
@@ -17077,14 +17158,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Under `south-on-interest` a node south of this one is told only what it asked for.
         #[cfg(feature = "keyexpr-declare-on-interest")]
         if !self.asked_for_on_link(declared) {
-            return Some(crate::named_key::NamedKey::literal(text).unwrap_or(key));
+            return crate::named_key::NamedKey::literal(text).unwrap_or(key);
         }
         // Told by the send itself, where its frame went (`Self::told_if_sent`): a declaration a
         // replay under way keeps for its turn is not told yet, and the key goes whole meanwhile.
         if self.send_declare_keyexpr(id, declared).is_ok() && self.told_on_link(id) {
-            return Some(key);
+            return key;
         }
-        Some(crate::named_key::NamedKey::literal(text).unwrap_or(key))
+        crate::named_key::NamedKey::literal(text).unwrap_or(key)
     }
 
     /// Whether this link's peer holds the session's declaration under `id`: under every form but
@@ -17689,15 +17770,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         named: Option<(crate::wire_id::ExprId, &'k str)>,
         whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
     ) -> Option<(crate::wire_id::ExprId, &'k str)> {
-        self.retraction_names_as(self.retraction_form(kind), kind, named, whole)
+        self.retraction_names_as(self.retraction_form(kind), named, whole)
     }
 
-    /// What a retraction of `kind` names beside its id when it names `form`. `NoKey` is as
-    /// upstream's session writes a retraction of `kind`: beside an empty key, or by the id alone
-    /// ([`DeclaredKind::retracted_beside_an_empty_key`]); `AsDeclared` is `named`, under
-    /// `on-use` as the link was told it (`Self::retraction_key`); `Whole` is the whole key,
-    /// composed in `whole` from the declaration's text and the rest. A key that cannot be composed
-    /// goes by the id alone, which the peer retracts by as well.
+    /// What a retraction names beside its id when it names `form`. `NoKey` is the id alone, which
+    /// names the entity on its link; `AsDeclared` is `named`, under `on-use` as the link was told
+    /// it (`Self::retraction_key`); `Whole` is the whole key, composed in `whole` from the
+    /// declaration's text and the rest. A key that cannot be composed goes by the id alone, which
+    /// the peer retracts by as well.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -17710,13 +17790,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn retraction_names_as<'k>(
         &self,
         form: wz_package_face::RetractionName,
-        kind: DeclaredKind,
         named: Option<(crate::wire_id::ExprId, &'k str)>,
         whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
     ) -> Option<(crate::wire_id::ExprId, &'k str)> {
         use wz_package_face::RetractionName;
         match form {
-            RetractionName::NoKey => kind.retracted_beside_an_empty_key().then_some((0, "")),
+            RetractionName::NoKey => None,
             #[cfg(feature = "keyexpr-declare-on-use")]
             RetractionName::AsDeclared => self.retraction_key(named, whole),
             #[cfg(not(feature = "keyexpr-declare-on-use"))]
@@ -19210,7 +19289,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let Some(ns) = self.egress_namespace() {
             let _ = crate::namespace::apply_egress_response(ns, &mut response);
         }
-        self.dispatch_response(response, /*reliable=*/ true)
+        // A reply that is a buffer of shared memory is counted against the link's handoff before it
+        // leaves, as every message that names one is, and given back when it did not leave.
+        #[cfg(feature = "session-extshm")]
+        let transaction = self.open_shm_tx_response(&response, /*reliable=*/ true);
+        let sent = self.dispatch_response(response, /*reliable=*/ true);
+        #[cfg(feature = "session-extshm")]
+        if let (Ok(()), Some(transaction)) = (&sent, transaction) {
+            transaction.commit();
+        }
+        sent
     }
 
     /// R284 — encode + dispatch a session-layer `Close` frame
@@ -20711,18 +20799,8 @@ pub struct SessionActionsBinding<R: SessionRuntime, T: TimeSource> {
     /// session's links ([`SessionRuntime::EntropyDraw`]): what every InitAck this
     /// binding sends draws its cookie nonce and its challenges from. The link's
     /// bundle keeps none. Only an acceptor draws, so a build without the accept path
-    /// holds none, nor does one whose acceptor draws nothing: it holds each accept
-    /// itself (no `accept-cookie`) and issues no challenge (no `session-extauth`, no
-    /// `transport-multilink`).
-    #[cfg(all(
-        feature = "codec-init-body",
-        feature = "session-unicast-accept",
-        any(
-            feature = "accept-cookie",
-            feature = "session-extauth",
-            feature = "transport-multilink"
-        )
-    ))]
+    /// holds none.
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
     entropy: R::EntropyDraw,
 }
 
@@ -20735,27 +20813,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// test can drive an individual action method directly (the
     /// engine-free successor of the retired `dispatch_script` shim).
     pub fn new(actions: R::ActionsHandle<T>, entropy: R::EntropyDraw) -> Self {
-        #[cfg(not(all(
-            feature = "codec-init-body",
-            feature = "session-unicast-accept",
-            any(
-                feature = "accept-cookie",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        )))]
+        #[cfg(not(all(feature = "codec-init-body", feature = "session-unicast-accept")))]
         let _ = entropy;
         Self {
             inner: actions,
-            #[cfg(all(
-                feature = "codec-init-body",
-                feature = "session-unicast-accept",
-                any(
-                    feature = "accept-cookie",
-                    feature = "session-extauth",
-                    feature = "transport-multilink"
-                )
-            ))]
+            #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
             entropy,
         }
     }
@@ -21219,22 +21281,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // final HERE, which is what makes this the right site and not an
             // earlier one: each capability above is staged from the
             // post-InitSyn merge, and the comments on those lines say so.
-            // A held `handshake-cookie` (`fixed` or `unchecked`): no cookie is minted. The
-            // InitAck carries the session's configured cookie (the `None` below falls back to
-            // it), nothing carried is released after the send, and the nonce slot marks the
-            // accept as pending until an OpenSyn is admitted, so no second OpenSyn is admitted
-            // after it.
+            // A held `handshake-cookie` (`drawn`, `fixed` or `unchecked`): no cookie is minted.
+            // The InitAck carries the bytes drawn for the link, or the session's configured
+            // cookie (the `None` below falls back to it), nothing carried is released after the
+            // send, and the nonce slot marks the accept as pending until an OpenSyn is admitted,
+            // so no second OpenSyn is admitted after it (`SessionLinkActions::hold_accept`).
             //
             // The minting half is the stateless acceptor's (`accept-cookie`); a build without it
             // holds every accept, below, as `fixed` does.
             #[cfg(feature = "accept-cookie")]
             let fixed_cookie = a.fixed_cookie();
             #[cfg(feature = "accept-cookie")]
-            if fixed_cookie {
-                a.fact_cookie_nonce(|slot| *slot = Some(FIXED_COOKIE_PENDING));
+            let held_cookie = if fixed_cookie {
+                a.hold_accept(&mut self.entropy)
             } else {
                 a.draw_cookie_nonce(&mut self.entropy);
-            }
+                None
+            };
             #[cfg(feature = "accept-cookie")]
             let nonce: Option<u64> = if fixed_cookie {
                 None
@@ -21255,7 +21318,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                 // cookie, as the lend-only arm below answers it.
                 let encoded = a.encode_init_with_role(
                     /*is_ack=*/ true,
-                    cookie_bytes.as_deref(),
+                    cookie_bytes
+                        .as_deref()
+                        .or(held_cookie.as_ref().map(<[u8; 8]>::as_slice)),
                     ExtChainRole::InitAck,
                 );
                 #[cfg(feature = "transport-stats")]
@@ -21293,7 +21358,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                 };
                 // "Only when a carrying cookie WENT OUT", below: a refused send
                 // carried nothing, so the state it would have released stays.
-                a.send_init_lent(/*is_ack=*/ true, cookie, ExtChainRole::InitAck)
+                let sent = cookie.or(held_cookie.as_ref().map(<[u8; 8]>::as_slice));
+                a.send_init_lent(/*is_ack=*/ true, sent, ExtChainRole::InitAck)
                     .is_ok()
                     && cookie.is_some()
             };
@@ -21323,19 +21389,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             }
             // Without the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset)
             // every accept is held, `handshake-cookie = stateless` as `fixed`
-            // (`SessionLinkActions::fixed_cookie`): nothing is drawn and nothing minted, the
-            // InitAck carries the session's configured cookie, empty unless the configuration
-            // states one, as zenoh-pico's acceptor answers with an empty cookie
+            // (`SessionLinkActions::fixed_cookie`): nothing is minted, and the InitAck carries the
+            // bytes drawn for the link under `drawn`, else the session's configured cookie, empty
+            // unless the configuration states one, as zenoh-pico's acceptor answers with an empty one
             // (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
             // `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), the negotiated state stays in
             // this session until its OpenSyn, and the nonce slot marks the accept as pending.
             #[cfg(not(feature = "accept-cookie"))]
             {
-                a.fact_cookie_nonce(|slot| *slot = Some(FIXED_COOKIE_PENDING));
+                let held_cookie = a.hold_accept(&mut self.entropy);
+                let cookie = held_cookie.as_ref().map(<[u8; 8]>::as_slice);
                 #[cfg(not(feature = "tx-lend-only"))]
                 {
-                    let encoded =
-                        a.encode_init_with_role(/*is_ack=*/ true, None, ExtChainRole::InitAck);
+                    let encoded = a.encode_init_with_role(
+                        /*is_ack=*/ true,
+                        cookie,
+                        ExtChainRole::InitAck,
+                    );
                     #[cfg(feature = "transport-stats")]
                     if encoded.is_err() {
                         a.tx.stats
@@ -21352,7 +21422,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                     }
                 }
                 #[cfg(feature = "tx-lend-only")]
-                let _ = a.send_init_lent(/*is_ack=*/ true, None, ExtChainRole::InitAck);
+                let _ = a.send_init_lent(/*is_ack=*/ true, cookie, ExtChainRole::InitAck);
             }
         }
     }
@@ -21599,8 +21669,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.params.policy.declare_qos_ext()
     }
 
-    /// Whether this session answers an InitSyn with its configured cookie and holds what it
-    /// negotiated itself (`handshake-cookie = fixed` or `unchecked`), from the snapshot it was
+    /// Whether this session holds what it negotiated itself and mints no cookie that carries it
+    /// (`handshake-cookie = drawn`, `fixed` or `unchecked`), from the snapshot it was
     /// handed. Always, whatever the snapshot states, in a build without the stateless acceptor
     /// (`accept-cookie`, off in the zenoh-pico preset), which mints and reads no cookie.
     pub fn fixed_cookie(&self) -> bool {
@@ -21611,26 +21681,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )
     }
 
+    /// Mark this link's accept held and pending, and what its InitAck carries as its cookie: under
+    /// `handshake-cookie = drawn` eight bytes drawn from `entropy` for the link, which the slot
+    /// keeps, and under every other held value `None`, the session's configured cookie. A source
+    /// that gives none leaves no accept pending, so no OpenSyn is admitted.
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+    fn hold_accept<E: EntropySource + ?Sized>(&self, entropy: &mut E) -> Option<[u8; 8]> {
+        if matches!(
+            self.params.policy.handshake_cookie(),
+            crate::policy::HandshakeCookie::Drawn
+        ) {
+            self.draw_cookie_nonce(entropy);
+            return self.cookie_nonce().map(u64::to_le_bytes);
+        }
+        self.fact_cookie_nonce(|slot| *slot = Some(FIXED_COOKIE_PENDING));
+        None
+    }
+
     /// `cookie_valid` of a held accept: an accept is pending (its InitAck went out and no
-    /// OpenSyn has been admitted since), and under `handshake-cookie = fixed` the OpenSyn's
-    /// cookie is exactly the configured one, an absent cookie reading as an empty one. Under
+    /// OpenSyn has been admitted since), and under `handshake-cookie = drawn` or `fixed` the
+    /// OpenSyn's cookie is exactly the one the InitAck carried, the bytes drawn for the link or
+    /// the configured one, an absent cookie reading as an empty one. Under
     /// `unchecked` the pending accept is enough, as zenoh-pico's acceptor reads no cookie off
     /// its OpenSyn. Nothing is decoded: the acceptor holds the state the cookie would have
     /// carried.
     #[cfg(feature = "session-unicast-accept")]
     fn fixed_cookie_echoed(&self) -> bool {
-        let pending = self.fact_cookie_nonce(|slot| *slot == Some(FIXED_COOKIE_PENDING));
-        if !pending {
+        let Some(pending) = self.fact_cookie_nonce(|slot| *slot) else {
             return false;
-        }
-        if matches!(
-            self.params.policy.handshake_cookie(),
-            crate::policy::HandshakeCookie::Unchecked
-        ) {
-            return true;
-        }
-        let configured: &[u8] = &self.params.cookie;
-        self.fact_inbound_opensyn_cookie(|echoed| echoed.as_deref().unwrap_or(&[]) == configured)
+        };
+        let drawn = pending.to_le_bytes();
+        let sent: &[u8] = match self.params.policy.handshake_cookie() {
+            crate::policy::HandshakeCookie::Unchecked => return true,
+            crate::policy::HandshakeCookie::Drawn => &drawn,
+            _ => &self.params.cookie,
+        };
+        self.fact_inbound_opensyn_cookie(|echoed| echoed.as_deref().unwrap_or(&[]) == sent)
     }
 
     /// R57 placeholder constant (`true`) pending the per-source

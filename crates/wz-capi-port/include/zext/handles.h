@@ -25,9 +25,17 @@ extern "C" {
  *
  * This section states how the library calls a program's
  * subscriber and queryable callbacks. A callback is called as zenoh-pico calls it: with no lock of
- * the library held, on the thread that delivers (the read task, or the thread
- * whose zp_read or put reached it), so it may run on two threads at once and
- * may be called again from inside itself:
+ * the library held, on the thread that delivers: one that reads the session,
+ * or one whose put reached the callback.
+ * @arm(multi-threaded)
+ * In the multi-threaded arm the read task is one that reads the session.
+ * @arm-end
+ * @arm(single-threaded)
+ * In the single-threaded arm a thread that calls zp_read is one that reads the
+ * session.
+ * @arm-end
+ * So a callback may run on two threads at once and may be called again from
+ * inside itself:
  *
  *   a put        made inside a subscriber's callback that reaches that same
  *                subscriber calls the callback again from inside itself,
@@ -50,10 +58,17 @@ extern "C" {
  * zenoh-pico's undeclare does.
  *
  * A library built without std has no thread-local storage to mark a thread
- * inside a callback with, so in the multi-threaded arm it marks each by a
- * link in that thread's own frame, and in the single-threaded arm, where the
- * program calls from one thread at a time, by one count. Neither has a room
- * to fill, so every callback runs. */
+ * inside a callback with.
+ * @arm(multi-threaded)
+ * In the multi-threaded arm it marks each by a link in that thread's own
+ * frame, which has no room to fill, so every callback runs.
+ * @arm-end
+ * @arm(single-threaded)
+ * In the single-threaded arm, where the program calls from one thread at a
+ * time, it marks them by one count, which has no room to fill, so every
+ * callback runs.
+ * @arm-end
+ */
 
 /* How many callbacks the library did not run: 0 in every library, as none
  * refuses a callback. */

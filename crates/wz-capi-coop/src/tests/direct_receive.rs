@@ -30,7 +30,7 @@ use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
-#[cfg(all(feature = "push", feature = "queryable"))]
+#[cfg(all(feature = "queryable", any(feature = "push", feature = "query")))]
 use super::sim::link_lends;
 use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::{CatchAll, Command};
@@ -140,6 +140,73 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
             "what the get held, handed out by the read that read its Final"
         );
         assert!(leg.ended, "the get's end, handed out by the same read");
+    });
+}
+
+/// A get's callback runs once its link's receive has returned, none of the receive's frames under
+/// it, for a reply and for the get's end alike, and a read it makes reads nothing: each reply is
+/// handed once, in order, and each end after its reply. Turned red by a reply or an end handed by
+/// the walk that read it (`is_left` in the core's receive, `AskPlace::under_walk` in
+/// `Session::walk_read`), and by a read of a callback that takes input.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_get_is_called_for_once_the_receive_has_returned() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    type Told = Arc<Mutex<Vec<(&'static str, bool)>>>;
+    /// Told as the get lets its callback go: its end.
+    struct End(Told);
+    impl Drop for End {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push(("end", link_lends()));
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
+        let told = Told::default();
+        for _ in 0..2 {
+            let session = EngineHold::downgrade(&engine);
+            let end = End(told.clone());
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/g/a",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
+                        super::get::remote_get()
+                            .with_consolidation(
+                                wz_session_core::query_mode::ConsolidationMode::None,
+                            )
+                            .ask(),
+                    ),
+                ),
+                None,
+                ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                    end.0.lock().unwrap().push(("reply", link_lends()));
+                    if let Some(engine) = session.upgrade() {
+                        assert!(SessionDrive::read(&*engine, false).is_ok());
+                    }
+                }),
+            );
+            assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        }
+        sim.reads_until(&engine, "both gets' ends", || {
+            told.lock().unwrap().len() >= 4
+        });
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                ("reply", false),
+                ("end", false),
+                ("reply", false),
+                ("end", false)
+            ],
+            "each once, off the link's lend, a get's end after its reply"
+        );
     });
 }
 
@@ -2900,7 +2967,7 @@ fn a_read_that_found_nothing_answers_by_its_links_flow() {
             }));
             sim.rest(&engine);
             assert_eq!(
-                engine.read_took().ok(),
+                engine.read_took(false).ok(),
                 Some(ReadTook::NoDatagram),
                 "a link of datagrams, read for {idle_wait_ms} ms (seed {seed:#x})"
             );
@@ -2919,7 +2986,7 @@ fn a_read_that_found_nothing_answers_by_its_links_flow() {
             let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
             sim.rest(&engine);
             assert_eq!(
-                engine.read_took().ok(),
+                engine.read_took(false).ok(),
                 Some(ReadTook::Nothing),
                 "CONTROL: a link of a stream (seed {seed:#x})"
             );

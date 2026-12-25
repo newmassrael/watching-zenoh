@@ -574,6 +574,9 @@ advanced = [
     # The order of a sample's number and its time this door's publisher hands, the time first.
     "wz-ext-pubsub/number-after-time",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
+    # The encoding and the attachment a put's options state, sent as well as kept.
+    "wz-ext-pubsub/pubsub-encoding",
+    "wz-ext-pubsub/pubsub-attachment",
     # A chunk of the shared-memory arm put through an advanced publisher (`ShmChunk`, which a
     # provider's buffer implements in `wz-shm-host`), on the arm alone.
     "wz-shm-host?/advanced-publisher",

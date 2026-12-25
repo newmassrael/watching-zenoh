@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-REQ-7 (purposes/network.toml): a Request of a client whose key names a key expression the
+  implementation declared itself reaches the queryable on it, in a node that listens.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_req_7"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_req_7_configuration.scxml"
+              as="Configuration"/>
+</scxml>

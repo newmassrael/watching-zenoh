@@ -349,8 +349,17 @@ fn carried(stream: &[u8], bytes: &[u8]) -> bool {
 /// ports are. What crosses the second port is tapped.
 #[cfg(feature = "session-extqos")]
 fn banded(sim: &Sim) -> (HandedSession, HandedSession, [SocketAddr; 2]) {
+    banded_of(sim, |stated| stated)
+}
+
+/// [`banded`], each end opened with what `adjust` makes of its config.
+#[cfg(feature = "session-extqos")]
+fn banded_of(
+    sim: &Sim,
+    adjust: impl Fn(crate::tests::Stated) -> crate::tests::Stated,
+) -> (HandedSession, HandedSession, [SocketAddr; 2]) {
     let qos = || {
-        holding(2).with(|config| CoopConfig {
+        adjust(holding(2)).with(|config| CoopConfig {
             transport_mode: Some(crate::SessionTransport::Qos),
             // A put past a full link is dropped after one tick of the world's clock, not after the
             // seconds zenoh-pico's queue waits.
@@ -450,6 +459,83 @@ fn a_send_at_a_priority_rides_the_link_whose_band_holds_it() {
                 && !carried(&tapped.from, b"data-band-back"),
             "a put the band does not hold rides the first link"
         );
+    });
+}
+
+/// A slice of shared memory is acknowledged to the peer of the link it came in on, by the counters
+/// that peer named in the Open message of that link, as upstream's handoff is a link's
+/// (`io/zenoh-transport/src/common/shm/interop.rs` @ `pub struct LinkShmHandoffConfig {`): of two
+/// links of one face, a buffer that crosses the second, whose band holds its priority, leaves the
+/// sender owed nothing on either once it is read, and so does one that crosses the first, turn
+/// after turn and both ways. The CONTROL is the count before the peer reads: one slice, on the link
+/// the put took. Turned red by a face's tables that acknowledge every slice by one link's counters,
+/// the link that stamped them last (`Dispatch::acknowledge_by`): the other link's sender is owed the
+/// slice for the life of the link, and keeps the buffer it names.
+#[cfg(all(
+    feature = "transport-shm",
+    feature = "session-extqos",
+    feature = "router"
+))]
+#[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
+fn a_slice_is_acknowledged_to_the_peer_of_the_link_it_came_in_on() {
+    use wz_session_core::qos::Priority;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _) = banded_of(&sim, |stated| {
+            stated.with(|config| CoopConfig {
+                shared_memory: Some(crate::SessionShm::of_process()),
+                ..config
+            })
+        });
+        let heard = hear(&listener, "shm/out");
+        let back = hear(&client, "shm/back");
+        sim.turns_to_rest();
+        let mut expected = [0, 0];
+        for priority in [
+            Priority::Data,
+            Priority::Background,
+            Priority::Data,
+            Priority::Background,
+        ] {
+            let first = priority == Priority::Data;
+            for (at, from, key, to) in [
+                (0, &client, "shm/out", &heard),
+                (1, &listener, "shm/back", &back),
+            ] {
+                let mut issued = wz_shm_host::shm_buffer::IssuedBuffer::alloc(4)
+                    .expect("the host gives a buffer");
+                issued.write(b"held");
+                let remote = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_priority(priority);
+                from.publish_shm_on_wire_all(
+                    key,
+                    &WireKey::literal(),
+                    Arc::new(issued).send_handle(),
+                    &remote,
+                )
+                .expect("the buffer is put");
+                assert_eq!(
+                    from.links_owed_shm(),
+                    if first { [1, 0] } else { [0, 1] },
+                    "CONTROL: {key} at {priority:?} is counted on the link it took, once"
+                );
+                expected[at] += 1;
+                sim.turns_until("the buffer to be heard", || {
+                    to.lock().unwrap().len() == expected[at]
+                });
+                sim.turns_to_rest();
+                assert_eq!(
+                    from.links_owed_shm(),
+                    [0, 0],
+                    "{key} at {priority:?} is acknowledged by the peer of the link it took"
+                );
+            }
+        }
     });
 }
 
@@ -1369,6 +1455,266 @@ fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
     });
 }
 
+/// A KeepAlive a joined link owes is written under the place of the face it joined, whose kernel the
+/// two links share, and beside no other hold of it: while another thread holds that place, as a
+/// send on the face does, nothing leaves on the joined link past its KeepAlives' dues, and the
+/// KeepAlive leaves once the place is let go of. The CONTROL is a KeepAlive on the joined link with
+/// the place free. Turned red by a read that writes a joined link under its own row's place
+/// (`DirectSink::sends`): its KeepAlive drains the face's batches beside the holder.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+#[test]
+fn a_joined_links_keep_alive_waits_for_the_place_of_its_face() {
+    /// Of both ends, whose KeepAlives are due at least once in half of it.
+    const LEASE_MS: u64 = 4_000;
+    /// How far the clock moves at each turn.
+    const STEP_MS: u64 = 20;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let leasing = || {
+            holding(2).with(|config| CoopConfig {
+                lease_ms: LEASE_MS,
+                ..config
+            })
+        };
+        let (listener, client, endpoint) = linked(&sim, leasing(), leasing());
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        sim.tap_streams_at(newest_link(&sim, &endpoint));
+        let sent = || sim.tapped().from.len();
+        sim.turns_with_time(STEP_MS, "CONTROL: the joined link's KeepAlive", || {
+            sent() > 0
+        });
+        let face = client
+            .joined_face_at()
+            .expect("CONTROL: the client's face holds a joined link");
+        let engine: &IpEngine = &client;
+        std::thread::scope(|scope| {
+            let (held, holds) = std::sync::mpsc::channel();
+            let (go, waits) = std::sync::mpsc::channel::<()>();
+            let holder = scope.spawn(move || {
+                engine.holding_the_send_place_of(face, || {
+                    let _ = held.send(());
+                    let _ = waits.recv();
+                })
+            });
+            holds.recv().expect("the holder holds the face's place");
+            let before = sent();
+            for _ in 0..(LEASE_MS / 2 / STEP_MS) {
+                sim.turn();
+                sim.advance_ms(STEP_MS);
+            }
+            assert_eq!(
+                sent(),
+                before,
+                "seed {seed:#x}: the joined link is written beside a hold of its face's place"
+            );
+            drop(go);
+            assert!(holder.join().expect("the holder").is_some());
+            sim.turns_with_time(STEP_MS, "the KeepAlive owed meanwhile", || sent() > before);
+        });
+        hold(&listener, &client, (1, 1));
+    });
+}
+
+/// Put `text` on "lab/rig" for the peers of `engine` from a thread of its own, which ends with it.
+#[cfg(wz_joins_apart)]
+fn put_beside(engine: &IpEngine, text: &'static [u8]) {
+    std::thread::scope(|scope| {
+        let put = scope.spawn(move || {
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            engine
+                .publish_on_wire_all("lab/rig", &WireKey::literal(), text, &remote)
+                .is_ok()
+        });
+        assert!(put.join().expect("the put's thread"), "the put is taken");
+    });
+}
+
+/// The KeepAlive a program asks for is written on each link of a face of two under that face's
+/// place: a put of another thread takes the face's batches under it, so one written on the joined
+/// link under its own row's place would take them under no lock the two share, which a debug build
+/// stops at (the lockset check). The CONTROL is the put heard before it. Turned red by a leg that
+/// holds each row's own place (`Session::write_leg`).
+#[cfg(wz_joins_apart)]
+#[test]
+fn an_asked_keep_alive_on_a_joined_link_is_written_under_the_faces_place() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        put_beside(&client, b"ahead");
+        sim.turns_until("CONTROL: the put before the KeepAlive", || {
+            heard.lock().unwrap().iter().any(|(_, got)| got == b"ahead")
+        });
+        sim.turns_to_rest();
+        sim.tap_streams_at(newest_link(&sim, &endpoint));
+        client.send_keep_alive().expect("the session is open");
+        assert!(
+            !sim.tapped().from.is_empty(),
+            "seed {seed:#x}: the joined link carries no KeepAlive"
+        );
+        hold(&listener, &client, (1, 1));
+    });
+}
+
+/// The program's batch window steps the batches of a face of two links under that face's place
+/// alone: a put of another thread on the face takes them under it, so a window stepped after under
+/// the joined row's place would take them under no lock the two share, which a debug build stops
+/// at (the lockset check). The CONTROL is the put heard before the window. The put made inside the
+/// window is heard once the window stops. Turned red by a step that holds each row's own place
+/// (`Session::step_face_windows`).
+#[cfg(wz_joins_apart)]
+#[test]
+fn a_window_over_a_face_of_two_links_steps_under_the_faces_place() {
+    use wz_capi_port::BatchStep;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        let hears = |text: &[u8]| heard.lock().unwrap().iter().any(|(_, got)| got == text);
+        put_beside(&client, b"ahead");
+        sim.turns_until("CONTROL: the put before the window", || hears(b"ahead"));
+        client.batch_all(BatchStep::Start);
+        put_beside(&client, b"inside");
+        client.batch_all(BatchStep::Flush);
+        client.batch_all(BatchStep::Stop);
+        sim.turns_until("the put made inside the window", || hears(b"inside"));
+        hold(&listener, &client, (1, 1));
+    });
+}
+
+/// A session's close writes the end of a link that joined a face under that face's send place, the
+/// one a put on the face holds as it writes on the link: here a put another thread made on a face
+/// that goes on over its joined link, its own link lost. The CONTROL is that put, heard. Turned red
+/// by a close that holds the joined row's own place alone (`PeerSite::face_site`): the link's
+/// conduits are then taken by a second thread under no lock the put held, which the lockset check
+/// fails.
+#[cfg(all(wz_joins_apart, debug_assertions))]
+#[test]
+fn a_close_ends_a_joined_link_under_the_place_its_faces_sends_hold() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _) = lose_the_first_of_two(&sim);
+        let heard = hear(&listener, "lab/**");
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"over-the-joined");
+        let engine: &IpEngine = &client;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                engine
+                    .publish_on_wire_all("lab/rig", &WireKey::literal(), b"beside", &remote)
+                    .expect("the face takes the put");
+            });
+        });
+        sim.turns_until("CONTROL: the other thread's put to be heard", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, got)| got == b"beside")
+        });
+        wz_capi_port::SessionDrive::close(engine);
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+    });
+}
+
+/// How many Close messages, each a batch of its own on its stream, `bytes` holds.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+fn closes_in(mut bytes: &[u8]) -> usize {
+    let mut closes = 0;
+    while let [low, high, rest @ ..] = bytes {
+        let (batch, after) = rest.split_at(usize::from(u16::from_le_bytes([*low, *high])));
+        closes += usize::from(matches!(batch, [head, _] if head & 0x1f == 0x03));
+        bytes = after;
+    }
+    closes
+}
+
+/// A session closed while another thread holds the send place of a face a second link joined tells
+/// neither link its end until the place is let go of, and then tells each once: the face's own by
+/// the place's holder as it lets go, the joined one by the look that loses it, which waits for the
+/// place. The CONTROL is the count before the close, none. Turned red by a joined link's Close
+/// written while the place is held (`SiteWire::close`), and by one never written, its link gone
+/// with no Close (`PeerSite::leave_close`).
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+#[test]
+fn a_close_beside_a_held_face_place_tells_a_joined_link_once_it_is_let_go_of() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a stream endpoint");
+        sim.tap_streams_at(at);
+        let face = client
+            .joined_face_at()
+            .expect("CONTROL: the client's face holds a joined link");
+        assert_eq!(closes_in(&sim.tapped().towards), 0, "CONTROL");
+        let engine: &IpEngine = &client;
+        let told_held = Arc::new(Mutex::new(None));
+        std::thread::scope(|scope| {
+            let (held, holds) = std::sync::mpsc::channel();
+            let (go, gone) = std::sync::mpsc::channel::<()>();
+            let holder = scope.spawn(move || {
+                engine.holding_the_send_place_of(face, || {
+                    let _ = held.send(());
+                    gone.recv().is_ok()
+                })
+            });
+            holds.recv().expect("the place is held");
+            let into = told_held.clone();
+            client.takes.close_window.set(Box::new(move |_| {
+                *into.lock().unwrap() = Some(closes_in(&super::sim::tapped_beside().towards));
+                let _ = go.send(());
+            }));
+            wz_capi_port::SessionDrive::close(engine);
+            assert_eq!(holder.join().expect("the holder"), Some(true));
+        });
+        assert_eq!(
+            *told_held.lock().unwrap(),
+            Some(0),
+            "seed {seed:#x}: neither link is told while the place is held"
+        );
+        assert_eq!(
+            closes_in(&sim.tapped().towards),
+            2,
+            "seed {seed:#x}: each link is told once"
+        );
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+    });
+}
+
 /// How long a thread waits to be told to take the place, of the host's time.
 #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
 const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
@@ -1833,4 +2179,173 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
              heard once"
         );
     });
+}
+
+/// The links a node that gossip names is given: one for each pair of priority band and
+/// reliability among the locators it declares, in their order, as upstream connects to a node it
+/// was told of (`zenoh/src/net/runtime/orchestrator.rs` @ `l.priorities == priorities`). The rig is
+/// a hub, a node B that dials it and listens on the ports a test states, and a session C that
+/// dials the hub after, listens on nothing, and is told of B by the hub's list.
+#[cfg(all(feature = "gossip", feature = "session-extqos"))]
+mod told_of {
+    use super::*;
+    use wz_router_core::gossip::GossipPolicy;
+
+    use crate::GossipAsk;
+
+    /// The host C dials from.
+    const ASKER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+
+    /// What a session holds to one peer at most, `None` for one that runs no multilink extension.
+    fn links(most: Option<usize>) -> crate::tests::Stated {
+        most.map_or_else(client_config, holding)
+    }
+
+    /// The peer `id` on `host`, holding up to `most` links to a peer, listening on `listens` and
+    /// dialling `dials`, with the address of each port it is bound to.
+    fn node(
+        sim: &Sim,
+        host: IpAddr,
+        id: u8,
+        most: Option<usize>,
+        listens: Vec<String>,
+        dials: &[String],
+    ) -> (HandedSession, Vec<SocketAddr>) {
+        let engine = sim.open_ip_on(
+            host,
+            links(most)
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(id),
+                    transport_mode: Some(crate::SessionTransport::Qos),
+                    gossip: Some(GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
+                    dial_set: crate::DialSet::Every,
+                    ..config
+                })
+                .listen(listens)
+                .dial(dials.to_vec()),
+        );
+        let bound = crate::tests::listened(&engine)
+            .iter()
+            .map(|at| {
+                at.trim_start_matches("tcp/")
+                    .parse()
+                    .expect("a stream port")
+            })
+            .collect();
+        (sim.hand(engine), bound)
+    }
+
+    /// The hub, B listening on one port for each of `stated`, the text of each port's endpoint
+    /// after its address, and C, B and C holding up to `most` links to a peer, at rest: B, C and
+    /// where B's ports are.
+    fn told(
+        sim: &Sim,
+        stated: &[&str],
+        (most_b, most_c): (Option<usize>, Option<usize>),
+        c_dials: impl FnOnce(&[SocketAddr]) -> Vec<String>,
+    ) -> ([HandedSession; 3], Vec<SocketAddr>) {
+        let at = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+        let (hub, hub_at) = node(sim, at(2), 0xa1, None, vec!["tcp/10.0.0.2:0".into()], &[]);
+        let hub_at = format!("tcp/{}", hub_at[0]);
+        let listens = stated
+            .iter()
+            .map(|stated| format!("tcp/{}:0{stated}", at(3)))
+            .collect();
+        let dials = std::slice::from_ref(&hub_at);
+        let (b, ports) = node(sim, at(3), 0xb2, most_b, listens, dials);
+        sim.turns_until("B to hold the hub", || b.faces_up() == 1);
+        let mut dials = vec![hub_at.clone()];
+        dials.extend(c_dials(&ports));
+        let (c, _) = node(sim, ASKER, 0xc3, most_c, Vec::new(), &dials);
+        sim.turns_until("C to hold the hub and B", || {
+            c.faces_up() == 2 && b.faces_up() == 2
+        });
+        sim.turns_to_rest();
+        ([hub, b, c], ports)
+    }
+
+    /// How many times C dialled each of `ports`.
+    fn made(sim: &Sim, ports: &[SocketAddr]) -> Vec<usize> {
+        ports
+            .iter()
+            .map(|at| sim.dialled(ASKER, *at).made)
+            .collect()
+    }
+
+    /// Each port of B's that declares a pair no port before it does is given a link, whatever its
+    /// address, and every link is of the one face each end holds to the other. The CONTROL is a
+    /// session that holds one link to a peer, which dials the first alone. Turned red by a node
+    /// dialled at the first of its locators alone, by a link for each locator, or by a pair read
+    /// off the band alone.
+    #[test]
+    fn each_band_a_node_told_of_declares_is_given_a_link() {
+        let several = (Some(4), Some(4));
+        for (stated, most, dialled) in [
+            (&[""][..], several, &[1][..]),
+            (&["", ""], several, &[1, 0]),
+            (&["?prio=1-3", "?prio=1-3"], several, &[1, 0]),
+            (&["?prio=0-3", "?prio=4-7"], several, &[1, 1]),
+            (&["", "?prio=4-7", "?prio=5"], several, &[1, 1, 1]),
+            (&["", "?rel=1", "?rel=0"], several, &[1, 0, 1]),
+            (&["?prio=0-3", "?prio=4-7"], (None, None), &[1, 0]),
+            (&["?prio=0-3", "?prio=4-7"], (None, Some(4)), &[1, 0]),
+        ] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let ([_hub, b, c], ports) = told(&sim, stated, most, |_| Vec::new());
+                assert_eq!(made(&sim, &ports), dialled, "{stated:?} held {most:?}");
+                let joined = dialled.iter().sum::<usize>() - 1;
+                assert_eq!((b.joined_links(), c.joined_links()), (joined, joined));
+                assert_eq!((b.faces_up(), c.faces_up()), (2, 2), "{stated:?}");
+            });
+        }
+    }
+
+    /// The session that dials counts no link against its own `max_links`, the one that is dialled
+    /// refuses each link past its own, and a refused pair is dialled no more while the node is
+    /// held, however often gossip names it: here as a fourth node joins the hub. As upstream, whose
+    /// connect asks no count and whose transport counts the links it took alone
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `if let TransportLinkUnicastDirection::Inbound = link.inner_config().direction {`), and which
+    /// connects to no node it holds a transport to (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if !has_unicast && !has_multicast {`). Turned red by a walk that stops at the dialling end's
+    /// count, or by one begun again for a node held.
+    #[test]
+    fn the_end_that_takes_the_links_counts_them() {
+        let stated = ["?prio=0-1", "?prio=2-4", "?prio=5-7"];
+        for (most, joined) in [((4, 2), 2), ((2, 4), 1)] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let most = (Some(most.0), Some(most.1));
+                let ([hub, b, c], ports) = told(&sim, &stated, most, |_| Vec::new());
+                assert_eq!(made(&sim, &ports), [1, 1, 1], "each pair is dialled");
+                assert_eq!((b.joined_links(), c.joined_links()), (joined, joined));
+                let hub_at = crate::tests::listened(&hub);
+                let late = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+                let (d, _) = node(&sim, late, 0xd4, None, Vec::new(), &hub_at);
+                sim.turns_until("the hub to hold D", || hub.faces_up() == 3);
+                sim.turns_to_rest();
+                assert_eq!(d.faces_up(), 2, "CONTROL: gossip named B to D");
+                assert_eq!(made(&sim, &ports), [1, 1, 1], "a refused pair is not again");
+                assert_eq!((b.joined_links(), c.joined_links()), (joined, joined));
+            });
+        }
+    }
+
+    /// A locator one of the session's own endpoints names is that endpoint's to dial, and the
+    /// node's other locators are dialled beside it: B's second port is C's own endpoint, so it is
+    /// dialled once. Turned red by a walk that dials the session's endpoints too.
+    #[test]
+    fn a_locator_the_session_dials_itself_is_left_out_of_the_walk() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let stated = ["?prio=0-3", "?prio=4-7"];
+            let ([_hub, b, c], ports) = told(&sim, &stated, (Some(4), Some(4)), |ports| {
+                vec![format!("tcp/{}{}", ports[1], stated[1])]
+            });
+            assert_eq!(made(&sim, &ports)[1], 1, "the session's own dial alone");
+            assert_eq!((b.faces_up(), c.faces_up()), (2, 2));
+        });
+    }
 }

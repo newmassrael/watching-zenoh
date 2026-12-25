@@ -324,9 +324,12 @@ fn team_on_the_receive_runtime() {
 /// where `tracing-instrument` is on (`ZRuntime::spawn`).
 /// The session's faces go to the process's owners as each link is up (`read-team`), which turn
 /// them on tasks of the receive runtime (`team_on_the_receive_runtime`), so the callbacks of two
-/// links run at once on two of its workers as upstream's receive tasks do.
+/// links run at once on two of its workers as upstream's receive tasks do; one that blocks without
+/// saying so holds the other links for 20 ms at the most (`receive_watch`).
 #[cfg(unix)]
 fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTurns> {
+    crate::api::receive_watch::watch(&zenoh_runtime::ZRuntime::RX)
+        .map_err(|error| zerror!("the receive runtime's watch did not start: {error}"))?;
     team_on_the_receive_runtime();
     let run = drive
         .engine_ref()

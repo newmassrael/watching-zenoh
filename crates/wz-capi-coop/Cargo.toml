@@ -1113,8 +1113,8 @@ multicast-loopback = [
 # (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`). On in this crate's own build and named by
 # the pico ABI's capability of the same name, which the zenoh-pico preset leaves off: without it
-# each accept is held by its link's session until the OpenSyn, the InitAck carries the session's
-# configured cookie (empty), nothing is drawn for a cookie or its key, and the library links no
+# each accept is held by its link's session until the OpenSyn, the InitAck carries what the held
+# value of the `handshake-cookie` policy sends, no key is drawn, and the library links no
 # cookie codec. It changes nothing in a build that does not listen.
 accept-cookie = ["wz-session-core/accept-cookie", "wz-runtime-coop/accept-cookie"]
 # `handshake-sieve`: a handshake message longer than a stream link's buffer read through, the
@@ -1937,8 +1937,9 @@ open-plan = [
 # without a session that takes faces, their registry is the region's.
 runtime-plan = []
 # A session states what its open took of memory, part by part (`Session::memory_rows`,
-# `src/held_memory.rs`): the engine keeps the bytes of its block and the rows of the plan the block
-# was laid out by, read by a C ABI's report alone (`wz-capi-pico/session-memory`), so a build without one keeps neither.
+# `src/held_memory.rs`): the engine keeps the bytes of its block and what the plan the block was laid
+# out by is read again from, read by a C ABI's report alone (`wz-capi-pico/session-memory`), so a
+# build without one keeps neither.
 memory-rows = []
 # A session whose tables are placed at its open commits its block in two steps (`build.rs`,
 # `wz_rows_late`): the state, the arena and the rows of each of the application's tables the open's

@@ -6,7 +6,8 @@
 //!
 //! The files are the ones the suite is written in: the requirements, the two proformas, the
 //! structure, the protocols and the SCE documents. What is said of an implementation is no part of
-//! the suite, so the answers, the upper testers' file and the records of runs leave it as it is.
+//! the suite, so the answers, the upper testers' file, the verdicts expected and the records of runs
+//! leave it as it is, and so does why no test case asks something.
 //! Nor is the program that runs the suite, whose own build names it.
 
 use crate::ac::AC;
@@ -62,8 +63,15 @@ mod tests {
     use super::*;
     use crate::documents::tests::committed;
 
-    /// What the files under `conformance/suite/` say of an implementation or of one run.
-    const NOT_OF_THE_SUITE: [&str; 3] = ["answers/", "ats/records/", "upper-testers.toml"];
+    /// The files under `conformance/suite/` that say something of an implementation or of one run, or
+    /// why no test case asks something.
+    const NOT_OF_THE_SUITE: [&str; 5] = [
+        "answers/",
+        "ats/expected/",
+        "ats/records/",
+        "unasked.toml",
+        "upper-testers.toml",
+    ];
 
     #[test]
     fn the_revision_is_of_every_file_of_the_suite_and_of_no_other() {

@@ -39,6 +39,8 @@ roxmltree = "0.20"
 wz-conformance-suite = { path = "../wz-conformance-suite" }
 
 [dev-dependencies]
+# What the tests read of the checkout as they run: the verdicts expected of the test cases.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # The one wait of a test whose subject is the host, and an address that refuses a dial.
 wz-host-test-support = { path = "../wz-host-test-support" }
 wz-test-panics = { path = "../wz-test-panics" }

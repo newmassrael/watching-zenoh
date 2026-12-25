@@ -227,6 +227,8 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                 retracts: true,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             };
             let mut order = Some(ListenerAsk::token(()));
             let (token, _) = session
@@ -331,6 +333,8 @@ fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
         retracts: true,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 

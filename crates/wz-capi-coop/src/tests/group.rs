@@ -1581,7 +1581,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 /// leaves it kept: its key, its way and the groups it goes to are the session's alone. Each
 /// member is stepped by its read task. Turned red by a write that moves none of the inputs the
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
-/// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it; and by a
+/// (`Declarations::write_verdicts_at`), or by a member's join or leave that forgets it; and by a
 /// droppable put dropped at a hold of the group's place the session made itself
 /// (`Session::behind_held_place`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
@@ -3425,6 +3425,78 @@ mod asked {
             assert!(seen.lock().unwrap().ended, "and the get is over");
             SessionDrive::close(&*second);
             SessionDrive::close(&*first);
+        });
+    }
+
+    /// A get asks no group the session joined as zenoh joins one (`GroupDeclarations::Subscribers`),
+    /// whose members hear no query, and still asks the session's own queryable. The CONTROL is the
+    /// same group joined as zenoh-pico joins one, whose member is asked beside it. Turned red by a
+    /// get's walk of the groups that reads no dialect (`GroupFace::finals_of`), or a get that is
+    /// over for the group it does not ask.
+    #[cfg(feature = "local-queryable")]
+    #[test]
+    fn a_get_asks_no_group_joined_as_zenoh_joins_one() {
+        use wz_capi_port::group::GroupDeclarations;
+
+        each_seed(|seed| {
+            for (told, expected) in [
+                (GroupDeclarations::Subscribers, &["demo/group/own"][..]),
+                (
+                    GroupDeclarations::Entities,
+                    &["demo/group/other", "demo/group/own"],
+                ),
+            ] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let mut config = member_config(1, GROUP);
+                config.groups[0].declarations = told;
+                let policy = crate::tests::delivering_locally(&config);
+                let first = turns
+                    .open_under(&network, 1, config, policy)
+                    .expect("the first joins");
+                let second = turns
+                    .open(&network, 2, member_config(2, GROUP))
+                    .expect("the second joins");
+                for (engine, key) in [(&first, "demo/group/own"), (&second, "demo/group/other")] {
+                    engine
+                        .declare_entity_on_wire(
+                            key,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::queryable(
+                                Locality::Any,
+                                false,
+                                false,
+                                crate::tests::answering(engine, move |_query, out| {
+                                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                        key,
+                                        key.as_bytes(),
+                                    ))
+                                    .expect("a reply on a key under the query's");
+                                }),
+                            ),
+                        )
+                        .expect("the engine has queryables in this build");
+                }
+                members_know_each_other(&turns, &first, &second);
+                let mut opts = QueryOptions::get();
+                opts.allowed_destination = Locality::Any;
+                opts.timeout_ms = 3_000;
+                let (issued, seen) = ask_with(&first, "demo/group/*", &opts, None);
+                assert!(issued.is_ok(), "{told:?}: {issued:?}");
+                turns.until("the get to end", || seen.lock().unwrap().ended);
+                let mut answered: Vec<String> = seen
+                    .lock()
+                    .unwrap()
+                    .replies
+                    .iter()
+                    .map(|(_, key, _)| key.clone())
+                    .collect();
+                answered.sort();
+                assert_eq!(answered, expected, "{told:?}");
+                SessionDrive::close(&*second);
+                SessionDrive::close(&*first);
+            }
         });
     }
 

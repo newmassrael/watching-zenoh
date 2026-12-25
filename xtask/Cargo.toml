@@ -35,8 +35,8 @@ name = "xtask"
 path = "src/main.rs"
 
 # `codec-gen`: the `forge` module alone, the codecs of the set its command line names. It is kept
-# built for the SCE pin by scripts/build-codec-gen.sh, so a regeneration compiles the xtask
-# without SCE's library (scripts/regen-codegen.sh) and does not wait on that library's compile.
+# built for the SCE pin by scripts/build-xtask.sh, which compiles the xtask without SCE's library, so
+# a change of the xtask does not wait on that library's compile.
 [[bin]]
 name = "codec-gen"
 path = "src/bin/codec_gen.rs"

@@ -1,0 +1,21 @@
+title = "an entity's row and its columns seated in one walk, a key's number made without one"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "branch"
+branch = "declare-seat-1226"
+change = "I8e256822e33efb239390e39d195ec830df4816e9"
+families = ["declare", "keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 3 of 4 of the replacement ODT. A slot added for a row is the row's at once, and a new key's number
+# is searched for among the rows only once numbers are made again: about 130 instructions of a
+# declaration, and 63 more for each key declared before it (an estimate, not a reading).
+# Steps 1 and 2 as read, d3d48070bf2 against 64b3542ba49f: two declarations before a peer is up -1,120
+# instructions on one thread and -998 on many, one -316 and -252, 31 declaration cells -110 to -417,
+# the 72 cells of a form -6,724 and -6,602 in sum. 37 cells gained 3 to 12, the reads of a peer's
+# declaration and the views: a let go that moved the deadline compared it once more before it wrote
+# it. This step takes that compare out: a let go asks once what of the deadline moved.
+estimate = [-200, 100]
+measured = ["nostd=-128", "pdef=-80", "api=-64", "ship=-128"]
+deletes = ["slot_map::add_free_span_slot"]
+after = ["ODT-2"]

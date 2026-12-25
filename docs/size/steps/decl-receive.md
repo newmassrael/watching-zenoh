@@ -1323,36 +1323,61 @@ operation as the plan's write answered it.
 
 One cell of the received declarations still costs more instructions than the reference where both name a declared entity
 by its whole key: a liveliness token undeclared, the session that watches the space, many threads, 4,963 against 4,217 (M,
-main `0db17f6ad93`). The steps below take back 799 (E), 53 more than the 746 it is over. Each is one body that goes, and
-none of them makes a second one beside it.
+main `0db17f6ad93`). The steps below were to take back 799 (E), 53 more than the 746 it is over. Without the record's step they
+take back 729, 17 too few, so the section is open for one step more. Each is one body that goes, and none of them makes a
+second one beside it.
 
 | step | what goes | read on (M) | taken back (E) |
 |---|---|---|---:|
 | ids | the walk of a peer's rows for an id it has just made, or names while it is the newest | `find_id` 62, `bind_place` 144 of a token declared | 15 here, 120 for a token declared |
 | token | the subscriber table's body and the listeners' for a record of a token | `dispatch_declare_record` 187, `dispatch_record_unclaimed` 75 | 150 |
 | chain | the general walk of a chain that holds the one entry the document knows, and the second read of its body | 525 | 425 |
-| record | the second lending of a run of records | `lend_view` 394 to 443 | 70 |
+| record | the second lending of a run of records | `lend_view` 394 to 443 | withdrawn: 0 |
 | pins | the kind asked of each row of a watch | 268 | 78 |
 | detach | the next place and the drop asked of a row that is taken out | `detach` 106, `take_lent_id` 94 | 40 |
 | state | a state of the walk read twice | `walk_read` 105, `take_held` 61 | 21 |
+
+The record's step was made and is not landed. One body that lends every kind of record needs the frame of the largest of
+them at once: 704 bytes, where a declaration takes 480, an interest 512, a final answer 208 and an extension's record 224. The images
+grew by 184, 212 and 164 bytes (nostd, pdef, api) where the estimate was 900 fewer (M).
 
 The chain's step leans on the codec runtime and lands with the pin that carries it. The figures of the undeclarations are
 read again on the released profile's form, which also names a retraction by its whole key, before the table is closed.
 
 ### 15.1 The ids
 
-A peer's rows of one kind hang on a chain in the order it made them. The chain's head held the first row and the last,
-so to find an id was to walk from the first; a peer that numbers its declarations as it makes them names the newest most
-often, at the far end.
+A peer's rows of one kind hang on a chain in the order it made them, and to find an id was to walk from the first; a peer
+that numbers its declarations as it makes them names the newest most often, at the far end.
 
-The head holds the last row and the count, and the last row's link leads to the first, so the chain is a circle and holds
-both ends in the room of one. A bit of the count says the ids do not climb.
+The step as first made put both ends in the head: the last row and the count, the last row's link leading to the first,
+and a bit that says the ids climb. It landed on a count of its instructions and was read after, where it lost (M, one
+thread, twenty link orders, before the run of 15.2):
 
-| case | before | after |
-|---|---|---|
-| an id past the newest, where ids climb | the whole chain, to find that no row holds it | the first row read, and none held |
-| a row between | the walk | the walk, one body of it (`place_of_id`) |
-| an id of a chain whose ids do not climb | the walk | the walk |
+| flow | before | with the circle |
+|---|---:|---:|
+| a sample on one of 2 keys, gathered | 29,989 | 30,749 |
+| a sample on one of 8 keys, gathered | 30,517 | 31,373 |
+| a sample on one of 14 keys, gathered | 31,587 | 32,311 |
+| `decl/mat`, session 2 | 3,698 | 3,757 |
+| `decl/wat`, session 2 | 3,984 | 4,043 |
+
+To read the first row was to read the last row's link first; a lookup answered the row, its place and the place before it
+through memory; and it kept a frame for the one walk it may call. A lookup of the run took 49 instructions, 8 of them the
+frame, 9 the link of the last row, 12 the place and the three stores (counted from the assembly).
+
+So the circle is gone. The head holds the first row and the count, as before this section, and the run of 15.2 answers
+what the circle was for:
+
+| case | what is read |
+|---|---|
+| an id of the run | the first row and its note |
+| an id past the run, the run being the whole table | the same, and that the last row links to none |
+| any other | the rows past the run, one body of the walk (`walk_past`) |
+| a new row | linked past the run's end, found by counting; past other rows where there are any |
+
+Two lookups ask it: `row_of_id` answers the row alone, and `place_of_id` where it lies, which only taking it out asks.
+Each answers in a register, and neither keeps a frame for the walk. The bit that said the ids climb is deleted: a table
+that is one run knows as much, and no other was measured to need it.
 
 Memory: the head is as large as it was and a row's link is the one it had, so no table grows.
 
@@ -1369,10 +1394,10 @@ counting: its slot is as far past the first row's as its id is past that row's, 
 
 | keys a peer declared | a lookup before (counted) | a lookup by the run (E) |
 |---:|---:|---:|
-| 2 | 25.5 | 24 |
-| 4 | 37 | 24 |
-| 8 | 59 | 24 |
-| 14 | 92.5 | 24 |
+| 2 | 25.5 | 20 |
+| 4 | 37 | 20 |
+| 8 | 59 | 20 |
+| 14 | 92.5 | 20 |
 
 | case | what happens |
 |---|---|
@@ -1386,12 +1411,7 @@ counts none; a chain's slot is read through a type of its own (`ChainedMark`), w
 Memory: a slot is as large as it was, and a pool's head keeps the count of slots it touched in the span it had, whose
 bytes are rounded up to sixteen.
 
-What goes: the walk of the rows of a run, and the second lookup: `find_id` is deleted, and a sample's key, a declaration
-and an undeclaration ask `place_of_id` alone, whose one walk starts past the run.
-
-A walk over a table kept the place it was to read next, so to start one, to step it and to take a row out of it each read
-a link. It keeps the row before and how many rows are left instead: a start reads nothing, a step reads one link, and a
-row taken out leaves the walk where it stood. `start`, `after` and the walk's second step are deleted.
+What goes: the walk of the rows of a run. The one walk left starts past it, and serves the two lookups and the bind.
 
 ### 15.3 The token
 
@@ -1409,4 +1429,39 @@ tables read it by; the listeners are handed the record where one is installed.
 | the listeners on tokens, one installed | told | told |
 | a key past the room, none installed | counted as not told | not counted: nobody was to be told |
 
+Memory: none.
+
+### 15.4 The detach
+
+A row taken out of its table had its run cut before it was unlinked, in a body that asked again where the row lies. The
+two are one branch now: the row's place says which link is written and whether the run is.
+
+| the row taken out | before | after |
+|---|---|---|
+| the one row of its table | the row after it, the first row's run, the link and the count | the head set to that of an empty table |
+| the first of several | the row after it, the run, both written | the same, the place asked once |
+| any other | the row after it, the run, both written | the same, the place asked once |
+
+A peer that declares one entity of a kind and lets it go is the first line, and is what the undeclarations of a token
+and of a subscriber measure: 63 instructions of the body before, 31 after (counted from the assembly of the pdef image).
+
+What goes: the body that cut the run (`cut_run`) and its second compare of the row's place. Memory: none.
+
+## 16. The bound of matching listeners read off the filters: DRX-15
+
+In a build that reserves matching listeners for a writer (`filter-listeners`, which the extension profiles select and the
+default ones do not), a listener is declared under a bound: the listeners that stand and those a writer was promised. The
+listeners that stand were counted by a walk of the table of entities, though each writer's filter keeps the count of its
+own, and the other filters were walked beside for what each is owed.
+
+One walk of the filters answers it. Each needs the more of what stands on it and what it was promised, and the one
+declared on counts one more.
+
+| declaring one listener, or reserving some | before | after |
+|---|---|---|
+| the table of entities | walked whole | not read |
+| the filters | walked for what each is owed | walked for what each needs |
+
+What goes: the count of the entities of the listeners' kind and the reading of what a filter is owed (`listeners_owed`).
+A build without the feature judges no such bound and holds none of this, so no cell of the default profiles moves by it.
 Memory: none.

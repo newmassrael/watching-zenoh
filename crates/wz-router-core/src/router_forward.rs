@@ -488,6 +488,9 @@ use wz_session_core::transport_profile::owned::{
 use wz_session_core::wire::PushOwnedVariant;
 use wz_session_core::wire::{PushOwned, RequestOwned, ResponseOwned};
 
+mod behind_gateways;
+#[cfg(test)]
+mod behind_gateways_tests;
 #[cfg(feature = "routing-interest-pending-gc")]
 mod brokered_interest;
 #[cfg(test)]
@@ -16844,7 +16847,12 @@ impl<
             }
         }
         let flood_done = self.now_us();
-        self.replay_declarations_to_new_face(id, tier);
+        // A face taken over that is to wait does so once every face is
+        // ([`FaceRouter::wait_for_gateways`]).
+        let waits = coming == taken_over::Coming::New && self.wait_for_gateways(id);
+        if !waits {
+            self.replay_declarations_to_new_face(id, tier);
+        }
         if coming == taken_over::Coming::New {
             self.end_initial_declarations(id, tier);
         }
@@ -17641,6 +17649,9 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                 // link-local alias for resolution; the Request/Response query
                 // plane is the COMPUTE slice.
                 NetworkMessage::Declare(declare) => {
+                    if on.hear_handled(id, declare) {
+                        return;
+                    }
                     // A solicited answer on a gateway face, to an interest THIS node
                     // brokered, belongs to the client that is waiting: consumed here, and
                     // not a topology change for the ordinary ingest.
@@ -17993,6 +18004,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
             let mut on = self.on_tables_mut();
             // Reconciled only for a face whose link left a mesh's graph, as on its coming.
             let (moved_graph, left) = on.deregister(id);
+            // The face may be the gateway another waited for.
+            on.go_on_past_gateways();
             #[cfg(feature = "routing-token-tables")]
             if moved_graph {
                 on.reconcile_token_advertisements();
@@ -18046,9 +18059,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         // The tables are written only where a tree is due: a write publishes a version and has the
         // node's own face look at the tables again, and a node at rest would do both every period.
         // A tree made due after the look is the next tick's.
-        let due = self.on_tables().trees_due();
-        if due {
-            self.on_tables_mut().flush_trees();
+        let (due, overdue) = {
+            let on = self.on_tables();
+            (on.trees_due(), on.gateways_overdue())
+        };
+        if due || overdue {
+            let mut on = self.on_tables_mut();
+            on.flush_trees();
+            on.go_on_past_gateways();
         }
         self.on_tables().tick();
         // Transitions a telling that unwound left queued are told with no write to wait for.

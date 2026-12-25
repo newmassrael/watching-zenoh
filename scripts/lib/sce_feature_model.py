@@ -53,6 +53,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -105,7 +106,7 @@ def manifest_features(text: str) -> dict[str, list[str]]:
     """The features of the package whose Cargo.toml is 'text', as cargo gives them: its `[features]`, and
     one named after each optional dependency no feature names as `dep:`. A shape this does not read is a
     ValueError, never a feature left out."""
-    section = ""
+    section = own = ""
     body: list[str] = []
     optional: set[str] = set()
     for number, raw in enumerate(text.splitlines(), 1):
@@ -115,10 +116,17 @@ def manifest_features(text: str) -> dict[str, list[str]]:
         # A line of an array of [features] opens with a quote or the bracket that closes it.
         if re.fullmatch(r"\[\[?[^\[\]]+\]\]?|\[target\..+\]", line):
             section = line.strip("[]").strip()
-            if re.search(r"(^|\.)(build-)?dependencies\.", section) and not section.endswith("dependencies"):
-                raise ValueError(f"line {number}: a dependency with a table of its own is not read: {line}")
+            of = re.search(r"""(?:^|\.)(?:build-)?dependencies\.(.+)$""", section)
+            # A dependency with a table of its own, its name bare or quoted.
+            named = re.fullmatch(r'"?([A-Za-z0-9_-]+)"?', of.group(1)) if of else None
+            if of and not named:
+                raise ValueError(f"line {number}: a table in a dependency's own is not read: {line}")
+            own = named.group(1) if named else ""
         elif section == "features":
             body.append(line)
+        elif own:
+            if re.fullmatch(r"optional\s*=\s*true", line):
+                optional.add(own)
         elif re.search(r"(^|\.)(build-)?dependencies$", section):
             named = re.match(r'"?([A-Za-z0-9_-]+)"?\s*=', line)
             if named and re.search(r"\boptional\s*=\s*true\b", line):
@@ -134,8 +142,6 @@ def manifest_features(text: str) -> dict[str, list[str]]:
             raise ValueError(f"[features]: `{found.group(1)}` is set twice")
         features[found.group(1)] = re.findall(r'"([^"]*)"', found.group(2))
         at = found.end()
-    if not features:
-        raise ValueError("no [features] was read")
     named_as_dep = {edge[4:] for edges in features.values() for edge in edges if edge.startswith("dep:")}
     for name in sorted(optional - named_as_dep - set(features)):
         features[name] = [f"dep:{name}"]
@@ -143,9 +149,13 @@ def manifest_features(text: str) -> dict[str, list[str]]:
 
 
 def read_features(root: pathlib.Path = ROOT) -> dict[str, dict[str, list[str]]]:
-    """The features of each crate of MODELS, read from its manifest alone."""
-    return {crate: manifest_features((root / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8"))
+    """The features of each crate of MODELS, read from its manifest alone; each has some, so a manifest
+    that gives none is a ValueError."""
+    read = {crate: manifest_features((root / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8"))
             for crate in MODELS}
+    if bare := sorted(crate for crate, features in read.items() if not features):
+        raise ValueError(f"{', '.join(bare)}: no [features] was read")
+    return read
 
 
 def model(crate: str, features: dict[str, list[str]]) -> tuple[str, list[str]]:
@@ -313,15 +323,30 @@ name = "x"
             "sha2": ["dep:sha2"], "libc": ["dep:libc"]}
     expect("a manifest gives its features, and one of each optional dependency no feature names",
            manifest_features(manifest) == want)
+    tables = "[dependencies.serde]\noptional = true\n[target.'cfg(windows)'.dependencies.ws]\nversion = \"1\"\noptional = true\n"
+    tables += "[dependencies.kept]\nversion = \"1\"\n[dev-dependencies.dev]\noptional = true\n"
+    # Red if a dependency's own table is passed over, or one that is not optional is made a feature.
+    expect("and one of each optional dependency with a table of its own",
+           manifest_features(manifest + tables) == {**want, "serde": ["dep:serde"], "ws": ["dep:ws"]})
     for what, text in (("a value that is no array of strings", "[features]\na = true\n"),
-                       ("a dependency's own table", manifest + "[dependencies.serde]\noptional = true\n"),
-                       ("no features", "[package]\nname = \"demo\"\n"),
+                       ("a table in a dependency's own", manifest + "[dependencies.serde.x]\noptional = true\n"),
                        ("a feature set twice", "[features]\na = []\na = []\n")):
         try:
             manifest_features(text)
             expect(f"{what} is refused", False)
         except ValueError:
             expect(f"{what} is refused", True)
+    # Red if a manifest cut short makes a model of nothing: the landing would write it.
+    with tempfile.TemporaryDirectory() as tmp:
+        for crate in MODELS:
+            bare = pathlib.Path(tmp) / "crates" / crate / "Cargo.toml"
+            bare.parent.mkdir(parents=True)
+            bare.write_text('[package]\nname = "demo"\n', encoding="utf-8")
+        try:
+            read_features(pathlib.Path(tmp))
+            expect("a model's manifest with no features is refused", False)
+        except ValueError:
+            expect("a model's manifest with no features is refused", manifest_features("[package]\n") == {})
     demo = {"demo": want}
     stands = generated("demo", demo)
     expect("a model its manifest gives is owed nothing", owed(demo, demo, {"demo": stands}) == ([], []))
