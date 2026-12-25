@@ -10141,6 +10141,50 @@
       "carry_forward_bullets": [
         "the turn of puts and deletions on one key is not measured"
       ]
+    },
+    "Round 7758": {
+      "decision_summary": "Two tests of a query too long to keep were red on main in the build of every feature: the read they wait for, which stops at the long query, never stopped. The engine was right. A read stops there only while the link owes answers it had no room for, and in that build the link's own buffers take several answers first, so the four queries were all read and handed whole before any answer was owed. The tests now send queries one by one until the link owes an answer, and only then the one that is kept, the long one and the one behind it, so they do not count what a build's buffers hold.",
+      "changes_bullets": [
+        "tests::queryable a_long_query_waits_its_turn: fills the link query by query until it owes an answer before the long query is sent; what is handed, kept and answered is asserted as before",
+        "Session::owes_answers_room, in test builds alone: whether a face owes its link answers it had no room for"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop with all features, a_query_too_long_to_keep: 2 passed; the same two failed before, on main as well",
+        "wz-capi-coop with grow-with-peers, listen, push, query, queryable and wz-session-core/limits-zenoh, the form of the tests' own leg: 2 passed",
+        "clippy with -D warnings, all targets, rc 0: wz-capi-coop with all features and with advanced, ticker, query, queryable, liveliness, push, read-team and listen",
+        "The static gates and the landing preflight of the tip pass",
+        "Not run: the rewritten tests under a mutation of the lines they name; the size verdict, since only test code changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The mutation of DirectSink::leaves_long_request under the rewritten tests is owed"
+      ]
+    },
+    "Round 7759": {
+      "decision_summary": "What a lane asks of a machine, how it is cut into parts, and what a machine holds for a flag a lane arms were written by hand in the planner, again in its port, and the armings a third time in their gate. A test held some of those tables to each other after a landing; the others had drifted: the port planned with two of the seven scripts that run a guarded test leg, so it asked no sandbox for a lane that runs one of the rest, and the script's armings named a test file that had moved. They are one file now, which the planner reads and the port is built with, and the copies are deleted.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-plan/lane_units.toml: the one table: an entry per lane with what it asks and its parts, the scripts that run a guarded test leg, the armings and the packages that provide their oracles",
+        "scripts/lib/lane_units.py: its reader for the scripts, which refuses a key it does not know, an entry named twice, half a parting and an oracle of no kind",
+        "tools/wz-verify/wz-plan/src/lane_units.rs: its reader in the port, the table built in",
+        "scripts/lib/runci_plan.py, scripts/lib/armed_oracle_census.py, scripts/lib/image_lock.py, scripts/lib/lane_digest.py: their tables are the file's columns; the two tables of a lane's programs are one",
+        "tools/wz-verify/wz-plan/src/runci_plan.rs, tools/wz-verify/wz-verify/src/gates/armed_oracle_census.rs: their copies are deleted; the test of the two planners holds every column and the names both write",
+        "scripts/lib/changed_gate_selftests.py: an arm that imports the reader reads the table"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-plan runci_plan_: 13 passed; cargo test -p wz-verify armed_oracle: 7 passed",
+        "cargo clippy -p wz-plan and -p wz-verify, all targets, warnings denied: exit 0",
+        "--selftest of runci_plan.py (128 cases), lane_digest.py (623 cases), image_lock.py, armed_oracle_census.py and changed_gate_selftests.py: exit 0; changed_gate_selftests.py --check: exit 0",
+        "the static gates and the four gates of tools/wz-verify a lane runs, and the preflight of the tip onto main: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "armed_oracle_census.py --check is red as it was before: that script's own check is retired and its port is the gate",
+        "the planners read no arming whose cargo stands on the next, continued line, so one leg of Layer C1bn does not ask what its flag needs; repaired apart"
+      ]
     }
   },
   "inventory_entries": {
