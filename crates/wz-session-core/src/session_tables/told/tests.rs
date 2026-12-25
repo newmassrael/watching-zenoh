@@ -822,8 +822,9 @@ fn assert_gone_index(tables: &Tables, when: &str) {
 /// taken by the last, dropped by a forget and paid by the close; and they are owed in the order the
 /// rows went across the tables, not in the tables' order. The CONTROL is the filter's Interest end
 /// owed first, the first made. Turned red by `went` not marking the gone set (no retraction is
-/// owed), by `take_gone` leaving a paid place in it, or by `first_gone`
-/// reading the set in the tables' order (the key's retraction first).
+/// owed), by `take_gone` leaving a paid place in it, by `first_gone`
+/// reading the set in the tables' order (the key's retraction first), or by the close leaving a row
+/// it let go of named as told (the slot's next row keeps it for good).
 #[cfg(feature = "declare-subscriber")]
 #[test]
 fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
@@ -873,6 +874,19 @@ fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
         "the close lets go of the slot its debt kept"
     );
     assert_eq!(owed_to(&tables, 0), None, "nothing is owed past the close");
+    // The next row to take that slot is told to no face, though the one before it was.
+    let next = subscribe(&mut tables, "demo/g/n");
+    assert_eq!(
+        crate::slot_map::Handle::place(next.handle),
+        crate::slot_map::Handle::place(stays.handle),
+        "CONTROL: the slot let go of is taken again"
+    );
+    let _ = tables.undeclare_subscriber(next.handle);
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        0,
+        "a row told to no face keeps no slot"
+    );
 }
 
 /// A set of rows names each table's places apart though its words follow one another: the last
@@ -926,6 +940,8 @@ fn a_row_set_reads_each_tables_places_apart_across_their_words() {
     assert!(set
         .places()
         .all(|named| named != (ToldTable::Entities, last_entity)));
+    assert!(set.has(ToldTable::Filters, last_filter) && set.has(ToldTable::Keyexprs, last_key));
+    assert!(!set.has(ToldTable::Entities, last_entity) && !set.has(ToldTable::Filters, 1));
 }
 
 /// A row that takes the slot of one that went is told to no face, whatever its slot's last row

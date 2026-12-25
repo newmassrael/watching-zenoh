@@ -6956,10 +6956,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         gone: &mut RowGone<TakenRow<F>, P::Key>,
     ) -> Option<Result<(), MatchingListenerHandle>> {
         let lend = self.write_filters_lend();
-        let mut entry =
-            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)?
-                .lend(lend)
-                .into_entry(filter)?;
+        let mut entry = <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(
+            &mut self.write_filters,
+        )?
+        .lend(lend)
+        .into_entry(filter)?;
         if generation.is_some_and(|named| named != entry.generation()) {
             return None;
         }

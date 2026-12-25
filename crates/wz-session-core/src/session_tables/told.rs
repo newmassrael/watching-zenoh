@@ -418,16 +418,15 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
         at: usize,
     ) -> Option<(usize, u16)>;
 
-    /// The row at `place` of `table`, of `generation`, owes its retraction no more: what an entity's
-    /// said, for the caller to drop where the tables are held, and nothing of a row whose retraction
-    /// says its id alone.
+    /// The row at `place` of `table`, of `generation`, owes its retraction no more, and what the
+    /// retraction said is dropped where it lies: `false`, and nothing done, of a row that owes none.
     fn take_gone(
         &mut self,
         rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
-    ) -> Option<Debt<K>>;
+    ) -> bool;
 
     /// The row is told to the faces of `faces`, and to no other. Whether that is a face, as
     /// [`Self::told`] would read it.
@@ -662,8 +661,8 @@ unsafe impl<K> ToldState<K> for Untold<K> {
         _: ToldTable,
         _: usize,
         _: u16,
-    ) -> Option<Debt<K>> {
-        None
+    ) -> bool {
+        false
     }
 
     fn tell_faces(
@@ -869,6 +868,13 @@ impl Default for RowPlaces {
 }
 
 impl RowPlaces {
+    /// Whether the row at `place` of `table` is in the set.
+    fn has(&self, table: ToldTable, place: usize) -> bool {
+        self.words(table)
+            .get(place / 64)
+            .is_some_and(|word| word & (1 << (place % 64)) != 0)
+    }
+
     /// Whether the set names no row. Its words joined, not each asked for alone: the set is empty
     /// at most of the asks, which read every word either way.
     fn is_empty(&self) -> bool {
@@ -1399,32 +1405,24 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         table: ToldTable,
         place: usize,
         generation: u16,
-    ) -> Option<Debt<K>> {
-        let debt = match table {
-            ToldTable::Entities => {
-                let slot = rows
-                    .entity_mut(place)
-                    .filter(|slot| slot.told.is_gone(generation))?;
-                slot.told.went = 0;
-                slot.debt.take()
-            }
-            ToldTable::Keyexprs => {
-                let told = rows
-                    .keyexpr_mut(place)
-                    .filter(|told| told.is_gone(generation))?;
-                told.went = 0;
-                None
-            }
-            ToldTable::Filters => {
-                let slot = rows
-                    .filter_mut(place)
-                    .filter(|slot| slot.told.is_gone(generation))?;
-                slot.told.went = 0;
-                None
-            }
+    ) -> bool {
+        let (told, debt) = match table {
+            ToldTable::Entities => match rows.entity_mut(place) {
+                Some(slot) => (Some(&mut slot.told), Some(&mut slot.debt)),
+                None => (None, None),
+            },
+            ToldTable::Keyexprs => (rows.keyexpr_mut(place), None),
+            ToldTable::Filters => (rows.filter_mut(place).map(|slot| &mut slot.told), None),
         };
+        let Some(told) = told.filter(|told| told.is_gone(generation)) else {
+            return false;
+        };
+        told.went = 0;
+        if let Some(debt) = debt {
+            *debt = None;
+        }
         self.gone.mark(table, place, false);
-        debt
+        true
     }
 
     fn tell_faces(
@@ -1541,8 +1539,8 @@ pub(super) fn keep_if_told<J, T, H, K, S: ToldState<K>>(
     handle: Handle<J>,
     entry: &mut Entry<'_, J, T, H>,
 ) {
-    let handle = handle.erase();
-    if S::KEPT && !S::none(&told.told(table, handle.place(), handle.generation())) {
+    // A told row keeps its slot, so the place named is this row's and no earlier one's.
+    if S::KEPT && told.named().has(table, handle.place()) {
         entry.keep();
     }
 }
@@ -2386,13 +2384,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // Out of line: a forget calls it in its loop.
     #[inline(never)]
     fn pay_debt(&mut self, table: ToldTable, place: usize, generation: u16) {
-        let Some(paid) = self.told.take_gone(table, place, generation) else {
+        let (told, mut rows) = self.told_parts();
+        if !told.take_gone(&mut rows, table, place, generation) {
             return;
-        };
+        }
         if let Some(handle) = RawHandle::at(place, generation) {
             self.let_go_of_slot(table, handle);
         }
-        drop(paid);
     }
 
     /// [`SlotMap::let_go_kept`] of `table`, where the tables keep the table.
