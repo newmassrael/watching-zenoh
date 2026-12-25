@@ -10687,7 +10687,7 @@
 "wz-session-core:session_tables::tests:::43253f51 -default" = ""
 
 # The matching listeners reserved for a write filter's entity (`filter-listeners`).
-"wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other|"
+"wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners|"
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678 filter-listeners" = ""
 
 # The tables a session's open rules keep of a tie the reply its `consolidation-tie` names, in a

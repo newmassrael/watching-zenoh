@@ -13496,7 +13496,7 @@ fn a_filters_reserved_listeners_are_taken_by_no_other() {
 /// read what is reserved alone reds `two stand`; a declaration that reads no filter reds `gone`.
 #[cfg(feature = "filter-listeners")]
 #[test]
-fn a_filter_needs_the_listeners_that_stand_or_those_reserved() {
+fn a_filters_reserved_listeners_or_those_that_stand_are_its_need() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         matching_listeners: 3,
