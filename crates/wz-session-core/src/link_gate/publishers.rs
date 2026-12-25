@@ -27,6 +27,7 @@
 use core::num::NonZeroU32;
 
 use super::{key_of_link, Admission, GateKey, GateTicket, LinkGates};
+use crate::dues::deadline_after;
 use crate::session_tables::WriteFilterHandle;
 use crate::wire_id::EntityId;
 
@@ -165,7 +166,7 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
         let (key, now_ms) = (key_of_link(link), ms(now_us));
         for row in self.rows.iter_mut().flatten() {
             row.gates.retain_closed(now_ms);
-            let until = now_ms.saturating_add(u64::from(row.wait_ms.get()));
+            let until = deadline_after(now_ms, u64::from(row.wait_ms.get()));
             let _ = row.gates.close(key, until);
         }
     }
@@ -197,7 +198,7 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
         if row.gates.admission(&key, now_ms) != Admission::Closed {
             return None;
         }
-        let until = now_ms.saturating_add(u64::from(row.wait_ms.get()));
+        let until = deadline_after(now_ms, u64::from(row.wait_ms.get()));
         let ticket = row.gates.close(key, until).ok()?;
         Some(HistoryHold {
             filter: row.filter,
@@ -319,7 +320,7 @@ mod tests {
             "the other link waits"
         );
         assert!(
-            gates.passes(read(&gates, 1_050_000), Some(b)),
+            gates.passes(read(&gates, 1_051_000), Some(b)),
             "its deadline opens it"
         );
         assert!(
@@ -330,6 +331,38 @@ mod tests {
             gates.history_began(11, b, 1_030_000).is_none(),
             "another queryable"
         );
+    }
+
+    /// A link's gate is closed for the publisher's whole wait wherever in a millisecond the link came
+    /// up, and wherever in one a callback of its history closed it anew. The CONTROL is the read a
+    /// millisecond past the wait, which it lets by. Turned red by an `until` counted from the
+    /// reading cut to its millisecond (`PublisherGates::link_up`, `PublisherGates::history_began`).
+    #[test]
+    fn a_gate_is_closed_for_its_whole_wait_wherever_in_a_millisecond_it_closed() {
+        let wait_us = u64::from(WAIT.get()) * 1_000;
+        for place_us in [0, 1, 500, 999] {
+            let mut gates = Gates::new();
+            gates.gate(filter(1), 10, WAIT).unwrap();
+            let a = 1;
+            let mut closed_us = 1_000_000 + place_us;
+            gates.link_up(a, closed_us);
+            for closing in ["the link's", "the callback's"] {
+                let ends_us = closed_us + wait_us;
+                assert!(
+                    !gates.passes(read(&gates, ends_us - 1), Some(a)),
+                    "{closing}, {place_us} us in: a microsecond short"
+                );
+                closed_us = ends_us - 1;
+                if closing == "the link's" {
+                    assert!(gates.history_began(10, a, closed_us).is_some());
+                } else {
+                    assert!(
+                        gates.passes(read(&gates, ends_us + 1_000), Some(a)),
+                        "CONTROL"
+                    );
+                }
+            }
+        }
     }
 
     /// A callback that runs past the deadline the link came up with keeps the gate closed, the
@@ -404,7 +437,7 @@ mod tests {
         gates.cache_gone(10);
         assert!(gates.history_began(10, a, 1_000).is_none());
         assert!(!gates.passes(read(&gates, 1_000), Some(a)));
-        assert!(gates.passes(read(&gates, 50_000), Some(a)));
+        assert!(gates.passes(read(&gates, 51_000), Some(a)));
         gates.link_up(a, 60_000);
         gates.filter_gone(filter(1));
         assert_eq!(gates.gated_by(Some(filter(1)), || unreachable!()), None);

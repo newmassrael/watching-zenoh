@@ -363,7 +363,7 @@ impl Scouting {
         }
         #[cfg(feature = "scout-survey")]
         {
-            self.asks_again(at, now_ms)
+            self.asks_again(at, now_us)
         }
         #[cfg(not(feature = "scout-survey"))]
         {
@@ -385,11 +385,12 @@ impl Scouting {
         }
     }
 
-    /// Open the next window of a scout that asks again, its last one over at `now_ms`: whether the
+    /// Open the next window of a scout that asks again, its last one over at `now_us`: whether the
     /// scout goes on, which one that took the Hello it ends at, asks once or is past its budget does
     /// not.
     #[cfg(feature = "scout-survey")]
-    fn asks_again(&mut self, at: &PortPlace, now_ms: u64) -> bool {
+    fn asks_again(&mut self, at: &PortPlace, now_us: u64) -> bool {
+        let now_ms = now_us / 1000;
         if self.answered() || !self.again || now_ms >= self.until_ms {
             return false;
         }
@@ -398,14 +399,21 @@ impl Scouting {
         if now_ms < self.window.ends_ms() {
             return true;
         }
+        // The window's start is read rounded up, as the first's is ([`Self::begin`]), so its period is
+        // the least time it runs. In the budget's last millisecond nothing is left to ask in.
+        let starts_ms = now_us.div_ceil(1000);
+        let left_ms = self.until_ms.saturating_sub(starts_ms);
+        if left_ms == 0 {
+            return true;
+        }
         // The last window alone is shorter than its period, and no window follows it.
         let last = self.window.params();
         let period_ms = last.timeout_ms.saturating_mul(2).min(SCOUT_MAX_PERIOD_MS);
         let params = ScoutParams {
-            timeout_ms: period_ms.min(self.until_ms.saturating_sub(now_ms)),
+            timeout_ms: period_ms.min(left_ms),
             ..last.clone()
         };
-        self.window = Self::window(at, params, self.window.reads_verdicts(), now_ms);
+        self.window = Self::window(at, params, self.window.reads_verdicts(), starts_ms);
         true
     }
 

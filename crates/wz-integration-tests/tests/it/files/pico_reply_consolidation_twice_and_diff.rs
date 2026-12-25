@@ -32,6 +32,7 @@ use wz_integration_tests::common::{
     compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
     zenoh_pico_shared_library, PortReservation,
 };
+use wz_integration_tests::two_libraries::{each_its_own, lines_agree, Answer, JudgedCell};
 
 /// One get per consolidation mode, each answered by the same timestamped replies on one key.
 const PROBE: &str = r#"#include <stdio.h>
@@ -351,48 +352,34 @@ fn reply_consolidation_delivers_identically_on_wz_and_libzenohpico() {
             &["first", "older", "same-time", "newer"][..],
             &["first", "newer"][..],
         ),
-        ("monotonic-unstamped", &["one", "two"], &["one", "two"]),
         (
             "monotonic-mixed",
             &["none-1", "at-200", "none-2", "at-100", "none-3", "at-300"],
             &["none-1", "at-200", "none-2", "none-3", "at-300"],
         ),
     ] {
-        assert_eq!(
-            deliveries(&ref_stdout, tag),
-            on_pico,
-            "{tag}: zenoh-pico hands a MONOTONIC get every reply"
-        );
-        assert_eq!(
-            deliveries(&wz_stdout, tag),
-            on_wz,
-            "{tag}: wz drops the replies whose time is not later, and no other"
+        each_its_own(
+            &[JudgedCell::named("Z_CONSOLIDATION_MODE_MONOTONIC 0 scene")],
+            Answer {
+                said: deliveries(&ref_stdout, tag).as_slice(),
+                own: on_pico,
+            },
+            Answer {
+                said: deliveries(&wz_stdout, tag).as_slice(),
+                own: on_wz,
+            },
         );
     }
+    assert_eq!(
+        deliveries(&ref_stdout, "monotonic-unstamped"),
+        ["one", "two"],
+        "CONTROL: two replies of no time are both handed on, which the lines below hold wz to"
+    );
 
     let compared = |line: &&str| {
         !line.starts_with("monotonic.delivered") && !line.starts_with("monotonic-mixed.delivered")
     };
     let wz: Vec<&str> = wz_stdout.lines().filter(compared).collect();
     let reference: Vec<&str> = ref_stdout.lines().filter(compared).collect();
-    let mut differing: Vec<String> = Vec::new();
-    for (i, expected) in reference.iter().enumerate() {
-        match wz.get(i) {
-            Some(actual) if actual == expected => {}
-            Some(actual) => differing.push(format!("  wz: {actual}\n  ref: {expected}")),
-            None => differing.push(format!("  wz: <missing>\n  ref: {expected}")),
-        }
-    }
-    if wz.len() > reference.len() {
-        for extra in &wz[reference.len()..] {
-            differing.push(format!("  wz: {extra}\n  ref: <missing>"));
-        }
-    }
-    assert!(
-        differing.is_empty(),
-        "{} of {} probe line(s) differ between wz's pico ABI and the real libzenohpico:\n{}",
-        differing.len(),
-        reference.len(),
-        differing.join("\n")
-    );
+    lines_agree(&wz, &reference);
 }

@@ -967,7 +967,7 @@ byte of the whole run is at 9,576, some 1,240 B under `declare`'s lower end, by 
 
 ### 8.15 The engine's fields the open writes, in two pages (`AO-engine-tail`)
 
-A design, of which the first part is built (`AO-engine-unwritten`, below). The field sizes are
+A design, of which two parts are built (`AO-engine-unwritten` and `AO-engine-rows`, below). The field sizes are
 those `print_the_parts_of_a_sessions_image` printed at `72ee3aa1be4`, with the twin's features and limits and the fields a test build alone has
 taken off. That build carries debug assertions: its fields sum to 26,832 B where the release engine
 is 26,536, and the 296 B between are not named. What the open writes was read off the code of each
@@ -1056,6 +1056,36 @@ places. The rows stay where they lay, so no page is expected to go by it: in the
 `region_pages` the four slots lie 1,616 B apart from about byte 41,800 of the block to 48,300, over
 pages 10 and 11, and the open writes other fields on both. It is what lets the rows go behind: a
 row the open wrote would hold its page wherever it lay. Where they go is the open's lane's to lay.
+
+**The second part built (`AO-engine-rows`).** The rows of four tables leave the engine for one row of
+the arena ("engine rows"), which the open's plan lays out and the open writes no byte of: the
+periodic jobs', the waiting queries', the two published lists' and the plans' slots, in that order.
+Their count and size are constants of the build. Each table is a bounded table over rows it is
+lent, and its head stays where it was, on it alone; the made-by-hand arrays of unwritten places the
+lists and the waiting queries kept are gone with the reads that needed them. Two things differ from
+the layout above. The jobs' rows lie with the others and not in a span past the arena, since the
+arena's rows carry their place, their report and their commit already. And which page of the arena
+the row stands on is the open's lane's to choose, from what the plan says of it.
+
+It holds where an open lays its tables in the pages of the host (`wz_rows_apart` in
+`crates/wz-capi-coop/build.rs`). A build whose tables are static, or take their memory on use, keeps
+the rows inside each table as before, so an image without pages has neither the row nor a pointer
+to it.
+
+The heads, printed by the test build with the listener, the group, the replay cache, the periodic
+jobs and the read team (not the twin's form):
+
+| table | was, B | stays in the engine, B |
+|-------|-------:|-----------------------:|
+| the periodic jobs | 1,176 | 32 |
+| the waiting queries | 416 | 48 |
+| the lists published | 3,320 | 136 |
+| the plans | 6,512 | 64 |
+
+A test holds each to 160 B. With them out, the memory report's copy (672 B) and the replies' heads
+and bytes (2,224 B) are what still stands between the engine's written fields, so by the sums of
+section 8.16 it takes three pages and not yet two. That is an estimate; no page of this part was
+read. A reader of a published list goes through one pointer more, which is not measured either.
 
 **Its tests:** every table made over zeroed memory reads as empty, and one made over bytes that are
 not zero does too where its owner writes before it reads (the plans, the heads of the replies); a

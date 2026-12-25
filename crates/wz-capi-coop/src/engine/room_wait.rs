@@ -23,6 +23,25 @@ use wz_session_core::tx_deadline::PushDeadline;
 ))]
 const NAMED_SENDER: u64 = 1 << 63;
 
+/// The next name `count` gives, which no other send is given. A send is made in the library's
+/// calls alone, so in a build of `one_thread` no other is counted between the read and the write.
+#[cfg(all(
+    any(wz_send_legs, all(wz_plans, feature = "queryable")),
+    wz_send_waits,
+    not(wz_one_link)
+))]
+fn next_sender(count: &AtomicU64, one_thread: bool) -> u64 {
+    let relaxed = core::sync::atomic::Ordering::Relaxed;
+    let sender = if one_thread {
+        let sender = count.load(relaxed);
+        count.store(sender.wrapping_add(1), relaxed);
+        sender
+    } else {
+        count.fetch_add(1, relaxed)
+    };
+    sender | NAMED_SENDER
+}
+
 /// The one name of every send of a session its program drives (`Session::program_sender`):
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
@@ -576,6 +595,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut no_room: DroppedOn,
         mut pass: LaterPass<'_>,
     ) -> PassesEnded {
+        // The faces that hold the send back behind a topology list are written it and asked again,
+        // before a sender that waits for no room is refused.
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        if self.tell_lists(&no_room) {
+            let mut found = DroppedOn::none(mark);
+            pass.call(false, &Again::outside_the_lines(no_room), &mut found);
+            no_room = found;
+            if no_room.is_empty() {
+                return PassesEnded::Done;
+            }
+        }
         if self.waits_for_no_room() {
             #[cfg(feature = "push")]
             if wait.droppable() {
@@ -640,6 +670,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(again) = again else {
                 return PassesEnded::Done;
             };
+            #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+            self.tell_lists(&no_room);
             let mut found = DroppedOn::none(mark);
             pass.call(spent, again, &mut found);
             if apart {
@@ -938,9 +970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.reads_here() {
             return 0;
         }
-        self.chain_senders
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
-            | NAMED_SENDER
+        next_sender(&self.chain_senders, wz_host_sync::ONE_THREAD)
     }
 
     /// The name of every send of a session its program drives (`Self::program_drives`), `None`
@@ -1103,6 +1133,19 @@ mod tests {
 
     /// zenoh-pico's keep-alive, three in a lease.
     const PICO: KeepAliveConf = KeepAliveConf::PICO;
+
+    /// Each send is given a name of its own, marked as one the count gave, in a build of one
+    /// thread too. Turned red by an arm of `next_sender` that does not count, on which a second
+    /// send goes on with the first one's kept chain.
+    #[test]
+    fn each_send_is_named_apart() {
+        for one_thread in [false, true] {
+            let count = super::AtomicU64::new(0);
+            let names = [(); 3].map(|()| super::next_sender(&count, one_thread));
+            let marked = super::NAMED_SENDER;
+            assert_eq!(names, [marked, marked | 1, marked | 2]);
+        }
+    }
 
     /// A queue whose blocking message waits 2000 us in all and a droppable one 100 us, extended
     /// up to 1000 us over its fragments, with the no-progress window `no_progress_us`.

@@ -4175,24 +4175,25 @@ mod put_options_tests {
             z_encoding_set_schema_from_substr, z_owned_encoding_t,
         };
         for schema in [false, true] {
-            // SAFETY: every pointer is to a live value of this frame; the encoding is taken once.
+            let mut moved_in = z_owned_encoding_t::null_value();
+            // SAFETY: every pointer is to a live value of this frame; the encoding is taken once and
+            // left alone until its hold is dropped.
             let encoding = unsafe {
-                let mut encoding: z_owned_encoding_t = core::mem::zeroed();
                 assert_eq!(
-                    z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()),
+                    z_encoding_from_str(&mut moved_in, c"text/plain".as_ptr()),
                     crate::result::Z_OK
                 );
                 if schema {
                     assert_eq!(
                         z_encoding_set_schema_from_substr(
-                            z_encoding_loan_mut(&mut encoding),
+                            z_encoding_loan_mut(&mut moved_in),
                             c"s".as_ptr(),
                             1
                         ),
                         crate::result::Z_OK
                     );
                 }
-                crate::encoding::take_moved_encoding(z_encoding_move(&mut encoding).cast())
+                crate::encoding::take_moved_encoding(z_encoding_move(&mut moved_in).cast())
             }
             .expect("CONTROL: the moved encoding is taken");
             let levels = QosLevels::pico_default();
