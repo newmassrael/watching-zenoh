@@ -61,6 +61,8 @@ faults! {
     ClosesUnsaid,
     /// It holds that sequence numbers of 8 bits begin again after 255.
     CountsEveryBit,
+    /// It numbers its Fragments apart from its Frames.
+    CountsFragments,
     /// It counts a KeepAlive as a Frame.
     CountsKeepAlive,
     /// It leaves the last Fragment out of the message its Fragments carry.
@@ -112,6 +114,8 @@ faults! {
     GivesTwice,
     /// It indicates a query that none of its queryables matches.
     GivesUnmatched,
+    /// It does what a marker of a Fragment asks where no patch was agreed.
+    HeedsMarkers,
     /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
     /// Fragment asks.
     IgnoresMarkers,
@@ -153,6 +157,10 @@ faults! {
     LosesObservations,
     /// It makes no entity beside a session.
     MakesNoEntity,
+    /// It marks every Fragment of a message as the first.
+    MarksEvery,
+    /// It marks no Fragment as the first of its message.
+    MarksNone,
     /// A chunk `**` of its key expressions ends them.
     MatchesAnyEnd,
     /// A chunk `**` of its key expressions matches at least one chunk.
@@ -233,6 +241,10 @@ faults! {
     StatesNoSizes,
     /// Its puts carry the default priority.
     StatesOtherQos,
+    /// Its InitAck states its own request id resolution, whatever the InitSyn did.
+    StatesOwnIds,
+    /// Its InitAck states its own resolutions, whatever the InitSyn did.
+    StatesOwnSizes,
     /// Its Join states the next sequence numbers of its priorities, too.
     StatesPriorities,
     /// It takes the sender of any Join as a member.
@@ -253,10 +265,14 @@ faults! {
     TakesMandatory,
     /// It takes an OpenSyn of another cookie than its InitAck's.
     TakesOtherCookie,
+    /// It answers an InitSyn of another version as one of its own.
+    TakesOtherVersion,
     /// It takes no Frame more than a quarter of the sequence numbers on from the last one.
     TakesQuarterOn,
     /// It takes a Frame of a sequence number it had.
     TakesRepeated,
+    /// It answers an InitSyn of the reserved role.
+    TakesReservedRole,
     /// It opens over an InitAck wider than its InitSyn.
     TakesWider,
     /// It tells what follows an Interest under the Interest's id.
@@ -303,10 +319,14 @@ struct Implementation {
     interests: Vec<(u8, u8, String)>,
     /// The sequence number of the next Frame or Fragment it sends.
     numbered: u8,
+    /// The sequence number of the next Fragment of an implementation that counts them apart.
+    cut: u8,
     /// The largest sequence number of its session.
     largest: u64,
     /// The largest batch its peer takes.
     peer_takes: usize,
+    /// Whether both sides of the session stated the patch 1.
+    patched: bool,
     /// The key expression its peer declared, after its id.
     declared: Option<(u8, String)>,
     /// The key expressions it declared, each after its id.
@@ -439,15 +459,36 @@ impl Implementation {
             let number = self.number();
             return self.puts(now, &[&[0x25], &number[..], messages].concat());
         }
-        let wider = usize::from(self.fault == Fault::WidensFragments);
-        let mut parts: Vec<&[u8]> = messages.chunks(self.peer_takes - head + wider).collect();
+        let marked = head + 1;
+        let widest = match self.fault {
+            Fault::WidensFragments => self.peer_takes - head + 1,
+            _ => self.peer_takes - marked,
+        };
+        let mut parts: Vec<&[u8]> = messages.chunks(widest).collect();
         if self.fault == Fault::EndsFragmentsEarly {
             parts.pop();
+        }
+        let apart = self.fault == Fault::CountsFragments;
+        if apart {
+            std::mem::swap(&mut self.numbered, &mut self.cut);
         }
         for (at, part) in parts.iter().enumerate() {
             let number = self.number();
             let more = if at + 1 < parts.len() { 0x40 } else { 0 };
-            self.puts(now, &[&[0x26 | more], &number[..], part].concat());
+            let first = match self.fault {
+                Fault::MarksEvery => true,
+                Fault::MarksNone => false,
+                _ => at == 0,
+            };
+            // The first marker, which the peer does nothing with where it agreed on no patch.
+            let (marked, marker): (u8, &[u8]) = if first { (0x80, &[0x02]) } else { (0, &[]) };
+            self.puts(
+                now,
+                &[&[0x26 | more | marked], &number[..], marker, part].concat(),
+            );
+        }
+        if apart {
+            std::mem::swap(&mut self.numbered, &mut self.cut);
         }
     }
 
@@ -647,19 +688,25 @@ impl Implementation {
             0 => (None, carried),
             _ => (Some(carried[0]), &carried[1..]),
         };
+        let heeds = match self.fault {
+            Fault::HeedsMarkers => true,
+            Fault::IgnoresMarkers => false,
+            _ => self.patched,
+        };
+        let marker = marker.filter(|_| heeds);
         let channel = match self.fault {
             Fault::SharesFragments => 0,
             _ => channel,
         };
         let held = &mut self.fragments[channel];
-        let starts = marker == Some(FIRST) && self.fault != Fault::IgnoresMarkers;
+        let starts = marker == Some(FIRST);
         let judged = !starts || self.fault == Fault::DropsFirstAfterGap;
         if !follows && !held.is_empty() && judged && self.fault != Fault::JoinsOverGap {
             return held.clear();
         }
         match marker {
+            None if heeds && held.is_empty() => return,
             None => {}
-            Some(_) if self.fault == Fault::IgnoresMarkers => {}
             Some(FIRST) => held.clear(),
             Some(DROP) => {
                 let given_up = std::mem::take(held);
@@ -1252,12 +1299,29 @@ impl Implementation {
         match message[0] {
             INIT_SYN if self.fault == Fault::Silent => {}
             INIT_SYN => {
-                assert_eq!(message[1..3], [9, 0x72], "a client's");
+                let (version, of) = (message[1], message[2]);
+                if version != 9 && self.fault != Fault::TakesOtherVersion {
+                    return self.puts(now, &[0x23, 0x02]);
+                }
+                assert_eq!(of & 0xfc, 0x70, "a zenoh id of 8 bytes");
+                match of & 0x03 {
+                    0b10 => {}
+                    0b11 if self.fault == Fault::TakesReservedRole => {}
+                    0b11 => return,
+                    other => panic!("{other} is no client's role"),
+                }
                 let (sizes, extensions) = message[11..].split_at(SIZES.len());
-                assert_eq!(sizes, SIZES);
+                assert_eq!(sizes[1..], SIZES[1..], "the batch size of the PICS");
                 assert_eq!(extensions, [0x27, 1], "the patch 1");
                 self.peer_takes = usize::from(u16::from_le_bytes([sizes[1], sizes[2]]));
-                let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &SIZES, &[COOKIE as u8], cookie];
+                let least = |of: u8| (sizes[0] & of).min(SIZES[0] & of);
+                let stated = match self.fault {
+                    Fault::StatesOwnIds => SIZES[0] & 0x0c | least(0x03),
+                    Fault::StatesOwnSizes => SIZES[0],
+                    _ => least(0x0c) | least(0x03),
+                };
+                let sizes = [stated, sizes[1], sizes[2]];
+                let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
             OPEN_SYN => {
@@ -1450,9 +1514,11 @@ impl Implementation {
         if self.largest == 0x7f {
             // Near the largest, so that a few Frames pass it.
             self.numbered = 120;
+            self.cut = 120;
         }
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
         let extension = message.get(cookie + COOKIE);
+        self.patched = extension == Some(&0x27);
         let wider = resolution & 0x03 > SIZES[0] & 0x03 || resolution >> 2 > SIZES[0] >> 2;
         let mandatory = extension.is_some_and(|header| header & 0x10 != 0);
         let refuses = (wider && self.fault != Fault::TakesWider)
@@ -1601,8 +1667,10 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         interests: Vec::new(),
         named: Vec::new(),
         numbered: 5,
+        cut: 5,
         largest: 0,
         peer_takes: 0,
+        patched: false,
         declared: None,
         queries: Vec::new(),
         gets: Vec::new(),
