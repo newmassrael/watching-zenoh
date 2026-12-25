@@ -283,22 +283,11 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete_options_default(
     unsafe { write_defaults(options.cast(), DELETE_DEFAULTS) };
 }
 
-/// The bytes of an advanced publisher's or subscriber's owned block whose 64-bit measurement is
-/// `lp64`: pico's on a 64-bit host, and on a 32-bit one the handle and the weak hold of its
-/// session ([`AdvBlock`]), which pico's block, holding a plain entity and its state's count, is
-/// never smaller than (`crate::abi::element_bytes`).
-const fn adv_block_bytes(lp64: usize) -> usize {
-    let element = crate::abi::element_bytes(lp64);
-    let block = core::mem::size_of::<AdvBlock<c_void>>();
-    if element > block {
-        element
-    } else {
-        block
-    }
-}
-
-/// The padding after the handle of an advanced publisher, to [`adv_block_bytes`]'s.
-const PUBLISHER_PAD: usize = adv_block_bytes(224) - core::mem::size_of::<*mut c_void>();
+/// The padding after the handle of an advanced publisher: to pico's 224 B on a 64-bit host, to what
+/// [`AdvPubBlock`] holds on a 32-bit one (`crate::abi::element_bytes_holding`).
+const PUBLISHER_PAD: usize =
+    crate::abi::element_bytes_holding(224, core::mem::size_of::<AdvPubBlock>())
+        - core::mem::size_of::<*mut c_void>();
 
 /// What an advanced publisher's or subscriber's owned block holds: its state in the place its
 /// session lent it, first, so the block's first word is never null while the entity stands and a
@@ -317,7 +306,7 @@ pub(crate) struct AdvBlock<T> {
 /// than it by, the loan of the key of the publisher inside, which a door lends as long as the
 /// block stands, as pico's block holds that publisher and its key: null in a null block.
 #[repr(C)]
-struct AdvPubBlock {
+pub(crate) struct AdvPubBlock {
     block: AdvBlock<AdvPubState>,
     key: *const crate::abi::z_loaned_keyexpr_t,
 }
@@ -1093,9 +1082,11 @@ mod option_default_tests {
     }
 }
 
-/// The padding after the handle of an advanced subscriber: to pico's 152 B on a 64-bit host, none
-/// on a 32-bit one (`crate::abi::element_bytes`).
-const SUBSCRIBER_PAD: usize = adv_block_bytes(152) - core::mem::size_of::<*mut c_void>();
+/// The padding after the handle of an advanced subscriber: to pico's 152 B on a 64-bit host, to what
+/// [`AdvBlock`] holds on a 32-bit one (`crate::abi::element_bytes_holding`).
+const SUBSCRIBER_PAD: usize =
+    crate::abi::element_bytes_holding(152, core::mem::size_of::<AdvBlock<c_void>>())
+        - core::mem::size_of::<*mut c_void>();
 
 /// Owned advanced subscriber (pico `ze_owned_advanced_subscriber_t`, 152 B
 /// measured on a 64-bit host).
@@ -2422,16 +2413,21 @@ unsafe fn detect_publishers_on(
 //
 // The miss is a global id and a count, the same bytes on every host; the closure and the
 // listener are three words on any host; the publisher and the subscriber are a handle and a weak
-// hold of their session padded to the 64-bit measurement, and the two alone elsewhere
-// (`adv_block_bytes`).
+// hold of their session, the publisher's key loan after them, padded to the 64-bit measurement and
+// alone elsewhere, where `csrc/pico_layout_pins.c` holds them against pico's header.
 const _: () = {
     use core::mem::size_of;
     const WORD: usize = size_of::<*mut c_void>();
     assert!(size_of::<ze_miss_t>() == 24);
     assert!(size_of::<ze_owned_closure_miss_t>() == 3 * WORD);
-    assert!(size_of::<ze_owned_advanced_publisher_t>() == adv_block_bytes(224));
-    assert!(size_of::<ze_owned_advanced_subscriber_t>() == adv_block_bytes(152));
-    assert!(size_of::<AdvBlock<c_void>>() == 2 * WORD);
+    assert!(
+        size_of::<ze_owned_advanced_publisher_t>()
+            == crate::abi::element_bytes_holding(224, 3 * WORD)
+    );
+    assert!(
+        size_of::<ze_owned_advanced_subscriber_t>()
+            == crate::abi::element_bytes_holding(152, 2 * WORD)
+    );
     assert!(size_of::<ze_owned_sample_miss_listener_t>() == 3 * WORD);
     // A listener's block holds its session's weak hold in its last word.
     assert!(size_of::<crate::session::EngineWeak>() == WORD);

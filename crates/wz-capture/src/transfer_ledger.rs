@@ -177,6 +177,11 @@ pub struct TransferMessage {
     /// The transfer it is of ([`Transfer::number`]); `None` for one that is of
     /// none this ledger met.
     pub transfer: Option<u64>,
+    /// Whether it is a piece whose message still misses its front, on a list a
+    /// ceiling took messages or payloads of before they were read: the front may
+    /// have been in one of them. The ledger meets only what is read, so it says
+    /// `false`, and the judge that walks the capture says otherwise.
+    pub front_trimmed: bool,
 }
 
 impl TransferMessage {
@@ -205,6 +210,13 @@ impl TransferMessage {
         key_of(binding, self.target)
     }
 
+    /// Whether it is a piece of a message whose first byte has not come: a range
+    /// still missing begins there, or the piece has no place without it.
+    pub fn misses_its_front(&self) -> bool {
+        self.fault == Some(Fault::FirstPieceMissing)
+            || crate::segment_chain::front_is_missing(&self.taken.missing)
+    }
+
     fn faulty(class: Option<Class>, why: Fault) -> Self {
         Self {
             class,
@@ -215,6 +227,7 @@ impl TransferMessage {
             offer_seen: None,
             target: None,
             transfer: None,
+            front_trimmed: false,
         }
     }
 
@@ -982,6 +995,7 @@ impl TransferLedger {
                 .map(|_| class == Class::Offer),
             target: message.role(Role::Target),
             transfer: None,
+            front_trimmed: false,
         };
         let known = |key: &TransferKey| self.current.contains_key(key);
         // Which transfer it is of. What only its sender or only a receiver says

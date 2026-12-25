@@ -4646,10 +4646,18 @@ impl<
     /// the stack chose where 0 was asked for.
     #[cfg(feature = "listen")]
     pub fn listening(&self) -> impl Iterator<Item = Locator> + '_ {
-        self.held_ports()
-            .filter(|listening| Self::port_listens(listening))
-            .filter_map(|listening| listening.listener.as_ref())
-            .map(|listener| listener.local())
+        self.listening_rows().map(|(_, at)| at)
+    }
+
+    /// [`Self::listening`], each with the row its port has in the list the session listens on,
+    /// which names its endpoint (`EndpointTexts::listen_text`).
+    #[cfg(feature = "listen")]
+    pub fn listening_rows(&self) -> impl Iterator<Item = (usize, Locator)> + '_ {
+        let ports = self.ports.rows().iter().enumerate();
+        ports.filter_map(|(row, port)| {
+            let listening = port.held().filter(|port| Self::port_listens(port))?;
+            Some((row, listening.listener.as_ref()?.local()))
+        })
     }
 
     /// Hold the ports while `held`, or let them go: a held port has no connection taken off it

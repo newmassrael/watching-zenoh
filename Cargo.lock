@@ -4965,6 +4965,7 @@ dependencies = [
  "roxmltree",
  "sce-forge-runtime",
  "sce-rust-runtime",
+ "wz-codegen-build",
  "wz-conformance-lt",
  "wz-conformance-suite",
  "wz-host-test-support",

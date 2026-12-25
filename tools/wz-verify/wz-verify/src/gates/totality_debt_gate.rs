@@ -406,8 +406,7 @@ fn children(corpus: &Corpus, src: &str, rel: &str, text: &str) -> Vec<Child> {
 fn sources_under<'c>(corpus: &'c Corpus, src: &str) -> Vec<&'c str> {
     let prefix = format!("{src}/");
     corpus
-        .files()
-        .iter()
+        .files_in(&[format!("{prefix}**/*.rs")])
         .map(|file| file.path())
         .filter(|path| path.starts_with(&prefix) && path.ends_with(".rs"))
         .collect()
