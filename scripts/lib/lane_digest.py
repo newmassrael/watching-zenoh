@@ -11604,6 +11604,37 @@ def selftest() -> int:
     # Red if a wrapper read through a name bound twice is trusted.
     expect("a wrapper read through a name bound again keeps its function read",
            "docs/a.md" in (found_by(rebound_wrapper, {"parse"}) or set()), found_by(rebound_wrapper, {"parse"}))
+    kept_by = ('import functools\n\n\ndef around(fn):\n    @functools.wraps(fn)\n    def inner(*args):\n        return fn(*args)\n'
+               '    return inner\n\n\n@around\ndef a():\n    return "docs/a.md"\n\n\ndef parse(text):\n    return text\n')
+    # Red if a function that a decorator of the module's own only wraps is read by every import, or is not by one that names it.
+    expect("a function the module's own wrapping decorator makes is read where its name is",
+           found_by(kept_by, {"parse"}) == set() and "docs/a.md" in (found_by(kept_by, {"a"}) or set()),
+           (found_by(kept_by, {"parse"}), found_by(kept_by, {"a"})))
+    for what, old, new in (("calls what it decorates", "    return inner", "    return inner()"),
+                           ("gives back what it decorates", "    return inner", "    return fn"),
+                           ("does more than make one", "    @functools.wraps(fn)", "    KEPT.append(fn)\n    @functools.wraps(fn)"),
+                           ("takes another argument", "around(fn)", "around(fn, more=run())"),
+                           ("is decorated itself", "def around", "@register\ndef around"),
+                           ("is bound twice", "@around\n", "around = register\n\n\n@around\n"),
+                           ("hands what it makes on", "    @functools.wraps(fn)", "    @register\n    @functools.wraps(fn)")):
+        assert old in kept_by, what
+        # Red if a decorator that may run or keep what it decorates is taken for one that only wraps it.
+        expect(f"a function under a decorator that {what} is read by every import",
+               "docs/a.md" in (found_by(kept_by.replace(old, new, 1), {"parse"}) or set()), found_by(kept_by.replace(old, new, 1), {"parse"}))
+    doors = ('import ast\n\n\ndef a(x=None):\n    return "docs/a.md"\n\n\ndef b():\n    return "docs/b.md"\n\n\n'
+             'DOORS = {"a": lambda: a(), "b": (ast.parse, b)}\n\n\ndef parse(text):\n    return text\n\n\n'
+             'class Row:\n    b: str\n    n: int = 0\n\n\ndef run(name):\n    return DOORS[name]\n')
+    # Red if a table that names functions is read as calling them, or its reader does not reach them.
+    expect("a table of functions is read where its name is",
+           found_by(doors, {"parse"}) == set() and found_by(doors, {"run"}) == {"docs/a.md", "docs/b.md"},
+           (found_by(doors, {"parse"}), found_by(doors, {"run"})))
+    # Red if a table whose making runs code waits for a reader.
+    for what, old, new in (("calls one of them", "lambda: a()", "a()"), ("gives a default by a call", "lambda: a()", "lambda x=a(): x"),
+                           ("hashes a name of a module", '"b": (ast.parse, b)', "ast.parse: b")):
+        expect(f"a table that {what} is read by every import",
+               "docs/a.md" in (found_by(doors.replace(old, new, 1), {"parse"}) or set()), found_by(doors.replace(old, new, 1), {"parse"}))
+    # Red if a class's field reaches the function of its name.
+    expect("a field a class names is not the function of that name", found_by(doors, {"Row"}) == set(), found_by(doors, {"Row"}))
     expect("a definition that reads a top-level path reaches what it joins",
            "crates" in (found_by(pathed, {"check"}) or set()), found_by(pathed, {"check"}))
     expect("an importer that reads a joined path itself reaches it",
