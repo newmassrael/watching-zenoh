@@ -6070,6 +6070,9 @@ def _every_package(ctx: Ctx, declared: tuple[str, ...] = ()) -> tuple[list[tuple
 #: A python script's declaration of the workspaces its cargo calls build in, "." for the tree's own:
 #: `# lane-digest: builds in WORKSPACE... -- why`.
 _IN_FORM = re.compile(r"[ \t]+in((?:[ \t]+[\w./-]+)+)[ \t]+--[ \t]+(\S.*)")
+#: Its declaration of those below a directory that it names and builds nothing in: `# lane-digest: names DIR... -- why`.
+_NAMES_DECL = re.compile(r"^[ \t]*#[ \t]*lane-digest:[ \t]*names\b(.*)$", re.M)
+_NAMES_FORM = re.compile(r"((?:[ \t]+[\w./-]+)+)[ \t]+--[ \t]+(\S.*)")
 
 
 @functools.lru_cache(maxsize=None)
@@ -6078,7 +6081,9 @@ def cargo_workspaces(text: str, roots: frozenset[str]) -> tuple[tuple[str, ...],
     read of a call whose words do not say what it builds (`_every_package`), as `generated_builds` is of a
     shell's. What a word computes is not on the text, so the script says it and why, in one comment or several. A comment of another form,
     a directory that is no workspace of the tree (`roots`), and a string of the script that names a workspace it does
-    not declare do not hold."""
+    not declare do not hold. A string names one by its directory, or by the last part of that, a word with a `-`, which a path is
+    made of. A script that reads a manifest it does not build says that too, of a directory (`_NAMES_DECL`), and one that names
+    nothing there does not hold."""
     said: tuple[str, ...] = ()
     bad: list[str] = []
     for m in _BUILDS_DECL.finditer(text):
@@ -6091,8 +6096,19 @@ def cargo_workspaces(text: str, roots: frozenset[str]) -> tuple[tuple[str, ...],
         bad += [f"{root or '.'} is no workspace of the tree" for root in here if root not in roots]
     if said:
         words = {n.value.strip("/") for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-        bad += [f"it names {root}, a workspace it does not declare" for root in sorted(roots - {"", *said})
-                if any(w == root or w.startswith(root + "/") for w in words)]
+        named = [root for root in sorted(roots - {"", *said})
+                 if any(w == root or w.startswith(root + "/") or ("-" in w and w == posixpath.basename(root)) for w in words)]
+        for m in _NAMES_DECL.finditer(text):
+            form = _NAMES_FORM.fullmatch(m.group(1))
+            if form is None:
+                bad.append(f"{m.group(0).strip()!r} is not `# lane-digest: names DIR... -- why`")
+                continue
+            for d in form.group(1).split():
+                left = [root for root in named if root != d and not root.startswith(d + "/")]
+                if left == named:
+                    bad.append(f"it names no workspace of {d} but those it declares")
+                named = left
+        bad += [f"it names {root}, a workspace it does not declare" for root in named]
     return said, tuple(bad)
 
 
@@ -10895,7 +10911,7 @@ def selftest() -> int:
             except DigestError as err:
                 refused = str(err)
             expect("a workspace the tree does not hold is refused by name", "nowhere is no workspace of the tree" in refused, refused)
-        roots = frozenset({"", "a", "b/c"})
+        roots = frozenset({"", "a", "b/c", "d/e-f"})
         line = "# lane-digest: builds in {} -- why\n"
         for what, text, want in (
                 ("one workspace", line.format("."), (("",), 0)), ("two of them", line.format(". b/c"), (("", "b/c"), 0)),
@@ -10903,7 +10919,12 @@ def selftest() -> int:
                 ("no reason", "# lane-digest: builds in a\n", ((), 1)), ("a shell's form", "# lane-digest: builds core in pkg -- why\n", ((), 1)),
                 ("a string of another workspace", line.format("a") + 'P = "b/c/Cargo.toml"\n', (("a",), 1)),
                 ("a string of its own", line.format("b/c") + 'P = "b/c/Cargo.toml"\n', (("b/c",), 0)),
-                ("a longer name", line.format("a") + 'P = "b/cd"\n', (("a",), 0))):
+                ("a longer name", line.format("a") + 'P = "b/cd"\n', (("a",), 0)),
+                ("the last part of another", line.format("a") + 'P = B / "e-f"\n', (("a",), 1)),
+                ("one it only reads", line.format("a") + '# lane-digest: names b -- why\nP = "b/c/Cargo.toml"\n', (("a",), 0)),
+                ("one it reads and one it does not say", line.format("a") + '# lane-digest: names b -- why\nP = ("b/c", "d/e-f")\n', (("a",), 1)),
+                ("a directory it names nothing of", line.format("a") + "# lane-digest: names b -- why\n", (("a",), 1)),
+                ("a directory with no reason", line.format("a") + '# lane-digest: names b\nP = "b/c"\n', (("a",), 2))):
             read = cargo_workspaces(text, roots)
             # Red if a declaration that does not hold is taken, or one that holds is not.
             expect(f"a script's declaration of {what} is read", (read[0], len(read[1])) == want, read)
