@@ -60,6 +60,8 @@ written, and nothing is staged; 2 usage.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import shutil
 import sys
@@ -458,18 +460,40 @@ def selftest() -> int:
         expect("a mark that is refused is one finding",
                len(why) == 1 and why[0].startswith(f"{PICO_INCLUDE.as_posix()}/zext/b.h:2: "), why)
 
+        # The command, over a tree of its own. Red where the arm is not the one CONFIG_H states, or a
+        # refusal leaves a header behind.
+        tree, config_h = Path(tmp) / "command", Path(tmp) / "config.h"
+        (tree / PICO_INCLUDE).mkdir(parents=True)
+        (tree / PICO_INCLUDE / "zext.h").write_bytes(marked.encode("utf-8"))
+
+        def command(dst: Path, *more: str) -> int:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return main(["stage", str(dst), *more], tree)
+
+        for value, own in ((1, of_multi), (0, of_single)):
+            config_h.write_text(f"#define {THREAD_MACRO} {value}\n", encoding="utf-8")
+            held = Path(tmp) / f"held-{value}"
+            expect(f"stage DST CONFIG_H writes the headers of the arm a config.h of {THREAD_MACRO} {value} states",
+                   command(held, str(config_h)) == 0
+                   and (held / "zext.h").read_bytes() == (head + own + tail).encode("utf-8"))
+        config_h.write_text("", encoding="utf-8")
+        nothing = Path(tmp) / "nothing"
+        expect("stage of a config.h that states no arm, and of one that is missing, exits 1 and writes nothing",
+               command(nothing, str(config_h)) == 1 and command(nothing, str(config_h) + ".gone") == 1
+               and not nothing.exists())
+        expect("stage with no CONFIG_H is a usage error", command(nothing) == 2 and not nothing.exists())
+
     print(f"capi-headers selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
 
-def main() -> int:
-    argv = sys.argv[1:]
+def main(argv: list[str], root: Path = ROOT) -> int:
     if argv == ["--selftest"]:
         return selftest()
     if len(argv) == 3 and argv[0] == "stage":
         try:
             arm = arm_of(Path(argv[2]).read_text(encoding="utf-8"))
-            written = stage(Path(argv[1]), arm)
+            written = stage(Path(argv[1]), arm, root)
         except (Unshippable, OSError, UnicodeDecodeError) as err:
             print(f"capi-headers: FAIL {err}", file=sys.stderr)
             return 1
@@ -484,4 +508,4 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
