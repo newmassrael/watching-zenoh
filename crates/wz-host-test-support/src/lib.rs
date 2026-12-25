@@ -27,6 +27,9 @@ pub mod fed_input;
 // The tasks of a test, polled where it says or turned to their ends in the order of a seed.
 pub mod turns;
 
+// The bytes a frame leaves in a value moved out of it, told by what the stack held before.
+pub mod stack;
+
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(unix)]
 pub mod socket_buffers;

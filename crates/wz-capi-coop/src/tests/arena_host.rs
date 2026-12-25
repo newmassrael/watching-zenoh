@@ -822,7 +822,7 @@ mod resident {
         static DIALS_AGAIN: Recorded = Recorded::new(true);
         let opened = |memory: &'static Recorded, config: crate::tests::Stated| {
             let policy = crate::engine::resolve_policy(&config);
-            paint_the_stack();
+            wz_host_test_support::stack::paint();
             Engine::open_made_in(
                 host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
                 host::Clock,
@@ -942,25 +942,14 @@ mod resident {
         std::println!("open-words: {role} all {all} words, {} B", all * WORD);
     }
 
-    /// What each byte of the frames an open runs over holds before it ([`paint_the_stack`]).
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
-    const PAINT: u8 = 0xa5;
-
-    /// Write [`PAINT`] over the stack the next call runs on, so a byte of a block that holds it is one
-    /// no maker wrote: it came with a value moved out of a frame.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
-    #[inline(never)]
-    fn paint_the_stack() {
-        core::hint::black_box(&mut [PAINT; 256 * 1024]);
-    }
-
     /// Print each word the last block `one` gave holds that is not zero, by what it is against the word
     /// at the same place of `other`'s, the block of a session opened alike: what a frame left there
-    /// ([`PAINT`] at one byte in both); a place in its own block,
+    /// (`wz_host_test_support::stack::PAINT` at one byte in both); a place in its own block,
     /// which where the block starts gives again; the same value in both, which one place of the
     /// process could hold; or the session's own.
     #[cfg(all(feature = "threads", not(wz_on_use)))]
     fn print_kinds(one: &Recorded, other: &Recorded) {
+        use wz_host_test_support::stack::PAINT;
         let bounds = |memory: &Recorded| {
             let base = memory.block[0].load(Ordering::SeqCst) as u64;
             base..base + memory.block[1].load(Ordering::SeqCst) as u64

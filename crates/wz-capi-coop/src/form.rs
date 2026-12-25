@@ -50,41 +50,16 @@ pub(crate) trait LockForm: ThreadForm {
     /// A hold of a [`Self::Lock`], let go as it drops.
     type Guard<'a, T: 'a>: DerefMut<Target = T>;
 
-    /// A lock nobody holds made in `place`, around the value `make` writes in the place it is
-    /// handed and lends back: a kernel's lock may point at itself, so it is made where it stays,
-    /// and the value is written there and not in a frame on its way. A maker that lends back
-    /// anything but the place it was handed has not written it there, and is refused with a panic.
+    /// The lock, nobody holding it, made in `place` now, and the place of its value handed back for
+    /// the caller to write there: a kernel's lock may point at itself, so it is made where it stays,
+    /// and a value of many parts is written part by part where it stays and never whole in a frame
+    /// on its way.
     ///
     /// # Safety
     /// `place` is valid for writes of a [`Self::Lock`] and aligned for it, and what it held is
     /// overwritten without being dropped. The lock is not moved from `place` until it is dropped
-    /// there (`drop_in_place`).
-    // Its callers are the faces of the read that steps each face itself (`engine::direct`) and
-    // the form's own tests; every other lock is made in two steps.
-    #[inline]
-    unsafe fn init_at<T>(
-        place: NonNull<Self::Lock<T>>,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<T>) -> &mut T,
-    ) {
-        // SAFETY: the caller's contract is `init_lock_at`'s, and the value's place it hands back is
-        // written by `make` before anything reads it.
-        unsafe {
-            let field = Self::init_lock_at(place);
-            let made: *const T = make(&mut *field.as_ptr().cast::<core::mem::MaybeUninit<T>>());
-            assert!(
-                core::ptr::eq(made, field.as_ptr()),
-                "the value is written in the place it was handed"
-            );
-        }
-    }
-
-    /// `Self::init_at` in two steps: the lock, nobody holding it, made in `place` now, and the
-    /// place of its value handed back for the caller to write there, so a value of many parts is
-    /// written part by part where it stays and never whole in a frame on its way.
-    ///
-    /// # Safety
-    /// As for `Self::init_at`; and the caller writes a whole `T` at the place handed back before
-    /// the lock is taken, dropped, or reached by another thread.
+    /// there (`drop_in_place`). The caller writes a whole `T` at the place handed back before the
+    /// lock is taken, dropped, or reached by another thread.
     unsafe fn init_lock_at<T>(place: NonNull<Self::Lock<T>>) -> NonNull<T>;
 
     /// The value, held until the guard drops; a take while it is held waits until it is not.
@@ -358,10 +333,8 @@ impl<T> PlacedLock<T> {
         // SAFETY: the box's place is valid for writes of the lock and aligned for it, and the box
         // keeps it where it is until the drop below drops it there.
         unsafe {
-            <CoopForm as LockForm>::init_at(
-                NonNull::from(&mut *place).cast::<StateLock<T>>(),
-                |at: &mut core::mem::MaybeUninit<T>| at.write(value),
-            );
+            <CoopForm as LockForm>::init_lock_at(NonNull::from(&mut *place).cast::<StateLock<T>>())
+                .write(value);
         }
         Self(place)
     }
@@ -516,11 +489,8 @@ mod tests {
         // SAFETY: the place is valid for writes of the lock, which stays there and is dropped
         // there below.
         unsafe {
-            F::init_at(
-                core::ptr::NonNull::from(&mut place).cast::<F::Lock<u8>>(),
-                |value: &mut core::mem::MaybeUninit<u8>| value.write(1),
-            )
-        };
+            F::init_lock_at(core::ptr::NonNull::from(&mut place).cast::<F::Lock<u8>>()).write(1);
+        }
         // SAFETY: made above.
         let lock = unsafe { place.assume_init_mut() };
         let mut held = F::lock(lock);

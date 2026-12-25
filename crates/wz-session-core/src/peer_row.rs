@@ -84,14 +84,33 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>> {
 impl<W: WordCell> PeerCommon<W> {
     /// A row that holds no peer, its gates on the ring of `mask`.
     pub fn new(mask: Sn) -> Self {
-        Self {
-            zid: None,
-            whatami: None,
-            gates: RxConduitWords::new(mask),
-            heard_ms: W::new(0),
-            lease_ms: W::new(0),
-            patch: W::new(u64::from(crate::extpatch::NO_PATCH)),
+        let mut row = MaybeUninit::uninit();
+        // SAFETY: the place is this frame's, aligned for a row, and written whole.
+        unsafe {
+            Self::write_at(row.as_mut_ptr(), mask);
+            row.assume_init()
         }
+    }
+
+    /// [`Self::new`] written at `at` field by field, for a row made where it stays: a value of it
+    /// would bring the bytes of the room of the id it has none of out of the frame of its making.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped.
+    #[inline]
+    pub unsafe fn write_at(at: *mut Self, mask: Sn) {
+        write_fields!(
+            at,
+            PeerCommon {
+                zid: None,
+                whatami: None,
+                gates: RxConduitWords::new(mask),
+                heard_ms: W::new(0),
+                lease_ms: W::new(0),
+                patch: W::new(u64::from(crate::extpatch::NO_PATCH)),
+            } in_place {}
+        );
     }
 
     /// Hold the peer `zid` of role `whatami`, heard at `now_ms` and held to `lease_ms`: what a
