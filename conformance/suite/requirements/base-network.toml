@@ -475,6 +475,13 @@ sources = [
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |<------------------| -- With interest_id field not set`',
     '`commons/zenoh-protocol/src/network/interest.rs` @ `This stops the transmission of subscriber declarations/undeclarations.`',
 ]
+issue = '''
+The definition has the Interest of mode final stop the undeclarations of what was declared before it,
+too. The pinned implementation stops them between peers
+(`zenoh/src/net/routing/hat/peer/interests.rs` @ `.remove_simple_resource_interest(msg.id);`)
+and sends them to a client, for which it holds what it declared
+(`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `.remove_simple_resource(res)`).
+'''
 
 [[requirement]]
 id = "B-INT-4"
