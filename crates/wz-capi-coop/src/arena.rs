@@ -655,8 +655,8 @@ impl ArenaPart {
             | Self::LinkPortDatagramSlots
             | Self::ReassemblyBuffers
             | Self::HandedLegPlaces
-            | Self::LinkCells
-            | Self::AbiPlaces(_) => true,
+            | Self::LinkCells => true,
+            Self::AbiPlaces(per) => per.in_a_table(),
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => true,
             _ => false,
@@ -6435,6 +6435,14 @@ mod tests {
         );
         assert_eq!(ArenaPart::AbiPlaces(publishers).basis(), "MAX_PUBLISHERS");
         assert_eq!(ArenaPart::AbiPlaces(PlacesPer::Session).basis(), "");
+        assert_eq!(
+            [
+                ArenaPart::AbiPlaces(publishers).is_table(),
+                ArenaPart::AbiPlaces(PlacesPer::Session).is_table(),
+            ],
+            [true, false],
+            "a report counts links for a table's places alone"
+        );
         assert_eq!(
             lent_from_plan(&plan, &[rows, of_none].concat(), &kinds),
             [1, 4, 0, 0]
