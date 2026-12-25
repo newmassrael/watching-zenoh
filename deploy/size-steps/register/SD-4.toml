@@ -1,0 +1,14 @@
+title = "a filter is judged again by what a peer moved, its own half kept"
+design = "docs/size/steps/session-declares.md"
+section = "5"
+status = "branch"
+branch = "drx-filter-once-1226"
+change = "Ic06435c21d08bf0845c19c4c839ee38a762e75c3"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SD-10"]
+# A step for instructions: a build without declaration watches and without filters holds none of it but the compare.
+# Its images are read with SD-10, whose row holds them.
+estimate = [-32, 96]
+deletes = ["the walk of the session's own entities for a declaration of a peer", "the second walk of the session's own subscribers for one verdict"]

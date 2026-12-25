@@ -85,6 +85,7 @@ pub struct WzutPublisherDeclare {
     pub congestion: i8,
     pub express: i8,
     pub reliability: i8,
+    pub advanced: i8,
 }
 
 /// `wzut_publisher_put`.
@@ -92,6 +93,14 @@ pub struct WzutPublisherDeclare {
 pub struct WzutPublisherPut {
     pub payload: WzutBytes,
     pub encoding: *const c_char,
+    pub attachment: WzutBytes,
+    pub timestamp_time: u64,
+    pub timestamp_id: WzutBytes,
+}
+
+/// `wzut_publisher_delete`.
+#[repr(C)]
+pub struct WzutPublisherDelete {
     pub attachment: WzutBytes,
     pub timestamp_time: u64,
     pub timestamp_id: WzutBytes,
@@ -129,6 +138,8 @@ pub struct WzutQueryReply {
     pub keyexpr: *const c_char,
     pub payload: WzutBytes,
     pub is_error: i8,
+    pub sample_kind: i8,
+    pub attachment: WzutBytes,
 }
 
 /// `wzut_get`.
@@ -179,6 +190,9 @@ pub struct WzutAdapter {
     pub session_close: Option<End>,
     pub session_zid:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *mut u8, *mut usize, Detail) -> c_int>,
+    pub timestamp_new: Option<
+        unsafe extern "C" fn(Ctx, *mut c_void, *mut u64, *mut u8, *mut usize, Detail) -> c_int,
+    >,
     pub keyexpr_declare:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const c_char, Out, Detail) -> c_int>,
     pub keyexpr_undeclare: Option<End>,
@@ -189,7 +203,7 @@ pub struct WzutAdapter {
     pub publisher_put:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutPublisherPut, Detail) -> c_int>,
     pub publisher_delete:
-        Option<unsafe extern "C" fn(Ctx, *mut c_void, WzutBytes, Detail) -> c_int>,
+        Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutPublisherDelete, Detail) -> c_int>,
     pub session_put:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutSessionPut, Detail) -> c_int>,
     pub session_delete:
@@ -415,6 +429,17 @@ fn c_number(value: Option<u64>, what: &str) -> Result<i64, Failure> {
     })
 }
 
+/// The `len` bytes of a node's id a program wrote into `id`.
+fn written_id(id: &[u8; 16], len: usize) -> Result<Bytes, Failure> {
+    let id = id.get(..len).ok_or_else(|| {
+        Failure::with_detail(
+            TmpResult::Failed,
+            "the adapter wrote a zenoh id past 16 bytes",
+        )
+    })?;
+    Bytes::from_slice(id).map_err(|_| Failure::new(TmpResult::ResourcesExhausted))
+}
+
 fn c_flag(value: Option<bool>) -> i8 {
     value.map_or(-1, i8::from)
 }
@@ -496,13 +521,29 @@ impl Adapter for CAdapter {
         answered(|detail| unsafe {
             zid(context, session.pointer, id.as_mut_ptr(), &mut len, detail)
         })?;
-        let id = id.get(..len).ok_or_else(|| {
-            Failure::with_detail(
-                TmpResult::Failed,
-                "the adapter wrote a zenoh id past 16 bytes",
+        written_id(&id, len)
+    }
+
+    fn timestamp_new(&mut self, session: &mut CEntity) -> Result<(u64, Bytes), Failure> {
+        let Some(make) = self.functions.timestamp_new else {
+            return Err(Failure::unsupported());
+        };
+        let mut time = 0u64;
+        let mut id = [0u8; 16];
+        let mut len = 0usize;
+        let context = self.functions.context;
+        // SAFETY: the program's function, with a time, 16 bytes and their count to write.
+        answered(|detail| unsafe {
+            make(
+                context,
+                session.pointer,
+                &mut time,
+                id.as_mut_ptr(),
+                &mut len,
+                detail,
             )
         })?;
-        Bytes::from_slice(id).map_err(|_| Failure::new(TmpResult::ResourcesExhausted))
+        Ok((time, written_id(&id, len)?))
     }
 
     fn keyexpr_declare(
@@ -542,6 +583,7 @@ impl Adapter for CAdapter {
             congestion: c_code(request.congestion.map(|c| c as u8)),
             express: c_flag(request.express),
             reliability: c_code(request.reliability.map(|r| r as u8)),
+            advanced: c_flag(request.advanced),
         };
         let context = self.functions.context;
         Self::make(kind::PUBLISHER, |out, detail| {
@@ -583,10 +625,14 @@ impl Adapter for CAdapter {
         let Some(delete) = self.functions.publisher_delete else {
             return Err(Failure::unsupported());
         };
-        let attachment = c_optional_bytes(&request.attachment);
+        let delete_request = WzutPublisherDelete {
+            attachment: c_optional_bytes(&request.attachment),
+            timestamp_time: request.timestamp_time.unwrap_or_default(),
+            timestamp_id: c_optional_bytes(&request.timestamp_id),
+        };
         let context = self.functions.context;
         // SAFETY: the program's function; every pointer lives for the call.
-        answered(|detail| unsafe { delete(context, publisher.pointer, attachment, detail) })
+        answered(|detail| unsafe { delete(context, publisher.pointer, &delete_request, detail) })
     }
 
     fn session_put(
@@ -712,6 +758,8 @@ impl Adapter for CAdapter {
             keyexpr: pointer_of(&keyexpr),
             payload: c_bytes(&request.payload),
             is_error: c_flag(request.is_error),
+            sample_kind: c_code(request.sample_kind.map(|kind| kind as u8)),
+            attachment: c_optional_bytes(&request.attachment),
         };
         let context = self.functions.context;
         // SAFETY: the program's function; every pointer lives for the call.
@@ -1001,6 +1049,7 @@ mod tests {
     use wz_conformance_ut::tmp::tmp_req_session_close::TmpReqSessionClosePayload;
     use wz_conformance_ut::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
     use wz_conformance_ut::tmp::tmp_req_session_zid::TmpReqSessionZidPayload;
+    use wz_conformance_ut::tmp::tmp_req_timestamp_new::TmpReqTimestampNewPayload;
     use wz_conformance_ut::tmp::tmp_request::TmpRequest;
     use wz_conformance_ut::tmp::tmp_upper_pdu::TmpUpperPdu;
 
@@ -1112,6 +1161,7 @@ mod tests {
             session_open: Some(open),
             session_close: Some(close),
             session_zid: Some(zid),
+            timestamp_new: None,
             keyexpr_declare: None,
             keyexpr_undeclare: None,
             publisher_declare: None,
@@ -1317,6 +1367,53 @@ mod tests {
         drop(executor);
         // SAFETY: made by `Box::into_raw` above, and no function is called after.
         drop(unsafe { Box::from_raw(context.cast::<Record>()) });
+    }
+
+    unsafe extern "C" fn stamp(
+        context: Ctx,
+        _session: *mut c_void,
+        time: *mut u64,
+        id: *mut u8,
+        len: *mut usize,
+        _detail: Detail,
+    ) -> c_int {
+        // SAFETY: a time, 16 bytes and their count to write, the header's.
+        unsafe {
+            *time = 7;
+            id.copy_from_nonoverlapping([4u8, 5].as_ptr(), 2);
+            *len = if record(context).takes { 17 } else { 2 };
+        }
+        0
+    }
+
+    #[test]
+    fn a_made_timestamp_is_the_confirms_and_an_id_past_16_bytes_is_a_failure() {
+        let context = Box::into_raw(Box::<Record>::default());
+        let mut functions = functions(context);
+        functions.timestamp_new = Some(stamp);
+        let mut executor = executor(functions);
+        confirm(executor.receive(&command(1, open_request())));
+        let make = TmpRequest::TIMESTAMPNEW(TmpReqTimestampNewPayload { session: 1 });
+        let made = confirm(executor.receive(&command(2, make.clone())));
+        let id = made.timestamp_id.as_ref().map(|id| id.as_slice());
+        assert_eq!(
+            (made.result, made.timestamp_time, id),
+            (TmpResult::Ok, Some(7), Some(&[4u8, 5][..]))
+        );
+        // SAFETY: no function runs while the record is written.
+        unsafe { (*context).takes = true };
+        let past = confirm(executor.receive(&command(3, make)));
+        assert_eq!(
+            (past.result, past.timestamp_time, detail(&past)),
+            (
+                TmpResult::Failed,
+                None,
+                "the adapter wrote a zenoh id past 16 bytes"
+            )
+        );
+        drop(executor);
+        // SAFETY: made by `Box::into_raw` above, and no function is called after.
+        drop(unsafe { Box::from_raw(context) });
     }
 
     fn bytes(value: &[u8]) -> WzutBytes {

@@ -5136,6 +5136,13 @@ pub struct Discarded {
 }
 
 impl Discarded {
+    /// The discarded message, or the refusal of a row that could not be read
+    /// again, for a holder that keeps something of what the message said; `None`
+    /// for a receipt already spent. Reading it discharges nothing.
+    pub fn message(&self) -> Option<&Result<PassiveFrame, ReadAgainRefused>> {
+        self.frame.as_ref()
+    }
+
     /// Take the discarded message, discharging the obligation to account for
     /// it: `None` for a receipt already spent, which counts nothing again.
     ///

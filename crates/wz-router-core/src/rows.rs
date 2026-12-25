@@ -71,6 +71,16 @@ impl<T> SharedVec<T> {
         }
     }
 
+    /// None yet, and a leaf that holds the first `room` without growing.
+    #[cfg(feature = "router")]
+    fn with_room(room: usize) -> Self {
+        Self {
+            root: Some(Arc::new(Node::Leaf(Vec::with_capacity(room.min(WIDTH))))),
+            height: 0,
+            len: 0,
+        }
+    }
+
     /// Where `at` goes in a node `level` levels above the leaves.
     fn turn(at: usize, level: u32) -> usize {
         (at >> (BITS * level)) & (WIDTH - 1)
@@ -201,6 +211,17 @@ impl<T> Rows<T> {
     pub(crate) const fn new() -> Self {
         Self {
             slots: SharedVec::new(),
+            free: None,
+            held: 0,
+        }
+    }
+
+    /// No row, and room for the first `room`, up to a leaf of them.
+    // The face table alone knows how many come.
+    #[cfg(feature = "router")]
+    pub(crate) fn with_room(room: usize) -> Self {
+        Self {
+            slots: SharedVec::with_room(room),
             free: None,
             held: 0,
         }
@@ -340,6 +361,15 @@ impl Chains {
     pub(crate) const fn new() -> Self {
         Self {
             heads: SharedVec::new(),
+            mask: 0,
+        }
+    }
+
+    /// [`Rows::with_room`] for the chains of so many rows.
+    #[cfg(feature = "router")]
+    pub(crate) fn with_room(room: usize) -> Self {
+        Self {
+            heads: SharedVec::with_room(room),
             mask: 0,
         }
     }

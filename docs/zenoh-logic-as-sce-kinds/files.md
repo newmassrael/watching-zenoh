@@ -413,6 +413,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/listener_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/atomic_tx.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/atomic_tx/on_a_group.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/compression.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_serial.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_unixpipe.rs` | excluded: test | Test-only file by its name. |
@@ -1500,6 +1501,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/face_table.rs` | S10 | |
 | `crates/wz-session-core/src/face_table/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/facilities.rs` | S3 | |
+| `crates/wz-session-core/src/few.rs` | S3 | |
 | `crates/wz-session-core/src/filter_verdicts.rs` | S2 | |
 | `crates/wz-session-core/src/filter_verdicts/held.rs` | S2 | |
 | `crates/wz-session-core/src/foreign_version.rs` | S10 | |

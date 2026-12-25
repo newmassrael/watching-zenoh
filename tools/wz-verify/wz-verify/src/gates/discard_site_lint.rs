@@ -744,6 +744,12 @@ pub const ALLOWED: &[Allowed] = &[
         "an exchange still open whose request's row no list holds any more (`forget_open`); the row was counted as lost when the ceiling took it, and a final that closes the exchange later names no request, as it would to a walk that began at the oldest row held",
     ),
     (
+        "wz-capture/agg.rs",
+        "table.retain(|_, history| {",
+        at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        "a key id that names nothing now and named nothing for any row still held (`KeyexprSpaces::forget_unread`): what it named was read by rows a ceiling took, and each was counted as lost when it was. An id that names something stays",
+    ),
+    (
         "wz-capture/ordered_fold.rs",
         "cuts.remove(1);",
         at("wz-capture/ordered_fold.rs", "stats.messages_folded += F::PLANES"),

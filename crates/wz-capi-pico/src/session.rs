@@ -603,15 +603,9 @@ const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::Grou
 /// handle. `policies` is what the config's doors stated (`ConfigState::policies`), written over
 /// the build's policies and the limits a session opens under ([`opening_limits`],
 /// [`PolicyStatements::compose_into`]); `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of
-/// it. The doors check a change through this before they keep it, so they and the open cannot
-/// judge a config differently. Only the policies' doors, the scout and the tests resolve a config
-/// apart from an open, which composes in place through `resolve_open`.
-#[cfg(any(
-    test,
-    feature = "config-policy",
-    feature = "scout",
-    feature = "scout-mcu"
-))]
+/// it. Only the scout and the tests resolve a config apart from an open, which composes in place
+/// through `resolve_open`: a door judges a change by itself and composes nothing.
+#[cfg(any(test, feature = "scout", feature = "scout-mcu"))]
 pub(crate) fn resolve_snapshots(
     policies: &PolicyStatements,
 ) -> Result<(SessionPolicy, SessionLimits), ZResult> {
@@ -693,7 +687,7 @@ const _: () = assert!(
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the
-/// doors' check and the open share; on a refusal what was written is no resolution.
+/// scout and the open share; on a refusal what was written is no resolution.
 fn compose_snapshots(
     policies: &PolicyStatements,
     limits: &mut SessionLimits,
@@ -2394,18 +2388,18 @@ fn open_persistence(
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
-        const RUN: core::ops::RangeInclusive<u8> =
-            Z_CONFIG_CONNECT_TIMEOUT_KEY..=Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
+        const FIRST: u8 = Z_CONFIG_CONNECT_TIMEOUT_KEY;
+        const LAST: u8 = Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
         let keys = [
             Z_CONFIG_LISTEN_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
             Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
         ];
-        debug_assert!(keys.iter().all(|key| RUN.contains(key)));
-        // Most configs state none of the four, which follow one another: one walk of the rows
-        // tells it.
-        if cfg.entries.holds_any(RUN) {
+        debug_assert!(keys.iter().all(|key| (FIRST..=LAST).contains(key)));
+        // Most configs state none of the four, which follow one another: one read of the keys'
+        // word tells it.
+        if cfg.entries.may_hold_any::<FIRST, LAST>() {
             keys.map(|key| cfg.get(key))
         } else {
             [None; 4]
@@ -8871,7 +8865,7 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each
 /// node that dialled it, and has none to send while nobody did; zenoh-pico's writes it on its
 /// listening socket, which takes no write, and answers that send's failure: the cell
-/// `zp_send_keep_alive 0 scene-listener`. A null session answers
+/// `z_open 0 scene-listener-keep-alive`. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
