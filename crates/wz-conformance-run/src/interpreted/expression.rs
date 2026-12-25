@@ -86,6 +86,8 @@ pub(super) enum Expression {
     Variable(usize),
     Read(Place),
     Not(Box<Expression>),
+    /// How many octets or items a byte string or a list holds.
+    Length(Place),
     Of(Operator, Box<(Expression, Expression)>),
 }
 
@@ -322,6 +324,10 @@ impl Expression {
                 Err(format!("{} may be absent", place.text))
             }
             Expression::Read(place) => of(&place.of),
+            Expression::Length(place) => match &place.of {
+                Type::Octets(_) | Type::List(..) if !place.is_optional => Ok(Kind::Number),
+                _ => Err(format!("{} is of no length", place.text)),
+            },
             Expression::Not(held) => match held.kind(variables)? {
                 Kind::Bool => Ok(Kind::Bool),
                 _ => Err("denies what is no truth value".to_string()),
@@ -337,6 +343,9 @@ impl Expression {
             Expression::Of(operator, sides) => {
                 let left = sides.0.kind(variables)?;
                 let right = sides.1.kind(variables)?;
+                if (operator, &left, &right) == (&Operator::Plus, &Kind::Text, &Kind::Text) {
+                    return Ok(Kind::Text);
+                }
                 let (asked, gives) = match operator {
                     Operator::Or | Operator::And => (Kind::Bool, Kind::Bool),
                     Operator::Equal | Operator::Unequal => (left.clone(), Kind::Bool),
@@ -374,6 +383,13 @@ impl Expression {
                 Some(Held::Tag(case)) => Ok(Scalar::Other(Datum::Variant(case.to_string()))),
                 None => Err(format!("{} is absent", place.text)),
             },
+            Expression::Length(place) => match place.read(taken)? {
+                Some(Held::Value(Datum::Octets(octets))) => {
+                    Ok(Scalar::Number(octets.len() as i128))
+                }
+                Some(Held::Value(Datum::List(items))) => Ok(Scalar::Number(items.len() as i128)),
+                _ => Err(format!("{} is of no length", place.text)),
+            },
             Expression::Not(held) => Ok(Scalar::Bool(!held.holds(variables, taken)?)),
             Expression::Of(operator, held) if matches!(held.1, Expression::Null) => {
                 let Expression::Read(place) = &held.0 else {
@@ -397,8 +413,12 @@ impl Expression {
                 Ok(Scalar::Bool(left != right))
             }
             Expression::Of(operator, held) => {
-                let (Scalar::Number(left), Scalar::Number(right)) = sides(held)? else {
-                    return Err("reckons with what is no number".to_string());
+                let (left, right) = match (operator, sides(held)?) {
+                    (Operator::Plus, (Scalar::Text(left), Scalar::Text(right))) => {
+                        return Ok(Scalar::Text(left + &right));
+                    }
+                    (_, (Scalar::Number(left), Scalar::Number(right))) => (left, right),
+                    _ => return Err("reckons with what is no number".to_string()),
                 };
                 let number = match operator {
                     Operator::Less => return Ok(Scalar::Bool(left < right)),
@@ -507,6 +527,12 @@ impl Parser<'_> {
         let (word, rest) = self
             .rest
             .split_at(self.rest.find(ends).unwrap_or(self.rest.len()));
+        if let ("len", Some(held)) = (word, rest.strip_prefix('(')) {
+            let (text, rest) = held.split_once(')').ok_or_else(|| self.wrong())?;
+            let place = Place::parse(text, self.names)?.ok_or_else(|| self.wrong())?;
+            self.rest = rest;
+            return Ok(Expression::Length(place));
+        }
         let expression = if let Some(place) = Place::parse(word, self.names)? {
             Expression::Read(place)
         } else if word.starts_with(|c: char| c.is_ascii_digit()) {
@@ -532,6 +558,7 @@ impl Parser<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::value::{Field, Record};
     use super::*;
 
     fn variables() -> (Vec<(String, Type)>, Vec<Datum>) {
@@ -585,7 +612,13 @@ mod tests {
         ] {
             assert_eq!(value(text), Ok(Scalar::Bool(expected)), "{text}");
         }
-        assert_eq!(value("'x'"), Ok(Scalar::Text("x".to_string())));
+        for (text, expected) in [("'x'", "x"), ("name + '/' + name", "a b/a b")] {
+            assert_eq!(
+                value(text),
+                Ok(Scalar::Text(expected.to_string())),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -613,6 +646,8 @@ mod tests {
             "name < name",
             "on + 1",
             "held + 1",
+            "name + n",
+            "name - name",
         ] {
             let refused = value(text).unwrap_err();
             assert!(
@@ -694,6 +729,17 @@ mod tests {
         assert!(Expression::parse("m.arm.arm === transport_message_arm_tag.none", &names).is_err());
         assert!(Expression::parse("m.arm.arm === none.open", &names).is_err());
 
+        let length = |text: &str| {
+            let (length, kind) = Expression::parse(text, &names)?;
+            assert_eq!(kind, Kind::Number);
+            length.value(&[], &taken)
+        };
+        let messages = "len(_event.data.batch.messages) + 1";
+        assert_eq!(length(messages), Ok(Scalar::Number(2)));
+        for of_none in ["len(m.arm)", "len(m)", "len(1)", "len(m.arm"] {
+            assert!(length(of_none).is_err(), "{of_none}");
+        }
+
         let version = "m.arm.version === 9";
         let unproven = Expression::parse(version, &names).unwrap_err();
         assert!(unproven.contains("proves the case of m.arm"), "{unproven}");
@@ -724,11 +770,27 @@ mod tests {
 
     #[test]
     fn a_value_that_may_be_absent_is_read_only_where_a_test_proves_it() {
-        let init = super::super::codec_named("transport_init").unwrap();
-        let names = Names::default().with("init", Type::Record(init.record()));
-        let names = names.unwrap();
-        let sized = init.decode(&[0x41, 9, 0x02, 0xaa, 0x0a, 0, 2]).unwrap();
-        let plain = init.decode(&[0x01, 9, 0x02, 0xaa]).unwrap();
+        let field = |id: &str, of: Type, optional: bool| Field {
+            id: id.to_string(),
+            of,
+            optional,
+        };
+        let record = |fields: Vec<Field>| {
+            let name = "written".to_string();
+            Type::Record(Arc::new(Record { name, fields }))
+        };
+        let sizes = record(vec![field("batch_size", Type::Integer(65535), false)]);
+        let init = record(vec![
+            field("version", Type::Integer(255), false),
+            field("sizes", sizes, true),
+        ]);
+        let names = Names::default().with("init", init).unwrap();
+        let init = |sizes: Option<Datum>| {
+            let version = ("version".to_string(), Some(Datum::Integer(9)));
+            Datum::Record(vec![version, ("sizes".to_string(), sizes)])
+        };
+        let size = ("batch_size".to_string(), Some(Datum::Integer(512)));
+        let (sized, plain) = (init(Some(Datum::Record(vec![size]))), init(None));
         let of = |text: &str| Expression::parse(text, &names).unwrap().0;
         let (there, absent) = (of("init.sizes !== null"), of("init.sizes === null"));
         for (held, is_there) in [(&sized, true), (&plain, false)] {

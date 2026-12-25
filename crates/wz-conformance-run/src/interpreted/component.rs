@@ -488,7 +488,7 @@ impl ComponentMachine for Machine {
         self.is_over = !given;
         self.variables = variables;
         if given {
-            let entered = self.enter(&context, component.initial);
+            let entered = self.follow(&context, Some(component.initial));
             self.settle(&context, entered);
         }
         self.context = Some(context);
@@ -567,16 +567,17 @@ impl Machine {
     ) -> Result<(), String> {
         let taken = message.map(|message| (MESSAGE, message));
         self.run(context, &branch.content, taken.as_slice())?;
-        match branch.target {
-            None => Ok(()),
-            Some(target) => self.enter(context, target),
-        }
+        self.follow(context, branch.target)
     }
 
-    /// Enters the state `at`, and goes on by its branches with no event as long as one is open.
-    fn enter(&mut self, context: &ComponentContext, at: usize) -> Result<(), String> {
+    /// Enters the state `next`, where a branch leads to one, and goes on by the branches with no
+    /// event as long as one is open: a branch that stays may open one too (P4).
+    fn follow(
+        &mut self,
+        context: &ComponentContext,
+        mut next: Option<usize>,
+    ) -> Result<(), String> {
         let component = Arc::clone(&self.component);
-        let mut next = Some(at);
         for _ in 0..EVENTLESS {
             if let Some(at) = next {
                 self.state = at;
@@ -836,6 +837,7 @@ mod tests {
         let states = r#"
             <state id="a">
               <onentry><sce:start-timer timer="bare" duration="50ms"/></onentry>
+              <transition cond="n === 16" target="b"><sce:setverdict value="inconclusive"/></transition>
               <transition sce:receive="ut"><assign location="n" expr="n * 2"/></transition>
               <transition sce:timeout="bare" cond="n === 8" target="b">
                 <sce:setverdict value="pass"/>
@@ -848,6 +850,13 @@ mod tests {
         assert_eq!((result.verdict, result.ended_at), (Verdict::Pass, 50_000));
         let result = run(component("", states).unwrap(), sends[..2].to_vec(), &[]);
         assert_eq!(result.verdict, Verdict::Fail);
+        // The branch with no event is taken as soon as a branch that stays opens it.
+        let sends = [10, 20, 30, 40].map(|at| (at, confirm(1, 0)));
+        let result = run(component("", states).unwrap(), sends.to_vec(), &[]);
+        assert_eq!(
+            (result.verdict, result.ended_at),
+            (Verdict::Inconclusive, 40_000)
+        );
     }
 
     #[test]
