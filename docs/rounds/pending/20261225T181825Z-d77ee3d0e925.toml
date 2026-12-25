@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Upstream's own tests over the cooperative engine were read by the hosted night alone. That night has no hour of its own: it begins when main has moved and a run is free, and none had begun for most of a day while main took dozens of landings. The postsubmit tier now asks the lane's six parts after a landing that moves what they read. A pass says only that no file of the suite did less than its row, so each unit brings back its report, where the count of each file stands.
+'''
+changes = '''
+- scripts/lib/postsubmit_forms.py: Z8c among the lanes of the set, and the report a unit of it leaves
+- docs/agent-reference.md: the lane named among them
+'''
+verification = '''
+- postsubmit_forms.py --selftest: 208 cases, exit 0; the static gates a branch runs before it lands: exit 0
+- the lane was not run on the fleet yet
+'''
+carry = '''
+- The six parts took 84 minutes of hosted machines in the last night: where the night of the fleet is planned by what moved, this lane is asked there and not at each landing
+'''
