@@ -385,7 +385,6 @@ impl Meta {
             generation: floor,
             link: 0,
             state: State::Live,
-            keep: false,
         }
     }
 
