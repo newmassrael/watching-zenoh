@@ -1354,9 +1354,6 @@ impl ShapeRegion {
         limits: &SessionLimits,
         holds: &crate::engine::OpenHolds,
     ) -> Result<Self, ArenaRefused> {
-        let Some(handles) = shape.handles() else {
-            return Err(ArenaRefused::TooLarge);
-        };
         let mut plan = region_plan();
         let asked = LaidLimits::of(limits);
         tried!(crate::engine::lay_out_open(
@@ -1366,6 +1363,9 @@ impl ShapeRegion {
             asked,
             &CountedRows::of(asked)
         ));
+        let Some(handles) = shape.handles() else {
+            return Err(ArenaRefused::TooLarge);
+        };
         Ok(Self {
             plan: plan.laid,
             handles: tried!(Count::of(handles)),
@@ -6476,6 +6476,33 @@ mod tests {
             plan.rows().count(),
             (MOST_PLACE_ROWS + 1) * usize::from(!false),
             "a row for each table and one for their records"
+        );
+    }
+
+    /// A region keeps every number of its shape as the shape states it, and a shape of a number past
+    /// the 32 bits it holds is refused as past the address space, not kept as the smaller one a
+    /// session of that number would then take the region by. Turned red by a number left out or put
+    /// under another's name, or by a count cut to its low bits.
+    #[test]
+    fn a_region_keeps_its_shape_whole_or_refuses_it() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let most = u32::MAX as usize;
+        let shape = PlanShape {
+            dials: 1,
+            listens: most,
+            groups: 3,
+            max_faces: 4,
+            accept_pending: 5,
+            ..PlanShape::dial_only(1, 1024, &policy)
+        };
+        assert_eq!(ShapeCounts::of(&shape).map(|kept| kept.shape()), Ok(shape));
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            ShapeCounts::of(&PlanShape {
+                listens: most + 2,
+                ..shape
+            }),
+            Err(ArenaRefused::TooLarge)
         );
     }
 

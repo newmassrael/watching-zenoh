@@ -1625,25 +1625,6 @@ fn a_sets_lookup_place_is_asked_of_the_sessions_that_look_up_alone() {
     assert!(!taken(0, looks, Some(place(40))), "another shape");
 }
 
-/// A shape that states a number past the 32 bits a region holds is refused as past the address space
-/// when its region is laid out, not kept as a smaller one that a session of that smaller number would
-/// take. Turned red by a count cut to its low bits.
-#[cfg(target_pointer_width = "64")]
-#[test]
-fn a_region_of_a_shape_past_what_it_holds_is_refused() {
-    use crate::arena::HeldPlaces;
-
-    let shape = crate::arena::PlanShape {
-        dials: (1 << 32) + 1,
-        ..dialer_client(1).shape()
-    };
-    assert_eq!(
-        SimEngine::open_region_over::<SimLinks>(shape, &SessionLimits::BUILD, HeldPlaces::NONE)
-            .err(),
-        Some(ArenaRefused::TooLarge)
-    );
-}
-
 /// A region of a set costs an image no more than its offsets, its counts and its shape in 32 bits
 /// each: a build carries one for each shape of session over each stack it opens. Turned red by a
 /// region that keeps a wider word, a refusal it never has, or what its set holds once.
