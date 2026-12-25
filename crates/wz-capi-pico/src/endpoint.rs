@@ -8,7 +8,6 @@
 //! apart.
 
 use wz_capi_coop::open_source::RowText;
-use wz_session_core::caps::MAX_LOCATOR_LEN;
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::endpoint::EndpointView;
 use wz_session_core::endpoint::{read_endpoint, Scheme};
