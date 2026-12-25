@@ -19325,41 +19325,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lock held, so a sink may reach back into the session. One caller hands them out at a time
     /// (`DeclWatches::tell`), so no event is handed to a sink out for another call: a caller that
     /// finds the hand-out taken, on another thread or below on its own stack, leaves what is owed
-    /// to it, and that caller looks again once it lets go.
+    /// to it, and that caller asks after each call whether anything is owed still, with the
+    /// session's lock taken again only where something is.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
     #[inline(never)]
     fn tell_decl_watches(&self) {
-        let mut told = decl_watch::Told::default();
-        while self.decl_watches.owes() {
-            let Some(_telling) = self.decl_watches.tell() else {
-                return;
-            };
-            let closed = self.deliveries.within(|_| loop {
-                let call = match self.live() {
-                    Some(core) => core.0.decl_watches.next_call_on(&core.0.faces, &mut told),
-                    None => break true,
-                };
-                let Some(call) = call else {
-                    break false;
-                };
-                let handed_back = call.hand(told.event());
-                call.end();
-                // The undeclare that waits for the call takes the sink back once told. With one
-                // thread no undeclare waits on a call.
-                #[cfg(feature = "threads")]
-                if handed_back {
-                    self.deliveries.tell_let_go();
-                }
-                #[cfg(not(feature = "threads"))]
-                let _ = handed_back;
-            });
-            if closed {
-                return;
-            }
+        let mut claim = self.decl_watches.tell();
+        if claim.is_none() {
+            return;
         }
+        let mut told = decl_watch::Told::default();
+        self.deliveries.within(|_| {
+            while let Some(telling) = claim.take() {
+                // A session closed since tells no watch, and the claim goes with it.
+                let Some(core) = self.live() else {
+                    return;
+                };
+                let call = core.0.decl_watches.next_call_on(&core.0.faces, &mut told);
+                drop(core);
+                if let Some(call) = call {
+                    let handed_back = call.hand(told.event());
+                    call.end();
+                    // The undeclare that waits for the call takes the sink back once told. With one
+                    // thread no undeclare waits on a call.
+                    #[cfg(feature = "threads")]
+                    if handed_back {
+                        self.deliveries.tell_let_go();
+                    }
+                    #[cfg(not(feature = "threads"))]
+                    let _ = handed_back;
+                }
+                claim = telling.goes_on();
+            }
+        });
     }
 
     /// See the build with declaration watches: one without holds none to tell.
