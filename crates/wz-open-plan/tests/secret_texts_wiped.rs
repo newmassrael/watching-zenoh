@@ -11,7 +11,7 @@
 mod freed_secret;
 
 use freed_secret::{left_by, FreedSecrets};
-use wz_open_plan::zenoh_config::{EndpointTexts, SecretText, ZenohNodeConfig};
+use wz_open_plan::zenoh_config::{SecretEndpoints, SecretText, ZenohNodeConfig};
 
 #[global_allocator]
 static GLOBAL: FreedSecrets = FreedSecrets;
@@ -20,7 +20,7 @@ const SECRETS: &[&[u8]] = &[b"0badc0de-key", b"0badc0de-word"];
 
 /// A credential and an endpoint's key are wiped where they were read, and in every type that holds
 /// them. Turned red by a document dropped as it is (`WipedDocument`), a `Drop` left off
-/// `SecretText` or `EndpointTexts`, or a decoded text that grows (`HeapText::with_room`).
+/// `SecretText` or `SecretEndpoints`, or a decoded text that grows (`HeapText::with_room`).
 #[test]
 fn a_document_read_and_dropped_leaves_no_secret() {
     let text = r#"{
@@ -46,7 +46,7 @@ fn a_document_read_and_dropped_leaves_no_secret() {
 /// that wipes what it hands over.
 #[test]
 fn a_list_taken_apart_keeps_its_texts() {
-    let texts = EndpointTexts::from(vec![String::from("tcp/h:1"), String::from("udp/h:2")]);
+    let texts = SecretEndpoints::from(vec![String::from("tcp/h:1"), String::from("udp/h:2")]);
     assert_eq!(texts, texts.clone().into_iter().collect::<Vec<_>>());
     assert_eq!(Vec::<String>::from(texts), ["tcp/h:1", "udp/h:2"]);
 }

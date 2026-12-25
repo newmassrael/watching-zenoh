@@ -6,10 +6,16 @@
 //! A tap is told of each read the lower tester made of a link and each write it made to it, with
 //! the octets the socket gave or took and the instant of the run's clock: the length before a
 //! message, both writes of a split, and a message read in as many pieces as the stack delivered
-//! it in. Nothing a tap does reaches the run; a capture of the test link is one.
+//! it in. A capture of the test link is a tap. A tap that cannot keep what it is told says so,
+//! which is a fault of the test system ([`crate::fault::Fault::Untapped`]) and changes nothing on
+//! the link.
+//!
+//! What a tap is told of one link in one direction is counted from 0, in the order it is told,
+//! and a [`TapSpan`] names a message by the first and the last of those counts it crossed as.
 
+use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Which way octets crossed a link.
@@ -45,8 +51,46 @@ pub trait Tap: Send + Sync {
     /// the clock the adapter was made on: read just before a write and just after a read. A
     /// message the run receives is timed by the same reading as the read of its last piece, so
     /// the run's instant of it and the tap's are one.
-    fn octets(&self, link: &TappedLink, direction: Direction, at: Duration, octets: &[u8]);
+    ///
+    /// An error says the tap did not keep them. A refused call is counted as any other.
+    fn octets(
+        &self,
+        link: &TappedLink,
+        direction: Direction,
+        at: Duration,
+        octets: &[u8],
+    ) -> io::Result<()>;
 }
+
+/// The reads or writes of one link that one message crossed as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TapSpan {
+    /// The system port of the link ([`TappedLink::port`]).
+    pub link: String,
+    /// Which way the message crossed.
+    pub direction: Direction,
+    /// The count of the message's first read or write, among those of the link in this
+    /// direction, from 0.
+    pub first: u64,
+    /// The count of its last, `first` for a message that crossed whole.
+    pub last: u64,
+}
+
+/// One message that reached the adapter from the run or the run from the adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crossed {
+    /// The system port.
+    pub port: String,
+    /// Which way.
+    pub direction: Direction,
+    /// Where its octets are; none for a message no octets of a link carried: a value of an
+    /// adapter control port, or a send that was not carried.
+    pub octets: Option<TapSpan>,
+}
+
+/// The messages that crossed the adapter, in the order they crossed, shared with the caller
+/// while the run owns the adapter.
+pub type Crossings = Arc<Mutex<Vec<Crossed>>>;
 
 /// A tap, and how it names the link it is given to.
 #[derive(Clone)]
