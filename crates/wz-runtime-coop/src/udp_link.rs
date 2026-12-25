@@ -2359,6 +2359,43 @@ mod tests {
         );
     }
 
+    /// A datagram that is no `InitSyn`, from a source the port holds no link to, opens no link and
+    /// takes no row: with room for one peer, each is counted a stray, and the `InitSyn` behind
+    /// them opens the one link. The first is what a peer whose session this listener lost goes on
+    /// sending, and that peer is taken once it opens anew. Turned red by a port that gives a row
+    /// to a source for a datagram that opens nothing, which the source's address alone, never
+    /// proven, would fill the table with.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_port_gives_no_row_for_a_datagram_that_opens_no_session() {
+        // A KeepAlive, an `InitAck`, which answers a dial and opens nothing, and no byte at all.
+        const OPEN_NOTHING: [&[u8]; 3] = [&[0x04], &[0x21, 0x09], &[]];
+        let port = shared(
+            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
+        );
+        for (before, bytes) in (0..).zip(OPEN_NOTHING) {
+            assert_eq!(port.strays(), before);
+            queued_from(&port.socket, bytes, Sender::Stranger);
+            assert!(
+                UdpPort::take_fresh(&port)
+                    .expect("the socket reads")
+                    .is_none(),
+                "{bytes:?} opens no link"
+            );
+        }
+        assert_eq!(port.strays(), 3, "each is counted");
+        queued_from(&port.socket, SYN, Sender::Stranger);
+        let peer = UdpPort::take_fresh(&port)
+            .expect("the socket reads")
+            .expect("the row is free for the source that opens");
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), STRANGER))),
+            "its link reads its InitSyn first, and none of what came before"
+        );
+    }
+
     /// A link's socket of its own posts its receives into the buffer as its platform socket does,
     /// and a share of a port, which its port reads, is lent the datagram in the call and posts
     /// nothing. CONTROL: the receive posted finds nothing before it completes. Turned red by a
