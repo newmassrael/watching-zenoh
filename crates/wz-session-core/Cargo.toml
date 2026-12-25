@@ -227,6 +227,8 @@ carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []
 carries-handshake-regions = []
+# The Close a link keeps behind a frame its stream took part of, in a build of one record a link:
+# no policy's code, which every build has (`close-tells-peers`).
 carries-close-tells-peers = []
 carries-initial-final-every-peer-link = []
 carries-ext-body-rules = []

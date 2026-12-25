@@ -5578,10 +5578,9 @@
 "wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 task-attributes" = ""
 "wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 time-base" = ""
 
-# A session's close tells the peer of each of its links with a Close where its session states
-# `close-tells-peers` on, and not where it states off, read off what the closing session's transport
-# hands its program, between sessions of the simulated world of `it` (`files::close_tells_peers::`);
-# the legs of `it` with the policy door and without the capability hold its refusal of on.
+# A session's close tells the peer of each of its links with a Close unless its session states
+# `close-tells-peers` off, read off what the closing session's transport hands its program, between
+# sessions of the simulated world of `it` (`files::close_tells_peers::`).
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5" = "wz-capi-pico|hook|files::close_tells_peers::|"
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 app-transport" = ""
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 close-tells-peers" = ""

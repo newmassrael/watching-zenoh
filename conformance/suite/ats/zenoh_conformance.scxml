@@ -30,6 +30,8 @@
   <sce:import kind="test-case" src="cases/tp_frag_2.scxml" as="TpFrag2"/>
   <sce:import kind="test-case" src="cases/tp_frag_3.scxml" as="TpFrag3"/>
   <sce:import kind="test-case" src="cases/tp_frag_4.scxml" as="TpFrag4"/>
+  <sce:import kind="test-case" src="cases/tp_join_1.scxml" as="TpJoin1"/>
+  <sce:import kind="test-case" src="cases/tp_join_2.scxml" as="TpJoin2"/>
   <sce:import kind="test-case" src="cases/tp_push_1.scxml" as="TpPush1"/>
   <sce:import kind="test-case" src="cases/tp_push_2.scxml" as="TpPush2"/>
   <sce:import kind="test-case" src="cases/tp_decl_1.scxml" as="TpDecl1"/>
@@ -54,6 +56,8 @@
   <sce:module-parameter id="X_TEST_METHOD" type="string[11]" value="coordinated"/>
   <sce:module-parameter id="X_IUT_LOCATORS" type="string[255]" value=""/>
   <sce:module-parameter id="X_LT_LOCATORS" type="string[255]" value=""/>
+  <sce:module-parameter id="X_GROUP_LOCATOR" type="string[255]" value=""/>
+  <sce:module-parameter id="X_LT_GROUP_INTERFACE" type="string[64]" value=""/>
   <sce:module-parameter id="X_TEST_LINK_INTERFACE" type="string[64]" value=""/>
   <sce:module-parameter id="X_TMP_CHANNEL_KIND" type="string[17]" value="network-interface"/>
   <sce:module-parameter id="X_TMP_CHANNEL" type="string[64]" value=""/>
@@ -88,6 +92,8 @@
   <sce:execute test-case="TpFrag2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpFrag3" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, t-patch)"/>
   <sce:execute test-case="TpFrag4" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpJoin1" guard="60s" requires="t-mcast"/>
+  <sce:execute test-case="TpJoin2" guard="60s" requires="t-mcast"/>
   <sce:execute test-case="TpPush1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpPush2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpDecl1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>

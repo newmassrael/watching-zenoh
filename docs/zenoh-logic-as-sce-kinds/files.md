@@ -1767,6 +1767,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/sn.rs` | S1 | |
 | `crates/wz-session-core/src/sorted_chunks.rs` | S2 | |
 | `crates/wz-session-core/src/sorted_vec.rs` | S3 | |
+| `crates/wz-session-core/src/source_info.rs` | S2 | |
 | `crates/wz-session-core/src/source_info_ext.rs` | S2 | |
 | `crates/wz-session-core/src/static_key_ids.rs` | S12 | |
 | `crates/wz-session-core/src/static_key_ids/fixture_generated.rs` | excluded: generated | The table of the crate's test fixture `static_key_ids/fixture.json`, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` in the crate's tests. |

@@ -35,6 +35,7 @@ macro_rules! records {
 /// Each record: its upper tester, its test case, the verdict of its run and its text.
 const RECORDS: &[(&str, &str, Verdict, &str)] = records![
     "zenoh-pico":
+        "TP-JOIN-1" Pass, "TP-JOIN-2" Pass,
         "TP-KA-2" Pass, "TP-KA-3" Pass, "TP-CLOSE-3" Pass, "TP-DECL-3" Pass, "TP-DECL-4" Pass,
         "TP-CLOSE-1" Fail, "TP-CLOSE-2" Pass,
         "TP-OPEN-2" Fail, "TP-INT-1" Fail, "TP-BATCH-1" Pass,
@@ -44,6 +45,7 @@ const RECORDS: &[(&str, &str, Verdict, &str)] = records![
         "TP-PUSH-2" Pass, "TP-DECL-1" Pass, "TP-DECL-2" Pass, "TP-REQ-1" Pass, "TP-REQ-2" Pass,
         "TP-KE-1" Pass;
     "wz-zenoh-c":
+        "TP-JOIN-1" Pass, "TP-JOIN-2" Pass,
         "TP-KA-2" Pass, "TP-KA-3" Pass, "TP-CLOSE-3" Pass, "TP-DECL-3" Pass, "TP-DECL-4" Pass, "TP-ROUTE-3" Pass,
         "TP-CLOSE-1" Pass, "TP-CLOSE-2" Pass,
         "TP-OPEN-2" Pass, "TP-INT-1" Pass, "TP-ROUTE-1" Pass, "TP-ROUTE-2" Pass,
@@ -70,7 +72,10 @@ fn environment() -> Pixit {
     [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
         ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
+        ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
+        ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
         ("X-IUT-BATCH-UNICAST", "65480"),
+        ("X-IUT-BATCH-MCAST", "8192"),
         ("X-IUT-LEASE", "10000"),
     ]
     .map(|(item, answer)| (item.to_owned(), answer.to_owned()))

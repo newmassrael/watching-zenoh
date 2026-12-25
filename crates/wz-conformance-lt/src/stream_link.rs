@@ -17,7 +17,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::ops::RangeInclusive;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -27,7 +27,7 @@ use std::time::Duration;
 use crate::cancel::{Cancel, Wake};
 use crate::clock::Clock;
 use crate::fault::{HostError, Unmade};
-use crate::tap::{Direction, LinkTap, Tap, TappedLink};
+use crate::tap::{Carrier, Direction, LinkTap, Tap, TappedLink};
 
 /// How a stream link marks where each message ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +95,8 @@ pub enum Heard {
     Unmade(usize, Unmade),
     /// The tap refused octets of the link of the key.
     Untapped(usize, HostError),
+    /// The host failed a read of the link of the key, which reads nothing more.
+    Unread(usize, HostError),
     /// The run was cancelled: nothing arrived, and the wait is over.
     Cancelled,
 }
@@ -133,6 +135,10 @@ pub enum WriteRefused {
     Cancelled,
     /// The socket refused the write.
     Io(HostError),
+    /// A split of a message a datagram carries whole.
+    Datagram,
+    /// The host sent no datagram of the message to the multicast group.
+    Ungrouped(HostError),
 }
 
 impl fmt::Display for WriteRefused {
@@ -159,13 +165,17 @@ impl fmt::Display for WriteRefused {
                 f.write_str("the run was cancelled before the message was written whole")
             }
             WriteRefused::Io(error) => write!(f, "the write failed: {error}"),
+            WriteRefused::Datagram => f.write_str("a split of a message a datagram carries whole"),
+            WriteRefused::Ungrouped(error) => {
+                write!(f, "the host sent the group no datagram: {error}")
+            }
         }
     }
 }
 
 /// A tap, and the link it is told of.
 #[derive(Clone)]
-struct Tapping {
+pub(crate) struct Tapping {
     tap: Arc<dyn Tap>,
     link: Arc<TappedLink>,
     key: usize,
@@ -173,23 +183,30 @@ struct Tapping {
 }
 
 impl Tapping {
-    /// The tap of `tap` on the connection `stream` of the link `key`, whose refusals go to
-    /// `events`.
-    fn on(tap: LinkTap, stream: &TcpStream, key: usize, events: Sender<Heard>) -> io::Result<Self> {
-        Ok(Tapping {
+    /// The tap of `tap` on the link `key` that `carrier` carries from `local` to `peer`, whose
+    /// refusals go to `events`.
+    pub(crate) fn on(
+        tap: LinkTap,
+        carrier: Carrier,
+        (local, peer): (SocketAddr, SocketAddr),
+        key: usize,
+        events: Sender<Heard>,
+    ) -> Self {
+        Tapping {
             tap: tap.tap,
             link: Arc::new(TappedLink {
                 port: tap.port,
                 interface: tap.interface,
-                local: stream.local_addr()?,
-                peer: stream.peer_addr()?,
+                carrier,
+                local,
+                peer,
             }),
             key,
             events,
-        })
+        }
     }
 
-    fn hand(&self, direction: Direction, at: Duration, octets: &[u8]) {
+    pub(crate) fn hand(&self, direction: Direction, at: Duration, octets: &[u8]) {
         if let Err(error) = self.tap.octets(&self.link, direction, at, octets) {
             let _ = self
                 .events
@@ -285,7 +302,10 @@ impl StreamLink {
     ) -> io::Result<(Self, Unbegun)> {
         stream.set_nodelay(true)?;
         let tapping = tap
-            .map(|tap| Tapping::on(tap, &stream, key, events.clone()))
+            .map(|tap| {
+                let ends = (stream.local_addr()?, stream.peer_addr()?);
+                Ok::<_, io::Error>(Tapping::on(tap, Carrier::Tcp, ends, key, events.clone()))
+            })
             .transpose()?;
         let stream = Arc::new(stream);
         let reading = Reading {
