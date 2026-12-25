@@ -5493,6 +5493,27 @@
       "carry_forward_bullets": [
         "The two operations that rose at 7b92df0fe0d (declare-recv +31, open +552) are repaired or given a reason in the ratchet's rows by the owner of that change."
       ]
+    },
+    "Round 7540": {
+      "decision_summary": "A change can break a package that names none of it. On 2026-12-25 a type of the session core gained a destructor under one feature, and a const fn of another crate that returned such a type stopped compiling where a feature of each was on. The forms asked for a change were those of its cfgs and of the uses of the names it moved, and neither says this. The form was compiled in the queue only because another change of the same span asked for it.\n\nThe forms that build the dependents of a changed package are now always asked for: first the one that turns on the most features of what changed, then, each time, the one that holds the most pairs of a feature of a dependent and a feature of the changed package that nothing asked for so far holds, up to nine in ten of all pairs. The first is ranked before every other form, so a cut never drops it; the rest stand where forms that answer no condition stand, which is after the landing where the cut is reached.\n\nNothing is held for them: the queue's judge tells a red and the postsubmit tier compiles the rest, as before.",
+      "changes_bullets": [
+        "leg_forms.widest picks them from the configurations Layer C1bf clippies of the packages that depend on one whose library changed",
+        "forms ranks the first of them before the features the change switches, and its report says how many there are"
+      ],
+      "verification_bullets": [
+        "leg_forms.py --selftest exits 0, with new cases: the form with the changed package's features is first, one that holds nothing new is not asked for, a package nothing depends on asks for none",
+        "On ten landings of 2026-12-25 that changed Rust sources it adds 0 to 6 forms and 0.1 to 0.6 s of CPU to derivations of 2 to 83 s",
+        "For the landing that broke the const fn, the form that shows it is 11th of 53, and 8th of 25 where only the session core is taken as changed; both are inside the 30 the queue's judge compiles",
+        "land_preflight.py --tip exits 0 in 46.3 s with every gate judged",
+        "Not run: Layer C0; no form was compiled for this round"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A form of 53 the incident's landing asks for that shows it is ranked 11th, past the first, as many packages changed with it",
+        "A verdict is still written when every form of the run has ended"
+      ]
     }
   },
   "inventory_entries": {
