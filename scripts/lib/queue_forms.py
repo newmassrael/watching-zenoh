@@ -9,7 +9,6 @@
     queue_forms.py --watch <item>    wait here until the item is red and nobody was told: say it, exit 5
     queue_forms.py --watch           the same of every item, one that landed among them, and of main: for who hands a
                                      red on to whose it is
-    queue_forms.py --show            what is known of the items, red ones whole
     queue_forms.py --selftest
 
 ## Why
@@ -40,8 +39,9 @@ out/** reads, a form may fail for the generated code it lacks, so a red there is
 ## What it does with a red
 
 It says so, and nothing else: the item stays in the queue, and its owner decides. The verdicts are one
-file of the clone, <common git directory>/wz-queue-forms/verdicts.json, which --watch and --show
-read: scripts/land.sh --wait watches it beside the item's end, and scripts/land.sh --status shows it. A
+file of the clone, <common git directory>/wz-queue-forms/verdicts.json, which --watch and
+`postsubmit_forms.py --show` read: scripts/land.sh --wait watches it beside the item's end, and scripts/land.sh --status
+shows what it says of main and of the open items. A
 red is told once: who waits again after it waits for the item's end.
 
 A form that fails is said the moment it ends (`judge`, 'early'), with the items new at the tip: the others of a run may
@@ -111,7 +111,7 @@ EXIT_OK, EXIT_USAGE, EXIT_RED, EXIT_MOVED = 0, 2, 5, 7
 HOME = preflight.MAIN_RED[0]
 VERDICTS, LOG, RUNNING, WAITING, TOLD = "verdicts.json", "log", "running.lock", "waiting.lock", "told"
 #: Where the worktrees the judges run in are, below the clone's main checkout, and this one's name there. scripts/land.sh
-#: asks its `--show`.
+#: asks its `--watch`.
 COPIES, COPY = (".claude", "worktrees"), "queue-forms"
 #: The descriptor a judgment started apart says it is loaded on, and how long who started it waits for the word.
 LOADED_ENV, LOADED_SECS = "WZ_FORMS_LOADED_FD", 20.0
@@ -431,21 +431,6 @@ def red_lines(item: str, row: dict) -> list[str]:
                     "  to see it: git show refs/wz/queue-forms/tip, or merge main and the items ahead into the branch"]
 
 
-def show(doc: dict) -> list[str]:
-    out = main_lines(doc)
-    for told in doc.get("failing", {}).values():
-        out += failing_lines(told)
-    for item, row in sorted(doc["items"].items(), key=lambda t: (t[1]["at"], t[0])):
-        if row["state"] == RED:
-            out += red_lines(item, row)
-        else:
-            out.append(f"{row['name']}: {row['state']} at {row['tip'][:12]}, {row['why']}")
-    for form in doc["before"]:
-        out += [f"red at {form['at'][:12]} without the items judged last, so main's or an earlier item's: {form['unit']}",
-                *form_lines(form)]
-    return out
-
-
 # -- one at a time ----------------------------------------------------------------------------------
 
 
@@ -755,7 +740,7 @@ def selftest() -> int:
         numbered = judged([gone, calls, beside], unnumbered)
         expect("a verdict made before the queue gave the item its number is that item's after, and is not asked again",
                states(unnumbered) == states(numbered) == {"id1": PASSED, "id2": RED, "id3": PASSED} and asked == []
-               and "item id3 (received" in "\n".join(show(unnumbered))
+               and unnumbered["items"]["id3"]["name"].startswith("item id3 (received")
                and row_of(unnumbered, "2") is None and (row_of(numbered, "2") or ("",))[0] == "id2"
                and [numbered["items"]["id2"][k] for k in ("name", "branch")] == [calls.name(), "b2"], (unnumbered, numbered))
         # Red if a new commit under an item's id keeps the old one's verdict.
@@ -788,8 +773,7 @@ def selftest() -> int:
         edits = queued(9, on(broken, {"w/app/src/lib.rs": "// top\n" + app + "\npub fn first() {\n    engine::Engine.table();\n}\n"}))
         already = judged([edits], base=broken)
         expect("a form red without the new items is charged to none of them, and said",
-               states(already) == {"id9": PASSED} and [f["at"] for f in already["before"]] == [broken]
-               and any("main's or an earlier item's" in ln for ln in show(already)), already)
+               states(already) == {"id9": PASSED} and [f["at"] for f in already["before"]] == [broken], already)
         name = already["before"][0]["unit"]
         expect("and is kept as main's, of no item", already["main"].keys() == {name} and not already["main"][name]["item"]
                and "by no item known" in main_lines(already)[0], already["main"])
@@ -939,7 +923,7 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     what = parser.add_mutually_exclusive_group(required=True)
-    for flag in ("--start", "--ask", "--show", "--selftest"):
+    for flag in ("--start", "--ask", "--selftest"):
         what.add_argument(flag, action="store_true")
     what.add_argument("--watch", metavar="ITEM", nargs="?", const="")
     what.add_argument("--judge", metavar="COMMIT")
@@ -952,10 +936,7 @@ def main(argv: list[str]) -> int:
         return ask(ROOT)
     if args.judge:
         return judge_queue(ROOT, args.judge)
-    if args.watch is not None:
-        return watch(ROOT, args.watch)
-    print("\n".join(show(read(home(ROOT)))) or "queue-forms: no item was judged in this clone")
-    return EXIT_OK
+    return watch(ROOT, args.watch)
 
 
 if __name__ == "__main__":
