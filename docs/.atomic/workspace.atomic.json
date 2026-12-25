@@ -7063,6 +7063,85 @@
         "Two quic listeners at one address on port 0, each with material of its own, both take the first's: they are told apart by address alone.",
         "That a link really closes when its peer's certificate expires is held by the wire test and the clock an endpoint gives its link, not over the public open."
       ]
+    },
+    "Round 7612": {
+      "decision_summary": "A test case of the conformance suite states its verdicts in a file of its own, so that a case added\nbeside another no longer changes the lines the other changes.",
+      "changes_bullets": [
+        "conformance/suite/ats/expected/<id>.toml says of one test case the verdict of each of the six libraries, why one does otherwise with the sources that show it, and the verdict of each fault of the made implementation.",
+        "wz_conformance_suite::expected reads and checks them. The live run, the runs over the made implementation, the replay of the records and the list of the cases read them and name no case.",
+        "Deleted: the table of verdicts in interpreted/tests.rs, the two tables and their reasons in conformance_cases_netns.rs, the list of the records in records.rs and the list of the cases in catalog.rs.",
+        "The faults of the made implementation stand in the order of their names, and the purposes the suite realises one to a line."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite --lib, the modules of the suite's files: 104 passed.",
+        "cargo test -p wz-conformance-run --lib, interpreted and catalog: 64 passed. The records: 4 passed.",
+        "cargo test -p wz-integration-tests conformance_cases_netns, live on six libraries: 2 passed, 35 cases.",
+        "clippy with -D warnings of the three crates touched: clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A new test case still touches the purposes, the suite document and the list of the documents, each at the place of its own part."
+      ]
+    },
+    "Round 7613": {
+      "decision_summary": "Build the replay cache's form of the cooperative engine again. The send that tells one link a change also ends a transfer since d6fefe162e5, so it takes the change as an option; the one caller only the replay cache compiles still gave the change itself, and the builds with that feature that tell a change at once did not compile.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay/at_once.rs: the declaration told ahead of a replay is given to the send as the change it is"
+      ],
+      "verification_bullets": [
+        "cargo clippy -D warnings, all targets, passes for wz-capi-coop with replay-cache and for wz-capi-pico with replay-cache; before the change a build of wz-capi-pico with replay-cache among its features stopped at this line",
+        "The two forms are in the list of forms and no turn had judged them: the queue's run that first held d6fefe162e5 compiled 30 of the 63 forms its change asked for, and the turn of the forms after a landing stood at a commit without it",
+        "No test was run and no image was measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The reader that picks a change's forms prints the condition of this caller as unknown, since a build script and not a feature says when a change is told at once; which form compiles such a line is then left to the order of the list"
+      ]
+    },
+    "Round 7614": {
+      "decision_summary": "Three more checks of Layer C0 read the origin/main of the clone they ran in, which the landing queue's clone has moved by no fetch since 2026-12-10: whether main holds the commit a size step filed late names, whether each version of the reference export main records keeps its digest, and whether each fact main published to a selector is still published. Each is a question of what an item takes from main or claims of it, and no landing was refused for any of the last two. The check before a submission now asks them of main's tip, which it names.",
+      "changes_bullets": [
+        "size_register_gate.py: --check-at asks a step filed late of the main --against names; --check, which is named none, says it asked nothing of main and judges that the tree's history holds the commit.",
+        "capi_manual.py: --versions-kept BASE holds the versions recorded to those of BASE; --check and --export read this tree alone.",
+        "land_preflight.py: gates manual and facts ask capi_manual.py --versions-kept and publish_selector_paths --check of main's tip, where the item moves what they read."
+      ],
+      "verification_bullets": [
+        "The selftests of size_register_gate.py, capi_manual.py (107) and land_preflight.py pass, each with an origin/main in the clone that is not the main named; --check of the first two finds nothing.",
+        "Gate facts was not run on an item: its command is the one the lane's leg already runs, with the commit in place of the name."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7615": {
+      "decision_summary": "A filing of the C ABI reads again only what the headers declare otherwise\n\nThe landing's abi-file probed 42 pairs of arm and target whole each time it numbered a change, 521\nseconds in one landing, and 21 of the 30 filings to now moved no function and no type, only macros,\nthe revision among them. A baseline now records the digest of the program it was read of: the\npreprocessor's output without the macro definitions, which are in effect already in what is left.\nWhere the headers still make that program its functions and types are taken from the baseline and the\nmacros alone are read. Their values come from one pass of the compiler's frontend, where an object was\nbuilt twice, once to learn which have none.",
+      "changes_bullets": [
+        "scripts/lib/capi_abi_baseline_gate.py: read_from in a baseline; unit_of and macro_facts; the dump is read a block at a time",
+        "scripts/lib/abi_register.py: a filing reads the headers and the baselines, and no source",
+        "bx.toml: abi-file declares its memory",
+        "docs/design/capi-abi-baseline.md: what a landing reads again, and why --check takes nothing recorded"
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate.py --selftest: PASS; four mutations each red: the definitions in the digest, no mark of whose header a line is, a baseline taken whatever its digest, a value printed by its type",
+        "four pairs, one of each target, read whole: functions, types and macros are the committed baseline's, order and all",
+        "the same four read again: 0.3 to 1.2 s of processor each, against 3.6 (Linux) and 8.1 (Windows) before",
+        "abi_register.py --selftest: 326 of 326 arms; the static gates and land_preflight.py --tip end in 0",
+        "not run: --check over all 42 pairs, and the action itself"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the first filing after this one reads all 42 pairs whole, since no baseline records a program yet; the ones after it do not",
+        "the action is not kept by bx and its inputs name crates/** and deploy/** whole: to be narrowed by a traced run"
+      ]
     }
   },
   "inventory_entries": {
