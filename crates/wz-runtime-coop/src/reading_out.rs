@@ -413,7 +413,10 @@ mod tests {
         fn new() -> Self {
             let kept = NonNull::from(Box::leak(Box::new(Kept::new(kept_on))));
             Self {
-                place: NonNull::from(Box::leak(Box::new(MaybeUninit::zeroed()))).cast(),
+                place: NonNull::from(Box::leak(Box::new(
+                    MaybeUninit::<SharedPlace<Closing>>::zeroed(),
+                )))
+                .cast(),
                 kept,
                 // SAFETY: the count of one holder made just above, handed over once; its last runs
                 // on the test's thread.
