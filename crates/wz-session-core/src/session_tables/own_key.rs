@@ -694,17 +694,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return Err(at);
             }
         };
-        if !stated.owner.is_null() {
-            // SAFETY: the words are a `KeyLoan`'s, transparent over them, of the row written here,
-            // so no loan of it was handed out.
-            unsafe {
-                entity
-                    .loan
-                    .cast::<super::KeyLoan>()
-                    .as_ref()
-                    .own(stated.owner)
-            };
-        }
+        entity.owned_by(stated.owner);
         // The caller's declaration and the entity's own, each moved to the wire with this first
         // entity; one made now goes whatever the session rules of a key declared alone. Where each
         // stood was read as it was found, so no row is looked for again but to move it.

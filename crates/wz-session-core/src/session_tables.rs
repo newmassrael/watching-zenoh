@@ -4107,6 +4107,19 @@ pub struct DeclaredEntity {
     pub loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
+impl DeclaredEntity {
+    /// Name `owner` in the loan of this entity's key ([`KeyLoan::own`]), or no one where the
+    /// declaration states none (null). Called where the row was just written, under the take that
+    /// wrote it.
+    fn owned_by(&self, owner: *const ()) {
+        if !owner.is_null() {
+            // SAFETY: the words are a `KeyLoan`'s, transparent over them, of the row the caller
+            // wrote under this take, so it stands and no loan of it was handed out.
+            unsafe { self.loan.cast::<KeyLoan>().as_ref().own(owner) };
+        }
+    }
+}
+
 /// A key expression declared, or found declared already and held once more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyexprDeclared {
