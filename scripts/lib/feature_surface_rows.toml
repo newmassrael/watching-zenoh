@@ -992,6 +992,7 @@
 "off_axis wz-capi-pico-ext transfer-sender" = ""
 "off_axis wz-capi-pico-ext unstable-api" = ""
 "off_axis wz-capi-port" = "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C program names. `key-wire-forms` gates `names_on_link` and `interest_on_link`, a key and an Interest's key as one link's key-wire form names them, which both engines call for each link, this crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run"
+"off_axis wz-capi-port addressed-tokens" = "`addressed-tokens` gates `GetOf::Tokens`'s `target_peer` and `GetOf::tokens_asked_of`, the node a get of the liveliness tokens is asked of, held in the order only where it is asked: an engine reads it by `GetOf::tokens_node`, which names none in a build without it. The cooperative engine's `get-to-peer` turns it on and its `a_snapshot_addressed_to_one_node_is_handed_that_nodes_tokens_alone` runs it"
 "off_axis wz-capi-port column-sides" = ""
 "off_axis wz-capi-port entity-change" = "`entity-change` gates `EntitySettings`, `SettingsChange` and `ChangeRefusal` and the provided methods `SessionApi::entity_settings` and `SessionApi::change_entity`, what a C ABI reads and changes of a standing subscriber or queryable, which the cooperative engine's `entity-change` carries out and its `tests::entity_change` runs"
 "off_axis wz-capi-port key-wire-forms" = ""
