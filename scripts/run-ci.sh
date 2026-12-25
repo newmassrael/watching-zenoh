@@ -6638,9 +6638,8 @@ layer_c0_test_discipline() {
 #   * leg_filter_gate -- a leg's test filter (a row of the non-default table, a
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
-#     and only the leg's judge said so, when the leg ran, at night. And the other way: each
-#     test, whatever build has it and ignored or not, is run by a leg, or is a row of
-#     docs/test-legs/owed.toml, which the landing writes. A text read.
+#     and only the leg's judge said so, when the leg ran, at night. How many tests no leg
+#     runs is printed; the night's census lists them. A text read.
 #   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
 #     each form its locks take: each face's send place, the session's send lock, one thread.
 #     Every leg of shared memory named the first form, and three tests that failed under the
