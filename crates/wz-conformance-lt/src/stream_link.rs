@@ -19,7 +19,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::ops::RangeInclusive;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -234,8 +234,21 @@ pub struct StreamLink {
     /// How many writes were made.
     written: u64,
     cancel: Cancel,
+    /// Lets the reader begin, where nothing did yet.
+    begin: Sender<()>,
     reader: Option<JoinHandle<()>>,
     _shut_by_cancel: Wake,
+}
+
+/// The reading of a link made to be handed on ([`StreamLink::unread`]), which has not begun.
+#[must_use = "the link reads nothing until its reading is begun"]
+pub struct Unbegun(Sender<()>);
+
+impl Unbegun {
+    /// Let the link read: what the implementation writes, and its end, are heard from here on.
+    pub fn begin(self) {
+        let _ = self.0.send(());
+    }
 }
 
 impl StreamLink {
@@ -253,6 +266,23 @@ impl StreamLink {
         tap: Option<LinkTap>,
         cancel: &Cancel,
     ) -> io::Result<Self> {
+        let (link, reading) = Self::unread(stream, framing, clock, key, events, tap, cancel)?;
+        reading.begin();
+        Ok(link)
+    }
+
+    /// [`Self::over`] for a link another thread is handed: nothing of it is heard until its reading
+    /// is begun. What is heard of a link is answered on it at once, so a link whose reading began
+    /// before it was handed on would be written to where it is not held yet.
+    pub fn unread(
+        stream: TcpStream,
+        framing: Framing,
+        clock: Arc<dyn Clock>,
+        key: usize,
+        events: Sender<Heard>,
+        tap: Option<LinkTap>,
+        cancel: &Cancel,
+    ) -> io::Result<(Self, Unbegun)> {
         stream.set_nodelay(true)?;
         let tapping = tap
             .map(|tap| Tapping::on(tap, &stream, key, events.clone()))
@@ -269,17 +299,25 @@ impl StreamLink {
         let shut_by_cancel = cancel.on_cancel(move || {
             let _ = shut.shutdown(Shutdown::Both);
         });
-        let reader = thread::spawn(move || read_messages(reading, framing, key, &events));
-        Ok(StreamLink {
+        let (begin, begun) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            if begun.recv().is_ok() {
+                read_messages(reading, framing, key, &events);
+            }
+        });
+        let unbegun = Unbegun(begin.clone());
+        let link = StreamLink {
             stream,
             framing,
             clock,
             tapping,
             written: 0,
             cancel: cancel.clone(),
+            begin,
             reader: Some(reader),
             _shut_by_cancel: shut_by_cancel,
-        })
+        };
+        Ok((link, unbegun))
     }
 
     /// Write `message` as one write, or as the two writes of `split`: the counts of the writes it
@@ -353,8 +391,10 @@ impl StreamLink {
 
 impl Drop for StreamLink {
     fn drop(&mut self) {
-        // The reader is blocked in a read of the same socket: shutting it down ends that read.
+        // The reader is blocked in a read of the same socket, which shutting it down ends, or waits
+        // to begin.
         let _ = self.stream.shutdown(Shutdown::Both);
+        let _ = self.begin.send(());
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -482,6 +522,22 @@ mod tests {
         let link =
             StreamLink::over(lower, framing, clock, 3, events, tap, &cancel).expect("the link");
         (link, arrivals, peer)
+    }
+
+    /// A link of the lower tester whose reading has not begun, that reading, its arrivals, and the
+    /// implementation's end of it, over loopback.
+    fn unread() -> (StreamLink, Unbegun, Receiver<Heard>, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let lower = TcpStream::connect(listener.local_addr().expect("the listener's address"))
+            .expect("dial loopback");
+        let (peer, _) = listener.accept().expect("accept");
+        let (events, arrivals) = mpsc::channel();
+        let clock = Arc::new(WallClock::starting_now());
+        let cancel = Cancel::default();
+        let (link, unbegun) =
+            StreamLink::unread(lower, Framing::Batch, clock, 3, events, None, &cancel)
+                .expect("the link");
+        (link, unbegun, arrivals, peer)
     }
 
     /// A tap that keeps what it is told.
@@ -852,6 +908,33 @@ mod tests {
             arrivals.recv_timeout(NOTHING_FOR).is_err(),
             "nothing is read after it"
         );
+    }
+
+    /// What the implementation writes on a link made to be handed on is heard once its reading is
+    /// begun and not before. Turned red by a reader that reads as it is made.
+    #[test]
+    fn a_link_made_unread_hears_nothing_until_its_reading_is_begun() {
+        let (_link, unbegun, arrivals, mut peer) = unread();
+        let message = batch(&[7; 10]);
+        peer.write_all(&message).expect("a batch");
+        assert!(
+            arrivals.recv_timeout(NOTHING_FOR).is_err(),
+            "heard before its reading began"
+        );
+        unbegun.begin();
+        match next(&arrivals) {
+            LinkEvent::Message { octets, .. } => assert_eq!(octets, message),
+            other => panic!("the batch was {other:?}"),
+        }
+    }
+
+    /// A link let go of before its reading began ends its reader. Turned red by a drop that waits
+    /// for a reader nothing begins, which hangs here.
+    #[test]
+    fn a_link_let_go_of_unread_ends_its_reader() {
+        let (link, unbegun, _arrivals, _peer) = unread();
+        drop(link);
+        unbegun.begin();
     }
 
     #[test]
