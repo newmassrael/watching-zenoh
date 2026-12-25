@@ -12485,6 +12485,108 @@
         "Five of twenty receives miss 8 to 11 lines more than the reference, in the code every receive runs: `take_repeats`, `turn_marked` and `row_turn` here, and the link's two reads beside them.",
         "The four images' growth over the three steps is unpaid; the bodies are named in the rows rxs-S1 and rxs-B4-1."
       ]
+    },
+    "Round 7334": {
+      "decision_summary": "The listen tests of the cooperative engine's C library did not compile on main: one helper still took its simulated stream by a shared reference while the stream's try_read had come to take it by an exclusive one. The helper reads through read_now, as the neighbouring helper of the same file already does.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/listen.rs: the helper that reads what waits on a stream calls read_now in place of try_read"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop with listen, push, query, queryable and gossip, filter tests::listen::, 66 passed and 0 failed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "crates/wz-runtime-coop/src/app_link.rs holds one more call of the old shape, in a test only the model feature compiles; it follows as its own commit"
+      ]
+    },
+    "Round 7335": {
+      "decision_summary": "The question of a session's link counts, asked once, is counted in registers and written once, where the program asked for it.\n\nWhat the question cost beyond its counting was three copies. The four counts by role were chosen by a reference to one of them, so the compiler kept them as an array in memory and the sums went through the stack. The answer was then built on the stack and copied to the program by a call. And the hold of the session was taken by a call of its own.\n\nNow each count is added to on every link, by none where the link is not of its end; an answer as long as this build's struct is written field by field into the program's place, and only a shorter one is built aside and copied; the hold is taken in line. The counts of links are added without a ceiling, for the links of a session are values it holds; the sums of what was lost keep theirs.",
+      "changes_bullets": [
+        "crates/wz-capi-port link_facts: SessionLinkCounts::count adds to every count without choosing one by a branch",
+        "crates/wz-capi-pico sized, link_facts: Out::put_in_line takes what makes the struct, writes a whole one in place and a shorter one by the copy it had",
+        "crates/wz-capi-coop engine: read_live takes its hold in line"
+      ],
+      "verification_bullets": [
+        "wz-capi-port with link-loss-detail, link_facts: 6 passed; wz-capi-pico with link-loss-detail and its companions, sized and link_facts: 17 passed; wz-capi-coop with link-loss-detail and listen, tests::link_facts: 7 passed",
+        "wz-capi-coop with every feature, link_facts and links_lost: 9 passed",
+        "clippy, all targets and warnings denied, exit 0: wz-capi-pico with link-loss-detail and its companions; wz-capi-coop in the default form and with every feature; wz-capi-port with every feature; wz-capi-pico-ext in the default form",
+        "18 static and ported gates: exit 0",
+        "the compiled code of the question in a build of one thread, read and counted along the path of one dialled link: 180 instructions and three calls before (the hold, the copy, the lock), 159 and one call (the lock) after",
+        "sizes against main d930f3885d, the steps below this one included: nostd +112, api +880, pdef +856 bytes of flash, RAM 0: the same three totals as before the step, whose images have link-facts off",
+        "not measured yet: the instructions run, beside zenoh-pico's",
+        "not run: whole suites, anything on Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the instructions of the question after the step are to be measured beside zenoh-pico's; what is written here is a count of the compiled code",
+        "the texts of the link facts are still written once more than they need be, and an address's text still asks the C library"
+      ]
+    },
+    "Round 7336": {
+      "decision_summary": "Layer C1nh held the cargo arguments of its Rust test in an array and gave the array to two calls. The gate that reads run-ci.sh for the tests each call selects takes a word of that kind for a filter, and refused the layer: it could not say which tests the calls run. Main was red on it.\n\nThe features now stand on each of the two calls. What the calls build and run is as it was.",
+      "changes_bullets": [
+        "Layer C1nh: the two calls of wz-capi-pico's test state --no-default-features and --features themselves"
+      ],
+      "verification_bullets": [
+        "lane_feature_membership_gate over the repository: exit 0, where main gives 1; its tests pass, 9 in all",
+        "The static gates run by hand exit 0",
+        "Not run: Layer C1nh, and the check of the lanes' plans"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7337": {
+      "decision_summary": "The turn after a landing now asks for legs of the packages that use what changed. A landing changed only what a session-core module does, under a feature: no name and no cfg moved. The forms it asked for were those of the packages it reached, 7 in all, and the test that went red stood in a leg of the cooperative C library whose own feature turns that module on, two packages up. Nothing asked for that leg.\n\nA leg is asked for when it turns on a feature around a changed line of a package it depends on, its own package's plain build does not, no other leg of its package does so with less, and one of its own words names that feature. A leg that turns it on by another name is not asked for at once: it goes before those that wait longest. No landing waits for either.",
+      "changes_bullets": [
+        "leg_forms.users reads the changed lines, the features around each and the legs that turn them on in another package.",
+        "postsubmit_forms.plan calls those that name the feature. The others get at most 30 of the 40 places a turn fills, for what this turn and the two before it read as changed.",
+        "The plan says on standard error how many legs it calls and puts first, and whether the turn before ended, with how many units it left and how long after its commit the last answer came."
+      ],
+      "verification_bullets": [
+        "The leg that went red is asked for by the landing that turned it red.",
+        "That landing asks for 20 such legs, 14 of them not already asked for as built in one of its forms. Seven consecutive batches of 2026-12-24 ask for 0 to 95; the six that ask for any add 3, 58, 40, 22, 58 and 23 not already asked for.",
+        "Legs of another name are 0 to 115 a batch. Replayed over the seven batches, 30 places and two turns looked back at leave one leg waiting three turns and none longer; with no turn looked back at, one waited six.",
+        "The reading takes 9 to 61 s a batch and the look back 30 to 48 s over two batches, beside 45 to 233 s for the forms; at most 325 MB, of 1024.",
+        "leg_forms.py --selftest and postsubmit_forms.py --selftest pass. Of 16 changes of the new lines, each made alone, 15 are red; the other removes a shortcut and changes no answer. The static gates pass.",
+        "Not run: a turn of bx with this plan, and any of the legs it asks for."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The replay takes the batches of one afternoon and assumes that every leg asked for gets its answer in its turn.",
+        "A plan cannot say whether its own turn ends: the next one says it, and nothing says it of the last turn before a quiet spell.",
+        "How long the added legs take was not measured.",
+        "A leg whose user is built by another workspace, or reached through a cfg that a build script sets, is left to the units that wait longest."
+      ]
+    },
+    "Round 7338": {
+      "decision_summary": "The census of facts stated in more than one place writes no number of its red items: a landing is held to main's.\n\ndeploy/ssot_census.toml held, for each of its five kinds, how many items are red and the bytes of their copies, exactly and both ways. Two landings that each removed a copy met in those two numbers, and a landing that moved a crate lowered or raised them for whoever came next. They are counts like the others now: wz-verify counts them of the tree a landing puts on main and of main's tip, and held_counts.py refuses a rise. The rows stay, held both ways, since a row names a fact and not a total.\n\nBetween a number kept and a number deleted, the deletion wins: a branch that still lowers a total takes the side that has none.\n\nThe five counts would have cost gate 1o about 40 seconds on every landing that moves a crate. Two of the kinds split every constant's name again for every enum; they now look an enum's codes up by the code, and the five take 7 to 10 seconds in the dev profile on one tree.",
+      "changes_bullets": [
+        "The five [totals.*] tables and the words about them are deleted, and a census that states one again fails --no-new",
+        "Each of the five gates counts its red items and the bytes of their copies by key, over the sources and the census alone",
+        "ssot_value_table_gate finds the lists of codes that agree by their codes, in place of weighing every pair"
+      ],
+      "verification_bullets": [
+        "wz-verify tests of the five kinds, of the counts and the holds of the five over this repository: 81 passed, 0 failed",
+        "The old and the new search gave the same items over this repository, 124 of the hand-written files and 163 with the generated ones, by a test that is not kept",
+        "clippy of wz-verify, all targets, warnings denied: exit 0",
+        "Not run: gate 1o on a landing with these counts, and the whole Layer C0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
     }
   },
   "inventory_entries": {
