@@ -429,15 +429,16 @@ passes_as_of() {
 
 # Each package is spelled at its cargo call: scripts/lib/lane_digest.py reads what a call builds off
 # its words, and a package named through a variable leaves every lane that runs a gate reading the
-# whole tree (opaque), which a presubmit lane may not.
-build_here() { # <root> <target directory>
-    local root="$1" target="$2"
+# whole tree (opaque), which a presubmit lane may not. The manifest is relative for the same reason: the
+# sources are built where the call stands, in the checkout or in the copy of build_sources.
+build_here() { # <target directory>
+    local target="$1"
     case "$package" in
     wz-verify)
-        cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
+        cargo build --release --locked -q -p wz-verify --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
         ;;
     wz-home-path)
-        cargo build --release --locked -q -p wz-home-path --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
+        cargo build --release --locked -q -p wz-home-path --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
         ;;
     *)
         echo "wz-verify.sh: no package $package to build" >&2
@@ -470,7 +471,7 @@ build_sources() {
         flock 7
     fi
     rm -rf -- "$at" && cp -R -- "$from" "$at" || return 1
-    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$at" "$into" 7>&-)
+    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$into" 7>&-)
 }
 # The same, with the binary left at <to> while the lock is held: another caller's build may take its
 # place in the target directory once it is not.
@@ -754,7 +755,7 @@ store_selftest() {
     from="$tree"
     for package in wz-verify wz-home-path; do
         : >"$fixture/built-in"
-        (cd "$tree" && build_here "$tree" "$target")
+        (cd "$tree" && build_here "$target")
         build_to "$fixture/copied"
         of="$(paste -sd' ' "$fixture/built-in")"
         # Red when a copy is built where a `cargo test --release` of the checkout builds.
@@ -904,7 +905,7 @@ if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$
     exit 0
 fi
 if [[ -z "$entry" ]]; then
-    laid_binary || build_here "$root" "$target"
+    laid_binary || build_here "$target"
 elif ! of_sources "$entry"; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.
