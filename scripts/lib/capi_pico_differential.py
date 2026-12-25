@@ -1441,7 +1441,9 @@ static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
 #: that plays one script on both arms, and what the cell opens, declares and counts. The peer answers
 #: the handshake (an InitAck of a peer whose id is a0a1a2a3, sequence numbers and request ids of 32
 #: bits, batches of 1,024 bytes; an OpenAck of a lease of 600 s and the sequence number 0), asks one
-#: query of @_asked once the session declared its queryable, where the cell set one, and says no more.
+#: query of @_asked, where the cell set one, at the put to @ASK its session sends once its queryable is
+#: declared (a count of frames would not tell that one: a key may be declared before it), and says no
+#: more.
 #: It ends once the session's end of the link does.
 _WORLD = r'''
 static struct { int called, dropped; } @_counts[16];
@@ -1482,12 +1484,15 @@ static void @_send(int s, const uint8_t *b, uint8_t n) {
     memcpy(framed + 2, b, n);
     if (write(s, framed, 2u + n) != 2 + n) _exit(0);
 }
-static uint8_t @_heard(int s) {
+static uint8_t @_heard(int s, const char *key) {
     uint8_t part[2048];
     if (recv(s, part, 2, MSG_WAITALL) != 2) _exit(0);
     size_t n = (size_t)(part[0] | part[1] << 8);
     if (n == 0 || n > sizeof part || recv(s, part, n, MSG_WAITALL) != (ssize_t)n) _exit(0);
-    return part[0] & 0x1f;
+    size_t k = strlen(key);
+    for (size_t at = 0; at + k <= n; at++)
+        if (memcmp(part + at, key, k) == 0) return 1;
+    return 0;
 }
 static void @_peer(int listener) {
     static const uint8_t init[] = {0x61, 0x09, 0x31, 0xa0, 0xa1, 0xa2, 0xa3, 0x0a, 0x00, 0x04, 0x02, 0xc0, 0x01};
@@ -1497,13 +1502,12 @@ static void @_peer(int listener) {
     alarm(@SECONDS);
     int s = accept(listener, NULL, NULL);
     if (s < 0) _exit(0);
-    @_heard(s);
+    @_heard(s, "");
     @_send(s, init, sizeof init);
-    @_heard(s);
+    @_heard(s, "");
     @_send(s, open, sizeof open);
     if (@_asked != NULL) {
-        // The first frame is the session's opening put, the second the queryable's declaration.
-        for (int frames = 0; frames < 2; frames += @_heard(s) == 0x05) {
+        while (!@_heard(s, @ASK)) {
         }
         size_t n = strlen(@_asked);
         uint8_t query[64] = {0x25, 0x00, 0x7c, 0x01, 0x00, (uint8_t)n};
@@ -1511,7 +1515,7 @@ static void @_peer(int listener) {
         query[6 + n] = 0x03;
         @_send(s, query, (uint8_t)(7 + n));
     }
-    for (;;) @_heard(s);
+    for (;;) @_heard(s, "");
 }
 static void @_dials(z_owned_config_t *c) {
     struct sockaddr_in at;
@@ -1533,6 +1537,16 @@ static void @_dials(z_owned_config_t *c) {
     zp_config_insert(z_config_loan_mut(c), Z_CONFIG_MODE_KEY, "client");
     zp_config_insert(z_config_loan_mut(c), Z_CONFIG_CONNECT_KEY, where);
 }
+static z_result_t @_puts(const z_loaned_session_t *s, const char *key) {
+    z_view_keyexpr_t k;
+    z_owned_bytes_t b;
+    z_put_options_t p;
+    z_put_options_default(&p);
+    p.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+    z_bytes_copy_from_str(&b, "said");
+    if (z_view_keyexpr_from_str(&k, key) != 0) @_no_world("no-key", 0);
+    return z_put(s, z_view_keyexpr_loan(&k), z_bytes_move(&b), &p);
+}
 // A session whose tasks run has sent once before they start: zenoh-pico's first keep-alive goes out as
 // its executor starts unless something was sent, and a DROP put that meets it is refused, by chance.
 static void @_open(z_owned_session_t *s, int tasks) {
@@ -1548,14 +1562,7 @@ static void @_open(z_owned_session_t *s, int tasks) {
     if (rc != 0) @_no_world("no-session", (int)rc);
 #if Z_FEATURE_MULTI_THREAD == 1
     if (tasks) {
-        z_view_keyexpr_t k;
-        z_owned_bytes_t b;
-        z_put_options_t p;
-        z_put_options_default(&p);
-        p.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-        z_bytes_copy_from_str(&b, "first");
-        if (z_view_keyexpr_from_str(&k, "harness/first") != 0) @_no_world("no-key", 0);
-        rc = z_put(z_session_loan(s), z_view_keyexpr_loan(&k), z_bytes_move(&b), &p);
+        rc = @_puts(z_session_loan(s), "harness/first");
         if (rc == 0) rc = zp_start_read_task(z_session_loan_mut(s), NULL);
         if (rc == 0) rc = zp_start_lease_task(z_session_loan_mut(s), NULL);
         if (rc != 0) @_no_world("no-tasks", (int)rc);
@@ -1592,6 +1599,7 @@ static z_result_t @_query(z_owned_query_t *q, const char *key) {
     z_closure_query(&taking, @_takes, NULL, NULL);
     if (pipe(@_asks) != 0) @_no_world("no-pipe", 0);
     z_result_t rc = z_declare_background_queryable(@_session(), @_key_of(key), z_closure_query_move(&taking), NULL);
+    if (rc == 0) rc = @_puts(@_session(), @ASK);
     if (rc != 0) @_no_world("no-queryable", (int)rc);
     if (read(@_asks[0], &told, 1) != 1 || told != 0) @_no_world("no-query", told);
     memcpy(q, &@_taken, sizeof *q);
@@ -1613,7 +1621,7 @@ def _world() -> str:
                    f"    z_closure_{kind}(&c, {_P}_on_closure_{kind}, NULL, NULL);\n"
                    f"    return z_closure_{kind}_move(&c);\n}}")
     return (_WORLD.replace("@CLOSURES", "\n".join(out)).replace("@SECONDS", str(CELL_SECONDS))
-            .replace("@", _P))
+            .replace("@ASK", '"harness/ask"').replace("@", _P))
 
 
 def program(inputs: Inputs, functions: list[str], enums: dict[str, list[tuple[str, str]]] | None = None) -> str:
@@ -1697,7 +1705,9 @@ def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
     unread = [name for name, value in views.items() if value != "1"]
     if unread:
         return f"{', '.join(unread)}: a refused view was not left empty"
-    kept = [name for name, value in fields.items()
+    # A call that answers no code, a take, has none to say it kept the value by: with no target it
+    # leaves the source as it was.
+    kept = [name for name, value in fields.items() if "rc" in fields
             if (name.endswith(".left") and value != "0") or (name.endswith(".dropped") and value != "1")]
     if kept:
         return f"{', '.join(kept)}: a moved value was not consumed"
@@ -2116,11 +2126,13 @@ def selftest() -> int:
 
 #: The functions whose program the runner's selftest writes from the tree: one of each kind of
 #: parameter the runner makes, one whose live values only a session makes, one whose argument
-#: aliases another, and one that returns a pointer that is no loan.
+#: aliases another, one that returns a pointer that is no loan, and those of a session, of what one
+#: declares and of a closure.
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
                      "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
                      "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
-                     "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move")
+                     "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move",
+                     "z_open", "z_close", "z_declare_subscriber", "z_liveliness_declare_subscriber")
 
 
 def _runner_selftest() -> list[str]:
@@ -2158,6 +2170,15 @@ def _runner_selftest() -> list[str]:
         ("a stronger row whose view is empty and plain out value written", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.empty=1"), (k, "a3.untouched=0")), {k: "stronger t::x"},
          "a3.untouched: a plain out parameter was written"),
+        ("a stronger row whose moved value was consumed", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.left=0"), (k, "a2.dropped=1")), {k: "stronger t::x"}, None),
+        ("a stronger row whose moved value was left with the program", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.left=1")), {k: "stronger t::x"}, "a2.left: a moved value was not consumed"),
+        ("a stronger row whose moved closure was never let go of", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.left=0"), (k, "a2.dropped=0")), {k: "stronger t::x"},
+         "a2.dropped: a moved value was not consumed"),
+        ("a stronger row of a call that answers no code and took nothing", run((k, "signal=11")),
+         run((k, "ret=void"), (k, "a2.left=1")), {k: "stronger t::x"}, None),
         ("a reference that did not run whole", own + f"{k}\trc=0\n", run((k, "rc=0")), {}, "did not run whole"),
         ("a cell the wz arm did not record", run((k, "rc=0")), own + f"{_P}\tcells=1\n", {}, "recorded nothing"),
         ("a cell only the wz arm recorded", run((k, "rc=0")), run((k, "rc=0"), ("z_g 0 call", "rc=0")), {},
@@ -2178,7 +2199,14 @@ def _runner_selftest() -> list[str]:
         return failures + [f"the tree's reference and tables do not load for the runner: {found[0]}"]
     cells, _ = cells_of(real)
     # Without the tree's rows, so an exemption row does not leave out a cell this asks about.
-    text = program(_with(real, cells={}), list(_RUNNER_FUNCTIONS))
+    enums = enum_members(["typedef enum { A, B } z_e_t;\n"
+                          "typedef struct { z_e_t mode; } z_held_t;\n"
+                          "typedef struct {\n    int32_t n;\n    z_held_t held;\n#if Z_FEATURE_X == 1\n    z_e_t late;\n"
+                          "#endif\n} z_subscriber_options_t;\n"])
+    reached = [member for member, _ in enums.get("z_subscriber_options_t", [])]
+    if reached != ["held.mode", "late"]:
+        failures.append(f"the members of an enum's type, held, under a condition: got {reached}")
+    text = program(_with(real, cells={}), list(_RUNNER_FUNCTIONS), enums)
     keys = [f"{fn} {cell}" for fn in _RUNNER_FUNCTIONS for cell in cells[fn]]
     missing = [key for key in keys if f'{{"{key}", ' not in text]
     if missing:
@@ -2207,6 +2235,13 @@ def _runner_selftest() -> list[str]:
         ("__builtin_clear_padding(&a1);", "the padding of an options struct is not compared"),
         ('z_config_drop(NULL);\n    ' + _P + '_say("z_config_drop 1 null", "ret", "void");',
          "a call that returns nothing says it returned"),
+        (f"{_P}_dials(&o2)", "the config a session is opened with names the cell's own peer"),
+        ('z_internal_session_check(&o1)) {\n        ' + _P + '_int("z_close 1 loan-of-gravestone"',
+         "a session that holds nothing is read by no reader"),
+        (_P + '_counted("z_declare_subscriber 4 live", "a4", 4);', "the drops of a moved closure are recorded"),
+        ('_key("z_declare_subscriber 2 gravestone", "a2.key"', "the key of what was declared is read"),
+        (f"a5.held.mode = {PAST_ENUM};", "a member of an enum's type is put out of its range"),
+        ("#if (Z_FEATURE_X == 1)\na5.late = " + str(PAST_ENUM) + ";\n#endif", "a member a build may lack is under its condition"),
         ("pid_t child = fork();", "each cell runs in a child"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
     ):
@@ -2215,6 +2250,7 @@ def _runner_selftest() -> list[str]:
     for needle, what in (
         ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
         ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
+        ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
     ):
         if needle in text:
             failures.append(f"--program: {what}: {needle!r} is in the program")
