@@ -9406,7 +9406,9 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # domain of one value holds no byte.
 #
 # `[policy.original_default]` states an original's own behaviour, keyed by the original (zenoh,
-# zenoh-c, zenoh-pico): zenoh-pico's in every policy, its `default`, as wz's defaults are held to it, so a policy
+# zenoh-c, zenoh-pico): zenoh-pico's in every policy, its `default`, as wz's defaults are held to it (but where
+# a cell of deploy/capi-pico-differential judges that value a defect: the policy names the cell in `defect`, and
+# its `default` is what upstream runs, which the pico ABI's sessions open at too), so a policy
 # declared without it is refused (`wz_config.py --check`), and zenoh's and zenoh-c's where theirs is
 # not the `default`. Where a value is not the `default`, that original's defconfig states it, and an
 # ABI that stands in for it opens its sessions at it (`SessionPolicy::of_original`), so a build

@@ -72,6 +72,11 @@ above which library and what keeps the others out.
    is the test system's (`WallClock` is one), and `cancel` ends the run from another thread.
 6. **The end.** The test system stops the upper tester.
 
+`suite_revision()` names the suite the test cases are of: a digest of every file it is written in, as
+`sha256:<64 hex digits>`. A test system that keeps verdicts keeps it beside them. The same value is the
+same suite; another value says that a file changed, and not that a test case does something else. The
+executor's own version is not in it: that is the revision of this repository it was built from.
+
 ## What a run ends with
 
 | `Outcome` | what it says |

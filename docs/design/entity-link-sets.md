@@ -271,6 +271,21 @@ forgets every kept put before it lets go. No mark of its own is added.
 Measured cause (`fan-in`, three publishers linked to one another by gossip, one subscriber): each
 publisher wrote its put to all three links, two of them to peers that subscribed to nothing.
 
+**Decided: zenoh-pico's builds keep `session`.** With `peer-told` as their default the four images
+grow, in bytes of flash (no static RAM in either column):
+
+| image | over main before the value | over main with it, off by default |
+|---|---:|---:|
+| nostd | +256 | +448 |
+| pdef | +416 | +1,216 |
+| api | +352 | +1,168 |
+| ship | +380 | +1,060 |
+
+The second column is the price, since a build none of whose values asks a peer holds no code that
+asks (`Reach::asked`). What it would buy is one write and one read for each peer that subscribes to
+nothing, in a session that holds several unicast peers. A session of one link, a client, a group and
+a get gain nothing. A build that selects its policies when it runs may take `peer-told` there.
+
 ## 6. Tests
 
 - Cooperative engine, A: a publisher limited to one listener's slot reaches a peer behind it and

@@ -40,6 +40,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use wz_codegen_build::{run_legs, Leg, LegOut};
 use wz_switchboard_codegen::{
     generate, generate_spec_value, parse_codec_facts, parse_event_schema_facts,
     parse_machine_facts, GenInput,
@@ -158,9 +159,46 @@ const CODECS: &[&str] = &[
     "transport_message",
 ];
 
-/// A part of the regeneration, run on the repository root; `regen` runs each and says how long it
-/// took, which is what tells where a regeneration's time goes.
-type Leg = fn(&Path);
+/// The parts of the regeneration, each with the directories of [`OUT`] it writes. `regen` runs them
+/// beside one another; one alone is run by its name.
+static LEGS: [Leg; 4] = [
+    Leg {
+        name: "codecs",
+        writes: &["wz-codecs"],
+        run: regen_codecs,
+    },
+    Leg {
+        name: "statecharts",
+        writes: &[
+            "wz-session-core",
+            "wz-keyexpr-match",
+            "wz-app-frame",
+            "wz-runtime-tokio",
+            "wz-runtime-coop",
+            "wz-link-lwip",
+            "wz-open-plan",
+            "wz-plugin-abi",
+            "wz-volume-abi",
+            "wz-node-time",
+            "wz-capi-pico",
+        ],
+        run: regen_statecharts_and_pools,
+    },
+    Leg {
+        name: "switchboards",
+        writes: &[
+            "wz-ap-demo-app",
+            "wz-switchboard-example",
+            "mcu-noheap-probe",
+        ],
+        run: regen_switchboards,
+    },
+    Leg {
+        name: "conformance",
+        writes: &["wz-conformance-ut"],
+        run: regen_conformance,
+    },
+];
 
 fn repo_root() -> PathBuf {
     // CARGO_MANIFEST_DIR = <repo>/xtask; the repo root is its parent.
@@ -171,12 +209,12 @@ fn repo_root() -> PathBuf {
 }
 
 /// Regenerate `out/wz-codecs`, every codec of [`CODECS`], as `forge` generates them.
-fn regen_codecs(root: &Path) {
+fn regen_codecs(root: &Path, tree: &LegOut<'_>) {
     let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
     generate_codecs(&CodecSet {
         root: root.to_path_buf(),
         sources: root.join("sources/codecs"),
-        out: root.join(OUT).join("wz-codecs"),
+        out: tree.dir("wz-codecs"),
         deploy: NODE_DEPLOYMENT.to_string(),
         codecs: owned(CODECS),
         hot: owned(HOT_DECODE_CODECS),
@@ -274,7 +312,7 @@ const CODEC_GATES: &[(&str, &str)] = &[
 /// crate's own directory, which holds that set alone, so a file the set no longer makes is
 /// removed. The documents are written by `wz-conformance-suite` (`tmp_codec`) from the
 /// protocol's definition, and its tests hold the committed ones to it.
-fn regen_conformance(root: &Path) {
+fn regen_conformance(root: &Path, tree: &LegOut<'_>) {
     let codegen = wz_codegen_build::Codegen::at_sce_workspace(&root.join("vendor/sce"));
     let sources = repo_relative(root, &root.join(TMP_CODEC_DOCUMENTS));
     let mut stems: Vec<String> = std::fs::read_dir(root.join(TMP_CODEC_DOCUMENTS))
@@ -293,8 +331,7 @@ fn regen_conformance(root: &Path) {
         "xtask: {TMP_CODEC_DOCUMENTS} holds no document"
     );
     let stems: Vec<&str> = stems.iter().map(String::as_str).collect();
-    let out = root.join(OUT).join("wz-conformance-ut");
-    mkdir(&out);
+    let out = tree.dir("wz-conformance-ut");
     let written = codegen.emit_set(&stems, &sources, &out);
     let entries = std::fs::read_dir(&out).unwrap_or_else(|e| panic!("read {}: {e}", out.display()));
     for entry in entries {
@@ -370,7 +407,7 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 ///                      serde_bool_value (algorithms), serde_leb128_read (event-schema),
 ///                      and serde_unsigned_byte, serde_unsigned_value at uint8 to
 ///                      uint64 (instances of generic algorithms)
-fn regen_statecharts_and_pools(root: &Path) {
+fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
     // `Codegen::from_manifest` derives the SCE workspace as
     // <manifest>/../../vendor/sce; any crates/* dir resolves to repo/vendor/sce.
     let codegen = wz_codegen_build::Codegen::from_manifest(&root.join("crates/wz-session-core"));
@@ -381,8 +418,7 @@ fn regen_statecharts_and_pools(root: &Path) {
 
     // wz-session-core statecharts. reassembly_slot lives under sources/network;
     // the session FSMs under sources/session (mirrors build.rs resource_dirs).
-    let sc_out = root.join(OUT).join("wz-session-core");
-    mkdir(&sc_out);
+    let sc_out = tree.dir("wz-session-core");
     codegen.emit_statechart("reassembly_slot", &network, &sc_out);
     for stem in [
         "scouting",
@@ -508,8 +544,7 @@ fn regen_statecharts_and_pools(root: &Path) {
     // build configuration. Each document names those it calls, and the records it returns, as
     // sibling modules (`super::<name>`), so they are emitted into one directory and included as
     // siblings.
-    let keyexpr_out = root.join(OUT).join("wz-keyexpr-match");
-    mkdir(&keyexpr_out);
+    let keyexpr_out = tree.dir("wz-keyexpr-match");
     codegen.emit_algorithm_set(
         &[
             "key_facts",
@@ -533,8 +568,7 @@ fn regen_statecharts_and_pools(root: &Path) {
     // The receiving judge of end-to-end protected frames (wz-app-frame `e2e_judge`): the step of
     // a counter from its baseline in the counter's own width, and what that step is. And the
     // instance keys' (`instance_key`): whether the drops held are reported now.
-    let app_frame_out = root.join(OUT).join("wz-app-frame");
-    mkdir(&app_frame_out);
+    let app_frame_out = tree.dir("wz-app-frame");
     // The replay cache's admission of a reply to that judge (wz-app-frame `replay_admission`):
     // whether a reply is judged, a duplicate of the baseline, or a frame the judge has passed.
     // And the number the next message of either sender carries after one it sent, the rollover
@@ -569,9 +603,7 @@ fn regen_statecharts_and_pools(root: &Path) {
         ("session_slot_pool_mcu", "wz-session-core"),
     ];
     for (stem, krate) in pools {
-        let out = root.join(OUT).join(krate);
-        mkdir(&out);
-        codegen.emit_buffer_pool(stem, &network, &out);
+        codegen.emit_buffer_pool(stem, &network, &tree.dir(krate));
     }
 
     // Algorithms a crate other than the two above holds a rule of, each emitted into that crate's
@@ -600,15 +632,13 @@ fn regen_statecharts_and_pools(root: &Path) {
         ("pico_link_properties", "wz-capi-pico"),
     ];
     for (stem, krate) in crate_algorithms {
-        let out = root.join(OUT).join(krate);
-        mkdir(&out);
-        codegen.emit_algorithm(stem, &algorithms, &out);
+        codegen.emit_algorithm(stem, &algorithms, &tree.dir(krate));
     }
     // The records those algorithms return, each named by its algorithm as the sibling module
     // `super::<stem>`: (stem, consuming crate).
     let crate_schemas: &[(&str, &str)] = &[("pico_link_reported", "wz-capi-pico")];
     for (stem, krate) in crate_schemas {
-        codegen.emit_event_schema(stem, &algorithms, &root.join(OUT).join(krate));
+        codegen.emit_event_schema(stem, &algorithms, &tree.dir(krate));
     }
 
     // sce-codegen drops a `sce_sourcemap.json` side-artifact into the
@@ -629,17 +659,13 @@ fn regen_statecharts_and_pools(root: &Path) {
         "wz-open-plan",
         "wz-capi-pico",
     ] {
-        let _ = std::fs::remove_file(root.join(OUT).join(krate).join("sce_sourcemap.json"));
+        let _ = std::fs::remove_file(tree.dir(krate).join("sce_sourcemap.json"));
     }
 
     println!(
         "xtask: regenerated 12 statecharts + 2 algorithms + {} buffer-pools into out/{{wz-session-core,wz-runtime-tokio,wz-runtime-coop,wz-link-lwip}}",
         pools.len()
     );
-}
-
-fn mkdir(p: &Path) {
-    std::fs::create_dir_all(p).unwrap_or_else(|e| panic!("create {}: {e}", p.display()));
 }
 
 /// R311y517 — hand SCE a REPO-RELATIVE SCXML source dir, so the `// From:`
@@ -733,7 +759,7 @@ const SWITCHBOARDS: &[Switchboard] = &[
 /// same sce-codegen `--emit-ast` invocation (+ the same `#![...]` strip) and
 /// the same `wz_switchboard_codegen::generate` call. SOURCE_DATE_EPOCH=0 (set
 /// in `main`) keeps the machine/codec emit's `generated-at` byte-stable.
-fn regen_switchboards(root: &Path) {
+fn regen_switchboards(root: &Path, tree: &LegOut<'_>) {
     let sce_workspace = root
         .join("vendor/sce")
         .canonicalize()
@@ -818,8 +844,7 @@ fn regen_switchboards(root: &Path) {
         .expect("generate switchboard dispatch");
 
         // Write ONLY the consumed files to out/<krate>.
-        let out = root.join(OUT).join(sb.krate);
-        mkdir(&out);
+        let out = tree.dir(sb.krate);
         let machine_rs = format!("{}_sm.rs", sb.machine);
         std::fs::copy(tmp.join(&machine_rs), out.join(&machine_rs))
             .unwrap_or_else(|e| panic!("copy {machine_rs}: {e}"));
@@ -904,29 +929,17 @@ fn main() {
     let what = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "regen".to_string());
-    match what.as_str() {
-        "codecs" => regen_codecs(&root),
-        "statecharts" => regen_statecharts_and_pools(&root),
-        "switchboards" => regen_switchboards(&root),
-        "conformance" => regen_conformance(&root),
-        "regen" => {
-            let legs: [(&str, Leg); 4] = [
-                ("codecs", regen_codecs),
-                ("statecharts", regen_statecharts_and_pools),
-                ("switchboards", regen_switchboards),
-                ("conformance", regen_conformance),
-            ];
-            for (name, leg) in legs {
-                let start = std::time::Instant::now();
-                leg(&root);
-                println!("xtask: {name} took {:.1} s", start.elapsed().as_secs_f64());
-            }
-        }
-        other => {
+    let legs = match LEGS.iter().position(|leg| leg.name == what) {
+        Some(at) => &LEGS[at..=at],
+        None if what == "regen" => &LEGS[..],
+        None => {
+            let names: Vec<&str> = LEGS.iter().map(|leg| leg.name).collect();
             eprintln!(
-                "xtask: unknown target '{other}' (expected: codecs | statecharts | switchboards | conformance | regen)"
+                "xtask: unknown target '{what}' (expected: {} | regen)",
+                names.join(" | ")
             );
             std::process::exit(2);
         }
-    }
+    };
+    run_legs(&root, &root.join(OUT), legs);
 }

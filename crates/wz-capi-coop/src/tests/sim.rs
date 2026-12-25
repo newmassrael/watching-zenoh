@@ -1858,7 +1858,8 @@ pub(super) fn room_again(peer: SocketAddr) {
         feature = "threads",
         feature = "model",
         not(wz_told_at_once)
-    )
+    ),
+    all(feature = "router", feature = "liveliness", feature = "model")
 ))]
 pub(super) fn recorded_beside() -> Vec<Vec<u8>> {
     WORLD.with(World::net).state().recorded_streams()

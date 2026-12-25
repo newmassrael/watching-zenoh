@@ -1578,17 +1578,18 @@ fn parts_owed_to_the_place_of_a_face_that_went_with_them_are_paid_by_the_places_
 
 /// A Push read over a face two links carry is handed with the session held, never over what one
 /// link's read kept of the peer's naming, which the peer may change over the other link. The
-/// CONTROL is the same subscriber over one link, whose Pushes are handed apart, by what a read team
-/// kept of the naming or as a run. Turned red by a read that hands Pushes apart while its face
+/// CONTROL is the same subscriber over one link, whose Pushes are handed as a run. Turned red by a read that hands Pushes apart while its face
 /// holds a joined link (`DirectSink::one_link`).
-#[cfg(any(wz_pushes_apart, wz_push_runs))]
+#[cfg(wz_push_runs)]
 #[test]
 fn a_face_two_links_carry_hands_no_push_apart() {
+    use std::sync::atomic::Ordering;
+
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
         let heard = hear(&listener, "lab/**");
-        let aparts = || listener.takes.pushes_without_the_session();
+        let aparts = || listener.takes.repeats.load(Ordering::SeqCst);
         for text in [&b"one-a"[..], b"one-b", b"one-c"] {
             put_until_heard(&sim, &client, "lab/rig", &heard, text);
         }
@@ -1612,11 +1613,11 @@ fn a_face_two_links_carry_hands_no_push_apart() {
 
 /// What a link's read kept of the peer's naming before a second link joined its face is forgotten
 /// once that link came, though it went again with no Push read between: the peer may have named
-/// its keys anew over it. So the first Push after is handed with the session held, which keeps the
-/// naming again, and the ones after it apart. The CONTROL is that the Pushes before the join were
+/// its keys anew over it. So the key of the first Push after is read again with the session held, and
+/// no other's. The CONTROL is that the Pushes before the join were
 /// handed apart, and that the second link joined and went. Turned red by a read that asks only
 /// whether a link stands joined now (`DirectSink::one_link`).
-#[cfg(any(wz_pushes_apart, wz_push_runs))]
+#[cfg(wz_push_runs)]
 #[test]
 fn what_was_kept_before_a_link_joined_is_forgotten_though_the_link_went() {
     use std::sync::atomic::Ordering;
@@ -1625,8 +1626,8 @@ fn what_was_kept_before_a_link_joined_is_forgotten_though_the_link_went() {
         let sim = Sim::new(seed);
         let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
         let heard = hear(&listener, "lab/**");
-        let aparts = || listener.takes.pushes_without_the_session();
-        let held = || listener.takes.pushes_handed.load(Ordering::SeqCst);
+        let aparts = || listener.takes.repeats.load(Ordering::SeqCst);
+        let named = || listener.takes.keys_named.load(Ordering::SeqCst);
         for text in [&b"one-a"[..], b"one-b", b"one-c"] {
             put_until_heard(&sim, &client, "lab/rig", &heard, text);
         }
@@ -1641,18 +1642,15 @@ fn what_was_kept_before_a_link_joined_is_forgotten_though_the_link_went() {
         sim.turns_until("the joined link to go at both ends", || {
             listener.joined_links() == 0 && client.joined_links() == 0
         });
-        let (apart, under_hold) = (aparts(), held());
-        put_until_heard(&sim, &client, "lab/rig", &heard, b"after");
-        assert_eq!(
-            held(),
-            under_hold + 1,
-            "the first Push after is handed with the session held, and no other"
-        );
-        put_until_heard(&sim, &client, "lab/rig", &heard, b"apart");
-        assert!(
-            aparts() > apart,
-            "the naming is kept again for the Pushes after it"
-        );
+        let before = named();
+        for text in [&b"after"[..], b"apart"] {
+            put_until_heard(&sim, &client, "lab/rig", &heard, text);
+            assert_eq!(
+                named(),
+                before + 1,
+                "the first Push's key alone is read again with the session held"
+            );
+        }
     });
 }
 

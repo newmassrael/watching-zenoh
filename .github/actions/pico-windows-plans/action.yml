@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The plans the DLLs of the pico C ABI library's Windows packages are laid out by, made on the Linux host the
+# job runs on (scripts/lib/pico_windows_package.py --plan, docs/design/rss-parity.md section 7.7): each build's
+# library linked for this host and run against wz's cells under callgrind, which no Windows host has. The
+# Platform workflow's `pico-windows-plans` job and the release workflow's run it, and each package job hands
+# the plan of its build to `pico-windows-package` as `plan`, which refuses one of another commit or build.
+#
+# The caller checks the repository out first, with its submodules, and uploads `directory`. Composite steps take
+# no `timeout-minutes`, so the caller's job timeout bounds the traces.
+name: pico library Windows plans
+description: Trace the Linux build of each Windows package's library and write the plan its DLL is laid out by
+inputs:
+  directory:
+    description: Where the plans are written, each as `NAME.json`
+    required: true
+  builds:
+    description: One plan a line, its NAME and then the options that name its build, as `pico_windows_package.py --plan` takes them
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: the tracer, and libclang for the bindings of the vendored libraries
+      shell: bash
+      run: bash scripts/lib/apt-install.sh clang libclang-dev valgrind
+
+    - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+      shell: bash
+      run: bash scripts/lib/rust-toolchain-pinned.sh
+
+    # The build is resolved by the build configuration reader, whose profile resolution needs it.
+    - name: The pinned Kconfig interpreter
+      uses: ./.github/actions/kconfig-interpreter
+
+    - name: the plan of each build
+      shell: bash
+      env:
+        WZ_PLANS_DIRECTORY: ${{ inputs.directory }}
+        WZ_PLANS_BUILDS: ${{ inputs.builds }}
+      run: |
+        set -euo pipefail
+        while read -r name options; do
+          [ -n "$name" ] || continue
+          read -ra words <<<"$options"
+          # A pinning repository's workspace holds wz under its root, which this tree does not carry
+          # (scripts/lib/pinning_layout.py): it is built from a layout outside the checkout.
+          for at in "${!words[@]}"; do
+            [ "${words[$at]}" = --manifest-path ] || continue
+            repository="$(dirname "${words[$((at + 1))]}")"
+            if python3 scripts/lib/pinning_layout.py --needs "$repository"; then
+              laid="$RUNNER_TEMP/pinning-repository-$name"
+              python3 scripts/lib/pinning_layout.py --lay-out "$repository" "$laid" >/dev/null
+              words[at + 1]="$laid/Cargo.toml"
+            fi
+          done
+          echo "::group::$name"
+          python3 scripts/lib/pico_windows_package.py --plan "$WZ_PLANS_DIRECTORY/$name.json" "${words[@]}"
+          echo "::endgroup::"
+        done <<<"$WZ_PLANS_BUILDS"
