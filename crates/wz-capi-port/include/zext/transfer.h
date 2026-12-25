@@ -149,9 +149,12 @@ typedef uint8_t zext_transfer_rollover_t;
  *
  * THREADS. One receiver may be called from several threads, each function
  * under its lock. The time base and the closure run inside that lock, on the
- * calling thread, so neither may call a function of its own receiver. In the
- * single-threaded arm a call of a session's functions on another thread
- * meanwhile is a second call at once (session.h). */
+ * calling thread, so neither may call a function of its own receiver.
+ * @arm(single-threaded)
+ * In the single-threaded arm a call of a session's functions on another thread
+ * meanwhile is a second call at once (session.h).
+ * @arm-end
+ */
 
 typedef struct zext_owned_transfer_receiver_t {
   void *_handle;
@@ -358,9 +361,13 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_receiver_check(
  *
  * THREADS. One sender may be called from several threads, each function under
  * its lock, so the frames of two messages never interleave; a visitor runs
- * inside that lock and must not call its own sender. In the single-threaded
- * arm a call of a session's functions on another thread meanwhile, another
- * sender's put among them, is a second call at once (session.h). */
+ * inside that lock and must not call its own sender.
+ * @arm(single-threaded)
+ * In the single-threaded arm a call of a session's functions on another thread
+ * meanwhile, another sender's put among them, is a second call at once
+ * (session.h).
+ * @arm-end
+ */
 
 typedef struct zext_owned_transfer_sender_t {
   void *_handle;

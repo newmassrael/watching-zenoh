@@ -87,6 +87,15 @@ fn listener(sim: &Sim, ids: Option<SharedKeyIds>, form: KeyWireForm) -> (HandedS
 
 /// [`listener`] opened with `key_ids`, which may state the form of its endpoint apart.
 fn listener_with(sim: &Sim, key_ids: OpenKeyIds, form: KeyWireForm) -> (HandedSession, String) {
+    listener_under(sim, key_ids, policy_of(form))
+}
+
+/// [`listener`] opened with `key_ids` under `policy`.
+fn listener_under(
+    sim: &Sim,
+    key_ids: OpenKeyIds,
+    policy: SessionPolicy,
+) -> (HandedSession, String) {
     let engine = sim
         .open_ip_keyed(
             SESSION_HOST,
@@ -97,7 +106,7 @@ fn listener_with(sim: &Sim, key_ids: OpenKeyIds, form: KeyWireForm) -> (HandedSe
                     ..config
                 })
                 .listen(vec![listen_at()]),
-            policy_of(form),
+            policy,
             key_ids,
         )
         .expect("the listener opens");
@@ -199,6 +208,45 @@ fn a_put_by_a_shared_id_reaches_a_session_that_holds_the_dictionary() {
             heard.lock().unwrap().len() == 2
         });
         assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/rig/gamma"]);
+    });
+}
+
+/// A put that names a key by the dictionary's id in the receiver's space, as a peer of one
+/// dictionary may, is heard on a face the session took off its port. The CONTROL is the same put to
+/// a session with no dictionary, which declared the id to nobody and hears the literal put after it
+/// alone. Turned red by an id of the receiver's space read in the session's own declarations and
+/// not in its dictionary.
+#[test]
+#[cfg(feature = "push")]
+fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
+    each_seed(|seed| {
+        for (ids, form, expected) in [
+            (
+                Some(dictionary()),
+                KeyWireForm::Shared,
+                &["lab/rig/alpha", "lab/mark"][..],
+            ),
+            (None, KeyWireForm::Declared, &["lab/mark"]),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener(&sim, ids, form);
+            let heard = hear(&listener, "lab/**", WireKey::literal());
+            let at = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("a TCP endpoint the world bound");
+            let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+            sim.turns_until("the listener to hold the peer's face", || {
+                listener.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            peer.send(Command::PushReceiverAlias(41, b"one"));
+            peer.push("lab/mark", b"mark");
+            sim.turns_until("the listener to hear the literal put", || {
+                heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+            });
+            assert_eq!(*heard.lock().unwrap(), expected);
+        }
     });
 }
 
@@ -332,6 +380,9 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                 ),
             )
             .expect("the engine has queryables in this build");
+        sim.turns_until("the listener to hear of the queryable", || {
+            listener.peers_answering("lab/q/x") == 1
+        });
         let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
         let ended = Arc::new(Mutex::new(0usize));
         struct End(Arc<Mutex<usize>>);
@@ -402,7 +453,23 @@ mod shared_get_allocations {
                 "CONTROL: the link names the key by the dictionary's prefix and the rest"
             );
             let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
-            let _client = dialler(&sim, &listener, &endpoint);
+            let client = dialler(&sim, &listener, &endpoint);
+            client
+                .declare_entity_on_wire(
+                    "lab/q/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(client.holder(), |_query, _out| {}),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            sim.turns_until("the listener to hear of the queryable", || {
+                listener.peers_answering("lab/q/x") == 1
+            });
             let context = core::ptr::from_ref(&SHARED_GET_ENDS)
                 .cast_mut()
                 .cast::<core::ffi::c_void>();
@@ -1051,19 +1118,20 @@ fn names_what_it_is_handed() -> bool {
     kept
 }
 
-/// The retraction [`subscriber_named_under`] reads of a subscriber whose key goes by `id` and
-/// `suffix` on its link: beside that key, or beside none where the build keeps no such value.
-fn retracted(id: ExprId, suffix: Option<String>) -> (bool, ExprId, Option<String>) {
+/// What [`subscriber_named_under`] reads of a subscriber whose key goes by `id` and `suffix` on its
+/// link: its declaration beside that key and its retraction beside the same, or the declaration
+/// alone where the build keeps no such value, as a retraction by the id alone names no key.
+fn told_and_retracted(id: ExprId, suffix: Option<String>) -> Vec<(bool, ExprId, Option<String>)> {
+    let mut wire = vec![(true, id, suffix.clone())];
     if names_what_it_is_handed() {
-        (false, id, suffix)
-    } else {
-        (false, 0, None)
+        wire.push((false, id, suffix));
     }
+    wire
 }
 
 /// [`subscriber_named_under`] from a session whose retractions name what `naming` says
-/// (`retraction-naming`), a value of the build's domain. A retraction that names no key is recorded
-/// as none.
+/// (`retraction-naming`), a value of the build's domain. A retraction that names no key leaves
+/// no name in the record, though the stand-in was told it, which this waits for.
 fn subscriber_named_by(
     sim: &Sim,
     ids: Option<SharedKeyIds>,
@@ -1118,8 +1186,7 @@ fn a_subscribers_retraction_on_a_literal_link_names_its_key_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_, wire) = subscriber_named_under(&sim, None, KeyWireForm::Literal);
-        let whole = Some(ASKED.to_owned());
-        assert_eq!(wire, [(true, 0, whole.clone()), retracted(0, whole)]);
+        assert_eq!(wire, told_and_retracted(0, Some(ASKED.to_owned())));
     });
 }
 
@@ -1131,22 +1198,20 @@ fn a_subscribers_retraction_on_a_shared_link_names_the_dictionary_id() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_, wire) = subscriber_named_under(&sim, Some(dictionary()), KeyWireForm::Shared);
-        assert_eq!(wire, [(true, 41, None), retracted(41, None)]);
+        assert_eq!(wire, told_and_retracted(41, None));
     });
 }
 
-/// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber beside the
-/// empty key upstream's session writes, though the declaring ABI handed the key: the peer reads
-/// no key and no declaration in it. Turned red by a retraction that names the key it is handed
-/// whatever the session's value, or by one with no key extension, which upstream's session
-/// does not send for a subscriber.
+/// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber by its id
+/// alone, though the declaring ABI handed the key: the peer reads no key and no declaration in it.
+/// Turned red by a retraction that names the key it is handed whatever the session's value.
 #[test]
 fn under_none_a_subscribers_retraction_names_no_key() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (declared, wire) =
             subscriber_named_by(&sim, None, KeyWireForm::Declared, RetractionNaming::None);
-        assert_eq!(wire, [(true, declared, None), (false, 0, None)]);
+        assert_eq!(wire, [(true, declared, None)]);
     });
 }
 
@@ -1157,7 +1222,7 @@ fn a_subscribers_retraction_on_a_declared_link_names_the_declaration() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (declared, wire) = subscriber_named_under(&sim, None, KeyWireForm::Declared);
-        assert_eq!(wire, [(true, declared, None), retracted(declared, None)]);
+        assert_eq!(wire, told_and_retracted(declared, None));
     });
 }
 
@@ -1230,42 +1295,48 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
 }
 
 /// A publisher's bare put on a session that holds the dictionary goes the plain way: where its one
-/// link is stated `declared`, which names the key by the session's declaration, the put is planned,
-/// and one a take kept is written from the head; where it is stated `literal`, the put is written
-/// from its parts, the whole key on that link, and is never planned. The client, which holds no
-/// dictionary, hears every put either way. Turned red by a session with the dictionary that answers
-/// the bare put `NotPlain`, by a plan never taken over a link that names the
-/// key by the declaration, or by a head or a plan taken over one that names it whole.
+/// link names the key whole by an id, the session's declaration under `declared` or the
+/// dictionary's own for a key it lists under `shared`, the put is planned, and one a take kept is
+/// written from the head; where the link names it by its text, as `literal` does and `shared` a key
+/// outside the dictionary, or by an id and a rest, the put is written from its parts and is never
+/// planned. The client hears
+/// every put on its key either way. Turned red by a session with the dictionary that answers the
+/// bare put `NotPlain`, by a plan told by the form and not by the id the link names the key by
+/// (`Session::keep_plan`), or by a head or a plan that leaves a part of the key out.
 #[test]
 #[cfg(feature = "push")]
-fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declaration() {
+fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_whole_by_an_id() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         use std::sync::atomic::Ordering::SeqCst;
-        for (stated, by_head) in [(KeyWireForm::Declared, true), (KeyWireForm::Literal, false)] {
+        for (stated, key, by_head) in [
+            (KeyWireForm::Declared, "lab/p", true),
+            (KeyWireForm::Literal, "lab/p", false),
+            (KeyWireForm::Shared, "lab/p", false),
+            (KeyWireForm::Shared, "lab/rig", true),
+            (KeyWireForm::Shared, "lab/rig/beta", false),
+        ] {
             let at_open = KeyIdsAtOpen {
                 ids: Some(dictionary()),
                 links: vec![(listen_at(), stated)],
             };
             let (listener, endpoint) =
                 listener_with(&sim, OpenKeyIds::new(at_open), KeyWireForm::Declared);
-            let client = dialler_with(
-                &sim,
-                &listener,
-                &endpoint,
-                OpenKeyIds::none(),
-                KeyWireForm::Declared,
-            );
+            let (ids, form) = match stated {
+                KeyWireForm::Shared => (OpenKeyIds::shared(dictionary()), KeyWireForm::Shared),
+                _ => (OpenKeyIds::none(), KeyWireForm::Declared),
+            };
+            let client = dialler_with(&sim, &listener, &endpoint, ids, form);
             let heard = hear(&client, "lab/**", WireKey::literal());
             let hold = listener
-                .acquire_keyexpr("lab/p")
+                .acquire_keyexpr(key)
                 .expect("a session with ids left declares");
             let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
             // Declared on the key's own declaration, which the filter's row names its puts by.
             let filter = listener
                 .declare_write_filter(
                     FilterPlane::Subscribers,
-                    "lab/p",
+                    key,
                     &wire,
                     None,
                     Locality::Remote,
@@ -1304,17 +1375,260 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
                 let kept = if cfg!(wz_prepared_puts) { 3 } else { 0 };
                 assert_eq!(
                     heads, kept,
-                    "a declared link is sent every kept put from the head"
+                    "{stated:?} {key}: every kept put goes from the head"
                 );
-                assert!(plans >= 1, "and a put after the first from the plan");
+                assert!(plans >= 1, "{stated:?} {key}: and from the plan");
             } else {
-                assert_eq!(heads, 0, "a literal link is sent the put's parts");
-                assert_eq!(plans, 0, "and no plan names the key its way");
+                assert_eq!(heads, 0, "{stated:?} {key}: the put's parts are sent");
+                assert_eq!(plans, 0, "{stated:?} {key}: and no plan stands");
             }
             sim.turns_until("the client to hear every put", || {
                 heard.lock().unwrap().len() == 4
             });
-            assert!(heard.lock().unwrap().iter().all(|key| key == "lab/p"));
+            assert!(heard.lock().unwrap().iter().all(|heard| heard == key));
+        }
+    });
+}
+
+/// A publisher of `listener` on `key`, declared on the key's own declaration, keeping the plain way
+/// of a put with no options once `client`'s subscriber on `lab/**` opened its filter.
+#[cfg(all(feature = "push", wz_prepared_puts))]
+fn plain_publisher(
+    sim: &Sim,
+    listener: &HandedSession,
+    key: &'static str,
+) -> (wz_capi_port::KeyHold, wz_capi_port::FilterId) {
+    let hold = listener
+        .acquire_keyexpr(key)
+        .expect("a session with ids left declares");
+    let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+    let filter = listener
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            key,
+            &wire,
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    sim.turns_until("the client's subscriber to open the filter", || {
+        !listener.write_filter_active(filter)
+    });
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    let levels = wz_session_core::publish_options::QosLevels::of_plain(&params);
+    listener.keep_write_filter_plain(filter, Some((levels, wire.declared())));
+    (hold, filter)
+}
+
+/// The second client of a listener, on the host `10.0.0.4`, holding the dictionary under `shared`,
+/// once both faces are up.
+#[cfg(all(feature = "push", wz_prepared_puts))]
+fn second_client(sim: &Sim, listener: &HandedSession, endpoint: &str) -> HandedSession {
+    let second = sim.hand(
+        sim.open_ip_keyed(
+            host(4),
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
+            policy_of(KeyWireForm::Shared),
+            OpenKeyIds::shared(dictionary()),
+        )
+        .expect("the client opens"),
+    );
+    sim.turns_until("the listener to hold both faces", || {
+        listener.faces_up() == 2
+    });
+    second
+}
+
+/// One bare put through `filter`, which goes plain, and how many links it asked how they name its
+/// key.
+#[cfg(all(feature = "push", wz_prepared_puts))]
+fn links_asked_by_a_put(listener: &HandedSession, filter: wz_capi_port::FilterId) -> usize {
+    let asked = listener.plan_links();
+    assert!(
+        matches!(listener.put_bare(filter, b"v"), FilteredPut::Sent(Ok(_))),
+        "the bare put goes plain"
+    );
+    listener.plan_links() - asked
+}
+
+/// On a session that holds the dictionary and sends each put to the faces whose peers declared a
+/// match alone (`write-filter-scope = link`), a publisher's put on a key the dictionary lists is
+/// kept by the first and sent as it was kept from the second on, asking no link; the client that
+/// subscribed hears each once and the other none. Turned red by a plan that names the key as the
+/// session does and not as its links do (`Session::keep_plan`), or a filtered put no take keeps
+/// (`Session::decide_put`).
+#[test]
+#[cfg(all(feature = "push", wz_prepared_puts))]
+fn a_filtered_put_on_a_dictionarys_key_is_kept_from_the_first() {
+    use std::sync::atomic::Ordering::SeqCst;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut policy = policy_of(KeyWireForm::Shared);
+        policy
+            .select_write_filter_scope(wz_session_core::policy::WriteFilterScope::Link)
+            .expect("the test build keeps every value of write-filter-scope in its domain");
+        let ids = OpenKeyIds::shared(dictionary());
+        let (listener, endpoint) = listener_under(&sim, ids, policy);
+        let first = dialler(&sim, &listener, &endpoint);
+        let second = second_client(&sim, &listener, &endpoint);
+        let heard = hear(&first, "lab/**", WireKey::literal());
+        let heard_second = hear(&second, "other/**", WireKey::literal());
+        let (_hold, filter) = plain_publisher(&sim, &listener, "lab/rig");
+        sim.turns_to_rest();
+        assert_eq!(
+            links_asked_by_a_put(&listener, filter),
+            1,
+            "the first asks the one link it goes to"
+        );
+        assert!(listener.prepared_stands(filter), "and is kept");
+        let plans = listener.takes.plans.load(SeqCst);
+        for _ in 0..3 {
+            assert_eq!(links_asked_by_a_put(&listener, filter), 0);
+        }
+        assert_eq!(
+            listener.takes.plans.load(SeqCst) - plans,
+            3,
+            "each put after it goes as it was kept"
+        );
+        sim.turns_until("the client to hear every put", || {
+            heard.lock().unwrap().len() == 4
+        });
+        sim.turns_to_rest();
+        assert!(heard.lock().unwrap().iter().all(|key| key == "lab/rig"));
+        assert!(heard_second.lock().unwrap().is_empty());
+    });
+}
+
+/// A put on a key its link names by an id and a rest is never kept, and only the first asks the link
+/// so: how a link names a key stands as long as the link, so the puts after it ask none until a
+/// link comes up, which the next asks again. The client hears every put. Turned red by a refusal
+/// not remembered (`HeldPuts::name_apart`), or one that outlives the links it was read of
+/// (`HeldPuts::forget_all`).
+#[test]
+#[cfg(all(feature = "push", wz_prepared_puts))]
+fn a_put_no_link_names_by_one_id_asks_the_links_once() {
+    const KEY: &str = "lab/rig/beta";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let ids = OpenKeyIds::shared(dictionary());
+        let (listener, endpoint) = listener_with(&sim, ids, KeyWireForm::Shared);
+        let first = dialler(&sim, &listener, &endpoint);
+        let heard = hear(&first, "lab/**", WireKey::literal());
+        let (_hold, filter) = plain_publisher(&sim, &listener, KEY);
+        sim.turns_to_rest();
+        let asked = [0; 3].map(|_: usize| links_asked_by_a_put(&listener, filter));
+        assert_eq!(asked, [1, 0, 0], "asked once");
+        assert!(!listener.prepared_stands(filter), "and never kept");
+        let _second = second_client(&sim, &listener, &endpoint);
+        sim.turns_to_rest();
+        let asked = [0; 2].map(|_: usize| links_asked_by_a_put(&listener, filter));
+        assert_eq!(asked, [1, 0], "asked again once a link came up");
+        sim.turns_until("the client to hear every put", || {
+            heard.lock().unwrap().len() == 5
+        });
+        assert!(heard.lock().unwrap().iter().all(|key| key == KEY));
+    });
+}
+
+/// A client that dials a listener whose publisher's puts are planned already hears the put after
+/// it came up on the publisher's key, and so does the one there before it: a plan names the key as
+/// the faces it was made for were told it, and the new one was told nothing. The puts are planned
+/// again over both. Under `shared` the two need no telling, the CONTROL that both hear the key.
+/// Turned red by a plan that stands as a face comes up (`Declarations::write_verdicts_at`), whose
+/// put the new client reads as an id it does not hold and drops, or by one made while a face owes
+/// its peer the declaration (`Session::keep_plan`).
+#[test]
+#[cfg(all(feature = "push", feature = "keyexpr-declare-on-use"))]
+fn a_client_that_comes_up_after_a_plan_is_told_the_key_before_a_put_names_it() {
+    const KEY: &str = "lab/rig";
+    each_seed(|seed| {
+        for form in [KeyWireForm::OnUse, KeyWireForm::Shared] {
+            let sim = Sim::new(seed);
+            let ids = || match form {
+                KeyWireForm::Shared => OpenKeyIds::shared(dictionary()),
+                _ => OpenKeyIds::none(),
+            };
+            let (listener, endpoint) = listener_with(&sim, ids(), form);
+            let first = dialler_with(&sim, &listener, &endpoint, ids(), form);
+            let heard_first = hear(&first, "lab/**", WireKey::literal());
+            let hold = listener
+                .acquire_keyexpr(KEY)
+                .expect("a session with ids left declares");
+            let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+            let filter = listener
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &wire,
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            sim.turns_until("the client's subscriber to open the filter", || {
+                !listener.write_filter_active(filter)
+            });
+            let params = PublishOptions::put()
+                .plain_put_params()
+                .expect("a plain put");
+            listener.keep_write_filter_plain(
+                filter,
+                Some((
+                    wz_session_core::publish_options::QosLevels::of_plain(&params),
+                    wire.declared(),
+                )),
+            );
+            let put = || {
+                assert!(
+                    matches!(listener.put_bare(filter, b"v"), FilteredPut::Sent(Ok(_))),
+                    "{form:?}: the bare put goes plain"
+                );
+            };
+            // The first of the two may tell the key, which only a put after it is planned past.
+            put();
+            put();
+            assert!(listener.plan_state(filter).1, "CONTROL: {form:?}: planned");
+
+            let second = sim.hand(
+                sim.open_ip_keyed(
+                    host(4),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc2),
+                            ..config
+                        })
+                        .dial(vec![endpoint.clone()]),
+                    policy_of(form),
+                    ids(),
+                )
+                .expect("the client opens"),
+            );
+            sim.turns_until("the listener to hold both faces", || {
+                listener.faces_up() == 2
+            });
+            assert!(!listener.plan_state(filter).1, "{form:?}: forgotten");
+            let heard_second = hear(&second, "lab/**", WireKey::literal());
+            sim.turns_to_rest();
+            put();
+            put();
+            assert!(listener.plan_state(filter).1, "{form:?}: planned over both");
+            put();
+            sim.turns_until("both clients to hear every put sent to them", || {
+                heard_first.lock().unwrap().len() == 5 && heard_second.lock().unwrap().len() == 3
+            });
+            for heard in [&heard_first, &heard_second] {
+                assert!(heard.lock().unwrap().iter().all(|heard| heard == KEY));
+            }
         }
     });
 }

@@ -24,7 +24,7 @@ use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
 #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
 use crate::link::BoxedLinkDriver;
-use crate::link::SessionRuntime;
+use crate::link::{SessionRuntime, UnitFrame};
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
 use crate::session_fsm_unicast::{
     SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
@@ -1272,9 +1272,9 @@ impl DatagramReader {
     }
 
     /// Whether the dispatch of the datagram last lent, `len` bytes long, stopped at its end, where
-    /// its last record is a Query left for the host
+    /// its last record is one left for the host
     /// ([`EventSink::ask_place`](crate::driver_loop::EventSink::ask_place)): the stop is then let
-    /// go of, for a link whose datagram lies unwritten until that Query is handed and need not lend
+    /// go of, for a link whose datagram lies unwritten until that record is handed and need not lend
     /// it again. Never of a batch inflated into a buffer of the reader's own, which the reader keeps
     /// for as long as the stop stands, nor with no allocator.
     #[inline]
@@ -1424,17 +1424,6 @@ pub fn dispatch_datagram<
         on_event,
     )
 }
-
-/// The frame a datagram lies in, where its link hands it up as shareable storage
-/// (`rx-shared-bytes`): the walk carries it to every record it lends
-/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
-/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
-/// bytes and for a batch inflated into a buffer of its own.
-#[cfg(feature = "rx-shared-bytes")]
-pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
-/// The frame a datagram lies in: nothing, in a build that shares no frame.
-#[cfg(not(feature = "rx-shared-bytes"))]
-pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
 /// A datagram a link lends the receive: its bytes, the frame they lie in ([`UnitFrame`]), and
 /// whether the link keeps it where it lies.
@@ -2674,7 +2663,8 @@ fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
 
 /// [`leaves_last_fragment`] of a Request too long for the host to keep: `staged` is what its chain
 /// holds, whose first byte says which message it is, and `last` the bytes its last fragment adds. No
-/// other message is asked of, so the read of a peer's answers goes on past one.
+/// other message is asked of, so the read of a peer's answers goes on past one, and a build that
+/// reads no Request leaves none.
 #[cfg(feature = "reassembly")]
 fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop: bool,
@@ -2683,14 +2673,22 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     last: usize,
     on_event: &mut F,
 ) -> bool {
-    /// The bits of a network message's first byte that name it.
-    const ID: u8 = 0x1f;
-    may_stop
-        && !more
-        && staged
-            .first()
-            .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
-        && on_event.leaves_long_request(staged.len().saturating_add(last))
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    {
+        /// The bits of a network message's first byte that name it.
+        const ID: u8 = 0x1f;
+        may_stop
+            && !more
+            && staged
+                .first()
+                .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
+            && on_event.leaves_long_request(staged.len().saturating_add(last))
+    }
+    #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
+    {
+        let _ = (may_stop, more, staged, last, on_event);
+        false
+    }
 }
 
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
@@ -4261,7 +4259,7 @@ mod mandatory_extension_seam_tests {
                     has_ext: false,
                     may_stop: false,
                 },
-                super::UnitFrame::default(),
+                crate::link::UnitFrame::default(),
                 #[cfg(feature = "transport-stats")]
                 &mut |_record: &crate::network_message::RecordClass<'_>| {},
                 #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4411,7 +4409,7 @@ mod walk_admission_tests {
             crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
-            super::UnitFrame::default(),
+            crate::link::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4554,7 +4552,7 @@ mod walk_frame_tests {
     }
 
     /// The records of `payload`, walked as lying in `frame`, into `host`.
-    fn walk(payload: &[u8], frame: super::UnitFrame<'_>, host: &mut Frames<'_>) {
+    fn walk(payload: &[u8], frame: crate::link::UnitFrame<'_>, host: &mut Frames<'_>) {
         let carrier = super::RecordCarrier {
             reliable: true,
             sn: 0,
@@ -4597,7 +4595,11 @@ mod walk_frame_tests {
             frame: &frame,
             carried: alloc::vec::Vec::new(),
         };
-        walk(frame.as_slice(), super::UnitFrame::default(), &mut control);
+        walk(
+            frame.as_slice(),
+            crate::link::UnitFrame::default(),
+            &mut control,
+        );
         assert_eq!(
             control.carried,
             [false, false],
@@ -4606,7 +4608,13 @@ mod walk_frame_tests {
     }
 }
 
-#[cfg(all(test, feature = "reassembly"))]
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
 mod long_request_tests {
     use super::leaves_long_request;
     use crate::driver_loop::{EventSink, IterationEvent};

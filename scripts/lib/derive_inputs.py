@@ -125,12 +125,12 @@ def _git_in(root: Path, args: list[str], data: bytes, env: dict[str, str] | None
     return done.stdout.decode().strip()
 
 
-def write(root: Path, projection: Projection) -> str:
+def write(root: Path, projection: Projection, given: bytes = b"") -> str:
     """The commit of `projection`, its objects written where the caller's object scope of `root`
-    writes (`git_tree.objects_beside`); GitError when git cannot, or when the tree git writes is
-    not the one computed."""
-    if _git_in(root, ["hash-object", "-w", "--stdin"], b"") != EMPTY_BLOB:
-        raise git_tree.GitError("git hashes the empty blob otherwise than this module")
+    writes (`git_tree.objects_beside`), `given` among them, which the projection has where the commit
+    holds other bytes; GitError when git cannot, or when the tree git writes is not the one computed."""
+    if _git_in(root, ["hash-object", "-w", "--stdin"], given) != git_tree.blob_id(given):
+        raise git_tree.GitError("git hashes a blob otherwise than this module")
     with tempfile.TemporaryDirectory(prefix="wz-derive-index-") as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         records = b"".join(f"{e.mode} {e.oid}\t".encode() + p.encode("utf-8", "surrogateescape") + b"\0"
@@ -181,10 +181,15 @@ def selftest() -> int:
                 again = write(fx.root, p[docs])
                 tree = git_tree.GitTree(fx.root, made)
                 said = (tree.tree, tree.text("crates/a/src/lib.rs"), tree.read("docs/n.md"), tree.gitlinks())
+                entry = {"a.rs": git_tree.Entry("100644", "blob", git_tree.blob_id(b"given\n"))}
+                bare = write(fx.root, Projection(first, git_tree._tree_id(entry), entry), b"given\n")
+                read = git_tree.GitTree(fx.root, bare).text("a.rs")
             # Red if git writes another tree than the one computed, if the projection's commit
             # differs between two commits of one projection, or if it lands in the repository.
             expect("a written projection is the tree computed, read through the scope, one commit for one tree",
                    said == (p[first].tree, "fn a() {}\n", b"", {"vendor/sub": "1" * 40}) and made == again, said)
+            # Red if what a projection holds in a file's place is not written, and its commit cannot be read.
+            expect("what the projection gives in a file's place is read of its commit", read == "given\n", read)
             expect("a written projection's objects stay out of the repository's own store",
                    git_tree.git(fx.root, "count-objects").decode() == loose)
     expect("the key is the projection's tree and the reader's first 16 digits",

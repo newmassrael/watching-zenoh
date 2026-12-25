@@ -245,7 +245,8 @@ The first promise of the SCE and thin-seam conversion of the zenoh-pico preset, 
 place most fixes of the cooperative engine landed (a drop, a lock, a query's end, a close, a
 callback) and where a program of the pico C ABI sees a use after free, a deadlock or a callback after its
 undeclaration. `EntityLifecycleService` is at the grain of the C API and names no mechanism;
-`EntityLifecycles` is the structure the architecture aims at, not the code of today: one door of
+`EntityLifecycles` is the structure the architecture aims at (its head says which parts the engine
+of today keeps by other means, and which are not built): one door of
 the sans-I/O core through which every input passes and which takes each end once, the core's
 outputs handed out only for a live row, the row's latch of calls in flight, the closure dropped at
 the latch's last release, and an undeclaration and a close as asks the façade answers later

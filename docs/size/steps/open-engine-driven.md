@@ -486,6 +486,49 @@ grows by it: nostd -16, api -96, pdef -32, static RAM 0 **M**. What it takes off
 measured yet; the engine's assembly and the tables' declaration follow where a table of the taken
 branches says they are met.
 
+### 8.4 OE-R: a link's replay leaves as one frame
+
+An open that returned before its link was up declares into a session with no link, and the link's
+replay tells its router every one of those declarations once it comes up. The replay sent each in a
+frame of its own, where the open that waits sends them as the program makes them; each send is about
+1,094 instructions **M**, of which the message is the smaller part. So the returning open paid at its
+link what it saved in its call, for every declaration made before the link.
+
+| what | how |
+|---|---|
+| a replay of one turn, and the final of the initial interest | gathered in the window a session already has for a burst (`ResponseSink::begin_burst`), sent when the turn ends (`ResponseSink::close_burst`) |
+| more than one batch holds | the send place sends the full frame and opens the next: the boundary and the order are its own |
+| a frame its link lost | a refusal of what it held (`Reach::scatter`): the replay is refused as it is by a declaration's own refusal |
+| a paced replay | as before, a frame a declaration: what its link refuses is tried again one by one |
+| a call that cannot keep the face's place to the end of the turn | gathers nothing, since no one would close the window |
+| what does not move | what is told, its order, and what a refusal does |
+
+It opens no second door for a burst. The hold a query's answers join (`hold_replies`) is joined by
+replies alone and is in no build without `query-replies-with-final`; widening it would have given the
+session two windows for one thing. A session's own window is the one under both, so an answer of
+several declarations to an interest can be sent through the same two calls.
+
+Both opens tell a router the same set of declarations, held by a test. The peer reads several
+declarations of one frame as it reads any frame of several messages, so nothing is told apart by peer.
+
+### 8.5 OE-M: the first key id a dictionary leaves is asked once
+
+A session that holds a dictionary of shared key ids mints none of its ids. The mint counted from 1 and
+asked for each id whether the dictionary leaves it, and a dictionary that names its keys from 1 on is
+passed only at its end. Under a profile of 24 such keys the key step of the prepare of s2 reads 20,992
+instructions where it reads 282 with no dictionary **M** (multi-threaded, 64b3542ba49f, one link
+order), about 860 for each id passed.
+
+| what | how |
+|---|---|
+| the question (`KeyIdRule::next_from`) | the first id from one on that may be taken, in place of whether one may |
+| the dictionary's answer (`KeyIds::next_free_id`) | one search for the place of that id, then the entries in a row from it: no search for each |
+| a rule that refuses every id up to the last | sends the count round as the last id does, so the rows are searched from there on |
+| what does not move | the ids handed out and their order, and when none is left |
+
+About 200 are left for 24 keys **E**. No second table and no kept count: the dictionary is asked again
+at each declaration, which finds the count past its ids and ends at its first search.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

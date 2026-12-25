@@ -45,7 +45,7 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 | A2 | no | five members; the driver crate stands (`crates/wz-driver-tokio`) |
 | A3 | not for the Rust API | on the cooperative engine the nightly of `d930f3885dd` (run 51663364264) read liveliness 40 of 46 and regions 125 of 126, every other file whole, which `docs/z8-expected-coop.tsv` holds. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in the nightly of `34c7acac1c`, which `bf5bd6da44f` changes; no later run of it is read |
 | A4 | the pattern, yes | `TOKIO_ENGINE` is forbidden and required by no case (`scripts/lib/capability_cost_gate.py:762`, `:793`); the budgets are not judged here |
-| A5 | not for the Rust API | its four cells are not measured; zenoh-c's client and peer cells and the router's five read ones are won, and the router's other five are debts (section 6, decision 5) |
+| A5 | not for the Rust API | of its four cells the one-way latency (ratio 0.1227), the put time (0.276) and the subscriber's peak RSS (0.5275) are won and the delivered fraction ties; zenoh-c's client and peer cells and the router's five read ones are won, and the router's other five are debts (section 6, decision 5) |
 | A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 9 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
 | A7 | not read on this tree | the Windows C ABI job builds `wz-capi-c`'s default, which is the cooperative engine. On `23e5612545` (run 51463411527) it passes the unit tests (333) and the shared-memory arm (392) and fails 2 of the 116 integration tests it ran, both of `connect_retry_open`, whose facts the simulated world holds since (`deploy/test-sets/removed.toml`). No Platform run reads a later commit |
 | A8 | not judged here | it is read row by row, in section 4 |
@@ -82,7 +82,7 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 | 2 | read the router's five debts, against upstream's router (section 6, decision 5) | two tables | `engine_swap_perf_gate.py --check` names no open debt |
 | 3 | for each cell lost, a T8 design of its cause; none is known | per cell | the cell is won in a reading |
 | 4 | the six liveliness tests and the one regions test on the cooperative engine: a client behind a peer hears no token beyond it, and in scenario 7, two routers over each region of three peers, a peer hears one sample twice (`docs/z8-expected-coop.tsv`) | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
-| 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:315`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
+| 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:315`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops, and a search on pc5 (three publishers of 4 MB under `drop`, at 20, 40 and 80 Hz) ended with none its rule takes: the median delivers 1.0 and 0.984, then 0.629 with the publishers behind their rate | the bench's command and the table | the gate reports the Rust API's swap won |
 | 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | cut once in a rehearsal: 32 files, 7,054 lines out, and no form of the crate stopped compiling | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
 | 8 | done: the capability model is `deploy/wz-config.toml` alone, and the Rust API's use of `wz-capi-coop` is held to it | six files | `wz_config.py --check` |
 | 9 | `wz-capi-core` deleted (3.12, `core-crate`) | 29 source files of 35,264 lines, and what names it in 143 files outside it | A1 |
@@ -1205,6 +1205,25 @@ reads with `READ_TEAM` readers on the leaders' seat. Three conditions hold:
   detached (`undeclare_entity_detached`), and `wait_callbacks` waits on the entity's sync group.
   The test is `an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks`.
   Its control waits with `wait_callbacks`.
+
+What a callback that blocks without saying so holds (a program's own channel, lock or sleep), on a
+POSIX host:
+
+- Its own link, and the other links and the timers of the receive runtime for 20 ms at the most.
+  The worker it holds is the one that waited for the runtime's input, and tokio wakes no other for
+  one task (`src/runtime/scheduler/multi_thread/worker.rs` of tokio 1.54.1, `should_notify_others`
+  and `transition_from_parked`), so a thread that runs no callback does
+  (`crates/wz-zenoh/src/api/receive_watch.rs`). Without it nothing was read until something else
+  woke a worker.
+- That holds while fewer such callbacks than the runtime's workers block, 2 unless `ZENOH_RUNTIME`
+  names them. With every worker inside one, the links are read again once one of them returns.
+- The thread looks every 10 ms while callbacks are called and sleeps after a second without one. A
+  callback pays one load.
+- A program that needs 0 ms in place of 20 would need the runtime's input waited for on a thread of
+  its own, or each turn handed its worker (`block_in_place`). Both cost every message a thread's
+  wake, so neither is built, and no switch names them.
+- A program that turns its session itself (`for_driver`) runs it on its own runtime, which nothing
+  here watches.
 
 What a blocking receive inside a callback answers (`wait_for`, `wz_capi_coop::mark_wait_in_callback`):
 

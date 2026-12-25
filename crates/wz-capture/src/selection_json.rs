@@ -133,7 +133,7 @@ use crate::fields_json::{
     judged_by, PlaneReadings, RenderedLists, RowCoordinates, RowJudgement, RowVerdict,
 };
 use crate::list_moves::ListMoves;
-use crate::ordered_fold::OrderedFold;
+use crate::ordered_fold::{first_held, is_held, OrderedFold};
 use crate::payload::RowKey;
 
 /// Who says the word of a row, by the row's key: the judgement one walk made
@@ -928,15 +928,6 @@ fn said_of(said: &Said, coordinates: &dyn RowCoordinates, key: &RowKey) -> Optio
         .and_then(|seq| said.get(seq))
 }
 
-/// Whether the list of `key` still holds its row, by the produced-index of each
-/// list's oldest row ([`first_held`]).
-pub(crate) fn is_held(first: &[u64], key: &RowKey) -> bool {
-    let (list, _, produced) = key.parts();
-    first
-        .get(list)
-        .is_some_and(|first| produced as u64 >= *first)
-}
-
 /// The word of a row read of a [`SelectionFold`]'s planes: `unjudged` for every
 /// row when the selector was ambiguous and no plane was made.
 struct FoldJudge<'p> {
@@ -1354,13 +1345,6 @@ fn body_let_go(d: &crate::Dissection, key: &RowKey) -> bool {
         .is_some_and(|frame| frame.body.is_let_go())
 }
 
-/// The produced-index of the oldest row each list holds, by the list's place.
-pub(crate) fn first_held(d: &crate::Dissection) -> Vec<u64> {
-    d.message_lists_with_origin()
-        .map(|(_, _, frames)| frames.produced() - frames.len() as u64)
-        .collect()
-}
-
 /// The selector's verdict over the rows issued AFTER a cursor, and the rows
 /// BEFORE it whose word has changed since the last time it was asked.
 ///
@@ -1483,7 +1467,7 @@ pub fn selection_since_json_coordinated(
     // The grouping goes on across front trims, as the field document's does: a
     // node whose handshake a ceiling has taken is still the node its messages
     // were judged against.
-    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes_across_trims(d));
+    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(d));
     // A `flow` term compares the caller's list ids and a `row` term the
     // places of the rows, so the selector is read against them first, as
     // `judged_by` reads it. A `row` term read against places that have moved
@@ -1521,7 +1505,7 @@ pub fn selection_since_json_coordinated(
     let restarts = memory.work.fold.restarts;
     memory
         .fold
-        .advance_across_trims(d, &grouping, &mut memory.work.fold, None, || {
+        .advance(d, &grouping, &mut memory.work.fold, None, || {
             SelectionFold::begin(d, &numbered, &grouping, map, judged)
         })
         .expect("a walk nobody can stop runs to its end");

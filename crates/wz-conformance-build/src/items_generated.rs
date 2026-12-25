@@ -916,8 +916,8 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "fragment-first-after-gap",
         "WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP",
-        &["drop", "restart"],
-        "drop",
+        &["restart", "drop"],
+        "restart",
     ),
     (
         "stale-sn-chain",
@@ -958,8 +958,8 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "handshake-cookie",
         "WZ_POLICY_HANDSHAKE_COOKIE",
-        &["stateless", "fixed", "unchecked"],
-        "unchecked",
+        &["stateless", "fixed", "unchecked", "drawn"],
+        "drawn",
     ),
     (
         "key-wire-form",
@@ -1546,8 +1546,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LINK_LEASE", "zenoh", "peers"),
     ("WZ_POLICY_DROPPABLE", "zenoh-c", "best-effort-or-drop"),
     ("WZ_POLICY_DROPPABLE", "zenoh", "best-effort-or-drop"),
-    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-c", "restart"),
-    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh", "restart"),
     ("WZ_POLICY_STALE_SN_CHAIN", "zenoh-c", "keep"),
     ("WZ_POLICY_STALE_SN_CHAIN", "zenoh", "keep"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),

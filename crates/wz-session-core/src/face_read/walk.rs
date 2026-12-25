@@ -70,10 +70,11 @@ const RUN_UNITS: usize = 32;
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
-    /// Whether a take may leave a Query with the walk's hand for the walk to have it handed once
-    /// the take returned ([`AskPlace::after_take`](crate::driver_loop::AskPlace::after_take)):
-    /// not one whose own walk of a datagram hands each Query it reads.
-    const LEAVES_QUERIES: bool = true;
+    /// Whether a take may leave a record with the walk's hand, a Query or a reply, for the walk to
+    /// have it handed once the take returned
+    /// ([`AskPlace::after_take`](crate::driver_loop::AskPlace::after_take)):
+    /// not one whose own walk of a datagram hands each it reads.
+    const LEAVES_RECORDS: bool = true;
 
     /// The most units one walk takes of a link that keeps holding input: a receive whose own
     /// reads are bounded otherwise (a group's step) has none, and answers by its own bound
@@ -94,9 +95,14 @@ pub trait FaceRx {
     /// walk bounds its run by them, however many one take brings.
     fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize;
 
-    /// The walk's hand is done with the Query the last take left it ([`Self::LEAVES_QUERIES`]):
-    /// what the link left it in may be read into again. Nothing for a receive that leaves none.
-    fn let_go(&mut self) {}
+    /// The walk's hand is done with the record the last take left it ([`Self::LEAVES_RECORDS`]):
+    /// what the link left it in may be read into again. Where the walk `reads_on`, the link keeps
+    /// what it holds behind that record in the same place for the next take; a walk that ends before
+    /// the link's input did says it does not, whatever it took. Nothing for a receive that leaves
+    /// none.
+    fn let_go(&mut self, reads_on: bool) {
+        let _ = reads_on;
+    }
 
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
@@ -479,6 +485,10 @@ fn walk_rx<R: FaceRx, H: EventSink>(
     hand: &mut H,
 ) -> Walked {
     let walked = run_rx(rx, taken, input, now_ms, hand);
+    // One that walked all the link held left nothing behind its last record.
+    if R::LEAVES_RECORDS && walked != Walked::Done {
+        rx.let_go(false);
+    }
     rx.end(hand);
     walked
 }
@@ -527,7 +537,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // which the session stamped by its own reading as it took the unit; a deadline that reading
     // has not reached yet stands in the link's due for the next walk.
     //
-    // A Query a take left the hand is handed here, on none of the take's frames, before what
+    // A record a take left the hand is handed here, on none of the take's frames, before what
     // followed it is read (`EventSink::ask_place`).
     let first = if due { 1 } else { R::RUN };
     let mut run = rx.take_held(now_ms, first, hand);
@@ -574,25 +584,25 @@ fn run_rx<R: FaceRx, H: EventSink>(
     Walked::Done
 }
 
-/// Hand `hand` the Query a take of `rx` left it, where one may (`FaceRx::LEAVES_QUERIES`), and
+/// Hand `hand` the record a take of `rx` left it, where one may (`FaceRx::LEAVES_RECORDS`), and
 /// have `rx` let go of what it lies in.
 #[inline(always)]
 fn hand_left<R: FaceRx, H: EventSink>(rx: &mut R, hand: &mut H) {
     let left = hand.ask_place().is_some_and(|place| place.holds());
-    if !R::LEAVES_QUERIES {
-        debug_assert!(!left, "a Query is left that no walk hands");
+    if !R::LEAVES_RECORDS {
+        debug_assert!(!left, "a record is left that no walk hands");
         return;
     }
     if left {
         hand.hand_asked();
-        rx.let_go();
+        rx.let_go(true);
     }
 }
 
 /// A receive the read borrows is walked as the receive itself: a walk over a receive owned
 /// elsewhere.
 impl<R: FaceRx + ?Sized> FaceRx for &mut R {
-    const LEAVES_QUERIES: bool = R::LEAVES_QUERIES;
+    const LEAVES_RECORDS: bool = R::LEAVES_RECORDS;
     const RUN: usize = R::RUN;
 
     fn begin<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) {
@@ -603,8 +613,8 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
         (**self).take_held(now_ms, most, sink)
     }
 
-    fn let_go(&mut self) {
-        (**self).let_go();
+    fn let_go(&mut self, reads_on: bool) {
+        (**self).let_go(reads_on);
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -1514,6 +1524,8 @@ mod tests {
         established: bool,
         takes: usize,
         asks: core::cell::Cell<usize>,
+        /// How many times a walk let go of it that reads no further.
+        stopped: usize,
     }
 
     impl Told {
@@ -1524,11 +1536,16 @@ mod tests {
                 established: true,
                 takes: 0,
                 asks: core::cell::Cell::new(0),
+                stopped: 0,
             }
         }
     }
 
     impl FaceRx for Told {
+        fn let_go(&mut self, reads_on: bool) {
+            self.stopped += usize::from(!reads_on);
+        }
+
         fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
             self.takes += 1;
             if self.units == 0 {
@@ -1557,7 +1574,9 @@ mod tests {
     /// left, or more held behind the run's bound, a hand that reads no further, or a unit of a
     /// handshake. A take that brought nothing after others is the run's last, whatever the link
     /// says. A walk whose first take brought nothing leaves none to read at once, though the link
-    /// says it holds some; one that served the face's time alone tells what the link says. Turned
+    /// says it holds some; one that served the face's time alone tells what the link says. A walk
+    /// that ends before its link's input did lets go of it once, and one that read to its end does
+    /// not. Turned
     /// red by a walk that asks for its run and again for its end, by one that answers `Held` of a
     /// link whose first take brought nothing, so the next read turns at once for nothing again, or
     /// by one that takes on past a take that brought nothing.
@@ -1618,6 +1637,8 @@ mod tests {
                 "{name}"
             );
             assert_eq!((rx.takes, rx.asks.get()), asked, "{name}");
+            let stopped = usize::from(walked == Walked::Held);
+            assert_eq!(rx.stopped, stopped, "{name}: told that it reads no further");
         }
         for (units, walked) in [(0, Walked::Done), (1, Walked::Held)] {
             let mut rx = Told::giving(units);

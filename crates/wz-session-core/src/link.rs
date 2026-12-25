@@ -497,6 +497,16 @@ impl LinkKind {
         Self::RELIABLE.holds(*self)
     }
 
+    /// Whether the link `scheme` names delivers reliably where its locator states no class: the
+    /// answer of the kind whose locators carry no metadata of their own. No scheme no link is named
+    /// by does.
+    pub fn scheme_is_reliable(scheme: &str) -> bool {
+        Self::ALL.iter().any(|kind| {
+            let facts = kind.facts();
+            facts.reliable && facts.metadata.is_empty() && facts.scheme == scheme
+        })
+    }
+
     /// R311y473 — the DIALABLE LOCATOR for this protocol at `address`: the string
     /// a foreign peer has to be able to parse and connect to.
     ///
@@ -3335,6 +3345,17 @@ impl Drop for SlotLease {
         self.home.release(self.slot);
     }
 }
+
+/// The frame a datagram lies in, where its link hands it up as shareable storage
+/// (`rx-shared-bytes`): the walk carries it to every record it lends
+/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
+/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
+/// bytes and for a batch inflated into a buffer of its own.
+#[cfg(feature = "rx-shared-bytes")]
+pub type UnitFrame<'u> = Option<&'u RxBytes>;
+/// The frame a datagram lies in: nothing, in a build that shares no frame.
+#[cfg(not(feature = "rx-shared-bytes"))]
+pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
 /// An inbound frame's bytes: owned, or a range of storage the link lent.
 ///

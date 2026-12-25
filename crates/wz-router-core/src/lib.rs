@@ -65,6 +65,10 @@ pub mod gossip;
 #[cfg(all(test, any(feature = "gossip", feature = "routing-peer")))]
 mod test_heap;
 
+// What each gateway of a peer has handled of the peer's lists, which its new links wait for.
+#[cfg(any(feature = "gossip", feature = "routing-peer"))]
+pub mod handled_lists;
+
 // The hashers of the tables, by who chooses the keys they hash.
 #[cfg(feature = "routing-peer")]
 pub mod hash;

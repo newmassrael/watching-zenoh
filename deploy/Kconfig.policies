@@ -1509,47 +1509,47 @@ config WZ_POLICY_REASSEMBLY_POOL_OVERFLOW_ALLOWS_OLDEST_WINS
 
 choice WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP
 	prompt "fragment-first-after-gap"
-	default WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	default WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  What a node does with a fragment that carries the First marker when a message
 	  is still open on the fragment's channel and the fragment's sequence number does
 	  not follow the last fragment of that message: the message after a lost final
 	  fragment, say. Read only where the peers negotiated the fragment markers.
-	  `drop` drops the open message and the fragment with it, so the message the
-	  fragment starts is lost too and the next message is read from its own First,
-	  as zenoh-pico judges a fragment's sequence number before its markers.
 	  `restart` drops the open message and starts a new one with the fragment, as
-	  zenoh judges the markers first. A First that does follow the open message's
-	  last fragment starts a new message under either value, and a fragment that
-	  carries no marker after a gap is dropped with the open message under both.
-	  A build without the zenoh-session-rules capability has only drop.
+	  zenoh judges the markers first. `drop` drops the open message and the fragment
+	  with it, so the message the fragment starts is lost too and the next message is
+	  read from its own First, as zenoh-pico judges a fragment's sequence number
+	  before its markers. A First that does follow the open message's last fragment
+	  starts a new message under either value, and a fragment that carries no marker
+	  after a gap is dropped with the open message under both. A build without the
+	  zenoh-session-rules capability has only restart.
 	  Upstream: Starts a new message with a fragment that carries the First marker
 	  while a message is open on its channel, the open message dropped, whatever
 	  sequence number the fragment carries after the open message's last.
 
-config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
-	bool "drop"
-
 config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
 	bool "restart"
 
-endchoice
+config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	bool "drop"
 
-config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
-	bool "fragment-first-after-gap allows drop" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
-	default y
-	help
-	  Whether `drop` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
+endchoice
 
 config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART
 	bool "fragment-first-after-gap allows restart" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
 	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `restart` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
+	bool "fragment-first-after-gap allows drop" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `drop` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -1829,7 +1829,7 @@ config WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_ALLOWS_IGNORE_AND_REPLAY
 
 choice WZ_POLICY_HANDSHAKE_COOKIE
 	prompt "handshake-cookie"
-	default WZ_POLICY_HANDSHAKE_COOKIE_UNCHECKED
+	default WZ_POLICY_HANDSHAKE_COOKIE_DRAWN
 	help
 	  What cookie a node puts in the InitAck of a link it accepts, and what it takes
 	  back. `stateless` is zenoh's: the cookie carries what the acceptor
@@ -1840,10 +1840,13 @@ choice WZ_POLICY_HANDSHAKE_COOKIE
 	  that value (an empty cookie for an empty value), and holds what it negotiated
 	  on its own side until the OpenSyn, so a peer that echoes no cookie can open.
 	  `unchecked` is zenoh-pico's: it sends and holds as `fixed` does and admits the
-	  OpenSyn of the accept it holds whatever cookie that OpenSyn carries. A held
+	  OpenSyn of the accept it holds whatever cookie that OpenSyn carries. `drawn`
+	  sends eight bytes drawn for the link from the session's entropy source, holds as
+	  `fixed` does, and admits an OpenSyn only when its cookie is exactly those bytes;
+	  where the source gives none, no OpenSyn is admitted. A held
 	  accept is one handshake in flight, so it is bounded by the bound on accepts in
 	  their handshake and is let go when the OpenAck goes out or the accept times
-	  out; under either held value an OpenSyn with no accept held opens nothing.
+	  out; under every held value an OpenSyn with no accept held opens nothing.
 	  Under `fixed` the cookie binds nothing to the handshake: a peer that knows the
 	  value can open, as one that echoes the cookie can under `stateless`, and under
 	  `unchecked` any peer whose InitSyn was answered can.
@@ -1859,6 +1862,9 @@ config WZ_POLICY_HANDSHAKE_COOKIE_FIXED
 
 config WZ_POLICY_HANDSHAKE_COOKIE_UNCHECKED
 	bool "unchecked"
+
+config WZ_POLICY_HANDSHAKE_COOKIE_DRAWN
+	bool "drawn"
 
 endchoice
 
@@ -1883,6 +1889,14 @@ config WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_UNCHECKED
 	default y
 	help
 	  Whether `unchecked` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_DRAWN
+	bool "handshake-cookie allows drawn" if !WZ_POLICY_HANDSHAKE_COOKIE_DRAWN
+	default y
+	help
+	  Whether `drawn` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -4435,11 +4449,10 @@ choice WZ_POLICY_RETRACTION_NAMING
 	default WZ_POLICY_RETRACTION_NAMING_DECLARED
 	help
 	  What a session's retraction of a subscriber, a queryable or a liveliness token
-	  names beside the entity's id. `none` is zenoh's: no key, beside an empty key
-	  for a subscriber and a queryable and the id alone for a token. `declared`, as
-	  zenoh-pico, names the key as the declaring library names the entity's own key:
-	  the id of the key expression declared for it and the rest of the key, or the
-	  whole key where none was declared; an entity that library retracts by its id
+	  names beside the entity's id. `none` is zenoh's: no key, the id alone.
+	  `declared`, as zenoh-pico, names the key as the declaring library names the
+	  entity's own key: the id of the key expression declared for it and the rest of
+	  the key, or the whole key where none was declared; an entity that library retracts by its id
 	  alone, as zenoh-pico does a client's subscribers and queryables, is retracted so.
 	  `package` names what the package's crate the build links answers for the
 	  entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the
@@ -4449,11 +4462,13 @@ choice WZ_POLICY_RETRACTION_NAMING
 	  Interest carry no key under any value. A session opens at the value its
 	  document or profile states, else at the build's; a build that keeps one value
 	  has no other.
-	  Upstream: Retracts a liveliness token by its id alone
-	  (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a
-	  subscriber and a queryable by the id beside an empty key, which every peer
-	  reads as no key (`zenoh/src/api/session.rs` @
-	  `wire_expr: WireExpr::empty(),`).
+	  Upstream: Names no key when a session's subscriber, queryable or liveliness
+	  token goes (`zenoh/src/net/routing/hat/client/pubsub.rs` @
+	  `ext_wire_expr: WireExprType::null(),`): a subscriber's retraction is its id
+	  alone (`commons/zenoh-codec/src/network/declare.rs` @
+	  `if !ext_wire_expr.is_null() {`), and the codec writes the key extension of a
+	  queryable's and a token's all the same, empty, which every peer reads as no
+	  key.
 
 config WZ_POLICY_RETRACTION_NAMING_NONE
 	bool "none"

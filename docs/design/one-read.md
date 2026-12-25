@@ -340,8 +340,8 @@ zenoh-pico's read is one body in both of its forms, its mutex calls compiled out
 
 | deleted, in that form | what did its work |
 |---|---|
-| `walk_rows`' own hold and reading of the clock | the pass's reading (`Session::pass_reading`) |
-| the second body of `Session::end_pass`, a `session_turn` each pass | `Session::session_came`, one comparison with the word |
+| `walk_rows`' own hold and reading of the clock | the pass's reading (`Session::pass_at`) |
+| the second body of `Session::end_pass`, a `session_turn` each pass | `Session::session_due_us`, compared once with the pass's clock |
 | the second bodies of `Session::report_read` and `Session::due_us_unheld` | the one `report_read` of 3.7 |
 | `Timing::left_us`, and the ports' time to be listened on again in it | `Session::due_left_us`; `Timing::own_timers_us`, which the word is written from |
 | `QuietPass::lent` and `Waited::run` | the rows the wait found, lent as with threads |
@@ -552,17 +552,17 @@ split in two is read with its other half.
 | `take_repeats` 4,939, `walk_behind_front` 2,555, `walk_lent` 167 | 9,162 | 7,661 | one body in three places |
 | `look` 3,606, `look_life` 3,359 | 6,376 | 6,965 | split for the stack a look's calls stand on |
 | `row_step` 4,035 | 3,226 | 4,035 | `row_turn` under another name |
-| `step_asks` 2,264, `turn_marked` 1,637 | 0 | 3,901 | a second way beside `pump` and `seat_wait`, whose old bodies stand: 5b |
+| `step_asks` 2,264, `turn_marked` 1,637 | 0 | 3,901 | a second way beside `pump` and `seat_wait`, whose old bodies stood: both gone by 5b |
 
-The step is complete when no body stands beside `turn_marked` and `step_asks` that does their work:
-one loop and one wait, chosen by nothing.
+The step is complete when no body stands beside `pump` and `seat_wait` that does their work: one loop
+and one wait, chosen by nothing.
 
 What the step is to give back, read on the official board and not estimated here:
 
 | cell | behind by | whose |
 |---|---:|---|
 | a batch received with nothing beside the bytes, one thread (`receive-gathered`) | 6,928 against 6,645 with threads, up from 6,737 | S1 and S2 took it from 6,737 to 6,229; the rest came after `c159ebfe967` and is 5b's and 5d's |
-| a declaration of a subscriber received, with threads | about 1,000 | `lend_view` 459, `dispatch_declare_record` 404, `step_asks` 396, `step_at` 289; `step_asks` is 5b's, `lend_view` 5d's, the other two are no body of this step |
+| a declaration of a subscriber received, with threads | about 1,000 | `lend_view` 459, `dispatch_declare_record` 404, `step_asks` 396, `step_at` 289; `step_asks` went with 5b, `lend_view` is 5d's, the other two are no body of this step |
 | four batches put with nothing beside the bytes, one thread | 45 to 285 | no body of this step: the kept put's (LC-K5, LC-K6) |
 
 **5a** has the walk say what its turns came to. `row_turn` answers whether the session stands; whether a
@@ -570,6 +570,49 @@ row was looked at, when, and whether it was given to a thread of the read team l
 caller made four answers of. The session's timers are settled at the last look's reading of the clock,
 a group's look included. A session of one face has one read: where reads lead, the row lent to another
 read's step is left out of its wait, and a driver is handed the rows the read gathers.
+
+**5b** has one wait and one loop for every step. A step whose door found its look standing but for a
+mark (`Session::stands_quiet`) gathers nothing: the entries and the dues of that look are its own, its
+links' stack is asked which rows hold input, and the pump's loop passes the rows not told of. Any
+other step that waits for nothing gathers first and asks the stack in place of the wait
+(`Session::links_tell`). The look a turning step was made by is left to the steps after it, until the
+earliest due of what it turned, so a step after a message does not look again.
+
+| deleted by 5b | what does its work |
+|---|---|
+| `Session::step_asks`, `StepFinds`, `step_found` | `seat_wait`, which every other read waits by, then `links_tell` |
+| `Session::turn_marked`, `read_unmarked` | `Session::pump`, its loop told which rows are named |
+| `asks_after`, `look_after` | `Session::leaves_look`, which reads no row |
+| `stand_up`, `stands_up` | the end of the one read a program makes |
+| `session_came`, `ReaderOwn::others` | `session_due_us`; what `links_tell` answers of an entry that is no row's |
+| the walk of the dues in `rows_due_us` | `Session::look_rows`, the walk `seat_wait` makes |
+
+The four images hold neither body: their links are the kernel's, which never tell
+(`LinkWaits::TELLS`), and the code of a look that stands is left out of them. What moved there is the
+one body laid out anew, in bytes against main `a8f80274054`: `pump` -53 and `seat_wait` +24 in pdef
+and api, +98 and +16 in ship. 5c writes both again. 3,901 bytes of the threads library's two bodies
+above go from a build over the program's transport, and what `pump`, `seat_wait` and `links_tell` grew
+there is not measured yet.
+
+Of the bodies a message with a new key goes through (one thread, main `39031ca2ecd`, in instructions):
+5b deletes `turn_marked` 229; 5c `row_turn` 145; 5d `walk_read` 94, the call of `OnUnit` 206 and
+`take_held` 51. `lend_view`, `read_push` and `MsgPutView::read_into_with` are no body of this step.
+
+**5c** serves the session's entry from one body, whoever's turns moved it, and leads a pass from one
+body, however many faces the session takes.
+
+| deleted by 5c | what does its work |
+|---|---|
+| `Session::serve_stepped` | `Session::session_turn`, which reaches nothing of the seat's where the read stood up |
+| `Session::pass_reading`, two readings made by hand | `Session::pass_at` |
+| `Session::step_due` | `Session::step_owed`, which answers both |
+| `lead_read` and `step_lent` of a session of one face | the ones of a session of many |
+| `row_turn` as a call in one thread | lines of the pump's loop |
+
+Two bodies the table above gives to 5c stand. `Session::pass_books` is the entry of a build of one
+face, whose pump has no `end_pass`; it and `session_turn` share `serve_ledger`, and no build holds
+both. `Session::lead` keeps a form for one face: the form for many reads the tables of rows such a build
+does not carry (`ReadyRows`, `SessionDue`, the quiet look), which would cost it memory.
 
 ## 7. Risks
 

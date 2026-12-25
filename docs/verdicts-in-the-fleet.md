@@ -259,7 +259,7 @@ the night takes is the second, hosted judgement on main.
 | `feature-gates-peel-4` | push | C4, C4b, C1i, peeled off `feature-gates-peel-2` at 97% of its budget, and C1bv, C1ch, moved from `ci` at 97% of its own; it waits for `nightly-verdict` and takes the runner that job leaves, so a push still holds six |
 | `pico-dll-windows` | push | the x64 DLL packages of `host-peer-all` (every pico extension on) in both threading arms, built and given their regression test on Windows, and zenoh-pico's programs on them without the control; observed until two consecutive main runs read both packages green (owner, 2026-12-07: the Windows DLL's correctness comes before its size and speed); the night's package rows had stood red a week |
 | `nightly-verdict` | push | prints the nights' reds on the push run |
-| `capture-shard` | nightly | C1cap and C1zen (`zenoh` and `zenoh-ext`, which C2 lints on every push); the other crates' tests run in C1 (`ci`) |
+| `capture-shard` | nightly | C1cap and C1zen (`zenoh` and `zenoh-ext`, which C2 lints on every push), which the postsubmit tier runs after each landing that moves them; the other crates' tests run in C1 (`ci`) |
 | `codegen-verify` | nightly | B, B2, Bc; the generated code is built and tested with the workspace (C1) and linted (C2) |
 | `session-planes`, `session-observer` | nightly | each session feature plane (C1c to C1h, C1sb, C1g); the session crates at their defaults run in C1 and C2 |
 | `defaults-off` | nightly | C1cf; the builds at the defaults run in C1 and C2 |
@@ -273,10 +273,12 @@ the night takes is the second, hosted judgement on main.
 | `allfeat-clippy` (6 shards) | nightly | C1bf, clippy at each crate's largest sets; clippy at the defaults stays on the push (C2) |
 | `analyzer-crates`, `analyzer-docs` | nightly | C1bt, C1bw, C1bx, C1by, C1bz |
 | `capi-c-arms` | nightly (`nightly.yml`) | C1cc, C1ce, C1st, C1sp, P, the ABI arms and the second oracle |
-| `e2e-demo`, `e2e-demo-pico`, `e2e-router-scale` | nightly (`nightly.yml`) | the demo-spawning e2e lanes; `release.yml` runs E on a tag push too |
+| `e2e-demo`, `e2e-demo-pico`, `e2e-router-scale` | nightly (`nightly.yml`) | the demo-spawning e2e lanes; `release.yml` runs E on a tag push too, and the postsubmit tier after each landing that moves it |
+| `upper-testers` | nightly (`nightly.yml`) | C1ut, the conformance suite's upper testers above every library; the postsubmit tier runs it after each landing that moves it |
 | `portability` | nightly (`nightly.yml`) | the macOS and Windows build; `platform.yml` judges those hosts once a night as well |
 
-The five jobs marked `nightly.yml` run in that workflow's night rather than `ci.yml`'s: the
+The jobs marked `nightly.yml` run in that workflow's night rather than `ci.yml`'s. `upper-testers`
+began there; the other five moved: the
 step each lane job ends with, which keeps a failed lane's logs, took `ci.yml` past
 `soft_job_gate.py`'s OVERSIZE ceiling, and those five were night-only with no job needing them.
 
@@ -341,3 +343,37 @@ reaches main. A push run does not run it again, except where the row says so:
   thing that keeps a second writer out.
 - Where the integrator runs and with which identity (RFC 0024 13a.2 and
   13a.3). Those are bx's and the fleet's.
+
+## 8. The lanes no run finishes (measured 2026-12-26)
+
+A lane of `ci.yml` alone is answered by a run of that workflow or by nothing. Of its last 60
+push runs on main 58 were cancelled by the next landing's and the other two had not ended, and
+a push run holds the jobs of the push tier alone. The others are its night's: of its seven
+nights since 2026-12-14 four were cancelled, and of the 48 jobs of the newest (51561790474,
+32 hours old) 9 were cancelled. Of the lanes no fleet set asked for, twelve had no answer in that
+night (B2, Bc, C1ay, C1ba, C1bb, C1bc, C1m, C1n, C1nh, C1ns, E6c, E6d), and C1nh and C1ns had none
+in any of the five newest nights that ended.
+
+**The set.** `[checks.postsubmit-rest]` judges the lanes that no other set after a landing
+judges and `nightly.yml` does not run: 169 of the 221, `mutation.yml`'s one among them, and C1st,
+whose night job reaches GitHub's limit before its step. They are read from `lanes.toml` and
+`nightly.yml` at each turn (`postsubmit_forms.rest_of`), so a lane added tomorrow is one of
+them with no list to write it in. The lanes of class S are left out, since one run is no
+answer of theirs.
+
+**A turn.** The lanes that waited longest, one never judged first (of those the twelve above
+first, `REST_FIRST`), each whole, until 8 units
+moved since their last answer; between 01:00 and 07:00 in Korea 8 for each hour left. What
+moved is said by the lane's digest, and what was answered by bx's account, so no record of its
+own is kept. A red waits its turn as a pass does: it is asked for at once by its name.
+
+**The count.** The jobs of those lanes that ended lately took 15 hours of hosted machines
+together, by the median of each, and some 17 with those that did not. The jobs that
+`nightly.yml` runs took 63 (run 51663364264), 20 of them the legs and reduced documents another
+set judges already. The fleet answers 140 units an hour of the legs, some 48 s each on a hosted
+machine, which is two hosted hours an hour beside its other work. At that rate a night of six
+hours takes 11 of the 17, so a round is a night and a half where the legs take no place; the
+day's turns, 8 units a landing, come on top. With `nightly.yml`'s other 43 hours in the round it
+would be five to six nights, which is why the lanes that run answers are not in it. A lane is longer
+than a leg and pays the fixed cost of a run less often, so the rate is a floor until the first
+turns are read.

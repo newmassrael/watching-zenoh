@@ -20,6 +20,7 @@ width of Windows: x64 and x86.
                             [--rust-toolchain RELEASE]
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --type-check-release
+    pico_windows_package.py --type-check-shipped PLATFORM
     pico_windows_package.py --dll-check-release [--plans DIR]
     pico_windows_package.py --dll-repro ID [ID ...] [--arch x64|x86]
     pico_windows_package.py --compare-builds A B
@@ -95,6 +96,11 @@ exit 1 when any failed.
 `--type-check-release` is `--type-check` of every host profile (`RELEASE_PROFILES`)
 in the package form, for x64 and x86 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a package is found on the change that makes it.
+
+`--type-check-shipped PLATFORM` is the same check of the library a program is given on one platform
+(`SHIPPED_PROFILE`, the multi-threaded one), named by its row of deploy/wz-config.toml: Windows or
+Linux, of either width. Each is one unit of the forms compiled at the landing queue's tip and after a
+landing (`leg_forms.SHIPPED`), so a layout only a 32-bit target lays out breaks no landing unseen.
 
 `--dll-check-release` links, on a Linux host, the DLL of every host profile for x64 and
 for x86 in the build a package carries, composed as `--build` composes the link (`dll_check_commands`),
@@ -458,7 +464,10 @@ on a finding.
   its header, its crate and the licence it carries). `--build` refuses such a package and `--test`,
   `--verify` and `--release` find it.
   wz's headers are written in wz's default names and packaged in the package's (`copy_text_named`),
-  so a header names wz's header by the name the package gives it. `--dll-repro` builds the DLL twice
+  so a header names wz's header by the name the package gives it. A header, an example and a
+  configuration document each hold the text of the package's threading arm alone (`copy_packaged`,
+  `capi_headers.arm_text`), and `--check` refuses one that names the other arm (`carried_texts`,
+  `capi_headers.arm_findings`). `--dll-repro` builds the DLL twice
   and holds the two to the same bytes, and `--compare-builds` holds two `--build` outputs to each
   other.
 * The package DLL tells a reader nothing of how it is made (owner, 2026-12-15): it holds no
@@ -538,7 +547,7 @@ import capi_library_build  # noqa: E402  (the library's crate and its build comm
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each ABI revision says, which no packaged text holds)
-import capi_headers  # noqa: E402  (a header as packaged, each note's revision written in)
+import capi_headers  # noqa: E402  (a header as packaged: its notes' revisions, its arm's text)
 import build_inputs  # noqa: E402  (what a build reads, and the digest a package is keyed by)
 import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
 
@@ -775,9 +784,9 @@ THREAD_SWITCH = "multi-thread"
 # (deploy/wz-config.toml) and the single-threaded profiles leave out: their program steps every
 # session with zenoh-pico's own calls.
 THREAD_ARM_DOORS = frozenset({"session-step", "config-drive"})
-THREAD_MACRO = "Z_FEATURE_MULTI_THREAD"
+THREAD_MACRO = capi_headers.THREAD_MACRO
 THREAD_EXPORTS = {True: "zp_start_read_task", False: "zp_spin_once"}
-THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
+THREAD_WORDS = {True: capi_headers.MULTI_THREADED, False: capi_headers.SINGLE_THREADED}
 # The features the all-doors DLL has over `LIKE_PROFILE`, as both profiles resolve, in two lists,
 # each feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py
 # pairs a capability with the build without it: wz's own doors, each to a size budget the owner
@@ -800,7 +809,7 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # policy of the same name turns it on at run time (owner, 2026-12-03: the all-doors DLL carries
 # every capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
-# policy has another name, `handshake-cookie`, at `fixed` in the package as zenoh-pico's acceptor;
+# policy has another name, `handshake-cookie`, at `drawn` in the package, which holds each accept;
 # `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
 # implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
@@ -949,7 +958,7 @@ MSVC_DEFAULT_TOOLSET = ("VC", "Auxiliary", "Build", "Microsoft.VCToolsVersion.de
 # built from a commit where one of them differs from this tree would be paired with another build of
 # pico than its own.
 DERIVATION_INPUTS = ("deploy/wz-config.toml", "crates/wz-capi-pico/Cargo.toml", "vendor/zenoh-pico",
-                     "scripts/lib/wz_config.py")
+                     "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py")
 # A PE section's characteristics (the image format's section flags): stored nowhere in the file,
 # written at run time, and dropped once the image is loaded.
 SCN_CNT_UNINITIALIZED_DATA = 0x00000080
@@ -2440,7 +2449,9 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "zenoh-pico's",
         f"(version {pico['version']}, commit {pico['commit']}), under Apache-2.0 OR EPL-2.0:",
         f"`{pico['dir']}/LICENSE` and `{pico['dir']}/NOTICE.md`. `include/zenoh-pico/config.h` is",
-        "rendered from zenoh-pico's `config.h.in` for this library's build.",
+        "rendered from zenoh-pico's `config.h.in` for this library's build, and",
+        f"`include/{GENERIC_MACROS_HEADER.as_posix()}` is changed: in C its generic macros take every type its C++",
+        "overloads take.",
         "",
     ]
     return "\n".join(out)
@@ -2558,7 +2569,7 @@ def thread_arm_findings(statement: object, header: str, exports: dict[str, list[
         return [str(err)]
     word = THREAD_WORDS[multi]
     findings = []
-    defined = re.findall(rf"^[ \t]*#[ \t]*define[ \t]+{THREAD_MACRO}[ \t]+([0-9]+)[ \t]*$", header, re.M)
+    defined = capi_headers.THREAD_DEFINE.findall(header)
     if len(defined) != 1:
         findings.append(f"its config.h defines {THREAD_MACRO} {len(defined)} times, not once")
     elif (defined[0] != "0") != multi:
@@ -2784,13 +2795,100 @@ def pico_version_header(template: str, version: str) -> str:
     return PICO_NAME_RE.sub(value, template)
 
 
+# The generic macros of zenoh-pico's header, which a C program reads as a `_Generic` over the types it
+# lists and a C++ one as the overloads of a function by the same name.
+GENERIC_MACROS_HEADER = pathlib.PurePath("zenoh-pico", "api", "macros.h")
+GENERIC_OPEN_RE = re.compile(r"^#define (z_\w+)\([^)]*\)[ \\\n]*_Generic\(\(\w+\),[ ]*(?:\\\n)?", re.MULTILINE)
+GENERIC_ARM_RE = re.compile(r"((?:const )?\w+)\s*(\*?)\s*:\s*(\w+)")
+GENERIC_SHARED_RE = re.compile(r"^#define (_Z_GENERIC_\w+) \\\n((?:.*\\\n)*.*)\n", re.MULTILINE)
+OVERLOAD_RE = re.compile(
+    r"^inline [\w\s*]*?\b(z_\w+)\(((?:const )?\w+)\s*([&*])\s*\w+[^(){}]*\)\s*\{\s*(?:return )?(\w+)\(", re.MULTILINE)
+CHANGED_NOTICE = ("// Changed in this copy: in C, a generic macro below takes every type its C++ overloads take. Each\n"
+                  "// arm added or named again stands first in its macro.\n\n")
+
+
+@dataclass(frozen=True)
+class GenericUse:
+    """One type a generic macro of zenoh-pico's takes in C++: the macro, the type of its argument as
+    `_Generic` names it, and the function the overload calls."""
+    macro: str
+    type: str
+    function: str
+    conditional: bool = False
+
+
+def generic_uses(text: str) -> list[GenericUse]:
+    """The uses the C++ half of zenoh-pico's `macros.h` declares of the macros its C half spells with
+    `_Generic`, in order, each with whether it stands under a condition of the preprocessor."""
+    c_half, found, cpp_half = text.partition("\n#else  // __cplusplus\n")
+    macros = {m.group(1) for m in GENERIC_OPEN_RE.finditer(c_half)}
+    if not found or not macros:
+        raise Refusal("zenoh-pico's macros.h has no C half of _Generic macros before its C++ one")
+    uses = []
+    for m in OVERLOAD_RE.finditer(cpp_half):
+        macro, ty, by, function = m.groups()
+        if macro in macros:
+            before = cpp_half[:m.start()]
+            conditional = len(re.findall(r"^#if", before, re.MULTILINE)) > len(re.findall(r"^#endif", before, re.MULTILINE))
+            uses.append(GenericUse(macro, ty.removeprefix("const ") if by == "&" else f"{ty}*", function, conditional))
+    return uses
+
+
+def complete_generic_arms(text: str) -> str:
+    """zenoh-pico's `macros.h` with every C macro taking the types its C++ overloads take: a type no arm
+    of the macro names gets one, first in the macro, and an arm that gives the overload's function to
+    another type leaves it to that one. A program in C could otherwise not loan an encoding mutably, nor
+    use `z_take_from_loaned` at all, one of whose arms names no type. The text unchanged where nothing is
+    missing, and a type taken under a condition alone refused, since the arms here stand under none."""
+    shared = {m.group(1): m.group(2) for m in GENERIC_SHARED_RE.finditer(text)}
+    uses, changed = generic_uses(text), False
+    for opened in reversed(list(GENERIC_OPEN_RE.finditer(text.partition("\n#else  // __cplusplus\n")[0]))):
+        end = text.index("\n\n", opened.end())
+        body = text[opened.end():end]
+        spelled = "\n".join([body] + [arms for name, arms in shared.items() if name in body])
+        arms = {f"{ty}{star}": function for ty, star, function in GENERIC_ARM_RE.findall(spelled)}
+        missing = [use for use in uses if use.macro == opened.group(1) and use.type not in arms]
+        if not missing:
+            continue
+        gated = [use.type for use in missing if use.conditional]
+        if gated:
+            raise Refusal(f"zenoh-pico's C++ overloads of {opened.group(1)} take {', '.join(gated)} under a condition "
+                          "its C macro does not state, so an arm for it here would name what a build may not declare")
+        for use in missing:
+            body = re.sub(rf"^.*:\s*{use.function}\b\s*,?[ ]*\\\n", "", body, flags=re.MULTILINE)
+        # The arm before the shared ones closes the list: a comma its successor took with it goes.
+        body = re.sub(r",(\s*\\\n\s*(?:_Z_GENERIC_\w+\s*\\\n\s*)?\))", r" \1", body)
+        added = "".join(f"                  {use.type} : {use.function}, \\\n" for use in missing)
+        text, changed = text[:opened.end()] + added + body + text[end:], True
+    return text.replace("#ifndef ZENOH_PICO_API_MACROS_H\n", CHANGED_NOTICE + "#ifndef ZENOH_PICO_API_MACROS_H\n", 1) \
+        if changed else text
+
+
+def generic_uses_program(text: str) -> str:
+    """A program that hands each macro each type it takes in C++ (`generic_uses`), which a C compiler
+    accepts only of a header whose C macros take them too."""
+    second = {"z_take": "NULL", "z_clone": "NULL", "z_take_from_loaned": "NULL", "z_recv": "NULL", "z_try_recv": "NULL",
+              "z_call": "NULL"}
+    lines = ['#include "zenoh-pico.h"', ""]
+    for n, use in enumerate(generic_uses(text)):
+        by_value = not use.type.endswith("*")
+        rest = f", {second[use.macro]}" if use.macro in second else ""
+        ty = use.type.rstrip("*")
+        lines.append(f"void use{n}({ty} *x);")
+        lines.append(f"void use{n}({ty} *x) {{ (void){use.macro}({'*x' if by_value else 'x'}{rest}); }}"
+                     if use.macro not in ("z_drop", "z_internal_null", "z_call")
+                     else f"void use{n}({ty} *x) {{ {use.macro}({'*x' if by_value else 'x'}{rest}); }}")
+    return "\n".join(lines) + "\n"
+
+
 def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
     """zenoh-pico's headers as its CMake `install` lays them out (`vendor/zenoh-pico/CMakeLists.txt`
     @ `install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/zenoh-pico`), written under
     `include` from the source `tree`: `zenoh-pico.h` rendered from its template
     (`pico_version_header`) and every file under `include/zenoh-pico` but `config.h`, which the
     install leaves out and the package writes for its own build; a header with a byte outside ASCII
-    is given the byte order mark (`cl_read_alike`), its bytes kept. Made from the source and not by
+    is given the byte order mark (`cl_read_alike`), its bytes kept, and the generic macros take in C
+    what they take in C++ (`complete_generic_arms`). Made from the source and not by
     building zenoh-pico: the headers are text the build only copies, and the build of the bindings
     beside it needs a C parser (libclang) a host that packages the DLL has no other use for."""
     source = tree / "include"
@@ -2805,6 +2903,9 @@ def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
         rel = src.relative_to(source)
         if rel != pathlib.PurePath("zenoh-pico", "config.h"):
             (copy_header if src.suffix == ".h" else copy)(src, include / rel)
+    macros = include / GENERIC_MACROS_HEADER
+    if macros.is_file():
+        macros.write_bytes(complete_generic_arms(macros.read_text(encoding="utf-8")).encode("utf-8"))
 
 
 def pick(files: list[str], suffix: str) -> pathlib.Path | None:
@@ -2854,13 +2955,10 @@ LIMITS_DOOR = "config-limits"
 LIMITS_KEY = "ZEXT_CONFIG_LIMITS_KEY"
 # How the sessions of each threading arm are stepped, the first limit the notes of a build state.
 THREAD_LIMITS = {
-    True: ("- Sessions are stepped by their read task, as in zenoh-pico's "
-           "multi-threaded arm. zenoh-pico's single-threaded arm, where the program steps each session with "
-           "`zp_read` and `zp_spin_once` and every callback runs inside those calls, is a build of its own."),
+    True: "- Sessions are stepped by their read task, as in zenoh-pico's multi-threaded arm.",
     False: ("- Sessions are stepped by the program, as in zenoh-pico's "
             "single-threaded arm: `zp_read`, `zp_send_keep_alive` and `zp_spin_once` on the program's own "
-            "thread, every callback inside those calls, and no thread the library starts. zenoh-pico's "
-            "multi-threaded arm, stepped by its read task, is a build of its own."),
+            "thread, every callback inside those calls, and no thread the library starts."),
 }
 # A C source as the compiler reads its names: its comments and its literals blanked, so a door named
 # in prose or in a printed message is no call (`c_lines`).
@@ -4456,14 +4554,15 @@ def members_metadata_command(manifest: pathlib.Path) -> list[str]:
     return ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path", str(manifest)]
 
 
-def resolve_profile(decl: dict, profile: str, extra: tuple[pathlib.Path, ...] = ()) -> dict:
+def resolve_profile(decl: dict, profile: str, extra: tuple[pathlib.Path, ...] = (), ext: bool = True) -> dict:
     """The build of the registered profile `profile` (`resolve_build`), with the fragments `extra`
     merged after it by `resolve_profile_at`'s rule (a run's own values of the build's limits). A
     name `profile_input.registered` refuses is refused."""
-    return resolve_profile_at(decl, profile_input.registered(profile), extra)
+    return resolve_profile_at(decl, profile_input.registered(profile), extra, ext)
 
 
-def resolve_profile_file(decl: dict, path: pathlib.Path, extra: tuple[pathlib.Path, ...] = ()) -> dict:
+def resolve_profile_file(decl: dict, path: pathlib.Path, extra: tuple[pathlib.Path, ...] = (),
+                         ext: bool = True) -> dict:
     """The build of a profile kept outside this tree (`--profile-file PATH`), named by its file's
     stem and read as a registered profile is, with the fragments `extra` merged after it
     (`resolve_profile_at`, which states the rule of their order and overlap). Which extensions a
@@ -4472,7 +4571,7 @@ def resolve_profile_file(decl: dict, path: pathlib.Path, extra: tuple[pathlib.Pa
     `profile_input.kept_outside` refuses is refused, and so is one whose library, read with every
     fragment merged, may not be packaged (`profile_input.refuse_unshippable`)."""
     profile = profile_input.kept_outside(path)
-    plan = resolve_profile_at(decl, profile, extra)
+    plan = resolve_profile_at(decl, profile, extra, ext)
     profile_input.refuse_unshippable(profile, plan["features"],
                                      wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     return plan
@@ -4500,9 +4599,10 @@ def ext_environment(decl: dict, kconf, env_lines: list[str], features: list[str]
     return env
 
 
-def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pathlib.Path, ...] = ()) -> dict:
+def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pathlib.Path, ...] = (),
+                       ext: bool = True) -> dict:
     """The build of the profile `given`, with the fragments `extra` merged after it: its features, the
-    environment of its limits and policies, its conformance statement, which names the files it was
+    environment of its limits and policies, that of the additional library (`ext`, `resolve_build`), its conformance statement, which names the files it was
     derived from in the order they were merged, and what its manifest says of a profile kept outside
     this tree (`profile_file`: `profile_input.record`, of the profile's own file alone).
 
@@ -4534,12 +4634,12 @@ def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pa
     statement = wz_config.resolved_statement(decl, "pico", kconf,
                                              {"kind": "presets", "inputs": [path.name, *(p.name for p in extra)]})
     return {"features": features, "env": parse_env_lines(env_lines), "patches": patches,
-            "ext_env": ext_environment(decl, kconf, env_lines, features), "statement": statement,
+            **({"ext_env": ext_environment(decl, kconf, env_lines, features)} if ext else {}), "statement": statement,
             "profile": profile, "profile_file": profile_input.record(given), "preset": None, "with": [],
             "word": profile, "said": f"profile `{profile}`"}
 
 
-def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = ()) -> dict:
+def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (), ext: bool = True) -> dict:
     """The build of `original`'s own default build in wz (`resolve_build`): its defconfig alone,
     resolved strictly by the pinned interpreter with no preset merged onto it, as a host bench
     resolves arm W (`wz_config.pico_bench_configuration`), and read as `resolve_profile` reads a
@@ -4567,27 +4667,30 @@ def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (
     added = list(with_features)
     said = f"the library's default build for the preset `{original}`"
     return {"features": [*features, *added], "env": parse_env_lines(env_lines), "patches": patches,
-            "ext_env": ext_environment(decl, kconf, env_lines, [*features, *added]), "statement": statement,
+            **({"ext_env": ext_environment(decl, kconf, env_lines, [*features, *added])} if ext else {}),
+            "statement": statement,
             "profile": None, "profile_file": None, "preset": original, "with": added,
             "word": preset_word(original, added),
             "said": said + (f" with {', '.join(added)}" if added else "")}
 
 
-def resolve_build(decl: dict, option: str, name: str, with_features: tuple[str, ...] = ()) -> dict:
+def resolve_build(decl: dict, option: str, name: str, with_features: tuple[str, ...] = (), ext: bool = True) -> dict:
     """The build `--build`'s `--profile ID` (`resolve_profile`), `--profile-file PATH`
     (`resolve_profile_file`) or `--preset ORIGINAL` (`resolve_preset`, with the features `--with` adds) names: its features, the environment of its limits
     and policies, its conformance statement, the `profile` and `preset` its manifest states (one of them
     None), the features added to a preset (`with`), the `word` its package's name gives it and what it is
-    in words (`said`). `--with` beside a profile is refused: a profile's build is its own."""
+    in words (`said`). `--with` beside a profile is refused: a profile's build is its own. With `ext`,
+    `ext_env` is the environment of the split form's additional library (`ext_environment`), which is read
+    of the manifest of every crate that library reaches; a reader of the library alone asks for none."""
     if option not in BUILD_OPTIONS:
         raise Refusal(f"`{option}` names no build ({', '.join(BUILD_OPTIONS)})")
     if option != "--preset" and with_features:
         raise Refusal("`--with` adds features to a preset; a profile's build is its own")
     if option == "--profile":
-        return resolve_profile(decl, name)
+        return resolve_profile(decl, name, ext=ext)
     if option == "--profile-file":
-        return resolve_profile_file(decl, pathlib.Path(name))
-    return resolve_preset(decl, name, with_features)
+        return resolve_profile_file(decl, pathlib.Path(name), ext=ext)
+    return resolve_preset(decl, name, with_features, ext)
 
 
 def build_digest(build: dict, stdlib: str = "nostd") -> str:
@@ -5069,36 +5172,51 @@ def source_text(src: pathlib.Path) -> str:
     return src.read_bytes().decode("utf-8")
 
 
-def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Licensing | None = None) -> None:
-    """Copy a C source of the package, its `#include` of wz's own header written with the name
-    `header` the package gives it (`with_ext_header`) and, for one the package carries, its licence
-    tags with `licensing`'s (`licensed_text`); byte for byte under the default name and no
-    licensing."""
-    if header == DEFAULT_EXT_HEADER and licensing is None:
+def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str) -> None:
+    """Copy a C program compiled against the package and not in it, its `#include` of wz's own
+    header written with the name `header` the package gives it (`with_ext_header`); byte for byte
+    under the default name."""
+    if header == DEFAULT_EXT_HEADER:
         copy(src, dst)
         return
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
     text = with_ext_header(source_text(src), header)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(text if licensing is None else licensed_text(text, licensing), encoding="utf-8", newline="")
+    dst.write_text(text, encoding="utf-8", newline="")
 
 
-def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing,
-                    numbers: capi_headers.Numbers | None = None) -> None:
-    """Copy a text of wz's own the package carries as a program reads it (a header), written in wz's
-    default names, with the package's names in it (`named_text`), so it names no file the package
-    does not carry, its licence tags with the package's (`licensed_text`), and each note's revision
-    written in (`capi_headers.shipped_text`), numbered by `numbers` where a caller copying many reads
-    the registers once for them all."""
+def copy_packaged(src: pathlib.Path, dst: pathlib.Path, multi: bool, numbers: capi_headers.Numbers | None = None,
+                  rewritten: Callable[[str], str] = str) -> None:
+    """Copy a text of wz's own a package of the threading arm `multi` carries: the text of that arm
+    alone, with each note's revision written in (`capi_headers.shipped_text`), numbered by `numbers`
+    where a caller copying many reads the registers once for them all, as `rewritten` writes it with
+    the package's names and licence. A text of neither is its source's bytes. The one door of every
+    text a package has of this tree, whose sources `carried_texts` names."""
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
     try:
-        text = capi_headers.shipped_text(src, numbers=numbers)
+        text = capi_headers.shipped_text(src, THREAD_WORDS[multi], numbers=numbers)
     except capi_headers.Unshippable as err:
         raise Refusal(f"{src.name} cannot be packaged: {err}") from err
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(licensed_text(named_text(text, naming), licensing), encoding="utf-8", newline="")
+    dst.write_text(rewritten(text), encoding="utf-8", newline="")
+
+
+def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
+                    numbers: capi_headers.Numbers | None = None) -> None:
+    """`copy_packaged` of a header, written in wz's default names, with the package's names in it
+    (`named_text`), so it names no file the package does not carry, and its licence tags with the
+    package's (`licensed_text`)."""
+    copy_packaged(src, dst, multi, numbers, lambda text: licensed_text(named_text(text, naming), licensing))
+
+
+def copy_example(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
+                 numbers: capi_headers.Numbers | None = None) -> None:
+    """`copy_packaged` of an example, its `#include` of wz's own header written with the package's name
+    for it (`with_ext_header`) and its licence tags with the package's (`licensed_text`)."""
+    copy_packaged(src, dst, multi, numbers,
+                  lambda text: licensed_text(with_ext_header(text, naming.ext_header), licensing))
 
 
 def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming) -> list[str]:
@@ -5125,16 +5243,18 @@ def renamed_away(naming: Naming) -> tuple[str, ...]:
     return () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
 
 
-def stage_headers(stage: pathlib.Path, naming: Naming, licensing: Licensing) -> None:
-    """The headers a package carries but its `config.h`, written under `stage`'s `include` in `naming`'s
-    names and with `licensing`'s licence tags: zenoh-pico's and wz's own (`EXT_HEADER`,
-    `SPI_HEADER`, the headers of `EXT_DIR`)."""
-    numbers = capi_headers.Numbers(ROOT)
+def stage_headers(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
+                  numbers: capi_headers.Numbers | None = None) -> None:
+    """The headers a package of the threading arm `multi` carries but its `config.h`, written under
+    `stage`'s `include` in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's and wz's
+    own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), numbered by one reading of the
+    registers, `numbers` where the caller has made it."""
+    numbers = numbers or capi_headers.Numbers(ROOT)
     stage_pico_headers(PICO_TREE, stage / "include")
-    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing, numbers)
-    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing, numbers)
+    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing, multi, numbers)
+    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing, multi, numbers)
     for src in sorted(EXT_DIR.glob("*.h")):
-        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing, numbers)
+        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing, multi, numbers)
 
 
 def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
@@ -5143,20 +5263,35 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
     the package carries them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
     headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
     documents (`fixed_files_of`), the usage notes of the directory `notes` its maker gives, which
-    list them (`config_rows`), none where it is None, and the examples of the threading arm `multi`
-    the build of `statement` carries (`build_examples`), every one of them where it is None.
+    list them (`config_rows`), none where it is None, and the examples the build of `statement`
+    carries (`build_examples`), every one of them where it is None: each the text of the threading
+    arm `multi` alone.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
-    stage_headers(stage, naming, licensing)
+    numbers = capi_headers.Numbers(ROOT)
+    stage_headers(stage, naming, licensing, multi, numbers)
     for fixed in fixed_files_of(statement):
-        copy(fixed.src, stage / fixed.rel)
+        copy_packaged(fixed.src, stage / fixed.rel, multi, numbers)
     if notes is not None:
         usage = config_rows(arm_text((notes / USAGE_NOTES_FILE).read_text(encoding="utf-8"), multi), statement)
         (stage / USAGE_NOTES_FILE).write_text(
             licensed_notes(dll_notes(named_text(usage, naming), package_dll(naming)), licensing),
             encoding="utf-8", newline="\n")
     for src in package_examples(multi) if statement is None else build_examples(multi, statement)[0]:
-        copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
+        copy_example(src, stage / "examples" / src.name, naming, licensing, multi, numbers)
+
+
+def carried_texts() -> dict[pathlib.Path, tuple[str, ...]]:
+    """The texts of wz's own packages copy from the tree (`stage_source_texts`), by their paths there,
+    each with the threading arms whose packages carry it, as `capi_headers.arm_findings` is given
+    them: the headers and the configuration documents both, an example the arm it is one of."""
+    carried = capi_headers.carried_headers(ROOT)
+    carried.update({fixed.src.relative_to(ROOT): capi_headers.ARMS for fixed in FIXED_FILES})
+    for multi, word in THREAD_WORDS.items():
+        for src in package_examples(multi):
+            rel = src.relative_to(ROOT)
+            carried[rel] = (*carried.get(rel, ()), word)
+    return carried
 
 
 def release_notes_template(multi: bool, licensing: Licensing, notes: pathlib.Path) -> str:
@@ -5319,7 +5454,8 @@ def staged_text_findings(notes: pathlib.Path | None, summaries: list[str],
 def check(notes: pathlib.Path | None) -> int:
     """`--check`: the texts a package carries of its source, with the usage notes and the written
     part of the release notes of the directory `notes` its maker gives when it is not None, staged
-    and held as `staged_text_findings` holds them, and the rows of this lane's cases held to the
+    and held as `staged_text_findings` holds them, those of its source held to naming no threading
+    arm but the package's (`capi_headers.arm_findings`), and the rows of this lane's cases held to the
     toolchain the lane builds with (`off_pin_findings`). No build and no Windows host: a text that
     would refuse every package, or a row no run of the lane can grade, is found where the change that
     wrote it lands. One line a finding, with the stagings it is found in; exit 1 when any."""
@@ -5328,6 +5464,12 @@ def check(notes: pathlib.Path | None) -> int:
         print(f"  pico-package check: {finding} ({'; '.join(where)})", file=sys.stderr)
     print(f"  pico-package check: the texts a package has of its source, staged {stagings} ways: "
           f"{'FAIL' if found else 'OK'}")
+    texts = carried_texts()
+    other_arm = capi_headers.arm_findings(ROOT, texts)
+    for finding in other_arm:
+        print(f"  pico-package check: {finding}", file=sys.stderr)
+    print(f"  pico-package check: the {len(texts)} texts of its source, each naming no threading arm but the "
+          f"package's: {'FAIL' if other_arm else 'OK'}")
     off_pin = off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling()))
     for finding in off_pin:
         print(f"  pico-package check: {finding}", file=sys.stderr)
@@ -5340,7 +5482,7 @@ def check(notes: pathlib.Path | None) -> int:
           f"headers and its library disagree on, its {len(UPSTREAM_SWITCHED_FAMILIES)} families they disagree on "
           f"with a switch off, and its programs' {len(PROGRAM_HEADERS)} headers past its own, at the pinned tree: "
           f"{'FAIL' if upstream else 'OK'}")
-    return 1 if found or off_pin or upstream else 0
+    return 1 if found or other_arm or off_pin or upstream else 0
 
 
 def rust_notice(stage: pathlib.Path, release: str) -> dict:
@@ -5656,6 +5798,13 @@ def merged_metadata(*metadatas: dict) -> dict:
 # table that matches the target, so these join the configuration's own (the split form's cfg
 # among them), where `RUSTFLAGS` would replace them all.
 TYPE_CHECK_CONFIG = "target.'cfg(windows)'.rustflags = ['-D', 'warnings']"
+
+
+def type_check_config(target: str) -> str:
+    """`TYPE_CHECK_CONFIG` for a check of `target`, whose family names the table the flags stand in."""
+    return TYPE_CHECK_CONFIG if "-windows-" in target else TYPE_CHECK_CONFIG.replace("cfg(windows)", "cfg(unix)")
+
+
 # The directory under cargo's target directory the type checks write in, apart from the builds.
 TYPE_CHECK_DIR = "pico-type-check"
 # The native libraries a type check does not build, by package and by its `links` name: a check
@@ -5695,7 +5844,7 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
     link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
     list and its environment `env`), with `cargo check` in the
-    place of the link, `TYPE_CHECK_CONFIG` after the configuration and the native libraries of
+    place of the link, `type_check_config` after the configuration and the native libraries of
     `UNBUILT_LINKS` stood in for (`unbuilt_config`); the additional library takes
     the features of the list it declares (`ext_declared`) and its own environment (`ext_env`,
     `ext_environment`). The packaging rule's configuration is left
@@ -5705,7 +5854,7 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     ext_args = ext_library_args(ext_features(features, ext_declared))
     crates = [(LIB_CRATE, lib_args, env)] + ([(EXT_CRATE, ext_args, ext_env)] if form == "split" else [])
     configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
-                                         *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG,
+                                         *([APART_CONFIG] if form == "split" else []), type_check_config(target),
                                          *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
     checks = []
     for where, profile_args in NOSTD_BUILDS:
@@ -5723,6 +5872,8 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
 # Linux host but this one, and by the Windows package job only after the change lands.
 # `--dll-check-release` links for its own widths (`RELEASE_DLL_CHECK_ARCHES`).
 RELEASE_CHECK_ARCHES = ("x64", "x86")
+# The profile of the library a program is given on each platform, the multi-threaded host profile.
+SHIPPED_PROFILE = RELEASE_PROFILES[0]
 
 
 def release_type_checks() -> tuple[list[str], list[str], list[str]]:
@@ -5732,9 +5883,29 @@ def release_type_checks() -> tuple[list[str], list[str], list[str]]:
     return list(RELEASE_PROFILES), list(RELEASE_CHECK_ARCHES), list(RELEASE_FORMS)
 
 
-def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
+def shipped_target(decl: Mapping, platform: str) -> str:
+    """The triple `--type-check-shipped` checks the shipped library for: the platform's row's."""
+    found = [p["triple"] for p in decl["platforms"] if p["id"] == platform]
+    if not found:
+        raise Refusal(f"{platform} is no platform of the build declaration ({', '.join(p['id'] for p in decl['platforms'])})")
+    return found[0]
+
+
+def cargo_checked(cmd: list[str], env: dict[str, str]) -> tuple[int, str]:
+    """The exit of `cmd`, a cargo command whose words go on to standard error as it says them, and the
+    compiler's first error of them."""
+    import first_error  # noqa: PLC0415 -- an ABI's filing imports this module, and is keyed by all it reads
+
+    with subprocess.Popen(cmd, cwd=CRATES, env={**os.environ, **env}, stderr=subprocess.PIPE, encoding="utf-8",
+                          errors="replace") as cargo:
+        error = first_error.heard(cargo.stderr, sys.stderr)
+    return cargo.returncode, error
+
+
+def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped: str | None = None) -> int:
     """`--type-check`: every check `type_check_commands` composes of each registered profile of
-    `profiles` for each width of `arches` in each form of `forms`, on any host the target's
+    `profiles` for each width of `arches` in each form of `forms`, or for the platform `shipped` in the
+    place of the widths and in a target directory of its own, on any host the target's
     standard library is installed on, each with its verdict line; 1 when any failed. The profile
     is resolved as `build` resolves it, and an environment that states a limit or a policy is
     refused as there."""
@@ -5750,18 +5921,29 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
         raise Refusal(f"{EXT_CRATE} is no package of the crates workspace")
     declared = set(ext["features"]) - {"default"}
     target_root = pathlib.Path(metadata["target_directory"])
+    targets = {arch: ARCHES[arch][0] for arch in arches}
+    if shipped is not None:
+        targets, target_root = {shipped: shipped_target(decl, shipped)}, target_root / shipped
     failed = 0
+    errors: list[str] = []
     for name in profiles:
         plan = resolve_build(decl, "--profile", name)
         features = library_features(plan["features"], table)
-        for arch in arches:
+        for arch, target in targets.items():
             for form in forms:
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
-                                                          ARCHES[arch][0], form, target_root):
+                                                          target, form, target_root):
                     trace(cmd)
-                    code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
+                    code, error = cargo_checked(cmd, env)
                     failed += code != 0
+                    if code != 0 and error:
+                        errors.append(error)
                     say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
+    if errors:
+        import first_error  # noqa: PLC0415 -- as in `cargo_checked`
+
+        # Last, since bx carries only the last lines of the form this is run as (leg_forms.error_of).
+        say(first_error.told(errors[0]))
     return 1 if failed else 0
 
 
@@ -8494,7 +8676,7 @@ def build_header_doors(decl: dict, features: list[str], env: dict[str, str], arc
     `config.h` has on (`config_switches`): its headers in the default names (`stage_headers`) and
     its `config.h` (`package_header`), staged under `work`."""
     stage = work / "stage"
-    stage_headers(stage, Naming(), CHECK_LICENSING)
+    stage_headers(stage, Naming(), CHECK_LICENSING, THREAD_SWITCH in features)
     config_h = package_header(decl, features, env, arch)
     (stage / "include" / "zenoh-pico" / "config.h").write_text(config_h, encoding="utf-8", newline="\n")
     return (*host_header_doors(stage / "include", DEFAULT_EXT_HEADER, arch, work), config_switches(config_h))
@@ -9403,6 +9585,17 @@ def selftest_notes(directory: pathlib.Path) -> pathlib.Path:
     return directory
 
 
+def undecoded_pipes(source: str) -> list[int]:
+    """The lines of the Python text `source` that read a pipe as text and state no encoding: such a
+    pipe is decoded with the host's code page, which on a Windows runner is not the UTF-8 the tools
+    write."""
+    return [node.lineno for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("run", "check_output", "Popen")
+            and any(k.arg in ("text", "universal_newlines") for k in node.keywords)
+            and not any(k.arg == "encoding" for k in node.keywords)]
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -9410,6 +9603,12 @@ def selftest() -> int:
         if not condition:
             failures.append(label)
 
+    expect("a pipe read as text with no encoding is found by its line, and one with an encoding, or of bytes, is not",
+           undecoded_pipes("import subprocess as s\ns.run(['a'], text=True)\ns.run(['a'])\n"
+                           "s.run(['a'], text=True, encoding='utf-8')\n") == [2])
+    # First, while the selftest holds nothing else: the tree of this file is the most it holds at once.
+    undecoded = undecoded_pipes(pathlib.Path(__file__).read_text(encoding="utf-8"))
+    expect(f"every pipe this script reads as text states its encoding (lines {undecoded})", not undecoded)
     expect("a limit and a policy in the environment are named, nothing else is",
            stated_in_environment({"WZ_LIMIT_A": "1", "WZ_POLICY_B": "on", "WZ_ARTIFACT_ROOT": "/x", "PATH": "p"})
            == ["WZ_LIMIT_A", "WZ_POLICY_B"])
@@ -10152,6 +10351,34 @@ def selftest() -> int:
                (include / "zenoh-pico" / "api" / "author.h").read_bytes() == UTF8_BOM + author
                and (include / "zenoh-pico" / "notes.md").read_bytes() == author)
         expect("the staged headers are read alike in every code page", header_encoding_findings(include, include) == [])
+        macros = "// h\n#ifndef ZENOH_PICO_API_MACROS_H\n#define ZENOH_PICO_API_MACROS_H\n#define _Z_GENERIC_MORE \\\n" \
+            "    , \\\n    z_owned_c_t* : z_c_take\n#define z_loan(x) _Generic((x), \\\n    z_owned_a_t : z_a_loan \\\n" \
+            "    )(&x)\n\n#define z_take(this_, x)  \\\n    _Generic((this_),  \\\n    z_owned_a_t *: z_a_take, \\\n" \
+            "    z_b_t* : z_b_take \\\n    _Z_GENERIC_MORE \\\n    )(this_, x)\n\n#else  // __cplusplus\n" \
+            "inline const z_loaned_a_t* z_loan(const z_owned_a_t& x) { return z_a_loan(&x); }\n" \
+            "inline const z_loaned_b_t* z_loan(const z_view_b_t& x) { return z_view_b_loan(&x); }\n" \
+            "inline void z_take(z_owned_a_t* this_, z_moved_a_t* x) {\n    z_a_take(this_, x);\n}\n" \
+            "inline void z_take(z_owned_b_t* this_, z_moved_b_t* x) {\n    z_b_take(this_, x);\n}\n" \
+            "#if Z_FEATURE_MORE == 1\ninline void z_take(z_owned_c_t* this_, z_moved_c_t* x) { z_c_take(this_, x); }\n#endif\n"
+        path = tree / "include" / GENERIC_MACROS_HEADER
+        path.write_text(macros, encoding="utf-8")
+        stage_pico_headers(tree, include)
+        staged = (include / GENERIC_MACROS_HEADER).read_text(encoding="utf-8")
+        expect("a type a macro takes in C++ and not in C has an arm of the overload's function in the staged header, "
+               "and an arm that gives that function to another type leaves it",
+               staged == complete_generic_arms(macros)
+               and "z_view_b_t : z_view_b_loan, \\\n    z_owned_a_t : z_a_loan \\\n" in staged
+               and "z_owned_b_t* : z_b_take, \\\n    z_owned_a_t *: z_a_take  \\\n    _Z_GENERIC_MORE" in staged
+               and "z_b_t* : z_b_take \\\n" not in staged.replace("z_owned_b_t*", ""))
+        expect("a changed header says it is changed, and one that lacks nothing is staged as it is",
+               CHANGED_NOTICE in staged and complete_generic_arms(staged) == staged)
+        for text, words in ((macros.replace("z_owned_c_t* : z_c_take", "z_owned_d_t* : z_d_take"), "z_owned_c_t* under"),
+                            (macros.replace("#else  // __cplusplus", "#else"), "no C half")):
+            try:
+                complete_generic_arms(text)
+                expect(f"a header no arm can be told from is refused ({words})", False)
+            except Refusal as err:
+                expect(f"a header no arm can be told from is refused ({words})", words in str(err))
         (tree / "version.txt").unlink()
         try:
             stage_pico_headers(tree, pathlib.Path(tmp) / "again")
@@ -10286,8 +10513,8 @@ def selftest() -> int:
         src.parent.mkdir()
         src.write_bytes(b'/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n')
         kept, named = pathlib.Path(tmp) / "kept" / "h.h", pathlib.Path(tmp) / "named" / "h.h"
-        copy_text_named(src, kept, Naming(), licensing)
-        copy_text_named(src, named, renamed, licensing)
+        copy_text_named(src, kept, Naming(), licensing, True)
+        copy_text_named(src, named, renamed, licensing, True)
         expect("wz's headers are packaged byte for byte under the default names, and in the package's names under "
                "its own, their includes of the zext/ headers kept",
                kept.read_bytes() == src.read_bytes()
@@ -10302,7 +10529,7 @@ def selftest() -> int:
 
         abi_register.record_numbers = counted_numbers
         try:
-            stage_headers(pathlib.Path(tmp) / "staged-once", Naming(), licensing)
+            stage_headers(pathlib.Path(tmp) / "staged-once", Naming(), licensing, True)
         finally:
             abi_register.record_numbers = record_numbers
         expect(f"the headers one staging copies are numbered by one reading of the registers ({len(readings)})",
@@ -10313,14 +10540,54 @@ def selftest() -> int:
         crlf.write_bytes(b'/* zext.h */\r\n#include "zext.h"\r\n')
         crlf_kept, crlf_named, crlf_example = (pathlib.Path(tmp) / where / "crlf.h"
                                                for where in ("kept-crlf", "named-crlf", "example-crlf"))
-        copy_text_named(crlf, crlf_kept, Naming(), licensing)
-        copy_text_named(crlf, crlf_named, renamed, licensing)
-        copy_named(crlf, crlf_example, renamed.ext_header, licensing)
+        copy_text_named(crlf, crlf_kept, Naming(), licensing, True)
+        copy_text_named(crlf, crlf_named, renamed, licensing, True)
+        copy_example(crlf, crlf_example, renamed, licensing, True)
         expect("a header and an example of CRLF line ends are packaged with them, under the default names and the "
                "package's",
                crlf_kept.read_bytes() == crlf.read_bytes()
                and crlf_named.read_bytes() == b'/* pinned_ext.h */\r\n#include "pinned_ext.h"\r\n'
                and crlf_example.read_bytes() == b'/* zext.h */\r\n#include "pinned_ext.h"\r\n')
+        # Red where a package's headers are staged for no arm, or for the other one.
+        armed = pathlib.Path(tmp) / "src" / "armed.h"
+        armed.write_bytes(b"/* zext.h\n * @arm(multi-threaded)\n * m\n * @arm-end\n"
+                          b" * @arm(single-threaded)\n * s\n * @arm-end\n */\n")
+        arm_copies = {multi: pathlib.Path(tmp) / f"arm-{multi}" / "armed.h" for multi in (True, False)}
+        for multi, copied in arm_copies.items():
+            copy_text_named(armed, copied, renamed, licensing, multi)
+        expect("a header is packaged with the text of the package's threading arm alone, and without its marks",
+               arm_copies[True].read_bytes() == b"/* pinned_ext.h\n * m\n */\n"
+               and arm_copies[False].read_bytes() == b"/* pinned_ext.h\n * s\n */\n")
+        for multi, copied in arm_copies.items():
+            copy_example(armed, copied, renamed, licensing, multi)
+        expect("and so is an example, whose comments keep the names they are written in",
+               arm_copies[True].read_bytes() == b"/* zext.h\n * m\n */\n"
+               and arm_copies[False].read_bytes() == b"/* zext.h\n * s\n */\n")
+        armed.write_bytes(b"/* @arm(multi-threaded) */\n")
+        try:
+            copy_packaged(armed, arm_copies[True], True)
+            expect("a text whose mark is refused is not packaged", False)
+        except Refusal as err:
+            expect(f"a text whose mark is refused is not packaged, and is named ({err})",
+                   "armed.h cannot be packaged" in str(err))
+        # Red where a text of the package is copied by another door than its arm's, or is one the
+        # check of the arms is not given.
+        carried = carried_texts()
+        for multi, word in THREAD_WORDS.items():
+            staged_arm = pathlib.Path(tmp) / f"staged-{multi}"
+            stage_source_texts(staged_arm, Naming(), CHECK_LICENSING, multi, None, None)
+            own = [path for path in sorted(staged_arm.rglob("*")) if path.is_file()
+                   and not path.relative_to(staged_arm).as_posix().startswith(UPSTREAM_TEXTS)]
+            wrong = [path.name for path in own
+                     if re.search(rf"{re.escape(THREAD_WORDS[not multi])}|{capi_headers.MARK.pattern}",
+                                  path.read_text(encoding="utf-8"))]
+            expect(f"the texts of a package of the {word} library hold that arm's text alone, and no mark ({wrong})",
+                   wrong == [] and word in (staged_arm / "include" / EXT_DIR.name / "session.h").read_text(encoding="utf-8"))
+            named_as = {fixed.src.relative_to(ROOT): pathlib.PurePath(fixed.rel).name for fixed in FIXED_FILES}
+            read = {named_as.get(rel, rel.name) for rel, arms in carried.items() if word in arms}
+            unjudged = sorted({path.name for path in own} - read)
+            expect(f"every one of them is a text the check of the arms reads for that arm ({unjudged})",
+                   own != [] and unjudged == [])
         stage = pathlib.Path(tmp) / "stage"
         (stage / "include" / "zext").mkdir(parents=True)
         (stage / "config").mkdir()
@@ -10836,6 +11103,14 @@ def selftest() -> int:
     expect("a build of the single-threaded arm is told the program steps its sessions",
            "stepped by the program, as in zenoh-pico's single-threaded arm" in release_notes(
                release_notes_template(False, licensing, maker_notes), {**lean_facts, "statement": built_statement([])}))
+    # Red where what the packager writes into the notes of a build names the other arm's.
+    for multi, features in ((True, [THREAD_SWITCH]), (False, [])):
+        own_arm, other_arm = THREAD_WORDS[multi], THREAD_WORDS[not multi]
+        written = release_notes(release_notes_template(multi, licensing, maker_notes),
+                                {**lean_facts, "features": features, "statement": built_statement(features)})
+        named = sorted({found.group() for found in re.finditer(capi_headers.ARM_WORDS[other_arm], written, re.I)})
+        expect(f"the notes of a build of the {own_arm} arm name that arm and not the other ({named})",
+               named == [] and f"{own_arm} arm" in written)
 
     expect("the one library's package says it is built without `std`",
            package_name("0.1.0", "p", "x64", "0123456789abc") == "wz-capi-pico-0.1.0-p-windows-x64-nostd-0123456789")
@@ -11037,6 +11312,13 @@ def selftest() -> int:
     except Refusal:
         pass
 
+    # Red if a type check that fails is told by cargo's word that something did, or its words do not go on.
+    words = "error[E0080]: evaluation panicked: too wide\n  --> w/src/lib.rs:2:9\nerror: could not compile `w` (lib)\n"
+    with contextlib.redirect_stderr(io.StringIO()) as went_on:
+        told = cargo_checked([sys.executable, "-c", "import sys; sys.stderr.write(sys.argv[1]); sys.exit(101)", words], {})
+    expect("a failed type check is told by the compiler's first error and its place", told == (
+        101, "error[E0080]: evaluation panicked: too wide --> w/src/lib.rs:2:9") and went_on.getvalue() == words)
+
     # A profile's type checks: each build of each library of the form, composed as its link is.
     root = pathlib.Path("/t")
     single = type_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, {"WZ_LIMIT_Y": "4"}, {"door"},
@@ -11057,6 +11339,21 @@ def selftest() -> int:
     expect("a warning is an error by a configuration key, so no RUSTFLAGS replaces the configuration's flags",
            all(TYPE_CHECK_CONFIG in cmd and "RUSTFLAGS" not in env for _, cmd, env in single)
            and "'-D', 'warnings'" in TYPE_CHECK_CONFIG)
+    # The shipped library on a platform: red if a check of Linux lets a warning by, for its table names Windows.
+    linux = type_check_commands(["os-host", "door"], {}, {}, {"door"}, "i686-unknown-linux-gnu", "single", root)
+    expect("a check of the other family states its warnings where that family reads them",
+           all("target.'cfg(unix)'.rustflags = ['-D', 'warnings']" in cmd and TYPE_CHECK_CONFIG not in cmd
+               and unbuilt_config("i686-unknown-linux-gnu", links) in cmd for _, cmd, _ in linux for _, links in UNBUILT_LINKS))
+    platforms = {"platforms": [{"id": "linux-x86-glibc", "triple": "i686-unknown-linux-gnu"}]}
+    expect("the shipped library is checked for the platform's own triple",
+           shipped_target(platforms, "linux-x86-glibc") == "i686-unknown-linux-gnu")
+    try:
+        shipped_target(platforms, "linux-x86")
+        expect("a platform with no row is refused", False)
+    except Refusal:
+        pass
+    expect("the shipped library is the multi-threaded one", SHIPPED_PROFILE in RELEASE_PROFILES
+           and SHIPPED_PROFILE in THREAD_ARMS.values())
     split = type_check_commands(["os-host", "door"], {"WZ_POLICY_A": "on"}, {"WZ_LIMIT_Y": "4"}, {"door"},
                                 "x86_64-pc-windows-msvc", "split", root)
     expect("the split form checks the core and the additional library in each build",
@@ -13820,16 +14117,6 @@ def selftest() -> int:
     expect("an example that states no file is handed none",
            stated_files(EXAMPLES_DIR / "periodic_step.c") == [])
 
-    # A pipe read as text without a stated encoding is decoded with the host's code page, which on a
-    # Windows runner is not the UTF-8 the tools write: every read of a tool here names its encoding.
-    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
-    undecoded = [node.lineno for node in ast.walk(tree)
-                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                 and node.func.attr in ("run", "check_output", "Popen")
-                 and any(k.arg in ("text", "universal_newlines") for k in node.keywords)
-                 and not any(k.arg == "encoding" for k in node.keywords)]
-    expect(f"every pipe this script reads as text states its encoding (lines {undecoded})", not undecoded)
-
     # The path budget: the model is no shorter than the log the hosted runner could not create, it
     # refuses the target directory that log was under, it holds the package action's target directory
     # to a margin below the limit, and it refuses one character past the limit and no sooner.
@@ -13966,6 +14253,8 @@ def main(argv: list[str]) -> int:
             return type_check(names, arches, forms)
         if len(argv) == 2 and argv[1] == "--type-check-release":
             return type_check(*release_type_checks())
+        if len(argv) == 3 and argv[1] == "--type-check-shipped":
+            return type_check([SHIPPED_PROFILE], [], list(RELEASE_FORMS), argv[2])
         if len(argv) in (2, 4) and argv[1] == "--dll-check-release" and argv[2:3] in ([], [PLANS_OPTION]):
             return dll_check(*release_dll_checks(), pathlib.Path(argv[3]).resolve() if len(argv) == 4 else None)
         if len(argv) >= 3 and argv[1] == "--dll-repro":

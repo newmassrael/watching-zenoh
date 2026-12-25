@@ -10,16 +10,16 @@
 
 #[cfg(any(feature = "session-state", feature = "threads"))]
 use wz_capi_port::StepRefused;
-use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{ListenerAsk, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
 use super::CatchAll;
-use crate::EngineHold;
 #[cfg(any(feature = "session-state", feature = "threads", feature = "query"))]
 use crate::{CoopConfig, OpenPersistence, OpenRetry};
+use crate::{CoopLinks, EngineHold, Session};
 #[cfg(any(feature = "session-state", feature = "threads"))]
 use crate::{OpenError, OpenUntil};
 
@@ -31,7 +31,7 @@ fn returned(sim: &Sim, config: super::Stated) -> EngineHold<SimEngine> {
 }
 
 /// Declare a subscriber on `key` of `engine`.
-fn subscribe(engine: &SimEngine, key: &str) {
+fn subscribe<L: CoopLinks + 'static>(engine: &Session<L, super::sim::SetClock>, key: &str) {
     engine
         .declare_entity_on_wire(
             key,
@@ -109,6 +109,168 @@ fn a_programs_reads_complete_the_opening() {
             router.seen(|s| s.subscribers.len()) == 1
         });
         SessionDrive::close(&*engine);
+    });
+}
+
+/// The keys the replay tests declare subscribers on: `count` of them, each `padding` bytes past its
+/// number.
+fn keys(count: usize, padding: usize) -> Vec<String> {
+    let tail = "k".repeat(padding);
+    (0..count).map(|n| format!("demo/{n}/{tail}")).collect()
+}
+
+/// What a router was told of a session's declarations: the kind of each, the key expressions' and
+/// the subscribers' ids and how each subscriber named its key, all in the order they arrived.
+type Told = (
+    Vec<&'static str>,
+    Vec<u64>,
+    Vec<u64>,
+    Vec<(u16, Option<String>)>,
+);
+
+/// What `router` was told ([`Told`]).
+fn told(router: &super::sim::StandIn) -> Told {
+    router.seen(|s| {
+        (
+            s.declared_kinds.clone(),
+            s.keyexprs.clone(),
+            s.subscribers.clone(),
+            s.subscriber_names.clone(),
+        )
+    })
+}
+
+/// Declare a key expression and a subscriber on each of `keys` of `engine`.
+fn declare_all(engine: &SimEngine, keys: &[String]) -> wz_capi_port::KeyHold {
+    let hold = SessionApi::acquire_keyexpr(engine, "demo/named").expect("a row is free");
+    for key in keys {
+        subscribe(engine, key);
+    }
+    hold
+}
+
+/// A session that declares before its links are up tells its router the declarations one that
+/// declares after them tells it, each once: what the open that waits and the open that returns
+/// first differ in is when they leave. The CONTROL is that the router was told every one of them.
+/// Turned red by a replay that leaves a declaration out, tells one twice or tells it another way.
+#[test]
+fn both_opens_tell_the_router_the_same_declarations() {
+    each_seed(|seed| {
+        let keys = keys(4, 4);
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let _hold = declare_all(&engine, &keys);
+        sim.steps_until(&engine, 0, "the declarations", || {
+            router.seen(|s| s.subscribers.len()) == keys.len()
+        });
+        sim.rest(&engine);
+        let waited = told(&router);
+        assert_eq!(
+            (waited.1.len(), waited.2.len()),
+            (1, keys.len()),
+            "CONTROL: seed {seed:#x}: {waited:?}"
+        );
+        SessionDrive::close(&*engine);
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        let _hold = declare_all(&engine, &keys);
+        sim.steps_until(&engine, 0, "the declarations", || {
+            router.seen(|s| s.subscribers.len()) == keys.len()
+        });
+        sim.rest(&engine);
+        assert_eq!(told(&router), waited, "seed {seed:#x}");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// How many datagrams the open that returned sent its router by the time `keys` were told and the
+/// session was at rest, and what the router was told.
+#[cfg(not(wz_told_at_once))]
+fn replayed(seed: u64, keys: &[String]) -> (usize, Told) {
+    let sim = Sim::new(seed);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = returned(&sim, sim.config());
+    let _hold = (!keys.is_empty()).then(|| declare_all(&engine, keys));
+    sim.steps_until(&engine, 0, "the link and its declarations", || {
+        !engine.peer_identities().is_empty() && router.seen(|s| s.subscribers.len()) == keys.len()
+    });
+    sim.rest(&engine);
+    let sent = sim.addressed_to(STAND_IN_AT);
+    let told = told(&router);
+    SessionDrive::close(&*engine);
+    (sent, told)
+}
+
+/// The declarations made before the link is up leave in one frame once it is. Those one batch does
+/// not hold leave in as many as hold them, in the order they were made. The CONTROL is the session
+/// that declared nothing, whose datagrams are the handshake's. Turned red by a replay that sends a
+/// frame a declaration, or by one that loses or reorders what passes the end of a batch.
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn the_declarations_of_an_open_that_returned_leave_together() {
+    each_seed(|seed| {
+        let (handshake, nothing) = replayed(seed, &[]);
+        assert!(nothing.0.is_empty(), "CONTROL: seed {seed:#x}: {nothing:?}");
+
+        let (sent, told) = replayed(seed, &keys(4, 4));
+        assert_eq!(told.2.len(), 4, "seed {seed:#x}");
+        assert_eq!(sent - handshake, 1, "seed {seed:#x}: one frame");
+
+        // The router's batch is 1,024 bytes.
+        let long = keys(8, 200);
+        let (sent, told) = replayed(seed, &long);
+        let named: Vec<_> = told.3.into_iter().filter_map(|(_, rest)| rest).collect();
+        assert_eq!(named, long, "seed {seed:#x}: every one, in its order");
+        assert_eq!(sent - handshake, 2, "seed {seed:#x}: two batches of keys");
+    });
+}
+
+/// The frame of a replay its link lost is no declaration told: the link that lost it is ended, and
+/// the one dialled next is told them all. The one frame is lost as the stack refuses it once the
+/// router opened the link and before the session read that it did, so the declarations were each
+/// answered as taken before it left. The CONTROLs are the link not up when the refusal is set, and
+/// the refusal met by the replay. Turned red by a replay that counts what a lost frame held as
+/// told (`Reach::scatter`).
+#[cfg(all(
+    feature = "query",
+    feature = "declaration-refusal-excludes",
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_replay_whose_frame_is_lost_ends_its_link() {
+    use super::sim::SESSION_HOST;
+    use wz_runtime_coop::datagram_loss::DatagramLoss;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.assembled_ip(sim.config());
+        engine.hold_links_to_first_step();
+        for key in keys(3, 4) {
+            subscribe(&engine, &key);
+        }
+        sim.steps_with_time(&engine, 10, "the router to open the link", || {
+            router.establishes_unread()
+        });
+        assert_eq!(
+            engine.faces_up(),
+            0,
+            "CONTROL: seed {seed:#x}: the session has not read it"
+        );
+        // Past a keep-alive, one byte long, which may leave before the replay.
+        sim.refuse_next_datagram_of(SESSION_HOST, 1, DatagramLoss::Oversize);
+        sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
+        assert!(
+            !sim.owes_a_refusal(SESSION_HOST),
+            "CONTROL: seed {seed:#x}: the replay met the refusal"
+        );
+        assert_eq!(
+            engine.excluded_faces(),
+            1,
+            "seed {seed:#x}: the link that lost the replay left the view"
+        );
     });
 }
 

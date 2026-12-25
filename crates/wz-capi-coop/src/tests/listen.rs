@@ -1190,7 +1190,7 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
 
 /// [`a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends`] where reads run
 /// beside each other: the read that lets the handshake go turns its face beside the reader's seat
-/// and serves the session's entry there (`Session::serve_stepped`), so no turn in the seat tells
+/// and serves the session's entry there (`Session::session_turn`), so no turn in the seat tells
 /// the next wait that the port is to be waited on again. Turned red by a seat that keeps the
 /// session's entries across a pass that left a row lent (`Session::lead`), whose waits leave out
 /// the port the handshake held. Run under each seed of `SEEDS`.
@@ -1829,7 +1829,7 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
         ] {
             put(sender, key, b"before");
             for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
-                sim.refuse_next_datagram_of(from, loss);
+                sim.refuse_next_datagram_of(from, 0, loss);
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),
@@ -6195,7 +6195,7 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
 /// or passes over (a face left with the seat, `Session::give_owner`), a second wait of the owner
 /// (a wait bounded at nothing, `Session::owned_wait_ms`), a turn whole or a walk of the rows a
 /// message costs (`Session::step_lent` reached as a gathered pass), a lock take more or less
-/// (`Session::serve_stepped` taking the lock where the session's entry did not come), or a run's
+/// (`Session::session_turn` taking the lock where the session's entry did not come), or a run's
 /// end that takes the lock after the callback (`DirectSink::drain_pushes`). Run under each seed of
 /// `SEEDS`.
 #[cfg(all(
@@ -6560,16 +6560,28 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                 refused, 0,
                 "CONTROL: seed {seed:#x}: {side}: an answer was refused"
             );
-            // What the open and the declarations left owed is settled by the first trips: the
-            // first that turns no face whole begins the steady run.
+            // What the open and the declarations left owed is settled by the first trips; the first
+            // Push is read whole under the session's lock, and the second tells its key under it, once
+            // (`Session::name_repeat`). The first steady trip begins the steady run.
             let Some(settled) = trips[..SETTLING]
                 .iter()
-                .position(|(work, _)| work.turns == 0)
+                .position(|(work, _)| *work == ONE_TRIP)
             else {
+                let unsteady: Vec<Work> = trips.iter().map(|(work, _)| *work).collect();
                 panic!(
-                    "seed {seed:#x}: {side}: each of {SETTLING} round trips turned a face whole"
+                    "seed {seed:#x}: {side}: none of {SETTLING} round trips was steady: \
+                     {unsteady:?}"
                 );
             };
+            let unsteady = trips[..settled]
+                .iter()
+                .filter(|(work, _)| work.turns == 0)
+                .count();
+            assert!(
+                unsteady <= 2,
+                "seed {seed:#x}: {side}: {unsteady} trips that turned no face whole cost more than a \
+                 steady one"
+            );
             for (n, (work, rest)) in trips[settled + 1..settled + 1 + TRIPS].iter().enumerate() {
                 assert_eq!(*work, ONE_TRIP, "seed {seed:#x}: {side}: trip {n}");
                 assert_eq!(

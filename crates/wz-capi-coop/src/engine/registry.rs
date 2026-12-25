@@ -505,9 +505,6 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
         room: &'s mut wz_session_core::reply::ReplyRoom,
     ) -> wz_session_core::reply::LentResponse<'s> {
-        let Some(response) = record.response_read() else {
-            return Ok(None);
-        };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&*self.tables);
         let spaces = self
             .set
@@ -515,7 +512,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        wz_session_core::reply::lend_response(response, spaces, room)
+        wz_session_core::reply::lend_response(record, spaces, room)
     }
 
     /// The owned projection of the Response `record` lends, which the lent form does not
@@ -524,7 +521,6 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         &mut self,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) -> Option<wz_session_core::reply::InboundReply> {
-        let response = record.response()?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&*self.tables);
         let spaces = self
             .set
@@ -532,7 +528,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        self.set.replies.project_response(response, spaces)
+        self.set.replies.project_record(record, spaces)
     }
 
     /// The stack `reply` is admitted to its get with (`Dispatch::arrived_stack`).
@@ -625,7 +621,12 @@ pub(super) enum TokenLent {
     },
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
-    News,
+    News {
+        /// The face's rows refused the token, so the columns of the liveliness subscribers alone
+        /// are told of it.
+        #[cfg(feature = "advanced")]
+        missed: bool,
+    },
 }
 
 /// Where the Declare's own entry lends a peer's token (`ControlParts::dispatch_declare_record`),
@@ -662,10 +663,15 @@ pub(super) type Replies = ();
 /// its record holds it and never moved: a row can be many kilobytes.
 pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, Replies>;
 
+/// The means of acknowledging the slices of shared memory a link's peer sends, shared with the link
+/// that opened it (`SessionLinkActions::shm_rx_handoff`), `None` where it opened none.
+#[cfg(feature = "transport-shm")]
+pub(crate) type LinkHandoff = Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>;
+
 /// What a face's tables read of the shared memory its peer names, as its link's session holds it:
-/// whether the two negotiated it, and the change in the means of acknowledging the peer's slices
-/// since it was last read (`SessionLinkActions::shm_take_handoff_update`), `None` for none, `Some`
-/// of the handoff opened or of none for the one withdrawn. Read off the link's session after each
+/// whether the two negotiated it, and the means of acknowledging the peer's slices, which stays the
+/// link's too: a routing node's records are read by its router alone, which acknowledges through the
+/// link (`SessionLinkActions::acknowledge_shm_slice`). Read off the link's session after each
 /// message of its handshake and written into the face's tables before the next record, as the
 /// tokio engine restamps its registries before each dispatch: the capability only goes down when a
 /// link comes up again, so a stamp kept from an earlier link would read a peer's segment it no
@@ -676,7 +682,7 @@ pub(crate) struct ShmStamp {
     /// The protocols the peer's reader resolves, `None` while no list is known: what a put counts
     /// the faces it sends a descriptor to by (`Session::plan_shm_uses`).
     pub(crate) protocols: Option<alloc::sync::Arc<[u32]>>,
-    pub(crate) handoff: Option<Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>>,
+    pub(crate) handoff: LinkHandoff,
 }
 
 #[cfg(feature = "transport-shm")]
@@ -686,7 +692,7 @@ impl ShmStamp {
     pub(crate) const UNNEGOTIATED: Self = Self {
         negotiated: false,
         protocols: None,
-        handoff: Some(None),
+        handoff: None,
     };
 
     /// What a group's face reads where the group is one of shared memory: every descriptor a
@@ -695,7 +701,7 @@ impl ShmStamp {
     pub(crate) const UNHANDED: Self = Self {
         negotiated: true,
         protocols: None,
-        handoff: Some(None),
+        handoff: None,
     };
 
     /// Write it into each table of `set` that reads a payload: its subscribers', its peer's
@@ -711,15 +717,19 @@ impl ShmStamp {
         set.peer.queries.set_shm_negotiated(negotiated);
         #[cfg(feature = "query")]
         set.replies.set_shm_negotiated(negotiated);
-        if let Some(handoff) = handoff {
-            set.peer
-                .subscribers_mut()
-                .set_shm_handoff_shared(handoff.clone());
-            #[cfg(feature = "query")]
-            set.replies.set_shm_handoff_shared(handoff.clone());
-            set.peer.queries.set_shm_handoff_shared(handoff);
-        }
+        acknowledge_through(set, handoff);
     }
+}
+
+/// Have each table of `set` that reads a payload acknowledge the peer's slices through `handoff`.
+#[cfg(feature = "transport-shm")]
+fn acknowledge_through(set: &mut FaceRow, handoff: LinkHandoff) {
+    set.peer
+        .subscribers_mut()
+        .set_shm_handoff_shared(handoff.clone());
+    #[cfg(feature = "query")]
+    set.replies.set_shm_handoff_shared(handoff.clone());
+    set.peer.queries.set_shm_handoff_shared(handoff);
 }
 
 /// Have each table of `set` that reads a payload read the shared memory its peer names through
@@ -1920,6 +1930,8 @@ fn lend_token<Abi: EngineCallbacks>(
     let mut frame = Default::default();
     let composed = app.room.buffer(&mut frame);
     let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
+    #[cfg(feature = "advanced")]
+    let link = super::link_sets::face_link(set);
     // The aliases are read and the tokens written in one lend of the peer's tables.
     let wz_session_core::peer_tables::PeerTablesMut {
         subscribers,
@@ -1963,9 +1975,31 @@ fn lend_token<Abi: EngineCallbacks>(
     let historical = wz_session_core::extbound::answers_current_interest(
         declare.interest_id.as_option().copied(),
     );
-    let told = tokens.take_token_view(&declare.body, spaces, historical, composed, &mut room.news);
+    #[cfg(feature = "advanced")]
+    let (mut composed, refusals) = (composed, tokens.shared().refusals());
+    let told = tokens.take_token_view(
+        &declare.body,
+        spaces,
+        historical,
+        #[cfg(feature = "advanced")]
+        composed.lent(),
+        #[cfg(not(feature = "advanced"))]
+        composed,
+        &mut room.news,
+    );
+    #[cfg(feature = "advanced")]
+    let missed = !told
+        && tokens.shared().refusals() != refusals
+        && room
+            .news
+            .hold_refused(&declare.body, spaces, historical, link, composed);
+    #[cfg(feature = "advanced")]
+    let told = told || missed;
     if told {
-        TokenLent::News
+        TokenLent::News {
+            #[cfg(feature = "advanced")]
+            missed,
+        }
     } else {
         TokenLent::Nothing
     }
@@ -2427,6 +2461,21 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
     }
 
+    /// Have the tables of face `face` acknowledge the slices of the next record through `handoff`,
+    /// that of the link the record came in on: the counters a slice is owed are the ones the peer
+    /// named on that link, whatever other links carry the face
+    /// (`io/zenoh-transport/src/common/shm/interop.rs` @ `pub struct LinkShmHandoffConfig {`). The
+    /// tables are written only where another link's record came before it; the queries' stands for
+    /// each, as they are written together (`acknowledge_through`).
+    #[cfg(all(feature = "transport-shm", wz_face_joins))]
+    pub(super) fn acknowledge_by(&mut self, face: HeldFace, handoff: LinkHandoff) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            if !set.peer.queries.acknowledges_shm_through(handoff.as_ref()) {
+                acknowledge_through(set, handoff);
+            }
+        }
+    }
+
     /// Have the tables of face `face` take `event`, its link's report of how the build's key
     /// table is read (`FaceRow::follow_link`); a face the face table no longer holds takes
     /// nothing.
@@ -2805,7 +2854,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         );
         // A Response is counted where its face is looked up (`Self::reply_face`).
         #[cfg(all(test, feature = "std"))]
-        if record.response().is_none() {
+        if record.response_id().is_none() {
             self.state.delivery.counts.replies_alone += 1;
         }
     }
@@ -2836,21 +2885,22 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             .lend_in_place_apart(tables, record, key, &mut came.0)
     }
 
-    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, `came`
-    /// written as there: for a Push known by its bytes but for its key (`repeats`). `None` where the
-    /// read of the whole Push is to say what becomes of it.
+    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, told to
+    /// `told` where it lies, `came` written as there: for a Push known by its bytes but for its key
+    /// (`repeats`). What `told` answers; `None` where the read of the whole Push is to say what becomes
+    /// of it.
     #[cfg(wz_push_runs)]
-    pub(super) fn push_key<'r>(
+    pub(super) fn push_key<R>(
         &mut self,
         face: HeldFace,
-        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'r>,
-        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
         came: &mut PushCame,
-    ) -> Option<&'r str> {
+        told: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
         let (set, tables) = self.push_face(face, came)?;
         set.peer
             .subscribers_mut()
-            .key_in_place(tables, parts, key, &mut came.0)
+            .key_in_place(tables, parts, &mut came.0, told)
     }
 
     /// The face `face`, looked up once for a Push of it, and the tables its key is read against and

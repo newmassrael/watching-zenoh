@@ -538,8 +538,8 @@ reserved once, at the library's first call (decision Q1; a reservation door is a
 never required).
 
 **The report is the reservation.** One layout serves both: `z_open` reserves its total, and
-`zext_session_get_memory` reports the rows of that layout, kept by the engine that reserved it
-(`crates/wz-capi-coop/src/held_memory.rs`), `enforced` 1 by construction. A test opens a session,
+`zext_session_get_memory` reports the rows of that layout, laid out again by the engine that
+reserved it (`crates/wz-capi-coop/src/held_memory.rs`), `enforced` 1 by construction. A test opens a session,
 fills every table to its limit and holds the arena's high-water mark to the reservation, and
 others hold the report's total to the bytes the open asked its memory and the host for.
 

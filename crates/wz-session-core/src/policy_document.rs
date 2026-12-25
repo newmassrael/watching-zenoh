@@ -262,7 +262,7 @@ impl PolicySet {
     /// holds the value, the resolution judges, as it judges a statement of a slice.
     pub fn state<'a>(&mut self, statement: Statement<'a>) -> Result<(), Reason<'a>> {
         let (policy, value) = (statement.policy, statement.value);
-        let Some((entry, place)) = row_of(policy) else {
+        let Some((entry, place)) = row_of(policy.as_bytes()) else {
             return Err(Reason::UnknownPolicy { policy, value });
         };
         match byte_of(entry, value) {
@@ -283,7 +283,7 @@ impl PolicySet {
     /// what [`Self::state`] refuses. One search of the build's policies finds the policy, whether
     /// it is stated and where it is held.
     pub fn state_once(&mut self, policy: &str, value: &str) -> bool {
-        let Some((entry, place)) = row_of(policy) else {
+        let Some((entry, place)) = row_of(policy.as_bytes()) else {
             return false;
         };
         if self.values.get(place) != Some(&0) {
@@ -298,10 +298,31 @@ impl PolicySet {
         }
     }
 
+    /// `value` stated for the policy whose id's bytes are `policy`, in place of an earlier
+    /// statement of it, where the resolution of the set would select it: `false`, the set left as
+    /// it was, for a policy or a value the build does not have, a policy only the build decides
+    /// and a value its domain leaves out. The resolution selects each policy a set states by that
+    /// policy's row alone (`select_policy_place`), so a set that resolves resolves with what this
+    /// holds, and nothing else is judged again.
+    pub fn admit(&mut self, policy: &[u8], value: &[u8]) -> bool {
+        let Some((entry, place)) = row_of(policy) else {
+            return false;
+        };
+        let at = entry
+            .values()
+            .place_of_bytes(value)
+            .filter(|at| entry.binding() != Binding::Build && entry.allows(*at));
+        let Some(byte) = at.and_then(|at| u8::try_from(at.checked_add(1)?).ok()) else {
+            return false;
+        };
+        self.hold(place, byte);
+        true
+    }
+
     /// The id of the value the set states for the policy whose id is `policy`, which is the
     /// build's own; `None` when it states none.
     pub fn value_of(&self, policy: &str) -> Option<&'static str> {
-        let row = BUILD_POLICIES.place(policy)?;
+        let row = BUILD_POLICIES.place(policy.as_bytes())?;
         let place = usize::from(*self.values.get(row)?).checked_sub(1)?;
         POLICIES.get(row)?.values().get(place)
     }
@@ -395,8 +416,8 @@ impl PolicySet {
     }
 }
 
-/// The build's policy whose id is `policy`, and its place in [`POLICIES`].
-fn row_of(policy: &str) -> Option<(&'static PolicyEntry, usize)> {
+/// The build's policy whose id's bytes are `policy`, and its place in [`POLICIES`].
+fn row_of(policy: &[u8]) -> Option<(&'static PolicyEntry, usize)> {
     let place = BUILD_POLICIES.place(policy)?;
     Some((POLICIES.get(place)?, place))
 }
@@ -488,8 +509,8 @@ impl<'t> PolicyTable<'t> {
         }
     }
 
-    /// The place of the policy whose id is `id`.
-    fn place(&self, id: &str) -> Option<usize> {
+    /// The place of the policy whose id's bytes are `id`.
+    fn place(&self, id: &[u8]) -> Option<usize> {
         PolicyEntry::place_by(&self.by_id, self.rows, id)
     }
 }
@@ -827,7 +848,7 @@ impl Provenance {
     /// Where the value of the policy whose id is `policy` came from, or `None` for an id that
     /// names no policy.
     pub fn origin(&self, policy: &str) -> Option<Origin> {
-        let place = BUILD_POLICIES.place(policy)?;
+        let place = BUILD_POLICIES.place(policy.as_bytes())?;
         self.origins.get(place).copied()
     }
 
@@ -1707,7 +1728,7 @@ fn select_policy<'a>(
 ) -> Result<usize, Reason<'a>> {
     let (policy, value) = (statement.policy, statement.value);
     let Some((index, entry)) = table
-        .place(policy)
+        .place(policy.as_bytes())
         .and_then(|index| Some((index, table.rows.get(index)?)))
     else {
         return Err(Reason::UnknownPolicy { policy, value });
@@ -3103,6 +3124,44 @@ mod tests {
             assert!(!values.any(|value| own.state_once(entry.id(), value)));
             assert_eq!(own.value_of(entry.id()), Some(first));
         }
+    }
+
+    /// A set admits a statement where the resolution of a set that states it alone selects it, and
+    /// is left as it was, byte for byte, by every other: each value of each policy of the build,
+    /// and names no table has. Turned red by an `admit` that keeps a policy only the build decides
+    /// or a value its domain leaves out, or one that writes before it judged.
+    #[test]
+    fn a_set_admits_what_the_resolution_selects_and_keeps_its_bytes_from_the_rest() {
+        let (mut admitted, mut refused) = (0, 0);
+        for entry in &POLICIES {
+            let policy = entry.id().as_bytes();
+            let mut held = PolicySet::new();
+            for value in entry.values() {
+                let mut alone = PolicySet::new();
+                alone
+                    .state(Statement::new(entry.id(), value))
+                    .expect("the build has the policy and the value");
+                let selects = write_policy_set(&mut SessionPolicy::defaults(), &alone).is_ok();
+                let before = held;
+                let admits = held.admit(policy, value.as_bytes());
+                assert_eq!(admits, selects, "{} {value}", entry.id());
+                assert_eq!(held, if selects { alone } else { before }, "{}", entry.id());
+                admitted += usize::from(selects);
+                refused += usize::from(!selects);
+            }
+            let before = held;
+            for value in [&b""[..], b"no-such-value", b"\xff\xfe", policy] {
+                assert!(!held.admit(policy, value), "{}", entry.id());
+            }
+            assert_eq!(held, before, "{}", entry.id());
+        }
+        assert!(admitted > 0, "CONTROL: a later stage decides some policy");
+        assert!(refused > 0, "CONTROL: the build decides some policy alone");
+        let mut none = PolicySet::new();
+        for policy in [&b""[..], b"no-such-policy", b"\xff\xfe", b"key-se"] {
+            assert!(!none.admit(policy, b"open"));
+        }
+        assert_eq!(none, PolicySet::new());
     }
 
     /// A set keeps the last value stated of a policy, where a slice refuses the second statement;

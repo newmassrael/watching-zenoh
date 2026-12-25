@@ -48,6 +48,12 @@ so a run begins with a new one.
 `cargo run --quiet -p wz-conformance-suite --example upper_testers` prints which test case can run
 above which library and what keeps the others out.
 
+`cargo run --quiet -p wz-conformance-suite --example requirement_coverage` prints each sentence of the
+requirements with the test cases that ask it, and why none does where none does: not written yet,
+waiting for something, or shown by nothing a test case sees (`conformance/suite/unasked.toml`). A
+purpose quotes the words of a requirement its test case asks (`asks`), and a word that neither a
+purpose quotes nor a row of that file has is refused.
+
 ## One run
 
 1. **The answers of the implementation (PICS).** `wz_conformance_suite::upper::pics_of` has them for

@@ -380,24 +380,7 @@ fn changed(corpus: &Corpus, moved: &BTreeSet<String>) -> Result<Vec<Found>, Stri
     let files: Vec<String> = moved.iter().cloned().collect();
     let (_, mut findings, unresolved) = scan(&files, |rel| read_corpus(corpus, rel), &feats, &dirs);
     hold_declared(&mut findings, &unresolved, |rel| moved.contains(rel));
-    Ok(findings
-        .into_iter()
-        .map(|text| Found {
-            key: without_line(&text),
-            text,
-        })
-        .collect())
-}
-
-/// A finding without the line its `<file>:<line>: ` names.
-fn without_line(finding: &str) -> String {
-    let mut parts = finding.splitn(3, ':');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(file), Some(line), Some(rest)) if line.bytes().all(|b| b.is_ascii_digit()) => {
-            format!("{file}:{rest}")
-        }
-        _ => finding.to_string(),
-    }
+    Ok(findings.into_iter().map(Found::at_line).collect())
 }
 
 // ---------------------------------------------------------------------------------------------

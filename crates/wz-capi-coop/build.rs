@@ -149,9 +149,7 @@
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
 
-use dep_statements::{
-    Refusal, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS, WALK_REPEATS,
-};
+use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -336,8 +334,8 @@ fn main() {
     if set("CARGO_FEATURE_HOST_PAGES") && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS")) {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
-    // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
-    // (`memory-rows`).
+    // Whether a session keeps what the plan of its arena is read again from, for its report of its
+    // memory (`memory-rows`).
     println!("cargo:rustc-check-cfg=cfg(wz_rows_held)");
     if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
@@ -456,13 +454,9 @@ fn main() {
     // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a step hands a link's
     // records with nothing of the session held: a read task's beside the program's calls, but under
     // the one lock, and every step of a build of one thread. How a send holds its face
-    // (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
-    // walk hands the records it knows by their bytes (`DEP_WZ_SESSION_CORE_WALK_REPEATS`): one that
-    // counts each record on its way hands none, and a run would never be kept.
-    println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
+    // (`face_places`, `send_lock`) is nothing to a run.
     let steps_free = !threads || face_places || send_lock;
-    let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
-    let push_runs = pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats;
+    let push_runs = pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free;
     if push_runs {
         println!("cargo:rustc-cfg=wz_push_runs");
     }

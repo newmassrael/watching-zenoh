@@ -208,7 +208,7 @@ config WZ_CAP_ZENOH_SESSION_RULES
 	bool "zenoh-session-rules"
 	default n
 	help
-	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target.
+	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target.
 	  Exported by: pico, c.
 
 config WZ_CAP_CLOCK_SOURCE
@@ -1500,7 +1500,7 @@ config WZ_CAP_ACCEPT_COOKIE
 	default n
 	select WZ_CAP_PEER
 	help
-	  The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed or unchecked, a policy stating stateless being held as fixed, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked.
+	  The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = drawn, fixed or unchecked, a policy stating stateless being held as fixed, and the InitAck carries what that value sends: eight bytes drawn for the link, or the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; no cookie codec is linked.
 	  Exported by: pico.
 
 config WZ_CAP_HANDSHAKE_SIEVE
