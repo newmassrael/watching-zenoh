@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Records that lie whole in one place of a stream are read on there: the place is held once and let go of once, and not once for each reply. The frames under a callback do not move, and the images take no more static memory.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/stream_link.rs: a receive goes on in the place the last one left a batch in, and a link dropped or closed meanwhile lets go of it or waits for it
+- crates/wz-session-core/src/face_read/walk.rs: a record is let go of with whether the walk reads on, and a walk that ends before the link's input did says so once
+- docs/size/steps/session2-stack.md: section 9.15, and 9.14's sentence on the row's room corrected
+'''
+verification = '''
+- the tip is 7cd403794a9 over 7056f5263f6, its code at 29c6441c7ad
+- measured by the measuring lane at 29c6441c7ad, 74 cells of the default form: 56 down, 16 the same, 2 up by 5; no peak of the stack moves against 7056f5263f6
+- one thread, 16 queries: query-stream 213,035 to 206,344; stream-query-policy and stream-querier-policy win again; stream-reply-error 196,840 still loses to 190,593
+- images over 7056f5263f6: nostd +48, pdef -36, api -36, static RAM 0
+- tests by name filter: wz-runtime-coop stream_link 124 passed with all features; wz-session-core face_read rc 0 with all features
+- wz-capi-coop tests:: with its default features and the full set of mine: 1,745 passed, 1 failed, a_round_trip_costs_each_side_one_wait_one_read_and_one_write, which failed before this step too
+- the same without its default features: 1,558 passed, 1 failed, a_filter_and_a_listener_count_the_peers_of_every_face, which asks for a listener that form does not build
+- clippy of wz-runtime-coop with all features, rc 0; the static gates 0; land_preflight rc 0
+- not run: clippy of wz-session-core and wz-capi-coop, the lend-only form of the core, the narrow form of wz-capi-coop, and the new tests against a changed line
+'''
+carry = '''
+- stream-reply-error with one thread loses by 6,247 instructions, and session 2's peak is 64 and 96 bytes over 1ad0159f047's; both are the next steps' of section 9.15.
+'''
