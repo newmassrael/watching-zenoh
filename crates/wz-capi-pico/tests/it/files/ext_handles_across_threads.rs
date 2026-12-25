@@ -11,8 +11,7 @@
 //! handles holds its state behind its own lock, and a handle whose lock let two threads at its
 //! state would be a report there, and a wrong count here. A library of the single-threaded arm
 //! (`single-thread`) keeps the same promise, whose own locks are flags that keep no thread out: a
-//! debug build of it panics on a flag two threads take at once, a handle's or that of the pools the
-//! refusals' texts lie in. The profile, the schemas, the
+//! debug build of it panics on a flag two threads take at once. The profile, the schemas, the
 //! description and the catalog are the synthetic ones of the doors' own tests.
 
 #![cfg(all(
@@ -25,6 +24,8 @@
 
 use std::ffi::{CStr, CString};
 
+#[cfg(feature = "model")]
+use wz_app_frame::e2e_stream_sender::SendError;
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
 use wz_capi_pico::e2e_verdict::*;
@@ -262,12 +263,12 @@ fn a_sender_and_a_receiver_shared_by_threads_keep_each_streams_counter() {
     }
 }
 
-/// Two threads refused by one sender at once each read the reason of their own call and drop it, and
-/// each one's next frame carries its own stream's counter, in every schedule of the two that switches
-/// at most twice from a thread that could go on. The reason lies in a block of the process's pools,
-/// taken by the call and given back by the thread's own drop, so the pools are reached by both at
-/// once. Turned red, in a build of one thread, by a handle's lock or the pools' that is the build's
-/// own, a flag whose take fails while the other thread holds it.
+/// Two threads refused by one sender at once, each for a rule of its own, read the reason of their
+/// own call and drop it, and each one's next frame carries its own stream's counter, in every
+/// schedule of the two that switches at most twice from a thread that could go on. The reason is a
+/// sentence of the library's image, so neither thread reaches the process's pools. Turned red, in a
+/// build of one thread, by a handle's lock that is the build's own, a flag whose take fails while
+/// the other thread holds it, and by a refusal told in a block of the pools behind such a one.
 #[cfg(feature = "model")]
 #[test]
 fn a_refusal_is_read_and_dropped_by_the_thread_it_was_told() {
@@ -313,8 +314,8 @@ fn a_refusal_is_read_and_dropped_by_the_thread_it_was_told() {
     assert!(runs > 1, "CONTROL: more than one schedule was run");
 }
 
-/// One thread's calls of the sender at `at`: a frame of a stream it has not, refused with a reason
-/// that is read and dropped, then the first frame of `stream`.
+/// One thread's calls of the sender at `at`: a frame refused for a rule that is this thread's alone,
+/// whose reason is read and dropped, then the first frame of `stream`.
 ///
 /// # Safety
 /// `at` is a live sender of more than `stream` streams.
@@ -324,11 +325,23 @@ unsafe fn refused_then_sent(at: Shared, stream: usize) {
     let payload = [stream as u8; 5];
     let mut frame = [0u8; 64];
     let (mut written, mut counter) = (0usize, u64::MAX);
-    let absent = 70 + stream;
+    // A cell that states nothing, of a stream the sender has not; or one that states the part the
+    // profile derives.
+    let cell = zext_e2e_cell_t {
+        states_sender: stream == 1,
+        ..zext_e2e_cell_t::default()
+    };
+    let (asked, rule) = if stream == 1 {
+        (stream, SendError::CellPartDerived { part: "sender" })
+    } else {
+        let (stream, streams) = (70, 2);
+        (stream, SendError::NoSuchStream { stream, streams })
+    };
     let mut reason: z_owned_string_t = std::mem::zeroed();
-    let rc = zext_e2e_sender_protect(
+    let rc = zext_e2e_sender_protect_cell(
         tx,
-        absent,
+        asked,
+        &cell,
         payload.as_ptr(),
         payload.len(),
         frame.as_mut_ptr(),
@@ -337,14 +350,10 @@ unsafe fn refused_then_sent(at: Shared, stream: usize) {
         &mut counter,
         &mut reason,
     );
-    assert_eq!(rc, Z_EINVAL, "a stream the sender has not");
+    assert_eq!(rc, Z_EINVAL, "refused for {rule:?}");
     let text = z_string_loan(&reason);
-    let read = String::from_utf8_lossy(std::slice::from_raw_parts(
-        z_string_data(text).cast::<u8>(),
-        z_string_len(text),
-    ))
-    .into_owned();
-    assert!(read.contains(&absent.to_string()), "its own reason: {read}");
+    let read = std::slice::from_raw_parts(z_string_data(text).cast::<u8>(), z_string_len(text));
+    assert_eq!(read, rule.sentence().to_bytes(), "its own reason");
     z_string_drop(z_string_move(&mut reason));
     let rc = zext_e2e_sender_protect(
         tx,
