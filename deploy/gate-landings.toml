@@ -108,6 +108,7 @@
 "sibling_import_path_gate.py" = "4978"
 "size_form_share.py" = "4994"
 "size_image.py" = "6100"
+"size_inputs.py" = "7713"
 "size_register_gate.py" = "5032"
 "size_verdict.py" = "5521"
 "symbol_listing.py" = "7420"

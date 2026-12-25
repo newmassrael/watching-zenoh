@@ -18,11 +18,11 @@ use super::{CatchAll, Command};
 use crate::CoopConfig;
 
 /// What a liveliness subscriber heard: each sample as its kind and key.
-type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
+pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
 
 /// Subscribe to the tokens on `keyexpr`, with `history` as given: the subscriber's row and what
 /// it hears.
-fn subscribe(engine: &IpEngine, keyexpr: &str, history: bool) -> (EntityRow, Heard) {
+pub(super) fn subscribe(engine: &IpEngine, keyexpr: &str, history: bool) -> (EntityRow, Heard) {
     let heard: Heard = Arc::default();
     let into = heard.clone();
     let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {

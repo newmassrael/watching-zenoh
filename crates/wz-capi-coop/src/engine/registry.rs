@@ -621,7 +621,12 @@ pub(super) enum TokenLent {
     },
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
-    News,
+    News {
+        /// The face's rows refused the token, so the columns of the liveliness subscribers alone
+        /// are told of it.
+        #[cfg(feature = "advanced")]
+        missed: bool,
+    },
 }
 
 /// Where the Declare's own entry lends a peer's token (`ControlParts::dispatch_declare_record`),
@@ -1928,6 +1933,8 @@ fn lend_token<Abi: EngineCallbacks>(
     let mut frame = Default::default();
     let composed = app.room.buffer(&mut frame);
     let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
+    #[cfg(feature = "advanced")]
+    let link = super::link_sets::face_link(set);
     // The aliases are read and the tokens written in one lend of the peer's tables.
     let wz_session_core::peer_tables::PeerTablesMut {
         subscribers,
@@ -1971,9 +1978,31 @@ fn lend_token<Abi: EngineCallbacks>(
     let historical = wz_session_core::extbound::answers_current_interest(
         declare.interest_id.as_option().copied(),
     );
-    let told = tokens.take_token_view(&declare.body, spaces, historical, composed, &mut room.news);
+    #[cfg(feature = "advanced")]
+    let (mut composed, refusals) = (composed, tokens.shared().refusals());
+    let told = tokens.take_token_view(
+        &declare.body,
+        spaces,
+        historical,
+        #[cfg(feature = "advanced")]
+        composed.lent(),
+        #[cfg(not(feature = "advanced"))]
+        composed,
+        &mut room.news,
+    );
+    #[cfg(feature = "advanced")]
+    let missed = !told
+        && tokens.shared().refusals() != refusals
+        && room
+            .news
+            .hold_refused(&declare.body, spaces, historical, link, composed);
+    #[cfg(feature = "advanced")]
+    let told = told || missed;
     if told {
-        TokenLent::News
+        TokenLent::News {
+            #[cfg(feature = "advanced")]
+            missed,
+        }
     } else {
         TokenLent::Nothing
     }
@@ -2859,21 +2888,22 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             .lend_in_place_apart(tables, record, key, &mut came.0)
     }
 
-    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, `came`
-    /// written as there: for a Push known by its bytes but for its key (`repeats`). `None` where the
-    /// read of the whole Push is to say what becomes of it.
+    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, told to
+    /// `told` where it lies, `came` written as there: for a Push known by its bytes but for its key
+    /// (`repeats`). What `told` answers; `None` where the read of the whole Push is to say what becomes
+    /// of it.
     #[cfg(wz_push_runs)]
-    pub(super) fn push_key<'r>(
+    pub(super) fn push_key<R>(
         &mut self,
         face: HeldFace,
-        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'r>,
-        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
         came: &mut PushCame,
-    ) -> Option<&'r str> {
+        told: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
         let (set, tables) = self.push_face(face, came)?;
         set.peer
             .subscribers_mut()
-            .key_in_place(tables, parts, key, &mut came.0)
+            .key_in_place(tables, parts, &mut came.0, told)
     }
 
     /// The face `face`, looked up once for a Push of it, and the tables its key is read against and

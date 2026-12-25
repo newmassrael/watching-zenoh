@@ -1220,19 +1220,6 @@ impl ReadTook {
     }
 }
 
-/// What a session's transport is, which the doors a program steps answer by
-/// ([`Session::transport_held`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransportHeld {
-    /// None: the session was closed, or it is a client's whose link is gone.
-    None,
-    /// The listener of a peer whose listen came up, which zenoh-pico's peer holds as its
-    /// transport.
-    Listener,
-    /// The links the session dialled, or the groups it joined.
-    Links,
-}
-
 /// What a judgment of whether the session goes on without a locator it could not open or let go
 /// of is made without (`LinkPlan::goes_on_without`).
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -3137,7 +3124,7 @@ pub struct Session<
     /// reads last read them, where reads run beside each other (`leader_seat`).
     #[cfg(wz_leaders)]
     returned: leader_seat::ReturnedRows,
-    /// Whether a turn of the session made beside the seat (`Session::serve_stepped`) found what
+    /// Whether a turn of the session made beside the seat (`Session::session_turn`) found what
     /// the entries of the reader's wait name moved, or a step of a face took a new source off a
     /// port's socket, since the read that leads last asked: its next wait puts them anew
     /// (`direct::SessionWaits::KEPT`).
@@ -5022,7 +5009,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Let the lock go at the end of a hold that changed nothing of the state: the verdicts and the
     /// session's due stand as the hold before it left them, so neither is compared or written.
-    #[cfg(feature = "link-facts")]
+    #[cfg(any(feature = "link-facts", wz_push_runs))]
     #[inline(always)]
     fn let_go_read(self) {
         // Before the hold is taken apart, so that a hold that fails here is let go of by its drop.
@@ -6873,17 +6860,12 @@ struct OwnIds<'a> {
 }
 
 impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
-    fn admits(&self, id: ExprId) -> bool {
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
         #[cfg(feature = "shared-key-ids")]
-        {
-            self.shared
-                .is_none_or(|ids| ids.next_free_id(id) == Some(id))
+        if let Some(ids) = self.shared {
+            return ids.next_free_id(from);
         }
-        #[cfg(not(feature = "shared-key-ids"))]
-        {
-            let _ = id;
-            true
-        }
+        Some(from)
     }
 }
 
@@ -7476,7 +7458,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The hold as a step keeps one between two records ([`Self::of`]): made by [`Session::live`] or
     /// by `of`, so it took no send lock.
-    #[cfg(any(feature = "threads", feature = "query", feature = "link-facts"))]
+    #[cfg(any(
+        feature = "threads",
+        feature = "query",
+        feature = "link-facts",
+        wz_push_runs
+    ))]
     #[inline(always)]
     fn into_guard(self) -> CoreGuard<'a, L, C, Abi> {
         let mut this = core::mem::ManuallyDrop::new(self);
@@ -17435,23 +17422,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// What the session's transport is ([`TransportHeld`]): none where it holds none
-    /// ([`Self::has_transport`]), else the listener where a port of it listens, as zenoh-pico's
-    /// peer whose listen came up holds the listener as its transport, else its links.
-    pub fn transport_held(&self) -> TransportHeld {
-        if !self.has_transport() {
-            return TransportHeld::None;
-        }
-        #[cfg(feature = "listen")]
-        if self
-            .live()
-            .is_some_and(|core| core.0.engine.transport.links.ports_listening())
-        {
-            return TransportHeld::Listener;
-        }
-        TransportHeld::Links
-    }
-
     /// Each locator the session listens on, as bound, handed to `each`: a port the config named
     /// as 0 is the one the stack chose. None once the session is closed (`listen`). `each` is
     /// called under the session's lock, so it calls nothing of the session.
@@ -23024,6 +22994,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         row.sink.hand(sample);
     }
+
+    /// Tell the column the liveliness subscriber `row` is a side of, if it is one's, that the
+    /// session has no row for the token `sample` tells of. A callback of the program's hears nothing:
+    /// it could never be told the token gone.
+    #[cfg(all(feature = "liveliness", feature = "advanced"))]
+    pub(super) fn tell_missed_token(
+        &self,
+        row: &LivelinessRow<Abi>,
+        retired: bool,
+        sample: LivelinessSample<'_>,
+    ) {
+        use wz_capi_port::PortLiveliness as _;
+        if let (false, Some(route)) = (retired, row.sink.column_route()) {
+            wz_capi_port::SessionApi::walk_column(
+                self,
+                route,
+                wz_capi_port::column::Entry::TokenMissed(&sample),
+            );
+        }
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -26209,6 +26199,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// goes between two of its turns while its driver waits on the link's handle
     /// (`wz_capi_port::DrivenSession::turn`).
     pub fn read(&self, single: bool) -> Result<(), SessionClosed> {
+        self.reads_undriven(|| self.reads_one(single))
+    }
+
+    /// `read` made beside no driven read ([`Self::read`]).
+    #[inline(always)]
+    fn reads_undriven(
+        &self,
+        read: impl FnOnce() -> Result<direct::Took, StepRefused>,
+    ) -> Result<(), SessionClosed> {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
             return if Session::is_closed(self) {
@@ -26217,7 +26216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        direct::took_nothing(self.reads_one(single)).map(|_| ())
+        direct::took_nothing(read()).map(|_| ())
     }
 
     /// A read of the program's, `single` where it asks for one unit of input
@@ -26291,7 +26290,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::spin_once`].
     pub fn spin_once(&self) -> bool {
-        self.read(false).is_ok()
+        // It asks for no single unit of input, so no read under way is told what one asks.
+        self.reads_undriven(|| {
+            self.read_for_program(NO_STEP_BOUND_US, &mut direct::StepRead::default())
+        })
+        .is_ok()
     }
 
     /// The session's [`SessionDrive::step_once`].

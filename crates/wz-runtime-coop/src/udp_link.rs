@@ -321,12 +321,19 @@ pub trait DatagramSocket: Sized {
     /// whether it will, or would fail the send that follows, and how many microseconds the wait
     /// took, measured on the socket's platform, as a stream's wait for its room does
     /// (`StreamSocket::wait_writable`). Asked by a link that keeps a datagram the socket refused,
-    /// before its sender's next (`multicast-send-hold`), and where [`Self::ROOM_IS_ASKED`]. The
-    /// provided answer is room at once.
+    /// before its sender's next (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with
+    /// no wait, before a link promises a sender room (`room-promises`). The provided answer is room
+    /// at once.
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         let _ = timeout_us;
         (true, 0)
     }
+
+    /// The send that follows is made under a promise of room, after which its message is not taken
+    /// back: a socket that refuses a datagram at once holds that one send until it takes it. The
+    /// provided form does nothing, for a socket whose send holds its sender by itself.
+    #[cfg(all(wz_room_promises, feature = "app-link"))]
+    fn hold_next_send(&self) {}
 
     /// What a thread with nothing of the session held waits on for the room
     /// [`Self::wait_to_send`] waits for; `None`, the provided answer, when the platform gives
@@ -5406,6 +5413,55 @@ mod tests {
         }
         #[cfg(feature = "multicast-send-hold")]
         over_each_place!(a_sender_behind_a_refused_datagram_waits_on_the_socket);
+
+        /// A link that keeps frames in its ring promises the ring's records and holds them: a
+        /// sender without a promise is answered and lent only what is past them, and the promise's
+        /// own frame is lent its room. Turned red by a promise that holds nothing
+        /// (`StreamFlow::promise_datagrams`'s permit), or by a frame lent past it
+        /// (`has_room_past_promises`).
+        #[cfg(wz_room_promises)]
+        fn a_link_that_keeps_frames_holds_the_room_it_promised<P: LoopPlace>() {
+            let word = wz_session_core::promise_word::PromiseWord::new();
+            let (class, priority) = (Reliability::Reliable, Priority::Data);
+            let now = RoomWait::Drop { wait_us: 0 };
+            let link = paced::<P>(LoopState::default(), 2, 1, 1_000);
+            // SAFETY: the word outlives the link and every permit of this test.
+            link.lend_promises(unsafe { wz_session_core::promise_word::PromiseLend::new(&word) });
+            assert!(
+                link.try_reserve_rooms_for(class, priority, 3).is_none(),
+                "three frames past a ring of two"
+            );
+            let one = link
+                .try_reserve_rooms_for(class, priority, 1)
+                .expect("a free ring");
+            assert!(one.is_held());
+            assert_eq!(link.wait_for_room(priority, now).room, LinkRoom::Free);
+            let other = link.tx_lend(32, priority).expect("the ring's other record");
+            assert_eq!(link.wait_for_room(priority, now).room, LinkRoom::Congested);
+            assert!(link.tx_lend(32, priority).is_none(), "the rest is promised");
+            let own = link
+                .tx_lend_promised(32, priority)
+                .expect("the promise's own frame");
+            assert_eq!(hand_in(&link, own, FRAME, 1), LinkSendOutcome::Sent);
+            drop(one);
+            link.tx_slot_abort(other.grant.slot);
+            assert!(link.tx_lend(32, priority).is_some(), "nothing is promised");
+        }
+        #[cfg(wz_room_promises)]
+        over_each_place!(a_link_that_keeps_frames_holds_the_room_it_promised);
+
+        /// A link that keeps a datagram its socket had no room for promises none until that one
+        /// left. Turned red by a promise that reads the ring alone.
+        #[cfg(all(wz_room_promises, feature = "multicast-send-hold"))]
+        fn a_link_behind_a_refused_datagram_promises_no_room<P: LoopPlace>() {
+            let link = holding::<P>();
+            let promise = || link.try_reserve_rooms_for(Reliability::Reliable, Priority::Data, 1);
+            assert!(promise().is_some(), "CONTROL: nothing kept yet");
+            assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
+            assert!(promise().is_none());
+        }
+        #[cfg(all(wz_room_promises, feature = "multicast-send-hold"))]
+        over_each_place!(a_link_behind_a_refused_datagram_promises_no_room);
 
         /// The close offers what the link keeps once more, and lets go of what the socket still has
         /// no room for with the link, its record given back. Turned red by a close that keeps
