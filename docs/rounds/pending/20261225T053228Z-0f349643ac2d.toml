@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A send that holds the session's send lock, in the form whose faces share it, tries a face's place and writes nothing where it finds the place held, so every other hold of the place has to be made under that lock or the session's. Two reads were left that held it apart from both, each for an instant: the read that owes its peer something asked the place itself whether a holder has it, and the read's wait asked a link its stack's own timer (a `quic/` or a `dtls/` link) by a try of the place. A declaration or a reply made at that instant was written to nobody, and a reply told its queryable it had gone. The read now asks the send lock alone for its holder, and asks a stack its timer with that lock held by a try. A debug build checks the order at every hold of a place that a send could meet, so a hold made apart from both locks fails the first test that reaches it and not only a schedule that meets it.
+'''
+changes = '''
+- Session::waits_holder asks try_send_for_read alone in the form whose faces share the send lock; Session::stack_due_ms takes that lock by a try, and one held is a wait of a millisecond; the read's wait and its walks ask a face through Session::row_wait and Session::read_row
+- RankHeld::check_place_under_send_lock, asked by FaceSite where a hold is taken for a send, a look, a placing under a lock or a tell (WireParts::UNDER_SEND_LOCK); a hold for the let go or the close of a link is not checked, as no link stands there to write
+- the search of a declaration beside the read's answer to an Interest declares two subscribers, the second as the read asks what its debt waits for
+- the runtime states whether a link keeps a timer of its stack's own (link_steps), read by the engine as wz_runtime_link_steps
+'''
+verification = '''
+- the leg tests::link_interest::searches:::ec7f4203 5 passed, the declaring search with two declarations; the same form with the check and without the change of Session::waits_holder: four of the five fail at the check
+- the send-lock form that waits in place (key-matching-listener,listen,push,query,queryable,std,threads), every test of tests:: with the lockset reporting: 976 passed, 4 failed. Three of them count allocations, which the report itself makes, and pass with it off; the fourth, arena::a_session_of_groups_alone_lays_out_the_first_place_beside_them, fails the same way without this change, in a form no leg runs it in
+- the send-lock form whose reader never waits, with group, connectivity and transport-multilink: 1169 passed, 6 failed: four count allocations under the report, one is the arena test above, and arena::a_group_session_lays_one_group_and_the_ring_it_sends_through was not run without this change; none of the six is the check
+- quic beside the send lock: 9 passed; with Session::stack_due_ms trying the place without the lock, the run ends at the check
+- wz-runtime-coop faces:: 112 in the leg 381af856 and a_link_s_own_timer_bounds_the_read_s_wait 1; dep_statements 11
+- clippy exit 0: wz-capi-coop with every feature, by default, in both send-lock forms, with quic, without push and with quic-datagram,router,udp-listen; wz-runtime-coop by default and with every feature
+- against main 291011c8435: nostd 0, pdef 0, api 0, RAM 0
+'''
+carry = '''
+- a session one thread runs over a transport of the program's own (app-transport): a reply the program makes from inside that transport's send, which holds the face's place, reaches no link, and the queryable is told it went; a debug build fails there, and only a step is refused from inside such a call today
+- no leg runs a quic or a dtls link in the form whose faces share the send lock
+'''
