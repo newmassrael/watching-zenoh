@@ -83,7 +83,7 @@ use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
     z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t, Handle,
 };
-use crate::bytes::{take_outbound, take_payload, Outbound};
+use crate::bytes::{take_outbound, Outbound};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
