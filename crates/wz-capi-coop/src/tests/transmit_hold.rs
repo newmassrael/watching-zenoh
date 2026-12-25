@@ -139,6 +139,29 @@ fn the_holding_threads_close_lets_go_of_its_hold() {
     assert_eq!(hold(engine, true, 0), Err(TransmitHoldRefused::Closed));
 }
 
+/// A read or a step made by the thread that keeps the hold reads nothing and answers at once, as one
+/// made inside a callback does, since what it wrote on a link would wait for that thread's own hold;
+/// one made after the let go reads the session. The CONTROL is the step before the take. Turned red
+/// by a read that sits in the reader's seat whoever keeps the hold (`Session::read_direct`).
+#[cfg(wz_transmit_hold)]
+#[test]
+fn a_step_of_the_holding_thread_reads_nothing_until_it_lets_go() {
+    use wz_capi_port::StepRefused;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open(&router);
+    let engine: &Engine = &engine;
+    let step = || SessionDrive::step_once(engine, 0);
+    assert_eq!(step(), Ok(()), "CONTROL: a step with no hold kept");
+    assert_eq!(hold(engine, true, 0), Ok(()));
+    assert_eq!(step(), Err(StepRefused::ReadUnderWay));
+    assert_eq!(SessionDrive::read(engine, false), Ok(()));
+    let beside = std::thread::scope(|scope| scope.spawn(step).join().expect("the step's thread"));
+    assert_eq!(beside, Ok(()), "a step of another thread is made");
+    assert_eq!(hold(engine, false, 0), Ok(()));
+    assert_eq!(step(), Ok(()), "a step after the let go");
+}
+
 /// A take that finds a link's place held by another send is refused as busy, at once with no wait
 /// and after the wait it was given, and holds nothing: the take after the send let go is the
 /// thread's to make. CONTROL: the take that waits sleeps out its milliseconds. The place is held
