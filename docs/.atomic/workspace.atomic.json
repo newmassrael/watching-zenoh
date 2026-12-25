@@ -7780,6 +7780,42 @@
         "The numbers of 16 bits are asked by no case, as no library here states them.",
         "Channels of priorities wait for a PICS item of the test management protocol's next version."
       ]
+    },
+    "Round 7646": {
+      "decision_summary": "Layer E, which runs zenoh-pico's programs and the conformance suite's upper tester against wz's pico library, is judged in the fleet after a landing that moves what it reads. Until now only the nightly ran it, and a run of the push workflow is cancelled by the next landing, so a landing that broke one of these programs was told of a night later or not at all. Three tests that build upper testers above zenoh-c, and say Layer C1cc runs them, matched no skip word of E's sweep, whose job has no zenoh-c; the sweep now leaves them to C1cc.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: LANES holds E beside E19, C0s and C0wv",
+        "scripts/run-ci.sh: Layer E's sweep skips every_library_ and one_call_builds_every_upper_tester",
+        "docs/agent-reference.md, docs/verdicts-in-the-fleet.md: where Layer E is judged"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms selftest: 207 cases pass",
+        "the static gates a branch runs before it lands: exit 0",
+        "Layer E itself was not run before the landing; its first turn in the fleet is its verdict"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The zenoh-c half of the upper tester's tests is still the nightly's alone (Layer C1cc)"
+      ]
+    },
+    "Round 7647": {
+      "decision_summary": "A test helper of the cooperative engine is built in every form that has a test calling it. The helper that makes an IP session with none of its links opened had the condition of its first caller, so a build with the query feature and without the listener did not compile the test that loses a replay frame. The helper takes the condition of both callers; no test is narrowed.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/sim.rs: `Sim::assembled_ip` is built where push and listen are, or where a refusal excludes a declaration and the answer is not told at once"
+      ],
+      "verification_bullets": [
+        "clippy of wz-capi-coop with the query feature, all targets, warnings denied: passes, where it refused with E0599 before",
+        "the returning_open tests in that form: 10 passed, the lost-frame test among them",
+        "the static gates and the landing preflight: pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
