@@ -1421,8 +1421,8 @@ mod models {
     /// time, its InitSyn said once, the second with that of a link that did not open, and each with
     /// its link closed. An open is
     /// of one thread until its link is up, so its one order is the whole search. Turned red by an
-    /// open that waits for its peer with no bound, which the model reports as every thread of the
-    /// run asleep, by one bounded by another time, or by one that leaves its link open.
+    /// open that waits for its peer with no bound, which the model reports as a run that never ends,
+    /// by one bounded by another time, or by one that leaves its link open.
     #[cfg(feature = "link-tcp")]
     #[test]
     fn an_open_its_peer_never_answers_fails_as_its_time_passes() {
