@@ -9,4 +9,4 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-14-detach"]
 estimate = [-160, 32]
-deletes = ["the count of the entities of the listeners' kind", "the reading of what a write filter is owed", "the look for the filter before the bound is asked"]
+deletes = ["the count of the entities of the listeners' kind", "the reading of what a write filter is owed"]
