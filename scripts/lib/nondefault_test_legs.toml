@@ -1664,8 +1664,10 @@
 "wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0cdc68d1 link-dtls" = ""
 
 # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
-# dial and a listener that meet, and a role it gives no material for is refused.
+# dial and a listener that meet, a role it gives no material for is refused, and an endpoint that
+# closes its links at their peer's expiry (`link-expiry`) gives its own link the clock.
 "wz-capi-coop:quic::tests:::1ed0b3c0" = "wz-capi-coop|hook|quic::tests::|"
+"wz-capi-coop:quic::tests:::1ed0b3c0 link-expiry" = ""
 "wz-capi-coop:quic::tests:::1ed0b3c0 quic" = ""
 "wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5" = "wz-capi-coop|hook|quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state|"
 "wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 link-socket-place" = ""
