@@ -18,3 +18,57 @@ reason = "scripts/fuzz.sh builds each package fuzz_seeds.py lists at run time, a
 id = "fuzz.yml:tonight"
 packages = ["crates/wz-fuzz:*"]
 reason = "scripts/fuzz.sh builds each package fuzz_seeds.py lists at run time, as lane Fzl declares"
+
+# The jobs below read scripts/pico-compare.sh whole: capi_library_build.py runs its `package-plan`, and a
+# shell script a program runs is read in every mode. Its `parity`, which none of them runs, builds a
+# package z8_upstream_suite.py generates over the family it patches in (FAMILY there), as lane Z8 declares.
+
+[[job]]
+id = "jobs-judged.yml:settle"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "jobs-judged.yml:sound"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "lane-verdicts.yml:record"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "lane-verdicts.yml:tests"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "night-dispatch.yml:culprit"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "platform.yml:capi"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "platform.yml:capi-coop"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "platform.yml:capi-examples"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "push-range-verdict.yml:publish"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
+
+[[job]]
+id = "verdict-freshness.yml:fresh"
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
+reason = "pico-compare.sh parity builds a package z8_upstream_suite.py generates, over the family lane Z8 declares"
