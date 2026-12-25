@@ -329,8 +329,12 @@ impl NoRequesters {
 /// no other ([`NoOtherPeers`]).
 pub trait OtherPeers {
     /// Whether another face's peer declared a subscriber the publisher `criterion` reaches.
+    /// `false` unless the faces say otherwise, as [`Self::answers`] is.
     #[cfg(feature = "declare-subscriber")]
-    fn subscribes(&self, criterion: &crate::declare::subscriber::PublisherCriterion) -> bool;
+    fn subscribes(&self, criterion: &crate::declare::subscriber::PublisherCriterion) -> bool {
+        let _ = criterion;
+        false
+    }
 
     /// Whether another face's peer declared a queryable the querier `criterion` reaches. `false`
     /// unless the faces say otherwise: a session whose engine reads no queryable a peer declares

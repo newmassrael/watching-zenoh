@@ -123,22 +123,12 @@ fn sub_row(declared: &Declared<kind::Subscriber>) -> DeclaredRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Said<'t> {
     Keyexpr(ExprId, &'t str),
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     Entity(DeclaredKind, EntityId, Option<&'t str>, bool),
     Ask(EntityId, &'t str),
     Interest(EntityId, &'t str),
     /// A write filter's ask of the groups alone, by the id and the key it names.
     Groups(EntityId, &'t str),
     KeyexprGone(ExprId),
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     EntityGone(DeclaredKind, EntityId),
     InterestEnds(EntityId),
 }
@@ -148,11 +138,6 @@ impl<'t> OwedAs<'t> for Said<'t> {
         Self::Keyexpr(id, key)
     }
 
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity(
         kind: DeclaredKind,
         id: EntityId,
@@ -183,11 +168,6 @@ impl<'t> OwedAs<'t> for Said<'t> {
         Self::KeyexprGone(id)
     }
 
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity_gone(
         kind: DeclaredKind,
         id: EntityId,
