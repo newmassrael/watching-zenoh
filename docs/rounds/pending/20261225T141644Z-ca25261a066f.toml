@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The refusals of the pico open and of an arena's plan are laid behind the bodies that judge them. Each was stored and jumped away from where the judging falls through, so an open that is admitted jumped over every one of them; it now falls through. What is judged, its order and its codes are as they were.
+'''
+changes = '''
+- crates/wz-capi-pico/src/session.rs: the arms that refuse in read_open_in, judged_endpoints and place_in are said cold, the ones that map a result through one macro.
+- crates/wz-capi-coop/src/arena.rs: the one macro every limit of a plan is held through says its refusal cold.
+- docs/size/steps/open-engine-driven.md, section 8.3, and the step's register row: the design and the sizes measured.
+'''
+verification = '''
+- cargo test --lib: wz-capi-pico in its rich multi-threaded form, session::, 136 passed; wz-capi-coop by default, arena::, 90 passed.
+- cargo clippy --all-targets -D warnings: wz-capi-pico in that form and by default, wz-capi-coop by default and in the features of its engine leg, wz-capi-c: clean.
+- size-verdict.sh over the four images against the merge base 8a4c7e604c: nostd -16, api -96, pdef -32, ship -264 of flash, static RAM +0 in each.
+- land_preflight.py --tip: rc 0.
+'''
+carry = '''
+- What the step takes off an open's mispredicted branches and code lines is not measured.
+- The engine's assembly and the declaration of the session's tables still hold refusals between the bytes an admitted open runs.
+'''
