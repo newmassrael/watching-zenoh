@@ -596,6 +596,7 @@
 "C1co :: wz-capi-pico|tests/tls_handshake_drop_event.rs|a_client_that_never_speaks_is_dropped_as_a_stall_and_the_event_log_is_told" = "in the executable tests/system/tls_handshake_drop_event.rs"
 "C1cq :: wz-capi-c|src/lib.rs|config::tests::the_environment_s_config_path_is_read_and_an_empty_one_is_unset" = "replaced by config::tests::the_environment_s_config_path_is_read_and_every_failure_is_an_io_error"
 "C1cq :: wz-capi-c|src/lib.rs|get::tests::auto_consolidation_is_negative_and_elides_the_wire_byte" = "replaced by get::tests::auto_consolidation_is_negative_and_named_as_the_build_resolves_it"
+"C1cq :: wz-capi-c|src/lib.rs|liveliness::tests::a_closed_session_refuses_a_token_and_a_liveliness_subscriber_by_its_closed_code" = "replaced by liveliness::tests::a_closed_session_refuses_a_token_and_a_liveliness_subscriber_as_zenoh_c_does"
 "C1cq :: wz-capi-c|src/lib.rs|platform::tests::the_three_elapsed_readings_agree_on_one_interval" = "replaced by platform::tests::each_elapsed_reading_is_the_interval_in_its_unit"
 "C1cq :: wz-capi-c|src/lib.rs|session::coop_engine::tests::a_client_dials_a_udp_peer_and_its_put_reaches_it" = "its fact is held by tests/system/main.rs|files::links::a_client_reaches_a_peer_over_udp"
 "C1cq :: wz-capi-c|src/lib.rs|session::coop_engine::tests::a_client_dials_a_udp_peer_through_a_named_device_and_its_put_reaches_it" = "is tests/system/main.rs|files::links::a_client_reaches_a_peer_over_udp_through_a_named_device"
