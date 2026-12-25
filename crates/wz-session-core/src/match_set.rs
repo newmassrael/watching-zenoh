@@ -54,6 +54,20 @@ impl<const W: usize> PlaceSet<W> {
             .is_some_and(|word| word & bit_of(place) != 0)
     }
 
+    /// The first place the set holds at or after `place`, `None` past the last.
+    pub fn next_from(&self, place: usize) -> Option<usize> {
+        let mut at = place.wrapping_shr(6);
+        let mut word = self.words.get(at)? & u64::MAX.wrapping_shl((place & 63) as u32);
+        while word == 0 {
+            at = at.wrapping_add(1);
+            word = *self.words.get(at)?;
+        }
+        Some(
+            at.wrapping_mul(64)
+                .wrapping_add(word.trailing_zeros() as usize),
+        )
+    }
+
     /// How many places the set holds.
     pub fn len(&self) -> usize {
         self.words
@@ -135,6 +149,23 @@ mod tests {
         assert!(set.contains(3));
         assert!(!set.contains(1));
         assert!(!set.contains(TwoWords::WIDTH));
+    }
+
+    /// From any place on, the set's next is the first it holds at or after it, across its words, and
+    /// none past its last or its width: what reading every place in order finds. Turned red by a
+    /// step that loses the word's own low places, reads past the words, or begins a later word
+    /// from the first word's bit.
+    #[test]
+    fn the_next_place_from_any_place_is_the_first_the_set_holds_there() {
+        let mut set = TwoWords::EMPTY;
+        assert_eq!(set.next_from(0), None, "CONTROL: the empty set");
+        for place in [0, 3, 63, 64, 100] {
+            assert!(set.insert(place));
+        }
+        for from in 0..=TwoWords::WIDTH + 64 {
+            let want = set.places().find(|place| *place >= from);
+            assert_eq!(set.next_from(from), want, "from {from}");
+        }
     }
 
     /// A place taken out is read no more, the others stay, and one the set does not hold, or past
