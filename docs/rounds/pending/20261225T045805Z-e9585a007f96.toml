@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The session core did not build on main where a lost message is counted and a key travels beside its message: two landings had crossed, and the send that counts a held message lost still read a field the other had deleted. It now asks how the message rides its frame, which is where the count is said since.
+'''
+changes = '''
+- crates/wz-session-core/src/session_actions.rs: a message that found no room is counted lost by how it rides, one or two, in one line for both forms
+'''
+verification = '''
+- On e9585a007f96: cargo test -p wz-capi-coop --lib in the many-thread lent-send form with gossip, the form that did not build, tests::congestion::, tests::held_keys:: and tests::direct_receive:: ran 140, none failed
+- cargo clippy --all-targets with warnings denied, exit 0: that wz-capi-coop form, and wz-session-core default and with every feature
+- The landing's gates over main 291011c8435f by land_preflight --tip: exit 0
+- Not run: the size verdict; no test holds the count of a held pair of messages by itself
+'''
+carry = '''
+- The other readers of the deleted field were looked for by name in the session core and the cooperative engine; there is none.
+'''
