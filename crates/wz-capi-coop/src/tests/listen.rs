@@ -2057,7 +2057,7 @@ fn passed_over(reads: &[Vec<u8>], at: u8) -> Vec<usize> {
 /// each backlog more than a run takes, and, where the links share the pool, a face passed over for
 /// want of a buffer, which only a buffer kept past a run's bound brings: the puts are small, so a
 /// buffer holds more of them than a run takes. Turned red by a read that steps one face twice or
-/// passes over a face that holds input (`Session::turn_rows`), or by a run with no bound, which
+/// passes over a face that holds input (`Session::pump`), or by a run with no bound, which
 /// spends its buffer and gives it back, so no face waits for the pool. Run under each seed of
 /// `SEEDS`.
 #[test]
