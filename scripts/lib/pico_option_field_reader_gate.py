@@ -186,6 +186,9 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import upstream_release_distance as urd  # noqa: E402  the live pins; the deriver the pin gates share
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("crates/wz-capi-pico/src/**", "vendor/zenoh-pico", ".gitmodules")}
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC_DIR = os.path.join(ROOT, "crates", "wz-capi-pico", "src")
 
