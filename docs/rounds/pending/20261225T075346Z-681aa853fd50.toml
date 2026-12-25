@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build that has moved to the cooperative engine, and whose package reaches the tokio engine no more, is held by the cells it loses alone. A cell not measured is then a named open debt, neither won nor unread, and it names the row that reads the same load against upstream's router, the debt that row is owed to, and the physical cores the reading needs. A build that has not moved keeps the rule as it was. The ruling stands in decision 5 of the note of the tokio engine's exit.
+'''
+changes = '''
+- engine_swap_perf_gate.py reads a build's mark "moved" and a cell's debt; it fails a moved build that is on the tokio engine or whose package still reaches it, and a debt that is not its row's in deploy/ap_superiority.json.
+- deploy/engine_swap_perf.json marks the three zenoh-c router builds moved and names the debt of the five router cells no run has read.
+- docs/design/tokio-engine-exit.md holds the ruling, and docs/design/router-on-coop-engine.md refers to it.
+'''
+verification = '''
+- engine_swap_perf_gate.py --selftest: 114 cases pass, exit 0. --check: exit 0, the five debts printed with their rows and cores.
+- Six mutants of the judge each fail the selftest: a debt excusing an unmoved build, a moved build excused with no debt named, a lost cell excused, the reach of the tokio engine not asked, a debt's row not checked, its cores not checked.
+- No reading was taken: the five cells stay unmeasured.
+'''
+carry = '''
+- The five router cells are to be read against the router of upstream, on a quiet host of 5, 9 and 13 physical cores
+- The tokio arm, its builds and router-engines.json go with the last build that has not moved
+'''
