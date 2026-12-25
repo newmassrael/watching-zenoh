@@ -9,7 +9,9 @@ use super::*;
 #[cfg(wz_promises)]
 use wz_session_core::atomic_tx::{LegRoom, Rooms};
 use wz_session_core::byte_run::RunRef;
-use wz_session_core::publish_options::{WriteBody, WriteOwn};
+#[cfg(wz_prepared_group_puts)]
+use wz_session_core::publish_options::KeptBody;
+use wz_session_core::publish_options::{KeptOwn, WriteBody, WriteOwn};
 #[cfg(wz_prepared_puts)]
 use wz_session_core::session_actions::{HeadPut, KeptKey, KeptPut};
 #[cfg(any(wz_prepared_group_puts, wz_promises))]
@@ -2427,7 +2429,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let named = KeptKey::of(|| unsafe { kept.named() })?;
         Some(match way {
             None => (named, head, kept.send()),
-            Some(way) => (named, head.riding(way.qos)?, way.send()),
+            Some(way) => (named, head.riding(way.qos), way.send()),
         })
     }
 
@@ -2447,7 +2449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         filter: FilterId,
         payload: RunRef<'_>,
-        own: WriteOwn<'_>,
+        own: KeptOwn<'_>,
         #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(feature = "group")]
@@ -2574,7 +2576,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         filter: FilterId,
         payload: RunRef<'_>,
-        own: WriteOwn<'_>,
+        own: KeptOwn<'_>,
         droppable: bool,
         #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
     ) -> Option<Result<usize, FanoutError>> {
@@ -2669,15 +2671,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         filter: FilterId,
         payload: RunRef<'_>,
-        own: WriteOwn<'_>,
+        own: KeptOwn<'_>,
         #[cfg(wz_send_lock)] _send: &SendHeld<'_>,
     ) -> Option<Result<usize, FanoutError>> {
         // A build that keeps none sends every put by a take, and builds none of what follows.
         if !<GroupPutsKept as Presence>::KEPT {
             return None;
         }
-        // The groups' rows are sent a payload in one slice; one of several is joined by its door.
+        // The groups' rows are sent a payload in one slice; one of several is joined by its door,
+        // and one whose body is laid already says its fields, which each row's Push is made of.
         let payload = payload.flat()?;
+        let body = match own.body {
+            None => None,
+            Some(KeptBody::Said(body)) => Some(body),
+            Some(KeptBody::Laid(_)) => return None,
+        };
         let filter = row_of(filter)?;
         // As in `Self::put_prepared`: a plan stands for the session's life.
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
@@ -2694,7 +2702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let keyexpr = unsafe { kept.text() };
         #[cfg(test)]
         self.takes.prepared.fetch_add(1, Ordering::Relaxed);
-        let meta = plain_metadata(own.body, qos);
+        let meta = plain_metadata(body, qos);
         // Named as the take's row named it (`Self::row_key`): by the filter's own declaration,
         // or in full where it holds none.
         let wire = match mapping_id {
@@ -2705,7 +2713,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keyexpr,
             wire: &wire,
             payload,
-            kind: own.body.map_or(SampleKind::Put, |body| body.kind),
+            kind: body.map_or(SampleKind::Put, |body| body.kind),
             meta: &meta,
             reliable: send.reliable,
             priority: send.priority,
@@ -5567,7 +5575,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             filter,
             RunRef::of(payload),
             facts,
-            WriteOwn::NONE,
+            KeptOwn::NONE,
             #[cfg(wz_kept_asks)]
             None,
         )
@@ -5584,7 +5592,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         payload: &RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: &WriteOwn<'_>,
+        own: &KeptOwn<'_>,
     ) -> Option<Result<usize, FanoutError>> {
         match own.asks {
             None => self.put_own(
@@ -5611,7 +5619,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         payload: &RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: &WriteOwn<'_>,
+        own: &KeptOwn<'_>,
         #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
     ) -> Option<Result<usize, FanoutError>> {
         self.put_from_plan(
@@ -5634,7 +5642,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         payload: &RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: &WriteOwn<'_>,
+        own: &KeptOwn<'_>,
         asks: &wz_session_core::publish_options::WriteAsks<'_>,
     ) -> Option<Result<usize, FanoutError>> {
         if !statements::carries_asks(asks) {
@@ -5661,7 +5669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         payload: RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: WriteOwn<'_>,
+        own: KeptOwn<'_>,
         #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(wz_prepared_puts)]
@@ -5674,7 +5682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 payload,
                 own,
                 #[cfg(wz_send_lock)]
-                self.drops_put(&PutBy::Bare(facts, own)),
+                self.drops_put(&PutBy::Bare(facts, WriteOwn::riding(own.levels))),
                 #[cfg(wz_kept_asks)]
                 asked,
             )
