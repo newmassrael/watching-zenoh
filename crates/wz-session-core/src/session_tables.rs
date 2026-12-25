@@ -4809,6 +4809,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The next key expression id to try: 0 is tried as 1, so tables of all zero bytes mint 1
     /// first.
     next_expr: ExprId,
+    /// Whether an id from `next_expr` on may have been minted already: the count went past the last
+    /// id, or was set back ([`Self::expr_ids_from`]). Until then no row holds the next one.
+    exprs_reused: bool,
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
@@ -5269,6 +5272,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: EntityIds::default(),
             generation_floor: 0,
             next_expr: 1,
+            exprs_reused: false,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
             // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
@@ -6121,16 +6125,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
     /// of the build's table, which every node holds declared already; `None` when every id is one
-    /// of those.
+    /// of those. The rows are searched for the id only once ids are minted again: two keys share
+    /// none before then.
     fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
+            // The last id is none the count went past yet: no row holds it but where one below was
+            // minted again.
+            let reused = self.exprs_reused;
+            self.exprs_reused = reused || self.next_expr == 0;
             #[cfg(feature = "static-key-ids")]
             if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
                 continue;
             }
-            if usable.admits(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
+            if usable.admits(id) && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
                 return Some(id);
             }
         }
@@ -6168,6 +6177,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Mint key expression ids from `next` on, past the last to 1 as every mint goes on: for a
     /// test that reaches the wrap of the space without spending it.
     pub fn expr_ids_from(&mut self, next: ExprId) {
+        self.exprs_reused |= next < self.next_expr;
         self.next_expr = next;
     }
 
@@ -9338,7 +9348,7 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
-// first, a zero expression id is minted as 1, the declarations' rules of zero are each policy's
+// first, a zero expression id is minted as 1 and none is minted again, the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero

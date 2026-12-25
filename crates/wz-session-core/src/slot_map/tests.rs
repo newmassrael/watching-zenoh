@@ -96,11 +96,6 @@ impl<T, const N: usize> RegionMap<T, N> {
         self.table_mut().lend(lend)
     }
 
-    fn for_insert(&mut self) -> SlotsMut<'_, Test, T, InSlot> {
-        let lend = self.lend();
-        self.table_mut().lend_for_insert(lend)
-    }
-
     /// How many slots the table made, each a row's place among its rows.
     fn slots(&self) -> usize {
         self.table().cols.slots()
@@ -127,7 +122,10 @@ impl<T, const N: usize> RegionMap<T, N> {
     }
 
     fn insert(&mut self, value: T) -> Result<Handle<Test>, CapacityFull<T>> {
-        self.for_insert().insert(value)
+        match self.vacant() {
+            Some(vacant) => Ok(vacant.insert(value).0),
+            None => Err(CapacityFull(value)),
+        }
     }
 
     fn vacant(&mut self) -> Option<Vacant<'_, Test, T>> {
@@ -862,7 +860,7 @@ fn a_placed_table_adds_its_free_slots_by_its_rows_stride() {
 fn a_table_made_without_rows_on_the_lent_policy_refuses_every_insert() {
     let mut map = SlotMap::<Test, u32, 4, Lent>::new();
     assert!(map.is_full());
-    assert!(map.lend_for_insert(SetHandle::default()).insert(1).is_err());
+    assert!(map.vacant_in(SetHandle::default()).is_none());
 }
 
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
@@ -1208,6 +1206,31 @@ fn a_table_at_its_bound_adds_no_slot() {
     assert!(map.insert(2).is_err());
     assert_eq!(map.cols.meta.len(), 1, "no slot was added past the bound");
     assert_eq!(map.cols.rows.len(), 1, "nor a place for its row");
+}
+
+/// A slot added to a table whose set lends it its rows is the row's as it is added: named at the
+/// table's floor, on no free list, and free for the next insert, at its next generation, when it
+/// is dropped unwritten. The table's count and the slots made say so at each step. Turned red by
+/// `add_span_slot` naming the slot at another generation than the floor its metadata holds, linking
+/// it free, or counting it twice.
+#[test]
+fn a_slot_added_for_a_row_is_taken_with_no_turn_on_the_free_list() {
+    let mut map = placed::<u32, 2>();
+    let floor = 0xABCD_0007;
+    assert!(map.table_mut().seed_generations(floor));
+    let vacant = map.vacant().expect("a slot is added");
+    assert_eq!(vacant.raw.handle.place(), 0);
+    assert_eq!(vacant.raw.handle.generation(), 7);
+    assert_eq!(vacant.raw.core.free, NIL, "the slot is on no free list");
+    drop(vacant);
+    assert_eq!((map.slots(), map.len()), (1, 0));
+    let first = map.insert(1).expect("the slot dropped unwritten");
+    assert_eq!((first.place(), first.generation()), (0, 8));
+    let second = map.insert(2).expect("a second slot is added");
+    assert_eq!((second.place(), second.generation()), (1, 7));
+    assert_eq!((map.slots(), map.len()), (2, 2));
+    assert_eq!((map.get(first), map.get(second)), (Some(&1), Some(&2)));
+    assert!(map.vacant().is_none(), "no slot past the rows placed");
 }
 
 /// The untyped take hands the handle and the place of a free slot's row, which the caller writes
@@ -1603,10 +1626,7 @@ fn a_region_table_of_zero_bytes_lent_its_rows_holds_n_rows() {
     assert_eq!((map.slots(), map.capacity()), (0, 0));
     map.lend_rows();
     assert!(
-        map.table_mut()
-            .lend_for_insert(SetHandle::default())
-            .insert(9)
-            .is_err(),
+        map.table_mut().vacant_in(SetHandle::default()).is_none(),
         "a table its set lends no handle has no slot"
     );
     assert_eq!(map.slots(), 0);
@@ -2540,7 +2560,7 @@ fn a_placed_tables_lookup_finds_its_rows_by_their_stride() {
 /// An insert into a table whose rows lie apart takes its slot through the one body every such
 /// table shares: a freed slot before a new one, a new one added at the rows' stride while the rows
 /// placed last, and none past them or past the limit; a slot taken and dropped unwritten is the next one taken.
-/// `is_full` answers what the next insert does at each step. Turned red by `SlotMap::lend_for_insert`
+/// `is_full` answers what the next insert does at each step. Turned red by `take_span_slot`
 /// adding a slot while one is free, adding one past the rows placed or the limit, or by
 /// `SlotMap::is_full` answering other than the insert after it.
 #[test]
