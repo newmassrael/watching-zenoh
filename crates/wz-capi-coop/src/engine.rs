@@ -1222,19 +1222,6 @@ impl ReadTook {
     }
 }
 
-/// What a session's transport is, which the doors a program steps answer by
-/// ([`Session::transport_held`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransportHeld {
-    /// None: the session was closed, or it is a client's whose link is gone.
-    None,
-    /// The listener of a peer whose listen came up, which zenoh-pico's peer holds as its
-    /// transport.
-    Listener,
-    /// The links the session dialled, or the groups it joined.
-    Links,
-}
-
 /// What a judgment of whether the session goes on without a locator it could not open or let go
 /// of is made without (`LinkPlan::goes_on_without`).
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -17412,23 +17399,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
                 .collect()
         })
-    }
-
-    /// What the session's transport is ([`TransportHeld`]): none where it holds none
-    /// ([`Self::has_transport`]), else the listener where a port of it listens, as zenoh-pico's
-    /// peer whose listen came up holds the listener as its transport, else its links.
-    pub fn transport_held(&self) -> TransportHeld {
-        if !self.has_transport() {
-            return TransportHeld::None;
-        }
-        #[cfg(feature = "listen")]
-        if self
-            .live()
-            .is_some_and(|core| core.0.engine.transport.links.ports_listening())
-        {
-            return TransportHeld::Listener;
-        }
-        TransportHeld::Links
     }
 
     /// Each locator the session listens on, as bound, handed to `each`: a port the config named

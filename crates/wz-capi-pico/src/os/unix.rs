@@ -248,28 +248,22 @@ pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
 #[cfg(not(target_os = "nto"))]
 use libc::strftime;
 
-// QNX: `libc` declares `localtime` for it and not `strftime`; the SDP's `<time.h>` has
+// QNX: `libc` declares `gmtime_r` for it and not `strftime`; the SDP's `<time.h>` has
 // `size_t strftime(char *, size_t, const char *, const struct tm *)`, which is this.
 #[cfg(target_os = "nto")]
 extern "C" {
     fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const libc::tm) -> usize;
 }
 
-/// Render `time` as LOCAL time in `buf` as `%Y-%m-%dT%H:%M:%SZ`, and say whether it
-/// fit.
-///
-/// `localtime` + `strftime` are called through libc rather than reimplemented. The
-/// format string is upstream's, but the VALUE depends on the process's timezone
-/// database and `TZ`, so a Rust-side formatter would agree with upstream only until
-/// the first non-UTC machine, and this is a log-line helper, where the mismatch would
-/// be silent. (Upstream's trailing `Z` on a LOCAL time is upstream's; reproducing it
-/// is fidelity, not endorsement.) `false` means the caller must NUL-terminate.
+/// Render `time` in `buf` as `%Y-%m-%dT%H:%M:%SZ`, in UTC, which its `Z` says, and say
+/// whether it fit. `false` means the caller must NUL-terminate.
 ///
 /// # Safety
 /// `buf` must point at `buflen` writable bytes.
-pub unsafe fn wall_render_local(time: &WallTime, buf: *mut c_char, buflen: usize) -> bool {
+pub unsafe fn wall_render_utc(time: &WallTime, buf: *mut c_char, buflen: usize) -> bool {
     let secs = time.tv_sec;
-    let tm = libc::localtime(&secs);
+    let mut utc = core::mem::MaybeUninit::<libc::tm>::uninit();
+    let tm = libc::gmtime_r(&secs, utc.as_mut_ptr());
     if tm.is_null() {
         return false;
     }
