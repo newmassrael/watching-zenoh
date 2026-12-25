@@ -1049,13 +1049,6 @@ unstable-api = ["wz-session-core/pubsub-source-info"]
 config-policy = [
     "wz-session-core/policy-selection",
 ]
-# `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
-# first row and reserve no arena, the state the one block an open takes (`wz-capi-coop`'s
-# `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
-# the memory is taken is what changes. On only where a build names it or the configuration's axis
-# of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`; no default, preset or
-# profile does (docs/size/steps/tables-at-open.md).
-tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
 # package that has a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
@@ -2126,7 +2119,6 @@ pinning-lock = [
     "locality-options-query",
     "unstable-api",
     "config-policy",
-    "tables-on-use",
     "conformance-digest",
     "capability-query",
     "device-requires",

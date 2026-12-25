@@ -393,7 +393,7 @@ open writes none of them, and a role's first declarations write one page of each
 
 ### 8.8 Where the retirement of `tables-on-use` meets this replacement
 
-The owner is asked to retire the table policy's on-use form (`CONFIG_WZ_TABLE_MEMORY_ON_USE`,
+The form is deleted (`docs/size/steps/tables-at-open.md`, step 2). As asked: the owner is asked to retire the table policy's on-use form (`CONFIG_WZ_TABLE_MEMORY_ON_USE`,
 `wz-capi-pico`'s default `tables-on-use`, the cfg `wz_on_use`), so that every session's tables are
 reserved at its open. If it is, these bodies go with it, and they are the ones this replacement's
 steps reach, so the retirement is AO's next step and not a lane beside it:
