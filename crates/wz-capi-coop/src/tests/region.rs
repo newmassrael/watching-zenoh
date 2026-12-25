@@ -213,16 +213,10 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let config = || tune(sim.config());
-        let region: &'static ShapeRegion = Box::leak(Box::new(
-            IpEngine::open_region(region_of(&config()), HeldPlaces::NONE)
-                .expect("the engine's places lay out"),
-        ));
+        let regions = region_of(&config());
         let over = || OpenStorage {
             memory: &PAGES,
-            plan: PlanFrom::Regions {
-                regions: region,
-                at: 0,
-            },
+            plan: PlanFrom::Regions { regions, at: 0 },
         };
         let rows = IpEngine::ahead_rows(&config().limits).expect("a build that takes blocks");
         let mut ahead: Option<OpenAhead<[MaybeUninit<u8>; BYTES]>> =

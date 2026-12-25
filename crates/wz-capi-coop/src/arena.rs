@@ -2771,6 +2771,45 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         (self.head as usize).saturating_add(faces.offset())
     }
 
+    /// How far into the arena the bytes of the session's first buffer lie, where it is of `bytes` at
+    /// least: the one its first link reads its handshake into, past the head that counts its
+    /// holders, or, where it holds no link, the ring its first group writes its Join in, past the
+    /// table's links. Nothing touches them before the session opens a link or joins a group.
+    #[cfg(all(wz_open_ahead, wz_links_lent))]
+    pub(crate) const fn first_buffer(&self, bytes: usize) -> Option<usize> {
+        let transport = &self.transport;
+        let (at, past, room) = if !transport.rx_buffers.is_none() {
+            (transport.rx_at, CELL_HEAD, transport.rx_bytes())
+        } else {
+            #[cfg(feature = "group")]
+            {
+                let groups = transport.group_rx.0;
+                if groups.is_none() {
+                    return None;
+                }
+                (
+                    transport.group_tx_at,
+                    LentByteCells::links_bytes(groups.get()),
+                    transport.group_ring_bytes(),
+                )
+            }
+            #[cfg(not(feature = "group"))]
+            return None;
+        };
+        debug_assert!(
+            at.is_body(),
+            "no buffer lies among the rows the open writes"
+        );
+        if room < bytes {
+            return None;
+        }
+        Some(
+            (self.head as usize)
+                .saturating_add(at.offset())
+                .saturating_add(past),
+        )
+    }
+
     /// How far into the arena the first receive buffer and the first transmit slot lie.
     #[cfg(all(test, feature = "std", feature = "host-pages", wz_links_lent))]
     pub(crate) fn link_buffers_at(&self) -> (usize, usize) {
@@ -3788,45 +3827,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.laid.transport.rx_at = rx.past(left);
             self.laid.transport.tx_at = tx.past(left);
         }
-    }
-
-    /// How far into the arena the bytes of the session's first buffer lie, where it is of `bytes` at
-    /// least: the one its first link reads its handshake into, past the head that counts its
-    /// holders, or, where it holds no link, the ring its first group writes its Join in, past the
-    /// table's links. Nothing touches them before the session opens a link or joins a group.
-    #[cfg(all(wz_open_ahead, wz_links_lent))]
-    pub(crate) const fn first_buffer(&self, bytes: usize) -> Option<usize> {
-        let transport = &self.transport;
-        let (at, past, room) = if transport.rx_buffers > 0 {
-            (transport.rx_at, CELL_HEAD, transport.rx_bytes())
-        } else {
-            #[cfg(feature = "group")]
-            {
-                let (groups, _) = transport.group_rx;
-                if groups == 0 {
-                    return None;
-                }
-                (
-                    transport.group_tx_at,
-                    LentByteCells::links_bytes(groups),
-                    transport.group_ring_bytes(),
-                )
-            }
-            #[cfg(not(feature = "group"))]
-            return None;
-        };
-        debug_assert!(
-            at.is_body(),
-            "no buffer lies among the rows the open writes"
-        );
-        if room < bytes {
-            return None;
-        }
-        Some(
-            (self.head as usize)
-                .saturating_add(at.offset())
-                .saturating_add(past),
-        )
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
@@ -7143,7 +7143,7 @@ mod tests {
                 wz_capi_port::group::GroupDeclarations::Entities,
                 &policy,
             ));
-            assert_eq!(joins.transport.links, 0, "CONTROL: no link");
+            assert!(joins.transport.links.is_none(), "CONTROL: no link");
             let ring = joins.transport.group_ring_bytes();
             assert_eq!(
                 joins.first_buffer(ring),
