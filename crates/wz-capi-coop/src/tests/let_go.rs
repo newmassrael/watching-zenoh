@@ -82,6 +82,8 @@ fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
     let sim = Sim::new(SEED);
     let engine = sim.assembled(sim.config());
     engine.hold_links_to_first_step();
+    // The first hold let go of writes both parts, whatever it moved.
+    let _ = engine.let_goes_written(BetweenLetGoes::Nothing);
     let written = || (engine.verdict_writes(), engine.due_readings());
     let before = written();
     let heard = SubscriberSink::shared(|_: &SampleRef<'_>| {});

@@ -1285,10 +1285,10 @@ mod tests {
 
     /// Each door of a kind whose handle is its row names its own kind's facts, and each kind reads
     /// its key's rule from them: its own declaration and the key it is announced on as each value
-    /// of a session's `entity-key-declaration` gives that kind ([`EntityFacts::key_rule`]).
-    /// Turned red by a door row that names another kind's facts,
-    /// a kind's rule written as another's, or an announce rule read from a row other than the
-    /// kind's own or from a value other than the session's.
+    /// of a session's `entity-key-declaration` gives that kind ([`EntityFacts::key_rule`]). Turned
+    /// red by a door row that names another kind's facts, a kind's rule written as another's, or an
+    /// announce rule read from a row other than the kind's own or from a value other than the
+    /// session's.
     #[test]
     fn each_declaring_door_reads_its_own_kinds_rules() {
         let rows: &[(&str, &DeclareRow, EntityFacts, KeyedKind)] = &[

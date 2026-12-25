@@ -345,7 +345,7 @@ impl DeclaredKeyexpr {
     }
 
     /// The engine this key names, held, while it stands: a key the program owns counts it, and the
-    /// loan of an entity's key names it past its last holder ([`write_row_owner`]).
+    /// loan of an entity's key names it past its last holder ([`row_owner`]).
     fn standing_engine(&self) -> Option<crate::session::EngineHold> {
         self.engine
             .as_ref()

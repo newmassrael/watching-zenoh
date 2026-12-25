@@ -1196,7 +1196,13 @@ fn a_declaration_takes_the_session_once_and_reads_its_links_under_it() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let dials = Dials::new();
-        let engine = sim.open_dialling(sim.config(), &dials);
+        let engine = sim.open_dialling(
+            sim.config().with(|config| crate::CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(1_000),
+                ..config
+            }),
+            &dials,
+        );
         let owner = core::ptr::from_ref(&engine).cast::<()>();
         let declare = |keyexpr, needs_link| {
             let key = KeyStated {
