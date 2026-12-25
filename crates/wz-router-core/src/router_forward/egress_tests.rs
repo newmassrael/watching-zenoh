@@ -8,8 +8,8 @@
 //! by what the driver answers and by a clock the test moves, and none by a socket or a sleep.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
-use std::time::Instant;
+use wz_host_sync::model::{check, check_with, scope, switch_point, Search};
+use wz_host_sync::{Condvar, Mutex};
 
 use super::egress::{message_cost, EgressBudget};
 use super::test_engine::{clock_at, TestLocks};
@@ -30,10 +30,6 @@ pub(super) struct RoomLink {
     full: AtomicBool,
     frames: Mutex<Vec<Vec<u8>>>,
     sent: AtomicUsize,
-    /// How many bytes the link was given, read without the frames' lock: a test waiting for a
-    /// sender on another thread reads this, since a wait that took the frames' lock to copy them
-    /// held it against the very sender it waited for.
-    written: AtomicUsize,
     /// What the router asked to be called when the link makes room, as a real writer's queue
     /// keeps it.
     waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -55,7 +51,6 @@ impl RoomLink {
             full: AtomicBool::new(full),
             frames: Mutex::new(Vec::new()),
             sent: AtomicUsize::new(0),
-            written: AtomicUsize::new(0),
             waker: Mutex::new(None),
             stalls: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
@@ -83,21 +78,21 @@ impl RoomLink {
 
     /// Let the blocked ask go on: the link has room.
     fn release(&self) {
-        *self.released.0.lock().expect("released") = true;
+        *self.released.0.lock() = true;
         self.released.1.notify_all();
         self.set_full(false);
     }
 
     /// Whether the router is waiting to be told of room on this link.
     fn is_watched(&self) -> bool {
-        self.waker.lock().expect("waker").is_some()
+        self.waker.lock().is_some()
     }
 
     /// The link makes room, as its writer does when it takes a frame: the queue is no longer full
     /// and whoever asked is called.
     fn make_room(&self) {
         self.set_full(false);
-        let waker = self.waker.lock().expect("waker").clone();
+        let waker = self.waker.lock().clone();
         if let Some(waker) = waker {
             waker();
         }
@@ -111,44 +106,30 @@ impl RoomLink {
         self.sent.load(Ordering::SeqCst)
     }
 
-    /// How many bytes the link was given so far, without taking the frames' lock. Only a chain of
-    /// fragments is written off the thread that sent it, so a build without them has no reader.
-    #[cfg(feature = "transport-fragmentation")]
-    pub(super) fn written(&self) -> usize {
-        self.written.load(Ordering::SeqCst)
-    }
-
     /// Every byte the link was given, in the order it was given.
     pub(super) fn bytes(&self) -> Vec<u8> {
-        self.frames
-            .lock()
-            .expect("frames")
-            .iter()
-            .flatten()
-            .copied()
-            .collect()
+        self.frames.lock().iter().flatten().copied().collect()
     }
 }
 
 impl BoxedLinkDriver for RoomLink {
     fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-        self.frames.lock().expect("frames").push(bytes.to_vec());
-        self.written.fetch_add(bytes.len(), Ordering::SeqCst);
+        self.frames.lock().push(bytes.to_vec());
         self.sent.fetch_add(1, Ordering::SeqCst);
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
     fn close(&self, _: wz_session_core::link::CloseWait) {}
     fn watch_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
-        *self.waker.lock().expect("waker") = waker;
+        *self.waker.lock() = waker;
     }
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         if self.stalls.load(Ordering::SeqCst) && wait.wait_us() > 0 {
             self.waiting.store(true, Ordering::SeqCst);
             let (released, signal) = &self.released;
-            let mut released = released.lock().expect("released");
+            let mut released = released.lock();
             while !*released {
-                released = signal.wait(released).expect("released");
+                released = signal.wait(released);
             }
             self.waiting.store(false, Ordering::SeqCst);
             return RoomAnswer {
@@ -195,6 +176,24 @@ pub(super) fn established_face(
 
 fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
     super::route_frame_lent(fwd, face, &messages, true, Priority::DEFAULT);
+}
+
+/// `face` subscribes to `demo/x`.
+fn subscribe(fwd: &RouterForwarder, face: FaceId) {
+    forward_frame(
+        fwd,
+        face,
+        vec![NetworkMessage::Declare(Box::new(
+            wz_session_core::lent_control::LentDeclaration::Subscriber {
+                id: 7,
+                mapping_id: 0,
+                suffix: Some("demo/x"),
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
+            .expect("declare subscriber"),
+        ))],
+    );
 }
 
 /// A Put under `demo/x` that may not be dropped: the kind of message the credit stage holds.
@@ -264,28 +263,19 @@ impl Rig {
 
     fn with_budget(full: bool, budget: EgressBudget) -> Self {
         let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&now)))
-            .with_egress_budget(budget);
+        let fwd = RouterForwarder::with_clock_keyed(
+            zid(0x01),
+            clock_at(Arc::clone(&now)),
+            crate::route_cache::TEST_KEYS,
+        )
+        .with_egress_budget(budget);
         let link = RoomLink::new(false);
         let dest = client_over(&link, zid(0xCC));
         let quiet = RoomLink::new(false);
         fwd.register(SOURCE, &client_over(&quiet, zid(0xAA)));
         fwd.register(OTHER_SOURCE, &client_over(&quiet, zid(0xAB)));
         fwd.register(DEST, &dest);
-        forward_frame(
-            &fwd,
-            DEST,
-            vec![NetworkMessage::Declare(Box::new(
-                wz_session_core::lent_control::LentDeclaration::Subscriber {
-                    id: 7,
-                    mapping_id: 0,
-                    suffix: Some("demo/x"),
-                }
-                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
-                .read_back()
-                .expect("declare subscriber"),
-            ))],
-        );
+        subscribe(&fwd, DEST);
         link.set_full(full);
         let baseline = link.sent();
         Self {
@@ -306,20 +296,7 @@ impl Rig {
     fn add_destination(&self, face: FaceId, peer: Zid, full: bool) -> Arc<RoomLink> {
         let link = RoomLink::new(false);
         self.fwd.register(face, &client_over(&link, peer));
-        forward_frame(
-            &self.fwd,
-            face,
-            vec![NetworkMessage::Declare(Box::new(
-                wz_session_core::lent_control::LentDeclaration::Subscriber {
-                    id: 7,
-                    mapping_id: 0,
-                    suffix: Some("demo/x"),
-                }
-                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
-                .read_back()
-                .expect("declare subscriber"),
-            ))],
-        );
+        subscribe(&self.fwd, face);
         link.set_full(full);
         link
     }
@@ -816,12 +793,7 @@ fn empty_link_state() -> OamOwned {
 /// Send `msg` to `DEST` as the router's own egress does, from a change of its tables and so on
 /// behalf of no face. Whether it was accepted.
 fn egress_to_dest(rig: &Rig, msg: NetworkMessage, priority: Priority) -> bool {
-    egress_on(&rig.fwd, msg, priority)
-}
-
-/// [`egress_to_dest`] on a forwarder alone, which is what a thread of its own can borrow.
-fn egress_on(fwd: &RouterForwarder, msg: NetworkMessage, priority: Priority) -> bool {
-    let on = fwd.on_tables();
+    let on = rig.fwd.on_tables();
     let state = on.tables.faces.get(&DEST).expect("the destination face");
     on.egress_to_face(DEST, state, msg, true, false, priority, None)
 }
@@ -841,62 +813,51 @@ fn a_link_state_message_does_not_wait_for_a_lane_a_blocking_put_waits_in(
     qos: bool,
     auto_batching: bool,
 ) {
-    let rig = Rig::new(true);
-    // The negotiated-QoS flag exists only in a build with `transport-qos`; without it a session
-    // has the one lane, which is the `false` case below.
-    #[cfg(feature = "transport-qos")]
-    rig.dest.fact_is_qos(|negotiated| *negotiated = qos);
-    #[cfg(not(feature = "transport-qos"))]
-    assert!(
-        !qos,
-        "a session of a build without transport-qos cannot negotiate it"
-    );
-    rig.dest.set_auto_batching(auto_batching);
-    rig.link.stall_waits();
-    let fwd = &rig.fwd;
-    let link = &rig.link;
-    let dest = &rig.dest;
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _ = dest.send_network_message_qos(
-                blocking_put(b"waits"),
-                true,
-                false,
-                Priority::DEFAULT,
-            );
-        });
-        let began = Instant::now();
-        while !link.is_waiting() {
+    check(move || {
+        let rig = Rig::new(true);
+        // The negotiated-QoS flag exists only in a build with `transport-qos`; without it a
+        // session has the one lane, which is the `false` case below.
+        #[cfg(feature = "transport-qos")]
+        rig.dest.fact_is_qos(|negotiated| *negotiated = qos);
+        #[cfg(not(feature = "transport-qos"))]
+        assert!(
+            !qos,
+            "a session of a build without transport-qos cannot negotiate it"
+        );
+        rig.dest.set_auto_batching(auto_batching);
+        rig.link.stall_waits();
+        scope(|threads| {
+            threads.spawn(|| {
+                let _ = rig.dest.send_network_message_qos(
+                    blocking_put(b"waits"),
+                    true,
+                    false,
+                    Priority::DEFAULT,
+                );
+            });
+            // Until the put waits: the clock of a run moves only when every thread does.
+            wz_host_sync::sleep_ms(1);
             assert!(
-                began.elapsed() < Duration::from_secs(5),
+                rig.link.is_waiting(),
                 "the blocking put never reached its wait for room"
             );
-            std::thread::yield_now();
-        }
-        let (done, finished) = std::sync::mpsc::channel();
-        scope.spawn(move || {
-            let accepted = egress_on(
-                fwd,
+            let accepted = egress_to_dest(
+                &rig,
                 NetworkMessage::Oam(empty_link_state()),
                 Priority::Control,
             );
-            let _ = done.send(accepted);
+            assert!(
+                accepted,
+                "the link-state message was neither accepted nor held"
+            );
+            rig.link.release();
         });
-        let answered = finished.recv_timeout(Duration::from_secs(2));
-        // Whatever the answer, let the put go, so that the threads end and the test does.
-        link.release();
         assert_eq!(
-            answered,
-            Ok(true),
-            "the link-state message was neither accepted nor held within 2 s: it waited for the \
-             lane the put holds"
+            rig.fwd.egress_held(),
+            1,
+            "it was held, for when its link has room"
         );
     });
-    assert_eq!(
-        rig.fwd.egress_held(),
-        1,
-        "it was held, for when its link has room"
-    );
 }
 
 #[test]
@@ -1399,63 +1360,169 @@ fn a_request_and_a_response_are_probed_and_come_back_whole_when_there_is_no_room
 /// A message larger than the whole budget of a destination is held, alone: a queue that refused it
 /// could never send it. It gates the face that sent it all the same, and when there is room it is
 /// offered the link, which takes it as a chain of fragments, or, in a build without them, refuses
-/// it as larger than a batch; either way the destination is drained and the face is read again.
+/// it as larger than a batch; either way the destination is drained and the face is read again. The
+/// thread that sends the chain is waited for, and in which order it runs beside this one is no
+/// question here, so neither is made to give way.
 #[test]
 fn a_message_larger_than_a_destinations_whole_budget_is_held_alone_and_gates_its_face() {
-    let rig = Rig::new(true);
-    let size = EgressBudget::DEFAULT_PER_DESTINATION_BYTES + 1;
-    forward_frame(&rig.fwd, SOURCE, vec![blocking_put(&vec![0xAB; size])]);
-    assert_eq!(
-        rig.fwd.egress_held(),
-        1,
-        "held, though it is more than the budget"
-    );
-    assert!(rig.fwd.egress_held_bytes() > size);
-    assert_eq!(
-        rig.fwd.egress_gated_faces(),
-        1,
-        "one message was enough to gate its face"
-    );
-    assert!(rig.fwd.read_gate(SOURCE).is_some());
-
-    rig.link.set_full(false);
-    rig.fwd.woken();
-    assert!(
-        rig.fwd.read_gate(SOURCE).is_none(),
-        "when the destination has room the message is offered it and the face is read"
-    );
-    assert_eq!(rig.fwd.egress_held(), 0);
-    assert_eq!(rig.fwd.egress_held_bytes(), 0);
-    // No frame of a session without fragmentation carries more than a batch, and the payload is
-    // larger than one, so the session refuses the message and it is dropped.
-    #[cfg(not(feature = "transport-fragmentation"))]
-    {
-        assert_eq!(rig.fwd.egress_abandoned(), 1, "the session refused it");
-        assert_eq!(rig.link.sent(), rig.baseline, "and none of it was written");
-    }
-    // A message this large leaves as a chain of fragments, sent off the router's threads, so it is
-    // written after the pass that let it go: it is waited for, and the bytes are counted, every
-    // byte of the payload on the link. The wait reads the link's byte count, which takes no lock:
-    // it once copied the frames under their lock on every turn, and the chain's sender, which
-    // takes that lock to write each fragment, waited on the test for seconds at a time.
-    #[cfg(feature = "transport-fragmentation")]
-    {
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) && rig.link.written() <= size {
-            std::thread::yield_now();
-        }
-        assert!(rig.link.sent() > rig.baseline, "it was written");
-        let written = rig.link.bytes().len();
+    let none_gives_way = Search {
+        preemptions: 0,
+        ..Search::default()
+    };
+    check_with(none_gives_way, || {
+        let rig = Rig::new(true);
+        let size = EgressBudget::DEFAULT_PER_DESTINATION_BYTES + 1;
+        forward_frame(&rig.fwd, SOURCE, vec![blocking_put(&vec![0xAB; size])]);
         assert_eq!(
-            written,
-            rig.link.written(),
-            "the count is of the frames kept"
+            rig.fwd.egress_held(),
+            1,
+            "held, though it is more than the budget"
+        );
+        assert!(rig.fwd.egress_held_bytes() > size);
+        assert_eq!(
+            rig.fwd.egress_gated_faces(),
+            1,
+            "one message was enough to gate its face"
+        );
+        assert!(rig.fwd.read_gate(SOURCE).is_some());
+
+        rig.link.set_full(false);
+        rig.fwd.woken();
+        assert!(
+            rig.fwd.read_gate(SOURCE).is_none(),
+            "when the destination has room the message is offered it and the face is read"
+        );
+        assert_eq!(rig.fwd.egress_held(), 0);
+        assert_eq!(rig.fwd.egress_held_bytes(), 0);
+        // No frame of a session without fragmentation carries more than a batch, and the payload is
+        // larger than one, so the session refuses the message and it is dropped.
+        #[cfg(not(feature = "transport-fragmentation"))]
+        {
+            assert_eq!(rig.fwd.egress_abandoned(), 1, "the session refused it");
+            assert_eq!(rig.link.sent(), rig.baseline, "and none of it was written");
+        }
+        // A message this large leaves as a chain of fragments, sent off the router's threads, so it
+        // is written after the pass that let it go: once the thread that sends it has ended, which
+        // the clock of a run waits for, every byte of the payload is on the link.
+        #[cfg(feature = "transport-fragmentation")]
+        {
+            wz_host_sync::sleep_ms(1);
+            assert!(rig.link.sent() > rig.baseline, "it was written");
+            let written = rig.link.bytes().len();
+            assert!(
+                written > size,
+                "all of it: {written} bytes written for a payload of {size}"
+            );
+        }
+    });
+}
+
+/// A link whose lane holds `DEPTH` frames, with its writer in it: an ask that may wait finds the
+/// lane full and has the writer take one frame, as a wait on a real lane ends, and one that may not
+/// is told there is no room.
+#[cfg(feature = "transport-fragmentation")]
+#[derive(Default)]
+struct LaneLink {
+    /// The frames in the lane now.
+    lane: AtomicUsize,
+    /// The asks that waited for the writer.
+    waits: AtomicUsize,
+    /// Every frame the link was given, in order.
+    frames: Mutex<Vec<Vec<u8>>>,
+}
+
+#[cfg(feature = "transport-fragmentation")]
+impl LaneLink {
+    const DEPTH: usize = 2;
+
+    /// The writer takes all the lane holds.
+    fn write_out(&self) {
+        self.lane.store(0, Ordering::SeqCst);
+    }
+
+    /// How many bytes `byte` the link was given.
+    fn count_of(&self, byte: u8) -> usize {
+        self.frames
+            .lock()
+            .iter()
+            .flatten()
+            .filter(|b| **b == byte)
+            .count()
+    }
+}
+
+#[cfg(feature = "transport-fragmentation")]
+impl BoxedLinkDriver for LaneLink {
+    fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        let held = self.lane.fetch_add(1, Ordering::SeqCst);
+        assert!(held < Self::DEPTH, "a frame written to a full lane");
+        self.frames.lock().push(bytes.to_vec());
+        LinkSendOutcome::Sent
+    }
+    fn open_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
+    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
+        if self.lane.load(Ordering::SeqCst) < Self::DEPTH {
+            return RoomAnswer::at_once(LinkRoom::Free);
+        }
+        if wait.wait_us() == 0 {
+            return RoomAnswer::at_once(LinkRoom::Congested);
+        }
+        self.lane.fetch_sub(1, Ordering::SeqCst);
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        RoomAnswer {
+            room: LinkRoom::Free,
+            waited_us: 1,
+        }
+    }
+}
+
+/// A chain of fragments longer than the lane that carries it is delivered whole and once: its send,
+/// off the router's threads, waits for the room of each fragment, and the router's own thread
+/// neither writes nor waits. What is routed to the destination meanwhile is held behind it, a chain
+/// too, and leaves the same way after it. Turned red by a chain sent where it is routed, one begun
+/// with no wait and given up when the lane fills (it would be begun again at every notice of room),
+/// or a message that goes past the chain before it.
+#[cfg(feature = "transport-fragmentation")]
+#[test]
+fn a_chain_longer_than_its_lane_is_sent_whole_off_the_routers_thread_and_holds_what_follows() {
+    const PAYLOAD: usize = 600_000;
+    let offloads = super::kept_offloads::KeptOffloads::begin();
+    let link = Arc::new(LaneLink::default());
+    let dest = established_face(link.clone(), zid(0xCC));
+    let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
+    let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(now));
+    fwd.register(SOURCE, &client_over(&RoomLink::new(false), zid(0xAA)));
+    fwd.register(DEST, &dest);
+    subscribe(&fwd, DEST);
+    link.write_out();
+
+    forward_frame(&fwd, SOURCE, vec![blocking_put(&vec![0x5A; PAYLOAD])]);
+    forward_frame(&fwd, SOURCE, vec![blocking_put(&vec![0xA5; PAYLOAD])]);
+    assert_eq!(fwd.egress_held(), 1, "the second waits behind the first");
+    assert!(
+        link.count_of(0x5A) < PAYLOAD,
+        "the routing thread wrote no chain"
+    );
+    assert_eq!(link.waits.load(Ordering::SeqCst), 0, "nor waited for room");
+
+    for (byte, name) in [(0x5A, "the first"), (0xA5, "the second")] {
+        assert_eq!(offloads.run(), 1, "{name} is one send");
+        let written = link.count_of(byte);
+        assert!(
+            (PAYLOAD..PAYLOAD + PAYLOAD / 2).contains(&written),
+            "{name} is written once and whole: {written} of its {PAYLOAD} bytes"
         );
         assert!(
-            written > size,
-            "all of it: {written} bytes written for a payload of {size}"
+            link.waits.swap(0, Ordering::SeqCst) > 0,
+            "CONTROL: {name} is longer than its lane"
         );
+        link.write_out();
+        fwd.woken();
     }
+    assert_eq!(offloads.run(), 0, "nothing is sent again");
+    assert_eq!(fwd.egress_held(), 0);
+    assert_eq!(fwd.egress_abandoned(), 0, "and nothing was lost");
 }
 
 /// The router's pool is a budget of its own: destinations that are each under their budget, but
@@ -1596,48 +1663,30 @@ fn a_local_put_waits_for_room_without_the_tables() {
 }
 
 fn a_put_waits_for_room_without_the_tables(congestion: CongestionControl) {
-    let rig = Rig::new(true);
-    rig.link.stall_waits();
-    let mut options = PublishOptions::put();
-    options.qos = Some(QosLevel::DEFAULT.with_congestion(congestion));
-
-    let mut node_went_on = false;
-    std::thread::scope(|scope| {
-        let publisher = scope.spawn(|| rig.fwd.publish_with("demo/x", b"waited", &options));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !rig.link.is_waiting() {
+    check(move || {
+        let rig = Rig::new(true);
+        rig.link.stall_waits();
+        let mut options = PublishOptions::put();
+        options.qos = Some(QosLevel::DEFAULT.with_congestion(congestion));
+        scope(|threads| {
+            let publisher = threads.spawn(|| rig.fwd.publish_with("demo/x", b"waited", &options));
+            // Until the publisher waits: the clock of a run moves only when every thread does.
+            wz_host_sync::sleep_ms(1);
             assert!(
-                Instant::now() < deadline,
-                "the publisher never waited for room"
+                rig.link.is_waiting(),
+                "the publisher never waited for room ({congestion:?})"
             );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        // The publisher is waiting for room. The node must still be able to write its tables: a
-        // write is taken here, as a tick takes one only where a tree is due.
-        let (done, finished) = std::sync::mpsc::channel();
-        let fwd = &rig.fwd;
-        let node = scope.spawn(move || {
-            drop(fwd.tables.write());
-            let _ = done.send(());
+            // A write is taken here, as a tick takes one only where a tree is due: one that waits
+            // for the publisher is a deadlock.
+            drop(rig.fwd.tables.write());
+            rig.link.release();
+            publisher.join().expect("the put was built");
         });
-        node_went_on = finished.recv_timeout(Duration::from_secs(2)).is_ok();
-        // Whatever happened, the link has room now, so that both threads end.
-        rig.link.release();
-        publisher
-            .join()
-            .expect("the publisher ended")
-            .expect("the put was built");
-        node.join().expect("the node ended");
+        assert!(
+            rig.link.sent() > rig.baseline,
+            "the put left once the link had room: the wait was moved, not dropped ({congestion:?})"
+        );
     });
-    assert!(
-        node_went_on,
-        "a write of the tables waited for a publisher that was waiting for room \
-         ({congestion:?})"
-    );
-    assert!(
-        rig.link.sent() > rig.baseline,
-        "the put left once the link had room: the wait was moved, not dropped ({congestion:?})"
-    );
 }
 
 /// A link-state message can be probed: the flood a router makes when a face comes up goes out
@@ -1762,7 +1811,7 @@ fn a_blocking_local_put_that_finds_room_leaves_at_once() {
 /// routed before it.
 #[test]
 fn the_face_being_routed_is_the_threads_own_for_this_credit_stage_and_is_put_back() {
-    let credit = Arc::new(super::egress::Credit::<TestLocks>::default());
+    let credit = super::egress::Credit::<TestLocks>::default();
     let other_credit = super::egress::Credit::<TestLocks>::default();
     assert_eq!(credit.source(), None);
     let outer = credit.routing_from(FaceId(1));
@@ -1782,25 +1831,24 @@ fn the_face_being_routed_is_the_threads_own_for_this_credit_stage_and_is_put_bac
         "the routing that ended gave back the one it interrupted"
     );
 
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    let there = {
-        let (credit, barrier) = (Arc::clone(&credit), Arc::clone(&barrier));
-        std::thread::spawn(move || {
-            assert_eq!(credit.source(), None, "another thread routes nothing yet");
-            let _mine = credit.routing_from(FaceId(9));
-            barrier.wait();
-            assert_eq!(credit.source(), Some(FaceId(9)));
-            barrier.wait();
-        })
-    };
-    barrier.wait();
-    assert_eq!(
-        credit.source(),
-        Some(FaceId(1)),
-        "the face another thread is routing is not this thread's"
-    );
-    barrier.wait();
-    there.join().expect("the routing thread ends");
     drop(outer);
     assert_eq!(credit.source(), None);
+
+    check(|| {
+        let credit = super::egress::Credit::<TestLocks>::default();
+        let routes_its_own = |face: FaceId| {
+            assert_eq!(credit.source(), None, "this thread routes nothing yet");
+            let _mine = credit.routing_from(face);
+            switch_point();
+            assert_eq!(
+                credit.source(),
+                Some(face),
+                "the face another thread is routing is not this thread's"
+            );
+        };
+        scope(|threads| {
+            threads.spawn(|| routes_its_own(FaceId(9)));
+            routes_its_own(FaceId(1));
+        });
+    });
 }

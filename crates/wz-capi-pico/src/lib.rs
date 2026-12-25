@@ -997,6 +997,15 @@ mod sim_world;
     feature = "config-limits"
 ))]
 mod sim_world_surface;
+// A scouting group of a test's own, which a window and an open's lookup ask in place of the host's
+// sockets, and the scouts and the scouting opens over it.
+#[cfg(all(test, any(feature = "scout", feature = "scout-mcu")))]
+#[cfg_attr(not(feature = "time-base"), allow(dead_code))]
+mod scout_world;
+// The time a test's sessions and scouts run on, as the program's time base.
+#[cfg(all(test, feature = "time-base"))]
+#[cfg_attr(not(any(feature = "scout", feature = "scout-mcu")), allow(dead_code))]
+mod world_time;
 // Sessions of the simulated world whose stream the program's stack loses, and the dial again.
 #[cfg(all(
     test,

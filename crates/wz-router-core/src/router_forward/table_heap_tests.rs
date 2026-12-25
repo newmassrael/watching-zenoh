@@ -101,6 +101,47 @@ fn kept_by_declarations(count: u64, make: impl Fn(u64) -> NetworkMessage) -> (i6
     kept
 }
 
+/// A declaration and its withdrawal leave the tables what they were, whatever number of them came
+/// before, once the log of the changed keys keeps all it keeps: a node that was told as many
+/// queryables again, each declared under an id of its own and withdrawn, keeps nothing more.
+/// Turned red by a log, a memo or a map that keeps an entry for each id it was told, by which one
+/// more declaration costs more for every one before it.
+#[test]
+fn a_declaration_withdrawn_leaves_nothing_on_the_heap() {
+    let (node, _faces, sink) = node_with_two_clients();
+    let kept_by_queryables = |ids: core::ops::Range<u64>| {
+        let mut kept = (0, 0);
+        for id in ids {
+            for what in [
+                LentDeclaration::Queryable {
+                    id,
+                    mapping_id: 0,
+                    suffix: Some("demo/beside/admin"),
+                    info: QueryableInfo::default(),
+                },
+                LentDeclaration::UndeclareQueryable { id, key: None },
+            ] {
+                // The frame is lent, so its message is given back here and not by the call.
+                let frame = [declared(what)];
+                let ((), (blocks, bytes)) = kept_by(|| {
+                    super::route_frame_lent(&node, DECLARING, &frame, true, Priority::DEFAULT);
+                });
+                kept = (kept.0 + blocks, kept.1 + bytes);
+                sink.reset();
+            }
+        }
+        kept
+    };
+    // Each queryable is two changes of its key, which share the key's text.
+    let full = crate::client_store::LOG_CAPACITY as u64 / 2;
+    let log = kept_by_queryables(0..full);
+    assert!(
+        log.0 >= full as i64,
+        "CONTROL: {log:?}: the log keeps the text of each changed key"
+    );
+    assert_eq!(kept_by_queryables(full..2 * full), (0, 0));
+}
+
 /// The bytes of each record the tables keep, over the test's face. A face of an engine is a
 /// field of [`face_runtime::FaceRuntime`] alone, so an engine's record differs from this one by
 /// what its face takes beside [`TestFace`]'s bytes, printed with them.
@@ -159,14 +200,9 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
         let read = |plane: &str, kept: (i64, i64)| {
             println!("{count} {plane}: {} blocks, {} bytes", kept.0, kept.1);
             assert!(kept.0 > 0, "{plane}: a declaration is held in blocks");
-            // A token is kept once more, among what the router told, and so is a future interest.
-            let most = if plane.starts_with("token") || plane.starts_with("future") {
-                3
-            } else {
-                2
-            };
+            // What a mesh or a face was told of a key stands on the key's one text too.
             assert!(
-                count < 512 || kept.0 <= most * count as i64,
+                count < 512 || 2 * kept.0 <= 3 * count as i64,
                 "{plane}: {} blocks for {count}: a declaration on a key of its own is its text and \
                  rows",
                 kept.0
@@ -229,6 +265,28 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
                     suffix: &key(n),
                 })
             }),
+        );
+    }
+
+    // What a node of a mesh declared is told by the mesh and not by a face, so its table is read
+    // alone, on a tree of its own.
+    for count in COUNTS {
+        let mut keys = KeyTree::new(RemoteKeyHasher::new(0x4ea9_0001, 0x4ea9_0002));
+        let mut table: LinkstatepeerInterest<()> = LinkstatepeerInterest::new(&mut keys);
+        let texts: Vec<String> = (0..count).map(key).collect();
+        let ((), kept) = kept_by(|| {
+            for text in &texts {
+                assert!(table.register(&mut keys, text, zid(0x07), ()));
+            }
+        });
+        println!(
+            "{count} subscriber(s) of a mesh: {} blocks, {} bytes",
+            kept.0, kept.1
+        );
+        assert!(
+            count < 512 || 2 * kept.0 <= 3 * count as i64,
+            "{} blocks for {count} of a mesh",
+            kept.0
         );
     }
 

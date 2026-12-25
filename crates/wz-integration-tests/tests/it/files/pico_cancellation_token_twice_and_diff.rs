@@ -89,6 +89,7 @@ use wz_integration_tests::common::{
     compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
     zenoh_pico_shared_library, PortReservation,
 };
+use wz_integration_tests::two_libraries::lines_agree;
 
 /// Three legs over one session pair. Written here rather than patched into
 /// `vendor/zenoh-pico` for the reason the sibling adjudicators give: a patched
@@ -482,25 +483,5 @@ fn cancellation_token_stops_a_get_identically_on_wz_and_libzenohpico() {
 
     let wz: Vec<&str> = wz_stdout.lines().collect();
     let reference: Vec<&str> = ref_stdout.lines().collect();
-    let mut differing: Vec<String> = Vec::new();
-    for (i, expected) in reference.iter().enumerate() {
-        match wz.get(i) {
-            Some(actual) if actual == expected => {}
-            Some(actual) => differing.push(format!("  wz: {actual}\n  ref: {expected}")),
-            None => differing.push(format!("  wz: <missing>\n  ref: {expected}")),
-        }
-    }
-    if wz.len() > reference.len() {
-        for extra in &wz[reference.len()..] {
-            differing.push(format!("  wz: {extra}\n  ref: <missing>"));
-        }
-    }
-    assert!(
-        differing.is_empty(),
-        "{} of {} probe line(s) differ between wz's pico ABI and the real \
-         libzenohpico:\n{}",
-        differing.len(),
-        reference.len(),
-        differing.join("\n")
-    );
+    lines_agree(&wz, &reference);
 }

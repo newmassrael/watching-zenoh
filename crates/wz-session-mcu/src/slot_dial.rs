@@ -93,10 +93,6 @@ impl<E: SessionEvents> EventSink for EventsOf<E> {
         self.0.on_record(record);
     }
 
-    fn takes_asks(&self) -> bool {
-        self.0.takes_asks()
-    }
-
     fn takes_units(&mut self, _begun: bool) {}
 }
 

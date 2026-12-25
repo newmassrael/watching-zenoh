@@ -6,7 +6,11 @@
 //! its own subscriber, which hears it inside the call, so what is read is the option's value and
 //! nothing of a link's.
 
-use super::pair::{alone, on_key, undeclare_subscriber};
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+use super::pair::alone;
+#[cfg(feature = "timestamping")]
+use super::pair::each_alone;
+use super::pair::{on_key, undeclare_subscriber};
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
@@ -126,32 +130,33 @@ fn a_timestamp_set_on_a_put_comes_back_on_the_sample() {
         }
     }
 
-    let (world, session) = alone();
-    let (subscriber, said) = noting(&session, stamp_of);
-    // SAFETY: the timestamp is a local the call writes; the session is live.
-    let (stamp, minted, own) = unsafe {
-        let mut stamp: z_timestamp_t = std::mem::zeroed();
-        assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&*session)), Z_OK);
-        let minted = halves(&stamp);
-        let own = crate::zid::z_info_zid(z_session_loan(&*session)).id;
-        (stamp, minted, own)
-    };
-    assert_eq!(
-        minted.1, own,
-        "a timestamp names the session that minted it"
-    );
-    assert_ne!(own, [0; 16]);
+    each_alone(|world, session| {
+        let (subscriber, said) = noting(&session, stamp_of);
+        // SAFETY: the timestamp is a local the call writes; the session is live.
+        let (stamp, minted, own) = unsafe {
+            let mut stamp: z_timestamp_t = std::mem::zeroed();
+            assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&*session)), Z_OK);
+            let minted = halves(&stamp);
+            let own = crate::zid::z_info_zid(z_session_loan(&*session)).id;
+            (stamp, minted, own)
+        };
+        assert_eq!(
+            minted.1, own,
+            "a timestamp names the session that minted it"
+        );
+        assert_ne!(own, [0; 16]);
 
-    put_stating(&session, |options| {
-        assert!(options.timestamp.is_null(), "a put is unstamped by default");
-        options.timestamp = std::ptr::from_ref(&stamp).cast();
+        put_stating(&session, |options| {
+            assert!(options.timestamp.is_null(), "a put is unstamped by default");
+            options.timestamp = std::ptr::from_ref(&stamp).cast();
+        });
+        assert_eq!(*said.last.lock().unwrap(), Some(Some(minted)));
+        put_stating(&session, |_| {});
+        assert_eq!(*said.last.lock().unwrap(), Some(None), "an unstamped put");
+        assert_eq!(said.samples.load(SeqCst), 2);
+        undeclare_subscriber(subscriber);
+        world.end([session]);
     });
-    assert_eq!(*said.last.lock().unwrap(), Some(Some(minted)));
-    put_stating(&session, |_| {});
-    assert_eq!(*said.last.lock().unwrap(), Some(None), "an unstamped put");
-    assert_eq!(said.samples.load(SeqCst), 2);
-    undeclare_subscriber(subscriber);
-    world.end([session]);
 }
 
 /// A source identity set on a put comes back on the sample, whole, and the caller's value stands

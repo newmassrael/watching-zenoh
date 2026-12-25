@@ -73,13 +73,6 @@ const CLASSIFIED: &[(&str, &str, &str)] = &[
          never dialled",
     ),
     (
-        "crates/wz-runtime-tokio/tests/static_peer_faces.rs::\
-         a_deploy_with_both_halves_holds_a_dialed_and_an_accepted_face::probe",
-        "listen-picker",
-        "the number becomes the SUT's own `listen=` endpoint, which \
-         static_peer_sources binds; the dialled peer is a separate, held listener",
-    ),
-    (
         "crates/wz-runtime-tokio/tests/udp_seam_e2e.rs::\
          udp_stray_new_src_does_not_tear_down_a_one_shot_session::bound",
         "held-elsewhere",
@@ -101,14 +94,6 @@ const CLASSIFIED: &[(&str, &str, &str)] = &[
          helper is the connected pair; the accepted stream it returns keeps the \
          listener's local address, so the number stays bound for as long as the test \
          holds the pair, and nothing dials it again",
-    ),
-    (
-        "crates/wz-runtime-tokio/src/face_pump/link.rs::stream_pair::listener",
-        "held-elsewhere",
-        "the number is dialled once, while the listener holds it, and what leaves the \
-         helper is the connected pair; the accepted stream inside the returned link keeps \
-         the listener's local address, so the number stays bound for as long as the test \
-         holds the link, and nothing dials it again",
     ),
     (
         "crates/wz-runtime-tokio/src/udp_pipeline.rs::\

@@ -707,8 +707,8 @@ thread's 235.7 a put leaves the user-space reading, where pico's read task pays 
 
 Unit tests: `wz-runtime-posix` `net::tests::the_own_source_filter_drops_only_the_own_address_and_port`
 (the program run on each source, as the kernel runs it) and
-`net::tests::the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members` (a filter the kernel
-takes, on loopback), with `--features host-multicast` on Linux; `wz-session-mcu`
+`files::datagram::the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members` of its
+`tests/system` (a filter the kernel takes, on loopback), with `--features host-multicast` on Linux; `wz-session-mcu`
 `group_drive::stage::tests::a_frame_built_apart_leaves_from_where_it_was_copied`.
 
 T4, refined: S4 is 144.0 against pico's 197.0 already, so T4 is not owed by the put; what it takes

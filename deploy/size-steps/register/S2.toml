@@ -9,10 +9,10 @@ owner = "s2stack-1222"
 # 11,720 B (401462115c3) against zenoh-pico's 8,960 B and the compared library's 9,776 B, both of two
 # threads. Target at most 8,900 B. Takes over ST-8g and ST-8h as S2Q-2 and S2Q-3; ST-8i withdrawn.
 # S2Q-0 withdrawn: every build of the engine has an allocator, so the walk's place is read in every
-# build. S2Q-1, S2Q-1b to S2Q-1g, S2Q-2a, S2Q-3 to S2Q-7 are rows of their own; this row holds
+# build. S2Q-1, S2Q-1b to S2Q-1g, S2Q-2a, S2Q-3 to S2Q-7, S2Q-9 and S2Q-10 are rows of their own; this row holds
 # S2Q-2b and S2Q-8, the shared chain of session 2's open and recover. S2 is complete only where none
 # of the four images is larger than at its start, and where session 2 reads at most 5,656 B in every
-# phase in the form of one thread (8,152 at 23e56125455; 7,320 at cbb475cae40).
+# phase in the form of one thread (8,152 at 23e56125455; 7,320 at cbb475cae40; 6,616 at S2Q-7, 1353706b82f).
 estimate = [-100, 100]
 deletes = [
     "the key's KeyexprBuf room in DirectSink::request",

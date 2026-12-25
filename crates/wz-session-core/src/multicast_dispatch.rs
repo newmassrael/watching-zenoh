@@ -1560,6 +1560,14 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.takes_asks()
     }
 
+    fn ask_place(&mut self) -> Option<&mut crate::driver_loop::AskPlace> {
+        self.sink.ask_place()
+    }
+
+    fn hand_asked(&mut self) {
+        self.sink.hand_asked();
+    }
+
     fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
         self.sink.fragment(fragment)
     }
@@ -2427,7 +2435,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.least_lease_ms = self.least_lease_ms.min(lease_ms);
         }
         let held_to_ms = lease_ms.min(self.member_lease_cap());
-        let lapse_ms = now_ms.saturating_add(held_to_ms).saturating_add(1);
+        let lapse_ms = crate::dues::deadline_after(now_ms, held_to_ms);
         self.first_lapse_ms = self.first_lapse_ms.min(lapse_ms);
     }
 

@@ -322,23 +322,32 @@ impl<T, R: RawMutex> Drop for MutexGuard<'_, T, R> {
 pub type CalledGuard<'a, T, R = HostLock> = MutexGuard<'a, T, R>;
 
 #[cfg(any(unix, windows))]
-/// A condition variable waited on with a [`Mutex`]'s guard: the shape of `std::sync::Condvar`.
-pub struct Condvar {
-    raw: RawCondvar,
+/// A condition variable waited on with the guard of a [`Mutex`] over `R` (the build's [`HostLock`]
+/// unless named): the shape of `std::sync::Condvar`.
+pub struct Condvar<R: RawMutex = HostLock> {
+    raw: RawCondvar<R>,
 }
 
 #[cfg(any(unix, windows))]
 impl Condvar {
-    /// A condition variable no thread waits on.
+    /// A condition variable no thread waits on, over the build's lock, as [`Mutex::new`] is.
     pub const fn new() -> Self {
+        Self::over()
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl<R: RawMutex> Condvar<R> {
+    /// A condition variable no thread waits on, over the raw lock the caller names.
+    pub const fn over() -> Self {
         Self {
-            raw: RawCondvar::new(),
+            raw: RawCondvar::over(),
         }
     }
 
     /// Let the guard's lock go, wait until notified, and take it again. A wake may come without
     /// a notification, so the caller waits in a loop on its own condition.
-    pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T, R>) -> MutexGuard<'a, T, R> {
         // SAFETY: the guard holds its lock, which the wait lets go and takes again before it
         // returns, so the guard still holds it after.
         unsafe { self.raw.wait(&guard.mutex.raw) };
@@ -350,9 +359,9 @@ impl Condvar {
     /// in a loop on its own condition and its own deadline.
     pub fn wait_timeout_ms<'a, T>(
         &self,
-        guard: MutexGuard<'a, T>,
+        guard: MutexGuard<'a, T, R>,
         ms: u64,
-    ) -> (MutexGuard<'a, T>, bool) {
+    ) -> (MutexGuard<'a, T, R>, bool) {
         let deadline = monotonic_ns().saturating_add(ms.saturating_mul(1_000_000));
         // SAFETY: as in `wait`.
         let notified = unsafe { self.raw.wait_until(&guard.mutex.raw, deadline) };
@@ -363,10 +372,10 @@ impl Condvar {
     /// the time ran out with the condition still holding.
     pub fn wait_timeout_while<'a, T>(
         &self,
-        mut guard: MutexGuard<'a, T>,
+        mut guard: MutexGuard<'a, T, R>,
         timeout: Duration,
         mut condition: impl FnMut(&mut T) -> bool,
-    ) -> (MutexGuard<'a, T>, bool) {
+    ) -> (MutexGuard<'a, T, R>, bool) {
         let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
         let deadline = monotonic_ns().saturating_add(timeout_ns);
         while condition(&mut guard) {
@@ -395,14 +404,14 @@ impl Condvar {
 }
 
 #[cfg(any(unix, windows))]
-impl Default for Condvar {
+impl<R: RawMutex> Default for Condvar<R> {
     fn default() -> Self {
-        Self::new()
+        Self::over()
     }
 }
 
 #[cfg(any(unix, windows))]
-impl fmt::Debug for Condvar {
+impl<R: RawMutex> fmt::Debug for Condvar<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Condvar").finish_non_exhaustive()
     }
@@ -456,7 +465,15 @@ impl<T> RwLock<T> {
 
     /// Wait until no writer holds the lock or waits for it, and read.
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        self.raw.read();
+        self.raw.read(WRITER | WRITER_WAITING);
+        RwLockReadGuard { lock: self }
+    }
+
+    /// Wait until no writer holds the lock, and read: a writer that waits is gone past, so a thread
+    /// that reads may read again, which [`Self::read`] would leave waiting for the writer that waits
+    /// for it. A stream of these readers may keep a writer waiting for good.
+    pub fn read_recursive(&self) -> RwLockReadGuard<'_, T> {
+        self.raw.read(WRITER);
         RwLockReadGuard { lock: self }
     }
 
@@ -495,35 +512,36 @@ impl RawRwLock {
         }
     }
 
-    /// Wait until no writer holds the word or waits for it, and count a reader.
+    /// Wait until the word carries none of the marks `behind` (a writer that holds it, and one that
+    /// waits for it where this reader is to wait behind it), and count a reader.
     #[inline]
-    fn read(&self) {
+    fn read(&self, behind: u32) {
         crate::preempt();
         let state = self.state.load(Ordering::Relaxed);
-        if !Self::reader_may_enter(state)
+        if !Self::reader_may_enter(state, behind)
             || self
                 .state
                 .compare_exchange_weak(state, state + 1, Ordering::Acquire, Ordering::Relaxed)
                 .is_err()
         {
-            self.read_contended();
+            self.read_contended(behind);
         }
     }
 
-    /// Whether a reader may be counted on the word as it reads: no writer holds it or waits for
-    /// it, and the count is below its top, which waits as behind a writer so it never runs into
-    /// the marks.
+    /// Whether a reader may be counted on the word as it reads: it carries no mark of `behind`,
+    /// and the count is below its top, which waits as behind a writer so it never runs into the
+    /// marks.
     #[inline]
-    fn reader_may_enter(state: u32) -> bool {
-        state & (WRITER | WRITER_WAITING) == 0 && state & READERS != READERS
+    fn reader_may_enter(state: u32, behind: u32) -> bool {
+        state & behind == 0 && state & READERS != READERS
     }
 
     /// [`Self::read`] once the first try did not count the reader.
     #[cold]
-    fn read_contended(&self) {
+    fn read_contended(&self, behind: u32) {
         let mut state = self.state.load(Ordering::Relaxed);
         loop {
-            if Self::reader_may_enter(state) {
+            if Self::reader_may_enter(state, behind) {
                 match self.state.compare_exchange_weak(
                     state,
                     state + 1,
@@ -1054,10 +1072,45 @@ mod models {
         });
     }
 
-    /// A writer excludes another writer and a reader: with a point between the read and the write
-    /// of each addition, none is lost, and a reader reads one value however long it holds the lock.
-    /// Turned red by a write let in beside a writer (an addition lost) or beside a reader (its two
-    /// reads differ).
+    /// A thread that reads takes the lock to read again while a writer waits for it, and the writer
+    /// writes once both reads are let go. The CONTROL is the writer's mark, which a read that is not
+    /// recursive waits behind. Turned red by a recursive read that waits behind a writer that waits
+    /// (a deadlock: each waits for the other), or by a writer let in beside the reads.
+    #[test]
+    fn a_thread_that_reads_may_read_again_while_a_writer_waits() {
+        check(|| {
+            let lock = RwLock::new(1_u32);
+            let first = lock.read_recursive();
+            scope(|threads| {
+                threads.spawn(|| *lock.write() = 2);
+                until_the_others_sleep();
+                assert_ne!(
+                    lock.raw.state.load(Ordering::SeqCst) & WRITER_WAITING,
+                    0,
+                    "CONTROL: the writer marked its wait"
+                );
+                let again = lock.read_recursive();
+                assert_eq!((*first, *again), (1, 1), "no write while it is read");
+                drop(first);
+                drop(again);
+            });
+            assert_eq!(
+                *lock.read_recursive(),
+                2,
+                "the writer wrote after the reads"
+            );
+            assert_eq!(
+                lock.raw.state.load(Ordering::SeqCst),
+                0,
+                "nothing holds or waits"
+            );
+        });
+    }
+
+    /// A writer excludes another writer and a reader, a recursive one as any: with a point between
+    /// the read and the write of each addition, none is lost, and a reader reads one value however
+    /// long it holds the lock. Turned red by a write let in beside a writer (an addition lost) or
+    /// beside a reader (its two reads differ).
     #[test]
     fn a_writer_excludes_every_other_holder() {
         fn add(lock: &RwLock<u32>) {
@@ -1066,19 +1119,21 @@ mod models {
             switch_point();
             *value = seen + 1;
         }
-        check(|| {
-            let lock = RwLock::new(0_u32);
-            scope(|threads| {
-                threads.spawn(|| add(&lock));
-                threads.spawn(|| {
-                    let value = lock.read();
-                    let seen = *value;
-                    switch_point();
-                    assert_eq!(seen, *value, "no write beside a reader");
+        for read in [RwLock::read, RwLock::read_recursive] {
+            check(move || {
+                let lock = RwLock::new(0_u32);
+                scope(|threads| {
+                    threads.spawn(|| add(&lock));
+                    threads.spawn(|| {
+                        let value = read(&lock);
+                        let seen = *value;
+                        switch_point();
+                        assert_eq!(seen, *value, "no write beside a reader");
+                    });
+                    add(&lock);
                 });
-                add(&lock);
+                assert_eq!(*lock.read(), 2);
             });
-            assert_eq!(*lock.read(), 2);
-        });
+        }
     }
 }

@@ -148,7 +148,9 @@ lane's id names every part of it. They are planned, run, confirmed, recorded and
 their culprit as a tip's run does it, so a later run of the whole tip inherits their receipts.
 `close --only` says each one's outcome, a pass too, and writes no record of the tip, since a tip
 is judged when every lane of it is: no row, ceiling or test record is kept from it. A name that
-is no unit of the tip is refused, so a misspelt one never reads as green.
+is no unit of the tip is refused, so a misspelt one never reads as green. The run is made at the commit
+(`bx --checks --at`): it needs no checkout of the tip, and its receipts are the commit's by the commit
+bx names on each line (`gate_ledger.ran_at`).
 
 ## What it does not do
 
@@ -161,7 +163,7 @@ Usage:
     python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|confirm|bisect|reading \\
         --results <results.jsonl> --ids <ids> [--log <file>] [--started <time>]
     python3 scripts/lib/postsubmit.py retry --head <tip> --ids <ids> --results <file> --out <file>
-    python3 scripts/lib/postsubmit.py close --head <tip> [--only <ids>] [--red-out <file>]
+    python3 scripts/lib/postsubmit.py close --head <tip> [--only <ids>] [--red-out <file>] [--outcomes-out <file>]
     python3 scripts/lib/postsubmit.py show --head <tip>
     python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
     python3 scripts/lib/postsubmit.py rows --head <tip> --write <file>
@@ -686,12 +688,7 @@ def record_samples(root: Path, provider, mode: str, head_sha: str, results: Path
     """A receipt per sample of the S lanes `ids`, as `gate_ledger.record` writes one per run of a
     D or E lane (its fields, and the sample's of `sample_receipt`). A sample that is not a pass
     fails the call unless the tip's quarantine list holds the lane."""
-    rows: dict[str, dict] = {}
-    if results.is_file():
-        for line in results.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                row = json.loads(line)
-                rows[str(row.get("name"))] = row
+    rows = ledger.rows_of(results)
     lanes = ledger.lane_table(provider, head_sha)
     rules = sample_rules(root, head_sha)
     entries = ledger.quarantine_at(root, head_sha)
@@ -740,9 +737,10 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
     single = [i for i in ids if i not in sampled]
     rc = ledger.record(root, provider, mode, head, results, single, None, started, log=kept) if single else 0
     if sampled:
-        if ledger.resolve(root, "HEAD") != head_sha or not ledger.tree_is_clean(root):
-            print("postsubmit: the checkout changed while the lanes ran (dirty, untracked or HEAD "
-                  "moved); no sample is recorded for bytes that were not the ones judged", file=sys.stderr)
+        if not ledger.ran_at(root, head_sha, ledger.rows_of(results)):
+            print("postsubmit: the checkout changed while the lanes ran (dirty, untracked or HEAD moved), "
+                  "or the run judged another commit; no sample is recorded for bytes that were not the "
+                  "ones judged", file=sys.stderr)
             return 1
         rc = max(rc, record_samples(root, provider, mode, head_sha, results, sampled, kept, started))
     return rc
@@ -1209,9 +1207,10 @@ class Clock(NamedTuple):
 
 
 def close(root: Path, provider, head: str, clock: Clock, red_out: Path | None = None,
-          only: list[str] | None = None) -> int:
+          only: list[str] | None = None, outcomes: Path | None = None) -> int:
     """Each lane's outcome at the tip, said and written as the tip's record; of the units `only`
-    names, said alone, as a tip is judged when every lane of it is."""
+    names, said alone, as a tip is judged when every lane of it is. `outcomes` is given the same
+    record, for a caller that asked for those units (`postsubmit_forms.py`)."""
     head_sha = ledger.resolve(root, head)
     entries = ledger.quarantine_at(root, head_sha)
     today = clock.today()
@@ -1248,6 +1247,8 @@ def close(root: Path, provider, head: str, clock: Clock, red_out: Path | None = 
     if only is not None:
         for lane_id in sorted(i for i, lane in lanes.items() if lane["outcome"] == "pass"):
             print(f"  pass       {lane_id}  digest {lanes[lane_id]['digest'][:12]}")
+    if outcomes is not None:
+        outcomes.write_bytes(ledger.encode(rec))
     if red_out is not None:
         red_out.write_text(",".join(i for i in rec["red"] if lanes[i].get("outcome") == "red"),
                            encoding="utf-8")
@@ -1717,7 +1718,12 @@ def selftest() -> int:
                     got = str(exc)
             return got, said.getvalue()
 
-        code, said = told(lambda: close(root, provider, tip, clock, red_out, ["Vasan"]))
+        kept = root / "outcomes.json"
+        code, said = told(lambda: close(root, provider, tip, clock, red_out, ["Vasan"], kept))
+        read = json.loads(kept.read_text(encoding="utf-8"))
+        expect("who asked for the units is given each one's outcome and the tip",
+               read["tip"] == tip and {i: r["outcome"] for i, r in read["lanes"].items()}
+               == {"Vasan:a.x": "red", "Vasan:b.y": "pass"}, read)
         expect("a lane's id judges every part of it: the red one is red and the other says its pass",
                code == RED and red_out.read_text(encoding="utf-8") == "Vasan:a.x"
                and any(ln.split()[:2] == ["red", "Vasan:a.x"] for ln in said.splitlines())
@@ -1808,6 +1814,7 @@ def main() -> int:
     p.add_argument("--head", default="HEAD")
     p.add_argument("--red-out", type=Path, help="write the ids of the red lanes here, comma-separated")
     p.add_argument("--only", help="the units to say the outcomes of, as `plan` takes them; writes no record")
+    p.add_argument("--outcomes-out", type=Path, help="write what was said here too, as a tip's record is written")
     p = sub.add_parser("retry")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
@@ -1866,7 +1873,7 @@ def main() -> int:
         if args.cmd == "culprit":
             return culprit(REPO_ROOT, provider, args.lane, args.tip, args.depth, args.next_out)
         clock = Clock(ledger.today_utc, ledger.now, ledger.recorded_ns)
-        return close(REPO_ROOT, provider, args.head, clock, args.red_out, only)
+        return close(REPO_ROOT, provider, args.head, clock, args.red_out, only, args.outcomes_out)
     except ledger.LedgerError as exc:
         print(f"postsubmit: {exc}", file=sys.stderr)
         return USAGE

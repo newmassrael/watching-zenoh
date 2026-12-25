@@ -29,6 +29,13 @@
 // `CARGO_FEATURE_*` that this file's manifest scan did NOT account for FAILS the
 // build (see `main`). Without that check a manifest the scanner mis-parses would
 // go back to under-reporting quietly, which is the exact failure being retired.
+//
+// It also sets `coop_sessions` where the zenoh crate opens its sessions on the
+// cooperative engine: `engine-coop` is on and nothing asks that crate for its
+// default engine, as `preset-ap-full` does through `wz/api-compat-rust`. The tests
+// that open a session in that engine's simulated world stand behind it. The preset
+// asks on every host, so its name in a `cfg` of theirs would read as a surface some
+// host does not serve.
 
 use std::collections::BTreeSet;
 use std::env;
@@ -86,6 +93,12 @@ fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let manifest_path = Path::new(&manifest_dir).join("Cargo.toml");
     println!("cargo:rerun-if-changed=Cargo.toml");
+
+    println!("cargo:rustc-check-cfg=cfg(coop_sessions)");
+    let on = |key: &str| env::var_os(env_name(key)).is_some();
+    if on("engine-coop") && !on("preset-ap-full") {
+        println!("cargo:rustc-cfg=coop_sessions");
+    }
 
     let manifest = fs::read_to_string(&manifest_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", manifest_path.display()));

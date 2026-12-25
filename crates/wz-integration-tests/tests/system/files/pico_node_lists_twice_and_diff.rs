@@ -6,20 +6,22 @@
 //!
 //! One program opens a session of the mode it is given to a peer and counts what
 //! `z_info_routers_zid` and `z_info_peers_zid` hand of it. The peer is this test: it holds the
-//! listener the program dials and answers the handshake, so the link is up when the open returns and
-//! nothing is waited for. A peer's two lists are held equal on both libraries. A client's are the
-//! cell `z_info_routers_zid 0 scene-client-of-a-peer` and the cell
-//! `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
+//! listener the program dials and answers the handshake, so the link is up when the open returns.
+//! What the test waits for is the program's: its dial and its end. A peer's two lists are held equal
+//! on both libraries. A client's are the cell `z_info_routers_zid 0 scene-client-of-a-peer` and the
+//! cell `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
+use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
     compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
     zenoh_pico_shared_library,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire};
 
 /// A session of the mode and to the endpoint the command line gives.
@@ -149,8 +151,28 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
     let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROBE);
 
     let answers = |routers: u8, peers: u8| format!("routers={routers}\npeers={peers}\n");
-    assert_eq!(lists(&on_pico, &pico_libdir, "client"), answers(1, 0));
-    assert_eq!(lists(&on_wz, wz_libdir, "client"), answers(0, 1));
+    each_its_own(
+        &[
+            JudgedCell::named("z_info_routers_zid 0 scene-client-of-a-peer"),
+            JudgedCell::named("z_info_peers_zid 0 scene-client-of-a-peer"),
+        ],
+        Answer {
+            said: lists(&on_pico, &pico_libdir, "client"),
+            own: answers(1, 0),
+        },
+        Answer {
+            said: lists(&on_wz, wz_libdir, "client"),
+            own: answers(0, 1),
+        },
+    );
     assert_eq!(lists(&on_pico, &pico_libdir, "peer"), answers(0, 1));
     assert_eq!(lists(&on_wz, wz_libdir, "peer"), answers(0, 1));
+}
+
+/// A program that ends before it dials ends the wait for its dial and fails the run by name. Turned
+/// red, as a run that says it waits and never ends, by a wait for the dial alone.
+#[test]
+#[should_panic(expected = "never dialled")]
+fn a_program_that_ends_before_it_dials_fails_the_run() {
+    lists(Path::new("false"), Path::new("."), "client");
 }

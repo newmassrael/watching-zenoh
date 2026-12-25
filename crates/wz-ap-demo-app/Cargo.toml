@@ -80,9 +80,13 @@ wz-session-core = { path = "../wz-session-core", features = [
     "rx-push",
 ] }
 wz-codecs = { path = "../wz-codecs" }
-# The session tests open their sessions on the cooperative engine, the one T9 moves the demo to.
-zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop"] }
-# The port picker every test of the workspace takes its loopback numbers from.
+# The session tests open their sessions on the cooperative engine, the one T9 moves the demo to, in
+# its simulated world.
+zenoh = { path = "../wz-zenoh", default-features = false, features = [
+    "engine-coop",
+    "test-support",
+] }
+# The seeds a test in the simulated world runs under.
 wz-host-test-support = { path = "../wz-host-test-support" }
 
 [[test]]
