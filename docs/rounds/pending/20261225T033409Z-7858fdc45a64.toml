@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The question of a session's link counts, asked once, is counted in registers and written once, where the program asked for it.
+
+What the question cost beyond its counting was three copies. The four counts by role were chosen by a reference to one of them, so the compiler kept them as an array in memory and the sums went through the stack. The answer was then built on the stack and copied to the program by a call. And the hold of the session was taken by a call of its own.
+
+Now each count is added to on every link, by none where the link is not of its end; an answer as long as this build's struct is written field by field into the program's place, and only a shorter one is built aside and copied; the hold is taken in line. The counts of links are added without a ceiling, for the links of a session are values it holds; the sums of what was lost keep theirs.
+'''
+changes = '''
+- crates/wz-capi-port link_facts: SessionLinkCounts::count adds to every count without choosing one by a branch
+- crates/wz-capi-pico sized, link_facts: Out::put_in_line takes what makes the struct, writes a whole one in place and a shorter one by the copy it had
+- crates/wz-capi-coop engine: read_live takes its hold in line
+'''
+verification = '''
+- wz-capi-port with link-loss-detail, link_facts: 6 passed; wz-capi-pico with link-loss-detail and its companions, sized and link_facts: 17 passed; wz-capi-coop with link-loss-detail and listen, tests::link_facts: 7 passed
+- wz-capi-coop with every feature, link_facts and links_lost: 9 passed
+- clippy, all targets and warnings denied, exit 0: wz-capi-pico with link-loss-detail and its companions; wz-capi-coop in the default form and with every feature; wz-capi-port with every feature; wz-capi-pico-ext in the default form
+- 18 static and ported gates: exit 0
+- the compiled code of the question in a build of one thread, read and counted along the path of one dialled link: 180 instructions and three calls before (the hold, the copy, the lock), 159 and one call (the lock) after
+- sizes against main d930f3885d, the steps below this one included: nostd +112, api +880, pdef +856 bytes of flash, RAM 0: the same three totals as before the step, whose images have link-facts off
+- not measured yet: the instructions run, beside zenoh-pico's
+- not run: whole suites, anything on Windows
+'''
+carry = '''
+- the instructions of the question after the step are to be measured beside zenoh-pico's; what is written here is a count of the compiled code
+- the texts of the link facts are still written once more than they need be, and an address's text still asks the C library
+'''
