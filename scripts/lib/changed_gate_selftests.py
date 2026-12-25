@@ -462,6 +462,8 @@ def arm_command(arm: Arm) -> list[str]:
 
 #: What of a line two runs of one arm differ in: a number, an id, a name made for one run.
 _OF_ONE_RUN = re.compile(r"\b[0-9a-f]{7,64}\b|[0-9]+")
+#: What a line that says what fails says.
+_FAILS = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
 #: A line that says a case of a selftest passed.
 _PASSED = re.compile(r"\s*\[?(?:selftest )?(?:ok|pass)\b", re.IGNORECASE)
 
@@ -488,6 +490,12 @@ def brought(output: str, root: Path, mains: str, mains_root: Path) -> list[str]:
         else:
             out.append(line)
     return out
+
+
+def reason(output: str) -> str:
+    """The first line of a failed arm's output that says what fails, or its last line where none does."""
+    lines = [line.strip() for line in output.split("\n") if line.strip() and not _PASSED.match(line)]
+    return next((line for line in lines if _FAILS.search(line)), lines[-1] if lines else "no word")
 
 
 def tail(output: str) -> str:
@@ -520,9 +528,11 @@ def told(arms: list[Arm], ran: dict[Arm, Ran], refused: dict[Arm, str]) -> list[
         if arm not in ran:
             out.append(f"  {'ok':10s} {arm.module} {arm.arm} (kept: it passed today over the same content; {arm.why})")
             continue
-        status, _, secs = ran[arm]
+        status, output, secs = ran[arm]
         verdict = "ok" if status == 0 else f"FAIL rc={status}" if arm in refused else "main's red"
-        out.append(f"  {verdict:10s} {arm.module} {arm.arm} ({secs:.1f} s; {arm.why})")
+        # Main's red is said with its reason: one the checkout itself makes would else guard nothing unseen.
+        why = f": {reason(output)}" if status != 0 and arm not in refused else ""
+        out.append(f"  {verdict:10s} {arm.module} {arm.arm} ({secs:.1f} s; {arm.why}){why}")
     mains = sum(status != 0 for status, _, _ in ran.values()) - len(refused)
     return [*out, f"changed-gate-selftests: {len(arms)} arm(s) selected, {len(refused)} failed, "
                   f"{mains} red on main and no worse"]
@@ -943,6 +953,8 @@ def selftest() -> int:
     got = refusals({red: ran[red]}, ours, {}, Path("/w/mains"))
     expect("a red main's run was not made of is the change's", got == {red: "t:3 is wrong"}, got)
     kept = Arm("scripts/lib/e.py", SELFTEST, "it reads t")
+    lines = told([red], {red: (1, "read 3\nt: FAIL -- wrong\nend\n", 0.2)}, {})
+    expect("main's red is told with what it says fails", lines[0].endswith("(0.2 s; it reads t): t: FAIL -- wrong"), lines)
     got = [line.split(" (")[0].split() for line in told([green, red, worse, kept], {a: ran[a] for a in (green, red, worse)},
                                                         {worse: "x"})]
     expect("each arm is told by its verdict, main's red and a kept pass among them", got[:4] == [
