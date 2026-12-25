@@ -1254,6 +1254,7 @@ impl LaidFrom {
 
 /// What an open reserves its arena and lends its tables by, laid out or named before the open's
 /// frame is entered.
+#[derive(Clone, Copy)]
 pub(crate) struct LaidOpen<'p> {
     /// The rows of the arena.
     pub(crate) plan: &'p OpenRows,

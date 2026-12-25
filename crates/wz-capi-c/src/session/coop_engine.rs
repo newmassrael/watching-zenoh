@@ -1685,7 +1685,7 @@ fn open_planned(
             plan: wz_capi_coop::arena::PlanFrom::config(),
         },
     )
-    .and_then(|assembled| Session::open_assembled_until(assembled.engine, until))
+    .and_then(|engine| Session::open_assembled_until(engine, until))
     .map_err(NotOpened::Engine)?;
     let drive = Session::into_drive(engine);
     // The session declares its subscribers and publishers under the document's aggregates, before

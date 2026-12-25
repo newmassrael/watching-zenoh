@@ -7180,14 +7180,18 @@ unsafe fn place_in(
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
         Err(code) => return Err(code),
     };
-    let assembled = Engine::assemble_timed(clocked, entropy, input, policy, key_ids, storage);
+    let prepared = match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
+        Ok(prepared) => prepared,
+        // Read where the answer holds it: a refusal is never moved out of it to be read.
+        Err(ref refused) => return Err(purpose.refused(refused)),
+    };
+    // Nothing of the open refuses from here: what follows makes the session of what it took.
+    let wz_capi_coop::Assembled { engine, own } = prepared.build();
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
-    let assembled = assembled.inspect(|assembled| {
-        if let Some(catalogue) = cfg.key_set {
-            assembled.engine.hold_key_set(catalogue);
-        }
-    });
+    if let Some(catalogue) = cfg.key_set {
+        engine.hold_key_set(catalogue);
+    }
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let until = if app_driven {
@@ -7211,14 +7215,7 @@ unsafe fn place_in(
     };
     // The engine is made with its links held back: the step that opens them runs once the session
     // is in its place, from a frame that holds none of this one's (`open_placed`).
-    let (drive, own) = match assembled {
-        Ok(assembled) => (
-            wz_capi_coop::Session::into_drive(assembled.engine),
-            assembled.own,
-        ),
-        // Read where the answer holds it: a refusal is never moved out of it to be read.
-        Err(ref refused) => return Err(purpose.refused(refused)),
-    };
+    let drive = wz_capi_coop::Session::into_drive(engine);
     // An open that returns before its links hands them on to the first step made of the session,
     // stated on the engine here, where the policy is at hand, and read off it by the open's step
     // that would open them (`open_session_links`): a build whose domain leaves the value out holds
