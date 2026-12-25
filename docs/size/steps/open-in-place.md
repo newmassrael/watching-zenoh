@@ -735,6 +735,11 @@ functions and are not added to them. A dash is a function that reading does not 
 reached in the scene, whose peak would be its 4,192: which of its frames do not stand together there
 was not read. The many-threaded peak of session 1 is a declaration received, not the open.
 
+**The judging at main 57d5640d7da, before ST-8j4 is on it.** Its watcher's open is 4,424 **M** in both
+sessions, `place_in` 1,936, `state_input` 1,168 and the judging of an endpoint 944 standing at once,
+over session 2's limit of 4,152. The table above is the same chain with ST-8j4, 3,248 **E**: session
+2's open is then 4,080 **M**, under that limit, and session 1's 3,936 **M**, still over its 2,840.
+
 **The lines, one by one.** The open's own work in `assemble_unpublished` 124, `read_open` 78,
 `place_session` 53, `state_input` 49, `engine_of` 48, `lay_out_judged` 31 and `from_config` 22 is
 long bodies run once. What one open does twice, found in the same reading and still so in the source:

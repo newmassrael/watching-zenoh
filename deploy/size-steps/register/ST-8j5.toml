@@ -12,7 +12,9 @@ owner = "one-owner"
 # image. It pays the 80 ST-8j4 cost api and pdef, and of what ST-8j2 is still owed 176 of each: nostd
 # 186, api 368 and pdef 632 are left. It does not win session 1's scenes: the assembling and the
 # reading stand on place_in, which it does not touch, and ST-8j6 takes that.
-# Measured is this step against its parent, both read against main 4eaeb3c1b3.
+# Measured is this step against its parent, both read against main 4eaeb3c1b3. Read again with ST-8j4
+# at main 20b3055ce65, the two together are nostd +16, api -192 and pdef -192: nostd's is 5 bytes of
+# state_input and the alignment behind them, in an image that holds no lookup and gains nothing here.
 estimate = [-300, 0]
 measured = ["nostd=+0", "api=-256", "pdef=-256"]
 deletes = [
