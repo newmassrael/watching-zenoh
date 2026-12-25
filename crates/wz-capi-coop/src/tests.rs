@@ -637,6 +637,14 @@ enum Command {
         wz_session_core::wire_id::ExprId,
         &'static str,
     ),
+    /// Ask a query of request id `.0` naming id `.1` in the RECEIVER's space, as a peer does for a
+    /// key the session under test declared to it. Sent only by the tests of a session that becomes a
+    /// node (`tests::router_role`), and compiled where they are.
+    #[cfg(all(feature = "router", feature = "queryable", feature = "query"))]
+    QueryReceiverAlias(
+        wz_session_core::wire_id::RequestId,
+        wz_session_core::wire_id::ExprId,
+    ),
     /// Hold a queryable on the key that answers each query with the payload, on the query's key.
     #[cfg(feature = "query")]
     Answer(&'static str, &'static [u8]),
@@ -1484,14 +1492,37 @@ fn push_on_receivers_id(id: wz_session_core::wire_id::ExprId, value: &[u8]) -> N
     // The aliased builder names the SENDER's space; this Push names the receiver's.
     let mut push = wz_session_core::push_build::build_push_aliased(id, None, value)
         .expect("a Push naming an id");
-    push.keyexpr.body = wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
+    push.keyexpr.body = receivers_id(id);
+    NetworkMessage::Push(Box::new(push))
+}
+
+/// The key a message names by id `id` of the RECEIVER's space, with nothing after it.
+#[cfg(feature = "push")]
+fn receivers_id(
+    id: wz_session_core::wire_id::ExprId,
+) -> wz_session_core::wire::parts::WireexprOwnedVariant {
+    wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
         wz_session_core::wire::parts::WireexprNonlocalOwned {
             id,
             suffix_len: Default::default(),
             suffix: Default::default(),
         },
-    );
-    NetworkMessage::Push(Box::new(push))
+    )
+}
+
+/// The query of request id `rid` whose key is id `id` of the RECEIVER's space.
+#[cfg(all(feature = "router", feature = "queryable", feature = "query"))]
+fn query_on_receivers_id(
+    rid: wz_session_core::wire_id::RequestId,
+    id: wz_session_core::wire_id::ExprId,
+) -> NetworkMessage {
+    let mut request = wz_session_core::request_build::build_request_query(
+        rid,
+        wz_session_core::wire_key::WireKey::from_parts(id, None).expect("an id names a key"),
+    )
+    .expect("a query naming an id");
+    request.keyexpr.body = receivers_id(id);
+    NetworkMessage::Request(Box::new(request))
 }
 
 /// The Request of id `rid` on `key` whose body is a Put of `value`, or a Del where there is
@@ -2625,6 +2656,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             ))]
             Command::QueryById(rid, id, rest) => {
                 let _ = self.actions.send_request_query(rid, id, Some(rest));
+            }
+            #[cfg(all(feature = "router", feature = "queryable", feature = "query"))]
+            Command::QueryReceiverAlias(rid, id) => {
+                let _ =
+                    self.actions
+                        .send_network_message(query_on_receivers_id(rid, id), true, false);
             }
             #[cfg(feature = "query")]
             Command::Answer(key, value) => {

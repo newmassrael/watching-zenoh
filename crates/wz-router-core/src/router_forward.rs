@@ -2296,6 +2296,10 @@ struct RouterFaceState<L: RouterEngine> {
     /// shape the retired single-net forwarder's face state had
     /// (`hashbrown` to match `resolve_wireexpr`'s table type).
     keyexpr_table: hashbrown::HashMap<u64, String>,
+    /// The keys the node's session declared to the face's peer before the router held the face
+    /// (`taken_over`), by the ids the peer names them by; `None` for a peer it declared none to.
+    /// The router declares no key to a face, so nothing is added.
+    named_before: Option<Arc<hashbrown::HashMap<wz_session_core::wire_id::ExprId, String>>>,
     /// Whether the face has ended its initial declarations: the `DeclareFinal` of
     /// [`INITIAL_INTEREST_ID`] came in from it. Two peers that meet north-bound each push what
     /// they hold when a face comes up and end it with that message (`zenoh/src/net/routing/hat/peer/mod.rs`
@@ -2314,10 +2318,15 @@ impl<'a, F: FaceIo, L: RouterEngine> Face<'a, F, L> {
     /// The spaces a key the face's peer sends is read in: the peer's declarations on the link,
     /// then the dictionary of key ids every node shares when the link holds one, and the build's
     /// key table where the link agreed it, for an id the peer did not declare. The router
-    /// declares no key expression to a face, so an `M=0` id can name only one of those.
+    /// declares no key expression to a face, so an `M=0` id can name only one of those, or a key
+    /// the node's session declared to the peer before the router held the face.
     fn key_spaces(self) -> MappingSpaces<'a, wz_session_core::bounded::Heap> {
-        let spaces = MappingSpaces::peer_only(&self.facts.keyexpr_table)
-            .reading_key_table(self.runtime.key_table);
+        let theirs = &self.facts.keyexpr_table;
+        let spaces = match &self.facts.named_before {
+            Some(ours) => MappingSpaces::with_own(theirs, &**ours),
+            None => MappingSpaces::peer_only(theirs),
+        }
+        .reading_key_table(self.runtime.key_table);
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.runtime.key_form.ids() {
             return spaces.with_shared(ids);
@@ -11025,8 +11034,10 @@ impl<
             InboundFace::Held(s) => {
                 let text = lent_keyexpr(key, s.key_spaces(), composed)?;
                 // A key that resolved from an id with no suffix is the face's alias for that id,
-                // whose legs the face keeps.
-                let alias = (key.id != 0 && key.suffix.is_none())
+                // whose legs the face keeps by that id alone: not where the id is one of ours,
+                // which may be the number of an alias of the face's too.
+                let aliased = key.senders || s.facts.named_before.is_none();
+                let alias = (aliased && key.id != 0 && key.suffix.is_none())
                     .then(|| (&*s.facts.alias_routes, peer_key(key.id)));
                 Some((text, alias))
             }
@@ -16828,6 +16839,7 @@ impl<
             RouterFaceState {
                 link: added.map(|(link, _, _)| link),
                 keyexpr_table: hashbrown::HashMap::new(),
+                named_before: None,
                 initial_final: false,
                 alias_routes: Arc::default(),
             },
