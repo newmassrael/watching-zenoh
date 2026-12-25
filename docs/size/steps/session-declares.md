@@ -183,8 +183,8 @@ session's entry makes it.
 | the filter's peers walked | for the verdict, and for each listener | for the verdict, and for a listener whose filter's count moved |
 | what owes the entry | every write of the faces' tables | a listener left owed |
 
-What goes: the walk that read each listener's status, in its two forms, the count of the tables' writes the ledger kept, and the
-place a listener's last reading was kept at. Memory: none.
+What goes: the walk that read each listener's status, in its two forms, the count of the tables' writes the ledger kept, and
+the count the listeners were last read at, whose place holds the mark of a telling owed. Memory: none.
 
 **Expected (E).** Of a subscriber declared to a session that writes the key, 800; with a matching listener on it 1,258. Not
 measured.
