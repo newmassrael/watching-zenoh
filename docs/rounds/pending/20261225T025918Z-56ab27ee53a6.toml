@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five gates of Layer C0 did the same work again for each name, each file or each test. The prose-name gate searched every file that spells a name, line by line, for each of the names the prose cites. Others compiled one pattern for each file of the tree, read the functions of files that can hold no match, or read one binary's closure and reports again for each test that drives it.
+
+Each now does that work once: the words outside prose are read into one index, a pattern is compiled once, a file is passed over by a word it would have to hold, and what is known of a binary is asked once. What each gate judges is as it was.
+'''
+changes = '''
+- prose_named_identifier_gate: a name is looked up in one index of the words outside prose; a name that is no word is searched for as before
+- narrow_vle_read_census and test_double_knob_gate: patterns compiled once, and a file without the words a match needs is passed over
+- lane_feature_membership_gate and genuine_axis_witness_gate: a binary's feature closure and its reports are read once
+'''
+verification = '''
+- On one machine, before and after: prose_named_identifier_gate 25.4 s and 6.5 s, lane_feature_membership_gate 18.1 s and 6.2 s
+- On another: narrow_vle_read_census 18.4 s and 0.4 s, test_double_knob_gate 13.5 s and 1.6 s, genuine_axis_witness_gate 13.4 s and 4.2 s
+- The times before are from a run of every hold at once, those after from runs of one to five
+- The tests of the five and their holds over the repository: 59 passed; three are new, of which one holds the index to a search name by name and one holds the fields a double writes and consults
+- lane_feature_membership_gate finds one line of Layer C1nh whose filter it cannot read, which main brought and this item does not touch
+- clippy of wz-verify and the static gates exit 0
+- Not run: Layer C0
+'''
+carry = '''
+- host_test_rule_gate, fact_owner_gate, eager_drop_gate and nostd_workspace_members are the longest left, each over ten seconds
+'''
