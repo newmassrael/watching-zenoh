@@ -13437,6 +13437,102 @@
       "carry_forward_bullets": [
         "The other gates that declare the whole tree and read less of it are still made again at each landing"
       ]
+    },
+    "Round 7377": {
+      "decision_summary": "The pico library's tests build again in a client of one thread.\n\nA publisher's write lays what the publisher sends each write with under what the call brings, in one place, and its options are filled from there. The method that lays it over options is the advanced publisher's alone, but it was built for every test build beside, for two readers of the tests; in a test build that holds neither, it was dead code, which the crate denies, and no test of the form was built.\n\nThe two readers read what a write goes with where it is made, and the method is built for the advanced publisher alone.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/pubsub.rs builds WriteFilter::apply under advanced alone; the encoding test and puts_with_retry read WriteFilter::filled"
+      ],
+      "verification_bullets": [
+        "On main the form of leg 9a73be3d (link-tcp, link-udp, os-host, single-thread) stopped at \"method apply is never used\"",
+        "After: clippy with every target and warnings denied exits 0 in that form and in the default one",
+        "The tests of the two readers pass: publish_retry:: in the form of leg 723c5b9b, and the publisher's encoding test in the default form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7378": {
+      "decision_summary": "A configuration that leaves WZ_CAP_MULTI_THREAD out builds the pico library for one thread: its crate's single-thread, which the declaration states once as what the capability's absence turns on (off_features), and which whatever builds from a configuration reads there. No permission given in writing is taken back: a sender, receiver, supervisor, endpoint, payload, replay cache or segment sender may still be called from several threads in either arm, and a catalog read by several, so the locks of those handles are locks of threads whatever the build. The process pools are behind one too in a library that has such a handle, since the text of a refused call lies in a block of theirs that another thread may give back; a library with none keeps the build's flag there. A session's own functions called on another thread meanwhile are a second call at once, which session.h already leaves to the program, and each handle's clause says so in one sentence.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: off_features, a table by ABI of the features a build without a capability turns on; multi-thread states single-thread for pico",
+        "scripts/lib/wz_config.py: features_for reads it, the declaration and the manifests are checked against it",
+        "scripts/lib/capability_cost_gate.py: the four pico cases that named neither arm name single-thread, and a case that names neither is refused",
+        "scripts/lib/pico_windows_package.py: the rule of what a single-threaded profile adds to its twin reads off_features",
+        "wz-host-sync: ThreadsMutex, a mutex over the lock of threads in every build; the handles of wz-capi-pico take it",
+        "wz-capi-pico process_pool: the pools' lock is one of threads where a handle several threads may call is in the build",
+        "crates/wz-capi-core/include/zext: one sentence in the threads clauses of e2e, payload, transfer, transfer_endpoint, publication and catalog",
+        "the test of handles shared by threads stands in both arms, with one under the model checker; the count of locked instructions reads copied puts and calls of a shared handle, in a library with the handles and in one without",
+        "docs/size/steps/one-thread.md, deploy/size-steps register and pending OT-3"
+      ],
+      "verification_bullets": [
+        "on 540246d98467e30bb4294c66a4a2d75e93141eb1, from which 8a84a98f5cd11bb4a7c3c0ccc2ce95534ead806e differs in one test file, merge base 30427f8419b: size nostd, api and pdef 0 bytes of flash and RAM; ship was not measured",
+        "files::locked_instructions in one thread, locked instructions a put in an open batch: 0; its bytes copied 1, and 5 in a library with a shared handle; sent alone 8; a call of a shared sender 2, one refused with its reason read 7; 2 passed without the handles, 3 with them",
+        "files::ext_handles_across_threads on 8a84a98f5cd11bb4a7c3c0ccc2ce95534ead806e: 4 passed in one thread with the model checker, 3 passed in the threaded arm; its threads start with no wait for one another, 1024 rounds each",
+        "control: with the handles behind the build's flag the shared sender's and the shared keyer's tests fail, a lock taken while it is held (on 8a84a98f5cd11bb4a7c3c0ccc2ce95534ead806e); with the pools behind it the searched test of a refusal read by two threads fails alike (on 64b1c83a863, that test unchanged since)",
+        "land_preflight.py --tip on 8a84a98f5cd11bb4a7c3c0ccc2ce95534ead806e onto 291011c8435: rc 0",
+        "the file tests of wz-capi-pico in the features of host-peer-ext-admin-st with session-step and config-drive, one test thread, those that need a read task left out: 55 passed",
+        "clippy rc 0, all targets, wz-capi-pico: its default, that profile's features, and the three leg forms; the other crates on c6ec6584bc8",
+        "wz_config, capability_cost_gate and pico_windows_package selftests pass",
+        "13 of 14 static gates rc 0; feature_public_surface_census names addressed-tokens of wz-capi-port, which main brought"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The tests of the pico crate that open sessions with no step of their own (accept_timeout, link_settings, and the sessions of batch_size_per_session among those tried) do not hold in the single-threaded arm, with the feature or without it: that arm has no read task, and nothing steps their sessions. No leg runs them there. They state no arm in their cfg."
+      ]
+    },
+    "Round 7379": {
+      "decision_summary": "The test that eight listeners over a program's transport reserve no queue of a link not given reads the address space of its process. Under the address sanitizer the allocator is the sanitizer's own, which reserves addresses of its own and takes no count of arenas, so the figure is not the library's and the nightly lane was red on it. A build of a sanitizer now opens the eight sessions and reads nothing; every other build measures as before, to the same bound.",
+      "changes_bullets": [
+        "wz-capi-pico, tests/app_transport_reserve.rs: the reading of the address space and its bound are left out of a build of a sanitizer; the opens are not"
+      ],
+      "verification_bullets": [
+        "The test in the default form with app-transport and peer: 1 passed",
+        "The same under the address sanitizer with the pinned nightly and the lane's ASAN_OPTIONS (leaks off): 1 passed, no report. With leaks on it reports the storage the test leaks on purpose",
+        "clippy of wz-capi-pico, all targets, 0: that form. The default and the threads' set were 0 one merge of main earlier",
+        "Not run: the lane Vasan itself, which builds the standard library under the sanitizer too"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7380": {
+      "decision_summary": "What a process makes once for its two sessions lies on one page where it took four, and a walk of the face rows ends at the last row made. These are the first two steps of AO-one-place, whose end is a session's open in a run of four pages: 12 pages for two sessions with several threads and 11 with one, where 36 and 32 were read before.\n\nThe places of the log's records lie at the end of the pools' region and not in the context's head, so the head and the first slots share a page. A clock's place says nothing of being empty: the count of the clocks held says it, so a region is lent with no place of its end written. The table of engines keeps its first two rows in static data where a build's rows are the host's pages, 40 B of RAM, so two sessions map no row of it.\n\nEvery walk of the face rows read the mark of each row the table admits, a page each. The table now counts the rows made and no reader looks past them. A row's read half is written and let go of where it lies, which leaves out the frames that moved it by value.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/log_sink.rs, process_pool.rs: a log is laid over places handed to it; the region ends with them",
+        "crates/wz-node-time/src/clock_registry.rs, instruments.rs: a slot holds an entry or bytes no one wrote, told by the count; lend_unwritten and the empty marks are deleted",
+        "crates/wz-capi-coop/src/engine/reach.rs, form.rs: a host's first two engine rows in static data; LockForm::init_at is deleted",
+        "crates/wz-runtime-coop/src/once_rows.rs, pump_rows.rs: the rows made are counted, and get, rows and the walks end there",
+        "crates/wz-capi-coop/src/engine/direct.rs, crates/wz-session-core/src/peer_row.rs, face_read/walk.rs: the read half written and let go of in place; LinkRx::new and take_link are deleted",
+        "crates/wz-host-test-support/src/stack.rs: the bytes a frame leaves in a value, for the print of the words an open writes",
+        "docs/size/steps/listener-face-at-open.md section 8.19; deploy/size-steps: rows AO-one-place, AO-rows-made and AO-process-page"
+      ],
+      "verification_bullets": [
+        "At cbaf3314fc5: the pools' and the log's tests of wz-capi-pico, 72 passed in each of two forms (log-sink, object-pool; and those with event-ring, clock-source)",
+        "At b88f99c69ef, main b9d306473db merged: 396 named tests of wz-capi-coop passed, 10 ignored, in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan",
+        "Before the merges: wz-node-time's clock tests 94 passed with every feature; wz-runtime-coop's row tests 8 passed in the form with its faces",
+        "clippy with warnings denied, exit 0: wz-capi-coop default and all features, and two listed forms of it before the last merge; wz-capi-pico default, log-sink, log-sink with object-pool, and the four features; wz-node-time, wz-session-core and wz-runtime-coop in default and all features",
+        "Images at b88f99c69ef against main b9d306473db: nostd -48, pdef +192, api +32 flash; RAM nostd +0, pdef and api +40, the two engine rows of a host; ship not measured",
+        "Pages the opens write, release, by the print of section 8.18: the listener's 23 and none read alone, where 997 were; the dialler's 10",
+        "The static gates and the landing door's gates exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pages of the process are not read again by the cell: three of the six outside the sessions are the estimate.",
+        "The open's instructions are not counted for this step.",
+        "pdef's 192 and api's 32 bytes, and the 40 bytes of RAM, are judged where AO-one-place ends.",
+        "Left of AO-one-place: a plan's words in the room's head, the engine's and the state's tables past their heads, the limits' copies, and the first face's row and queue with the open's lane."
+      ]
     }
   },
   "inventory_entries": {
