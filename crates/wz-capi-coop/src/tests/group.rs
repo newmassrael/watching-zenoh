@@ -1263,6 +1263,47 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         "a datagram of the member's carries each put"
     );
 
+    // One that brings a body is sent as kept with it, a delete among them; one of several pieces
+    // is its door's to join.
+    {
+        use wz_session_core::byte_run::{Rest, RunRef, RunWalk, WalkBytes};
+        struct Piece;
+        impl RunWalk for Piece {
+            fn len(&self) -> usize {
+                1
+            }
+            fn each(&self, mut f: WalkBytes<'_>) {
+                f.call(b"w");
+            }
+        }
+        let del = wz_session_core::publish_options::WriteBody {
+            kind: wz_session_core::sample::SampleKind::Del,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        };
+        let facts = crate::tests::bare_facts();
+        let (taken, sent) = (takes(), frames());
+        assert_eq!(
+            member.publish_kept_own(filter, &RunRef::EMPTY, facts, &crate::tests::brings(&del)),
+            Some(Ok(0))
+        );
+        assert_eq!(frames(), sent + 1, "the delete leaves in a datagram");
+        let rest = Rest::walked(&Piece);
+        let two = RunRef::along(b"v", &rest).expect("a put's run lends its rest");
+        assert_eq!(
+            member.publish_kept_own(
+                filter,
+                &two,
+                facts,
+                &wz_session_core::publish_options::WriteOwn::NONE
+            ),
+            None
+        );
+        assert_eq!((takes(), frames()), (taken, sent + 1), "and nothing sent");
+    }
+
     member.keep_write_filter_plain(
         filter,
         Some((
@@ -1510,7 +1551,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
         &params,
     ));
-    let bare = || FilteredWrite::Bare(facts);
+    let bare = || FilteredWrite::Bare(facts, wz_session_core::publish_options::WriteOwn::NONE);
     assert_eq!(
         first.put_plain_filtered(filter, b"control", &params),
         FilteredPut::Sent(Ok(0)),
@@ -1627,6 +1668,103 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
+}
+
+/// A put to the groups that states levels of its own is sent as the publisher's bare put was kept,
+/// with its own QoS on the wire, and leaves that put kept: the one after it carries the publisher's.
+/// Run under each seed of `SEEDS`, every member stepped by the test's turns. Turned red by one sent
+/// with the QoS that was kept (`Session::put_prepared_group`), or kept with its own
+/// (`Session::keep_group_put`).
+#[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
+#[test]
+fn a_bare_put_on_a_group_session_of_its_own_levels_is_sent_as_kept() {
+    use wz_capi_port::{FilteredPut, FilteredWrite};
+    use wz_session_core::publish_options::QosLevels;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::sample::QosLevel;
+
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |number| member_config(number, GROUP));
+        members_know_each_other(&turns, &first, &second);
+        let heard = Arc::new(wz_host_sync::Mutex::new(Vec::<QosLevel>::new()));
+        let into = Arc::clone(&heard);
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().push(sample.qos.unwrap_or(QosLevel::DEFAULT));
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        let filter = first
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/group/x",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        turns.until("the announcement to open the first's filter", || {
+            !first.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let levels = QosLevels::of_plain(&params);
+        let own = QosLevels {
+            priority: Priority::from_wire(2),
+            ..levels
+        };
+        let facts = crate::tests::facts_of(levels);
+        let put = |own| {
+            let own = wz_session_core::publish_options::WriteOwn::riding(
+                wz_session_core::qos::OwnLevels::of(own),
+            );
+            assert_eq!(
+                first.put_as_door(filter, b"v", FilteredWrite::Bare(facts, own)),
+                FilteredPut::Sent(Ok(0))
+            );
+        };
+        for made_by in [Some(own), None] {
+            first.keep_write_filter_plain(filter, Some((levels, WireKey::literal().declared())));
+            let before = heard.lock().len();
+            put(made_by);
+            assert!(first.prepared_stands(filter), "kept by {made_by:?}");
+            let ready = first.takes.prepared.load(Ordering::SeqCst);
+            for states in [None, Some(own), None] {
+                put(states);
+            }
+            assert_eq!(
+                first.takes.prepared.load(Ordering::SeqCst) - ready,
+                3,
+                "each is sent as kept"
+            );
+            turns.until("the second to hear the puts", || {
+                heard.lock().len() == before + 4
+            });
+            let of = |levels: QosLevels| {
+                let params = levels.plain_params().expect("a plain put");
+                params.qos.unwrap_or(QosLevel::DEFAULT)
+            };
+            assert_eq!(
+                heard.lock()[before..],
+                [made_by.unwrap_or(levels), levels, own, levels].map(of)
+            );
+        }
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// A batch step reaches each group through the group row's send place, as a put's leg does:
@@ -5395,10 +5533,10 @@ mod mapped {
 /// Both behaviours it reads are the build's: the socket is held full while the put is made, which
 /// returns only where the group's driver holds a frame the socket refused (`multicast-send-hold`,
 /// the build's feature and the session's policy of that name on; under the policy off the send
-/// waits on the socket until it takes the frame, as zenoh-pico's does, which the tests opened
-/// with the policy off read with another thread freeing the socket), and
-/// the chain ends with the drop marker only where the session sends the stop fragment
-/// (`tx-fragment-credit`; without it the chain ends where it was cut, as zenoh-pico's does).
+/// waits on the socket until it takes the frame, as zenoh-pico's does, which
+/// `tests::group_congested` reads), and the chain ends with the drop marker only where the session
+/// sends the stop fragment (`tx-fragment-credit`; without it the chain ends where it was cut, as
+/// zenoh-pico's does).
 #[cfg(all(feature = "multicast-send-hold", feature = "tx-fragment-credit"))]
 mod cut {
     use std::sync::atomic::AtomicBool;
@@ -5422,11 +5560,10 @@ mod cut {
 
     /// A member's stack whose group socket can be made full: while it is, the socket takes nothing
     /// and answers would-block; otherwise it is the member's stack. It keeps each datagram it
-    /// takes, and each it refused, in order.
+    /// takes, in order.
     struct Gated {
         stack: MemberStack,
         full: Arc<AtomicBool>,
-        refused: Arc<Mutex<Vec<Vec<u8>>>>,
         wire: Arc<Mutex<Vec<Vec<u8>>>>,
         link: Arc<Mutex<Option<LinkHandle>>>,
     }
@@ -5442,7 +5579,6 @@ mod cut {
 
         fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
             if self.full.load(Ordering::SeqCst) {
-                self.refused.lock().unwrap().push(bytes.to_vec());
                 return ProgramSend::WouldBlock;
             }
             self.wire.lock().unwrap().push(bytes.to_vec());
@@ -5455,32 +5591,28 @@ mod cut {
     }
 
     /// A member over a [`Gated`] stack, whose lanes hold two batches each, one for a
-    /// chain and one for its stop, and whose group holds what its full socket refuses as its
-    /// `multicast-send-hold` says.
+    /// chain and one for its stop, and whose group holds what its full socket refuses.
     struct GatedMember {
         engine: EngineHold<Engine>,
         transport: TransportHold,
         full: Arc<AtomicBool>,
-        refused: Arc<Mutex<Vec<Vec<u8>>>>,
         wire: Arc<Mutex<Vec<Vec<u8>>>>,
         link: Arc<Mutex<Option<LinkHandle>>>,
     }
 
     impl GatedMember {
-        fn open(network: &Arc<Network>, member: u8, hold: MulticastSendHold) -> Self {
-            Self::open_with(network, member, hold, |_| {})
+        fn open(network: &Arc<Network>, member: u8) -> Self {
+            Self::open_with(network, member, |_| {})
         }
 
         /// [`Self::open`], its config changed by `change` before the open.
         fn open_with(
             network: &Arc<Network>,
             member: u8,
-            hold: MulticastSendHold,
             change: impl FnOnce(&mut crate::tests::Stated),
         ) -> Self {
             let own = Arc::new(Mutex::new(None));
             let full = Arc::new(AtomicBool::new(false));
-            let refused = Arc::new(Mutex::new(Vec::new()));
             let wire = Arc::new(Mutex::new(Vec::new()));
             let link = Arc::new(Mutex::new(None));
             let transport = AppTransport::over_port(
@@ -5492,7 +5624,6 @@ mod cut {
                         transport: Arc::clone(&own),
                     },
                     full: Arc::clone(&full),
-                    refused: Arc::clone(&refused),
                     wire: Arc::clone(&wire),
                     link: Arc::clone(&link),
                 },
@@ -5515,7 +5646,7 @@ mod cut {
             let mut policy = crate::engine::resolve_policy(&config);
             // Both values are in the domain of a build that carries the hold, as this module's.
             policy
-                .select_multicast_send_hold(hold)
+                .select_multicast_send_hold(MulticastSendHold::On)
                 .expect("the build carries the hold");
             let engine = Engine::open_stated_under(
                 app_links(SessionTransport::new(transport.clone(), &config.limits)),
@@ -5529,7 +5660,6 @@ mod cut {
                 engine,
                 transport,
                 full,
-                refused,
                 wire,
                 link,
             }
@@ -5538,18 +5668,6 @@ mod cut {
         /// The stack takes datagrams again and says so.
         fn writable(&self) {
             open_gate(&self.full, &self.link, &self.transport);
-        }
-
-        /// [`Self::writable`] from another thread, `after` from now, as a program's stack says
-        /// it is writable from its own while the session's caller waits in a send.
-        fn writable_after(&self, after: Duration) -> std::thread::JoinHandle<()> {
-            let full = Arc::clone(&self.full);
-            let link = Arc::clone(&self.link);
-            let transport = self.transport.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(after);
-                open_gate(&full, &link, &transport);
-            })
         }
     }
 
@@ -5560,9 +5678,6 @@ mod cut {
         let link = link.lock().unwrap().expect("the group was joined");
         let _ = transport.event(link, ProgramEvent::Writable);
     }
-
-    /// How long a test's socket stays full under a put that waits for it.
-    const FULL_FOR: Duration = Duration::from_millis(100);
 
     /// A reply a member's queryable makes while its group's socket is full and the group's link has
     /// no room left to keep it is refused to the queryable in its call (`ReplyError::NoRoom`), as
@@ -5585,7 +5700,7 @@ mod cut {
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
         // The datagram its full socket refuses is held for it, so a reply answered `Ok` leaves.
-        let second = GatedMember::open(&network, 2, MulticastSendHold::On);
+        let second = GatedMember::open(&network, 2);
         SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
         let answers: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
         let into = Arc::clone(&answers);
@@ -5705,7 +5820,7 @@ mod cut {
         let network = Arc::new(Network::default());
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = GatedMember::open_with(&network, 2, MulticastSendHold::On, |config| {
+        let second = GatedMember::open_with(&network, 2, |config| {
             config.limits = super::super::entity_tables::lowered(|l| {
                 l.select_max_pending_finals(Quota::at_most(2))
             });
@@ -5797,8 +5912,7 @@ mod cut {
         assert_eq!(
             second.engine.group_drops(),
             before + 1,
-            "one refused Final the row had no place for, of {asked} refused, the socket refusing {}",
-            second.refused.lock().unwrap().len()
+            "one refused Final the row had no place for, of {asked} refused"
         );
         assert!(asked >= 2, "the first refused Final is never dropped");
 
@@ -5828,7 +5942,7 @@ mod cut {
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
-        let first = GatedMember::open_with(&network, 1, MulticastSendHold::On, |config| {
+        let first = GatedMember::open_with(&network, 1, |config| {
             config.groups[0].profile.lease_ms = 180_000;
             config.groups[0].profile.join_interval_ms = 60_000;
         });
@@ -5856,7 +5970,7 @@ mod cut {
         );
         assert_eq!(
             first.engine.group_congestion_drops(),
-            crate::tests::group_stack::counted(0),
+            crate::tests::group_congested::counted(0),
             "CONTROL: the put's frame is held, not dropped"
         );
         let marked = row_due();
@@ -5876,7 +5990,7 @@ mod cut {
     #[test]
     fn a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
-        let first = GatedMember::open_with(&network, 1, MulticastSendHold::On, |config| {
+        let first = GatedMember::open_with(&network, 1, |config| {
             config.groups[0].profile.lease_ms = 180_000;
             config.groups[0].profile.join_interval_ms = 60_000;
         });
@@ -5910,7 +6024,7 @@ mod cut {
         use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
 
         let network = Arc::new(Network::default());
-        let first = GatedMember::open(&network, 1, MulticastSendHold::On);
+        let first = GatedMember::open(&network, 1);
         let engine: &Engine = &first.engine;
         // Where the first datagram `of` names left, in the order the socket took them.
         let at = |from: usize, of: &dyn Fn(&[u8]) -> bool| {
@@ -5983,50 +6097,6 @@ mod cut {
             first.wire.lock().unwrap().len(),
             "the Close is the last datagram of the session"
         );
-    }
-
-    /// Under the policy off, upstream's, a blocking put on a full socket returns only once the
-    /// socket takes its frame, as zenoh-pico's group send blocks on its socket: the frame is
-    /// neither held nor dropped. Another thread frees the socket, as a program's stack says it is
-    /// writable from its own. Turned red by a send place that keeps under the policy off (the
-    /// session's `multicast-send-hold` not told to it, `group_drive::ReadyDriver::over`), the put
-    /// then returning before the socket took its frame.
-    #[test]
-    fn without_the_hold_a_put_on_a_full_socket_returns_once_the_socket_takes_its_frame() {
-        let network = Arc::new(Network::default());
-        let first = GatedMember::open(&network, 1, MulticastSendHold::Off);
-        first.full.store(true, Ordering::SeqCst);
-        let freeing = first.writable_after(FULL_FOR);
-        let started = Instant::now();
-        let sent = first.engine.publish_on_wire_all(
-            "demo/group/waited",
-            &WireKey::literal(),
-            b"waited-for-the-socket",
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Block),
-        );
-        let took = started.elapsed();
-        freeing.join().expect("the socket is freed");
-        assert!(sent.is_ok(), "the put is taken: {sent:?}");
-        assert!(
-            carried(&first.refused, b"waited-for-the-socket"),
-            "CONTROL: the full socket refused the put's frame first"
-        );
-        assert!(
-            took >= FULL_FOR,
-            "the put returned after {took:?}, before the socket took its frame"
-        );
-        assert!(
-            carried(&first.wire, b"waited-for-the-socket"),
-            "the frame left once the socket took datagrams"
-        );
-        assert_eq!(
-            first.engine.group_congestion_drops(),
-            crate::tests::group_stack::counted(0),
-            "a put that waited for the socket is no drop"
-        );
-        SessionDrive::close(&*first.engine);
     }
 
     /// A JOIN asked from a thread that is not the reader, while the read task holds the reader's
@@ -6120,7 +6190,7 @@ mod cut {
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         let heard = subscribe(&second, "demo/group/**");
         // The first's JOIN at its open admits it at the second, which reads its frames from then.
-        let first = GatedMember::open(&network, 1, MulticastSendHold::On);
+        let first = GatedMember::open(&network, 1);
         eventually("the second to list the first", || {
             second.group_member_zids() == [vec![1u8; 4]]
         });
@@ -6137,7 +6207,7 @@ mod cut {
         assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
         assert_eq!(
             first.engine.group_congestion_drops(),
-            crate::tests::group_stack::counted(1),
+            crate::tests::group_congested::counted(1),
             "the chain found no room for a fragment"
         );
 
@@ -6214,64 +6284,6 @@ mod cut {
             "the JOIN of the open and the one asked during the cut: {joins}"
         );
     }
-
-    /// Under the policy off, a droppable put of a chain on a full socket waits for the socket at
-    /// each fragment rather than cutting the chain: the socket refuses the first fragment once,
-    /// and once another thread frees it the whole chain leaves, one sequence number after
-    /// another, with no drop marker, and nothing is counted dropped. Turned red by a driver that
-    /// holds or drops under the policy off, the chain then cut with the marker as under the
-    /// policy on.
-    #[test]
-    fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
-        let network = Arc::new(Network::default());
-        let first = GatedMember::open(&network, 1, MulticastSendHold::Off);
-        first.full.store(true, Ordering::SeqCst);
-        let freeing = first.writable_after(FULL_FOR);
-        let started = Instant::now();
-        let sent = first.engine.publish_on_wire_all(
-            "demo/group/large",
-            &WireKey::literal(),
-            &LARGE,
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Drop),
-        );
-        let took = started.elapsed();
-        freeing.join().expect("the socket is freed");
-        assert!(sent.is_ok(), "the put is taken: {sent:?}");
-        assert!(
-            took >= FULL_FOR,
-            "the put returned after {took:?}, before the socket took its chain"
-        );
-        assert_eq!(
-            fragments_on(&first.refused).len(),
-            1,
-            "CONTROL: the full socket refused the chain's first fragment, once"
-        );
-        assert_eq!(
-            first.engine.group_congestion_drops(),
-            crate::tests::group_stack::counted(0),
-            "a chain that waited for the socket is no drop"
-        );
-        SessionDrive::close(&*first.engine);
-
-        let fragments = fragments_on(&first.wire);
-        let (last, run) = fragments
-            .split_last()
-            .expect("the chain's fragments were sent");
-        assert!(
-            !last.1 && !last.2 && run.iter().all(|(_, more, dropped)| *more && !*dropped),
-            "the chain ends with its last fragment, and none is the drop marker: {fragments:?}"
-        );
-        assert!(
-            fragments.len() > LARGE.len() / BATCH,
-            "the chain was sent whole: {fragments:?}"
-        );
-        assert!(
-            fragments.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
-            "one sequence number after another: {fragments:?}"
-        );
-    }
 }
 
 /// What wakes a read of a session that holds a group: the group's next datagram, which the read
@@ -6280,7 +6292,6 @@ mod cut {
 mod woken {
     use wz_capi_port::SessionApi;
     use wz_runtime_coop::ClockSource;
-    use wz_session_core::policy::{GroupTxCoalesce, SessionPolicy};
 
     use super::*;
 
@@ -6333,16 +6344,6 @@ mod woken {
         clock: C,
         idle_wait_ms: u32,
     ) -> (EngineHold<Session<AppLinks, C>>, Arc<Alone>, TransportHold) {
-        open_alone_under(clock, idle_wait_ms, None)
-    }
-
-    /// [`open_alone`], its session under the policies its config resolves to, or, where
-    /// `coalesce` names one, under the default policies with that `group-tx-coalesce`.
-    fn open_alone_under<C: ClockSource + Clone + 'static>(
-        clock: C,
-        idle_wait_ms: u32,
-        coalesce: Option<GroupTxCoalesce>,
-    ) -> (EngineHold<Session<AppLinks, C>>, Arc<Alone>, TransportHold) {
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
@@ -6351,17 +6352,8 @@ mod woken {
         let transport =
             AppTransport::over_port(AppLinkTable::new(), AlonePort(Arc::clone(&stack)), None);
         let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
-        let engine = match coalesce {
-            None => Session::open_stated(links, clock, host::Entropy, config),
-            Some(coalesce) => {
-                let mut policy = SessionPolicy::defaults();
-                policy
-                    .select_group_tx_coalesce(coalesce)
-                    .expect("the test build keeps every value of group-tx-coalesce in its domain");
-                Session::open_stated_under(links, clock, host::Entropy, config, policy)
-            }
-        }
-        .expect("the member joins");
+        let engine =
+            Session::open_stated(links, clock, host::Entropy, config).expect("the member joins");
         (engine, stack, transport)
     }
 
@@ -6595,100 +6587,6 @@ mod woken {
             .is_some_and(|datagram| datagram.ends_with(b"plain")));
         drop(sent);
         drop(hold);
-        SessionDrive::close(&*member);
-    }
-
-    /// With `group-tx-coalesce` off, a put made while a read waits on the group's socket is written
-    /// by the putting thread before the put returns: the read, on a thread of its own, has no part
-    /// in it, and the datagram it waits for ends its wait after.
-    #[test]
-    fn a_put_made_while_a_read_waits_is_written_by_the_putting_thread() {
-        let (member, stack, transport) =
-            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::Off));
-        let link = stack.link.lock().unwrap().expect("the group was joined");
-        let waits_before = member.takes.polls.load(Ordering::SeqCst);
-        let reading = {
-            let member = member.clone();
-            std::thread::spawn(move || {
-                SessionDrive::read(&*member, false).expect("the session is open");
-            })
-        };
-        // The put is made once the read made its wait on the inputs, however long its thread
-        // takes to reach it.
-        eventually("the read to wait on its inputs", || {
-            member.takes.polls.load(Ordering::SeqCst) > waits_before
-        });
-        let started = Instant::now();
-        put(&member, "demo/group/now", b"while-a-read-waits");
-        let took = started.elapsed();
-        assert!(
-            stack
-                .sent
-                .lock()
-                .unwrap()
-                .last()
-                .is_some_and(|datagram| datagram.ends_with(b"while-a-read-waits")),
-            "written before the put returned"
-        );
-        assert_eq!(
-            stack.threads.lock().unwrap().last(),
-            Some(&std::thread::current().id()),
-            "by the putting thread"
-        );
-        assert!(
-            took < Duration::from_millis(1_000),
-            "the put took {took:?}, as long as a read's wait"
-        );
-        transport
-            .received(link, &[0u8; 4], Some(source(9).as_str()))
-            .expect("handed in");
-        reading.join().expect("the read");
-        SessionDrive::close(&*member);
-    }
-
-    /// With `group-tx-coalesce` on, a put made while a read waits leaves its frame open for that
-    /// read,
-    /// whose next step, which the frame's wake asks for, writes it: the datagram is written by the
-    /// read's thread, after the put returned. Turned red by a put that sends its own frame while a
-    /// read waits (`GroupTx::coalesces`), or a frame left open that no step of the read sends
-    /// (`RowWake::arm`, `RowSends::tx`).
-    #[cfg(wz_tx_coalesce)]
-    #[test]
-    fn coalescing_a_put_made_while_a_read_waits_is_written_by_the_read() {
-        let (member, stack, transport) =
-            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::On));
-        let link = stack.link.lock().unwrap().expect("the group was joined");
-        let reading = {
-            let member = member.clone();
-            std::thread::spawn(move || {
-                SessionDrive::read(&*member, false).expect("the session is open");
-            })
-        };
-        let reader = reading.thread().id();
-        // Only a read that waits on the session's wake has the put leave its frame open
-        // (`GroupTx::coalesces`): the put is made once the read is in that wait, however long the
-        // read's thread takes to reach it.
-        eventually("the read to wait on the session's wake", || {
-            member.a_read_waits_on_the_wake()
-        });
-        put(&member, "demo/group/now", b"left-for-the-read");
-        eventually("the read to write the put", || {
-            stack
-                .sent
-                .lock()
-                .unwrap()
-                .last()
-                .is_some_and(|datagram| datagram.ends_with(b"left-for-the-read"))
-        });
-        assert_eq!(
-            stack.threads.lock().unwrap().last(),
-            Some(&reader),
-            "by the read's thread"
-        );
-        transport
-            .received(link, &[0u8; 4], Some(source(9).as_str()))
-            .expect("handed in");
-        reading.join().expect("the read");
         SessionDrive::close(&*member);
     }
 
@@ -9619,15 +9517,13 @@ mod shared_memory {
 #[cfg(wz_tx_coalesce)]
 mod tx_coalesce {
     use super::*;
+    use crate::CoopLinks;
+    use wz_runtime_coop::ClockSource;
     use wz_session_core::policy::{GroupTxCoalesce, SessionPolicy};
     use wz_session_core::qos::CongestionControl;
 
     /// The payloads put, each told apart in the datagrams that carry it.
     const PUTS: [&[u8]; 3] = [b"coalesce-first", b"coalesce-second", b"coalesce-third"];
-
-    /// How long the puts may take to leave once the last is made: well under the beacon interval
-    /// of [`open_quiet`]'s group, so only a step the puts themselves asked for meets it.
-    const LEAVE_WITHIN: Duration = Duration::from_secs(1);
 
     /// Member 1's session under `coalesce`, on a group whose beacons and keep-alives are seconds
     /// apart, so no step of the session's own cadence sends what the puts left open.
@@ -9644,7 +9540,10 @@ mod tx_coalesce {
     }
 
     /// Put `payload` on the group.
-    fn put(session: &Engine, payload: &[u8]) {
+    fn put<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+        session: &Session<L, C>,
+        payload: &[u8],
+    ) {
         let sent = session.publish_on_wire_all(
             "demo/group/coalesce",
             &WireKey::literal(),
@@ -9695,38 +9594,102 @@ mod tx_coalesce {
         SessionDrive::close(&*session);
     }
 
-    /// Puts made while the session's read task waits leave in the order they were made, within
-    /// [`LEAVE_WITHIN`] of the last, under either value of the policy; with it on they
-    /// leave at the step of the read the first one woke, which a group whose own cadence is
-    /// seconds apart meets only so. The CONTROL is the policy off. Turned red by a frame left open
-    /// that wakes no read (`RowWake::arm` from `GroupTx::push`), a step that does not send it
-    /// (`RowSends::tx`), or puts reordered.
+    /// Puts made while a read of the session waits on its wake leave in the order they were made:
+    /// with the policy off each is on the group as it returns, and with it on none is while the
+    /// read waits, and the read, whose wait their frame ends with no time of the clock spent,
+    /// writes them in one datagram. The puts are made inside the read's wait, where another
+    /// thread's come. Turned red by a put that sends its own frame while a read waits
+    /// (`GroupTx::coalesces`), a frame left open that ends no wait (`RowWake::arm` from
+    /// `GroupTx::push`), a step that does not send it (`RowSends::tx`), or puts reordered. Run
+    /// under each seed of `SEEDS`.
     #[test]
     fn puts_made_while_the_read_waits_leave_in_order_at_its_next_step() {
+        use std::cell::RefCell;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use std::rc::Rc;
+
+        use super::super::sim::{Sim, SimUdpSocket, SESSION_HOST};
+        use super::super::world_group::{open_member_under, GROUP_AT};
+        use wz_runtime_coop::udp_link::DatagramSocket;
+
         for coalesce in [GroupTxCoalesce::Off, GroupTxCoalesce::On] {
-            let network = Arc::new(Network::default());
-            let session = open_quiet(&network, coalesce);
-            SessionDrive::start_read_task(&*session).expect("the read task starts");
-            // The read's first passes, the join's own sends among them, end before the puts.
-            std::thread::sleep(Duration::from_millis(100));
-            for payload in PUTS {
-                put(&session, payload);
-            }
-            let last = Instant::now();
-            eventually("every put to leave", || {
-                placed(&network).iter().all(Option::is_some)
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    1,
+                    |config| {
+                        config.groups[0].profile.lease_ms = 180_000;
+                        config.groups[0].profile.join_interval_ms = 60_000;
+                        config.idle_wait_ms = 5_000;
+                    },
+                    |policy| {
+                        policy.select_group_tx_coalesce(coalesce).expect(
+                            "the test build keeps every value of group-tx-coalesce in its domain",
+                        );
+                    },
+                );
+                let at = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+                let ear = SimUdpSocket::bind(SocketAddr::new(at, GROUP_AT.port()))
+                    .expect("a host of its own");
+                ear.receive_group(GROUP_AT);
+                // The datagrams the group was sent since the last call.
+                let heard = Rc::new(move || {
+                    let mut buf = vec![0; usize::from(u16::MAX)];
+                    let mut heard = Vec::new();
+                    while let Ok(Some(got)) = ear.try_recv(&mut buf) {
+                        heard.push(buf[..got.len].to_vec());
+                    }
+                    heard
+                });
+                let in_the_calls = Rc::new(RefCell::new(None));
+                sim.spend_idle_waits();
+                let (putting, hears, kept) =
+                    (session.clone(), Rc::clone(&heard), Rc::clone(&in_the_calls));
+                sim.beside_idle_wait(
+                    || true,
+                    move || {
+                        for payload in PUTS {
+                            put(&*putting, payload);
+                        }
+                        *kept.borrow_mut() = Some(hears());
+                    },
+                );
+                let started = sim.clock().now_us();
+                SessionDrive::read(&*session, false).expect("the session is open");
+                let spent = sim.clock().now_us() - started;
+                let in_the_calls = in_the_calls
+                    .take()
+                    .expect("CONTROL: the read waited, and the puts were made in its wait");
+                let by_the_read = heard();
+                let leaves = if coalesce == GroupTxCoalesce::On {
+                    assert!(in_the_calls.is_empty(), "left open for the read");
+                    assert_eq!(spent, 0, "the frame ended the read's wait");
+                    assert_eq!(by_the_read.len(), 1, "one frame holds the puts");
+                    by_the_read
+                } else {
+                    assert!(by_the_read.is_empty(), "nothing is left for the read");
+                    assert_eq!(in_the_calls.len(), PUTS.len(), "a datagram a put");
+                    in_the_calls
+                };
+                let places: Vec<(usize, usize)> = PUTS
+                    .iter()
+                    .filter_map(|payload| {
+                        leaves.iter().enumerate().find_map(|(index, datagram)| {
+                            let mut runs = datagram.windows(payload.len());
+                            runs.position(|run| run == *payload)
+                                .map(|byte| (index, byte))
+                        })
+                    })
+                    .collect();
+                assert_eq!(places.len(), PUTS.len(), "{coalesce:?}: every put left");
+                assert!(
+                    places.windows(2).all(|pair| pair[0] < pair[1]),
+                    "{coalesce:?}: in the order they were made: {places:?}"
+                );
+                SessionDrive::close(&*session);
             });
-            let waited = last.elapsed();
-            assert!(
-                waited < LEAVE_WITHIN,
-                "{coalesce:?}: the puts left {waited:?} after the last"
-            );
-            let placed: Vec<(usize, usize)> = placed(&network).into_iter().flatten().collect();
-            assert!(
-                placed.windows(2).all(|pair| pair[0] < pair[1]),
-                "{coalesce:?}: the puts leave in the order they were made: {placed:?}"
-            );
-            SessionDrive::close(&*session);
         }
     }
 }
@@ -9780,7 +9743,14 @@ mod searches {
             };
             let bare_put = || {
                 assert_eq!(
-                    member.put_as_door(filter, b"v", FilteredWrite::Bare(facts)),
+                    member.put_as_door(
+                        filter,
+                        b"v",
+                        FilteredWrite::Bare(
+                            facts,
+                            wz_session_core::publish_options::WriteOwn::NONE
+                        )
+                    ),
                     FilteredPut::Sent(Ok(0))
                 );
             };

@@ -36,6 +36,11 @@
 //! which the public doors call and nothing else (`vendor/zenoh-pico/src/api/api.c` @
 //! `return _zp_read(_Z_RC_IN_VAL(zs), opt.single_read);`), against wz's single-threaded build.
 //!
+//! The third driver scouts and opens a client that scouts, over a config whose scouting timeout or
+//! `what` is a text: the ones zenoh-pico's `strtoul` reads whole, and the ones it stops inside or
+//! wraps. Its scouting locator is one neither library scouts on, so no window opens and nothing is
+//! sent or waited for, whatever budget a text is read as.
+//!
 //! The reference arm's content is asserted before the equality: two drivers that failed alike
 //! print equal lines.
 
@@ -49,6 +54,7 @@ use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, compile_pico_program, graceful_terminate,
     spawn_on_ephemeral_port, wz_ap_demo_binary, zenoh_pico_library_dir, PicoHeaderArm,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 /// The multi-threaded driver. `argv[1]` is the demo's endpoint.
 const MT_DRIVER_SRC: &str = r#"
@@ -264,6 +270,99 @@ int main(int argc, char **argv) {
 }
 "#;
 
+/// The scouting texts. Each case is a `z_scout` with no options, a `z_open` of a client with
+/// nowhere to dial, and a `z_scout` whose options state both numbers, over a config that holds the
+/// text; the line of a text no whole number of its key opens with `unreadable`.
+const SCOUT_DRIVER_SRC: &str = r#"
+#include <stdio.h>
+#include <zenoh-pico.h>
+
+typedef struct { int hellos; int drops; } seen_t;
+
+static void hear(z_loaned_hello_t *hello, void *context) { (void)hello; ((seen_t *)context)->hellos++; }
+static void let_go(void *context) { ((seen_t *)context)->drops++; }
+
+typedef struct {
+    const char *what; /* the line's first word */
+    const char *name;
+    uint8_t key;
+    const char *text;
+} case_t;
+
+#define TIMEOUT Z_CONFIG_SCOUTING_TIMEOUT_KEY
+#define ROLES Z_CONFIG_SCOUTING_WHAT_KEY
+static const case_t CASES[] = {
+    {"readable", "timeout-digits", TIMEOUT, "250"},
+    {"readable", "timeout-empty", TIMEOUT, ""},
+    {"readable", "timeout-spaces", TIMEOUT, "  "},
+    {"readable", "timeout-white-space-before", TIMEOUT, " \t\n\v\f\r250"},
+    {"readable", "timeout-space-after", TIMEOUT, "250 "},
+    {"readable", "timeout-plus", TIMEOUT, "+250"},
+    {"readable", "timeout-zeros", TIMEOUT, "0250"},
+    {"readable", "timeout-most", TIMEOUT, "4294967295"},
+    {"readable", "what-each", ROLES, "7"},
+    {"readable", "what-none", ROLES, "0"},
+    {"readable", "what-empty", ROLES, ""},
+    {"readable", "what-space-before", ROLES, " 3"},
+    {"readable", "what-zeros", ROLES, "003"},
+    {"unreadable", "timeout-unit", TIMEOUT, "250ms"},
+    {"unreadable", "timeout-word", TIMEOUT, "ms"},
+    {"unreadable", "timeout-two", TIMEOUT, "2 50"},
+    {"unreadable", "timeout-hex", TIMEOUT, "0x10"},
+    {"unreadable", "timeout-sign", TIMEOUT, "+"},
+    {"unreadable", "timeout-negative", TIMEOUT, "-1"},
+    {"unreadable", "timeout-past-32-bits", TIMEOUT, "4294967296"},
+    {"unreadable", "timeout-past-64-bits", TIMEOUT, "18446744073709551616"},
+    {"unreadable", "what-trailing", ROLES, "3x"},
+    {"unreadable", "what-word", ROLES, "router"},
+    {"unreadable", "what-negative", ROLES, "-1"},
+    {"unreadable", "what-past-a-byte", ROLES, "256"},
+};
+
+static void stating(z_owned_config_t *cfg, const case_t *c) {
+    z_config_default(cfg);
+    /* No scout of either library runs on a tcp locator, whose port here is none, so no window
+       opens. */
+    zp_config_insert(z_loan_mut(*cfg), Z_CONFIG_MULTICAST_LOCATOR_KEY, "tcp/224.0.0.224:0");
+    if (zp_config_insert(z_loan_mut(*cfg), c->key, c->text) != Z_OK) {
+        printf("insert-refused %s\n", c->name);
+    }
+}
+
+static void scout(const char *line, const case_t *c, const z_scout_options_t *options) {
+    seen_t seen = {0, 0};
+    z_owned_config_t cfg;
+    stating(&cfg, c);
+    z_owned_closure_hello_t closure;
+    z_closure(&closure, hear, let_go, &seen);
+    z_result_t rc = z_scout(z_move(cfg), z_move(closure), options);
+    printf("%s %s rc=%d hellos=%d drops=%d\n", line, c->name, (int)rc, seen.hellos, seen.drops);
+}
+
+int main(void) {
+    z_scout_options_t options = {0};
+    options.timeout_ms = 1;
+    options.what = Z_WHAT_ROUTER;
+    for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+        const case_t *c = &CASES[i];
+        char line[32];
+        snprintf(line, sizeof(line), "%s-scout", c->what);
+        scout(line, c, NULL);
+        z_owned_config_t cfg;
+        stating(&cfg, c);
+        z_owned_session_t s;
+        z_result_t rc = z_open(&s, z_move(cfg), NULL);
+        printf("%s-open %s rc=%d live=%d\n", c->what, c->name, (int)rc, (int)z_internal_check(s));
+        if (rc == Z_OK) {
+            z_drop(z_move(s));
+        }
+        scout("options-scout", c, &options);
+    }
+    printf("DONE\n");
+    return 0;
+}
+"#;
+
 /// Compile `source` in `dir` against `includes`, linked to `link` in `libdir`; the reference arm is
 /// compiled with `WZ_DRIVER_REFERENCE`, which reaches the library's internal transport calls.
 fn compile_arm(
@@ -416,8 +515,20 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
             .map(|write| format!("{write}-unnamed-congestion rc={code}"))
             .collect()
     };
-    assert_eq!(reference_unnamed, each("0"), "CONTROL: zenoh-pico's");
-    assert_eq!(wz_unnamed, each("-75"), "wz's");
+    each_its_own(
+        &[
+            JudgedCell::named("z_put 0 scene-unnamed-congestion"),
+            JudgedCell::named("z_delete 0 scene-unnamed-congestion"),
+        ],
+        Answer {
+            said: reference_unnamed,
+            own: each("0"),
+        },
+        Answer {
+            said: wz_unnamed,
+            own: each("-75"),
+        },
+    );
     assert_arms_agree(&wz, &reference, "a closed session's doors");
 }
 
@@ -469,4 +580,91 @@ fn the_program_driven_reads_answer_as_zenoh_pico_does() {
     let wz = run_against_demo(&wz_driver, Some("dial"), "udp", "wz");
     assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
     assert_arms_agree(&wz, &reference, "a datagram client's program-driven reads");
+}
+
+/// What the lines of `out` that open with `line` answer, each without the name of its case.
+fn answers_of(out: &str, line: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|said| said.strip_prefix(line)?.trim_start().split_once(' '))
+        .map(|(_, answer)| answer.to_owned())
+        .collect()
+}
+
+/// A scouting timeout or `what` that is text zenoh-pico's `strtoul` reads whole scouts and opens as
+/// it does there, and one it stops inside or wraps is held on each arm to that library's own code:
+/// zenoh-pico scouts for the number it made of the text, and wz refuses the text, `Z_EINVAL`, the
+/// cell `z_scout 0 scene-unreadable-number` and the cell `z_open 0 scene-unreadable-number`. A
+/// scout whose options state the two numbers reads neither text on either arm.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "cc-compiles a driver against both libraries and runs each; run by run-ci Layer E"]
+fn a_scouts_config_numbers_are_read_whole_or_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let includes = PicoHeaderArm::MultiThreaded.include_dirs();
+    let reference_driver = compile_arm(
+        &dir.path().join("reference"),
+        SCOUT_DRIVER_SRC,
+        &includes,
+        &zenoh_pico_library_dir(),
+        "zenohpico",
+        true,
+    );
+    let cdylib = PicoHeaderArm::MultiThreaded.wz_cdylib();
+    let wz_driver = compile_arm(
+        &dir.path().join("wz"),
+        SCOUT_DRIVER_SRC,
+        &includes,
+        cdylib.parent().expect("the cdylib has a parent"),
+        "wz_capi_pico",
+        false,
+    );
+    let reference = run_driver(&reference_driver, &[], "reference");
+    let wz = run_driver(&wz_driver, &[], "wz");
+    assert_reference_reached(
+        &reference,
+        &[
+            "readable-scout timeout-digits rc=0 hellos=0 drops=1",
+            "unreadable-scout timeout-unit rc=0 hellos=0 drops=1",
+            "options-scout timeout-unit rc=0 hellos=0 drops=1",
+            "DONE",
+        ],
+    );
+
+    let unreadable = answers_of(&reference, "unreadable-scout").len();
+    let each = |answer: &str| vec![answer.to_owned(); unreadable];
+    // The window never opens, so zenoh-pico's scout answers success for the closure it let go of.
+    each_its_own(
+        &[JudgedCell::named("z_scout 0 scene-unreadable-number")],
+        Answer {
+            said: answers_of(&reference, "unreadable-scout"),
+            own: each("rc=0 hellos=0 drops=1"),
+        },
+        Answer {
+            said: answers_of(&wz, "unreadable-scout"),
+            own: each("rc=-75 hellos=0 drops=1"),
+        },
+    );
+    // zenoh-pico's open finds nobody, `_Z_ERR_SCOUT_NO_RESULTS`.
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-unreadable-number")],
+        Answer {
+            said: answers_of(&reference, "unreadable-open"),
+            own: each("rc=-87 live=0"),
+        },
+        Answer {
+            said: answers_of(&wz, "unreadable-open"),
+            own: each("rc=-75 live=0"),
+        },
+    );
+    let as_one = |out: &str| -> String {
+        out.lines()
+            .filter(|line| !line.starts_with("unreadable-"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_arms_agree(
+        &as_one(&wz),
+        &as_one(&reference),
+        "a scout's config numbers",
+    );
 }

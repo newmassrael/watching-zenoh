@@ -36,6 +36,8 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+use super::ended_look::hold_the_ended_look;
 use super::get::remote_get;
 use super::get::{ask, Leg};
 use super::sim::{
@@ -2493,46 +2495,6 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
     });
 }
 
-/// How long the reads' thread is given to step a link's end, of the host's time.
-#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
-const END_STEPPED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// A read held before its look at a link whose session its step ended (`hold_the_ended_look`).
-#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
-struct EndedLook {
-    ended: std::sync::mpsc::Receiver<()>,
-    look: std::sync::mpsc::Sender<()>,
-}
-
-#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
-impl EndedLook {
-    /// Wait until the read stepped the end, the face's send place let go of by that step.
-    fn ended(&self) {
-        self.ended
-            .recv_timeout(END_STEPPED_WITHIN)
-            .expect("the read steps the end of the face's link");
-    }
-
-    /// Let the read look at the loss.
-    fn goes_on(&self) {
-        let _ = self.look.send(());
-    }
-}
-
-/// Hold the next read of `session` that steps a link's end before its look at that loss: where a
-/// send that takes the face's place holds it as the face goes. A send that holds it before holds
-/// the step back for its write (`DirectSink::sends`).
-#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
-fn hold_the_ended_look(session: &IpEngine) -> EndedLook {
-    let (ended, ends) = std::sync::mpsc::channel();
-    let (look, looks) = std::sync::mpsc::channel::<()>();
-    session.takes.before_ended_look.set(Box::new(move || {
-        let _ = ended.send(());
-        let _ = looks.recv();
-    }));
-    EndedLook { ended: ends, look }
-}
-
 /// A link taken while a send still holds the parts of the last link of the one row the listener
 /// has room for is refused, as one past `max_faces` is: a row whose last link's parts are held is
 /// not a free place, the read waits for no send, and a face never waits for one
@@ -2586,7 +2548,7 @@ fn a_link_taken_while_its_only_row_holds_the_last_links_parts_is_refused_and_the
         // Dialled once the held face went, and read on the read's thread, which outlives the hold.
         let refused = std::sync::OnceLock::new();
         std::thread::scope(|scope| {
-            let look = hold_the_ended_look(session);
+            let look = hold_the_ended_look(&session.takes);
             first.send(super::Command::Close);
             let going = scope.spawn(|| reads_until(&|| session.faces_up() == 0));
             look.ended();
@@ -2671,7 +2633,7 @@ fn a_link_taken_while_the_first_free_row_holds_the_last_links_parts_takes_the_ne
             }
         };
         let second = std::thread::scope(|scope| {
-            let look = hold_the_ended_look(session);
+            let look = hold_the_ended_look(&session.takes);
             first.send(super::Command::Close);
             let going = scope.spawn(|| reads_until(&|| session.faces_up() == 0));
             look.ended();
@@ -3443,9 +3405,12 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             )),
         );
         sim.turns_to_rest();
-        let bare = FilteredWrite::Bare(crate::tests::facts_of(
-            wz_session_core::publish_options::QosLevels::of_plain(&params),
-        ));
+        let bare = FilteredWrite::Bare(
+            crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                &params,
+            )),
+            wz_session_core::publish_options::WriteOwn::NONE,
+        );
         let prepared = || listener.takes.prepared.load(Ordering::SeqCst);
         let ways = || listener.takes.ways.load(Ordering::SeqCst);
 
@@ -3591,9 +3556,12 @@ fn prepared_lane_of(seed: u64, faces: u8) {
         )),
     );
     sim.turns_to_rest();
-    let bare = FilteredWrite::Bare(crate::tests::facts_of(
-        wz_session_core::publish_options::QosLevels::of_plain(&params),
-    ));
+    let bare = FilteredWrite::Bare(
+        crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+            &params,
+        )),
+        wz_session_core::publish_options::WriteOwn::NONE,
+    );
     let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
     let takes = &listener.takes;
 
@@ -3835,9 +3803,12 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
             )),
         );
         sim.turns_to_rest();
-        let bare = FilteredWrite::Bare(crate::tests::facts_of(
-            wz_session_core::publish_options::QosLevels::of_plain(&params),
-        ));
+        let bare = FilteredWrite::Bare(
+            crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                &params,
+            )),
+            wz_session_core::publish_options::WriteOwn::NONE,
+        );
         let heard_each = || {
             let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
             each.sort_unstable();

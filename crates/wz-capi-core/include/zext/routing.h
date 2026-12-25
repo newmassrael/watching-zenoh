@@ -322,9 +322,19 @@ typedef struct zext_get_options_t {
 
 /* A liveliness get's options beside upstream's.
  *
- * ended as a get's (get-options). A snapshot is asked of links, never of one
- * node, so a destination is ZEXT_ERR_UNSUPPORTED; fallback, reserved and
- * reserved_size as a get's.
+ * ended as a get's (get-options); reserved and reserved_size as a get's.
+ *
+ * destination (get-to-peer): the one node the tokens are asked of, by its
+ * zenoh id: they are asked on the link to that node alone, and are the
+ * session's own where it names the session. A node the session has no link to
+ * is not asked, and the get ends with no reply. NULL asks every node, as
+ * zenoh-pico does; the policy and the refusals are a get's destination's. A
+ * session in the router role answers the tokens of every node from its own
+ * tables, so there it is ZEXT_ERR_UNSUPPORTED. Since revision
+ * @abi-revision(liveliness-get-to-a-node).
+ *
+ * fallback: any but 0 is ZEXT_ERR_UNSUPPORTED. It is for a get asked of a
+ * multicast group, and no liveliness get is.
  *
  * links (switch-doors): the links the snapshot's Interest is sent on, as a
  * get's set; a set of no slot states none, and the snapshot is asked of every

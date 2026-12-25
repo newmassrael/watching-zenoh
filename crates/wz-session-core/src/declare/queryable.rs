@@ -18,8 +18,6 @@ use crate::bounded::{Profile, Storage};
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "alloc")]
 use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
@@ -1135,32 +1133,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         );
     }
 
-    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration
-    /// as it is decoded where its frame lies.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
-        body: &DeclareVariant<'f>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&QuerierCriterion) -> bool,
-    ) {
-        let (peer, lent) = peer.into_lent();
-        let keys = lent.keys();
-        self.0.dispatch_declare_view_with_local(
-            KIND,
-            &mut peer.0,
-            keys,
-            body,
-            peer_keyexpr_table,
-            crate::declare::remote::Reads::every(super::remote::LocalMatch::new(&querier_half(
-                local_matching,
-            ))),
-            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
-        );
-    }
-
     /// Drain a `Vec<NetworkMessage>` (typically the `FramePayload.messages` field the
     /// production driver loop surfaces) through [`Self::dispatch_declare`].
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
@@ -1233,7 +1205,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
 
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
-    /// What it did to the table, the rows it moved read against `watches`.
+    /// Whether it moved what the session reads the peer's declarations for, its rows read against
+    /// `watches`.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1242,7 +1215,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: super::remote::LocalMatch<'_>,
         watches: crate::declare::remote::Watches<'_>,
-    ) -> crate::declare::remote::Told {
+    ) -> bool {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
         self.0.dispatch_record_of_kind(

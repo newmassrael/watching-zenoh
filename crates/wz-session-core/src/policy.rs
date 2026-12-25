@@ -941,16 +941,16 @@ mod tests {
         zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
-        zenoh_rule!(RequestTarget, Omit, Carry);
+        zenoh_rule!(RequestTarget, Carry, Omit);
         zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
         zenoh_rule!(LivelinessInterestQos, Omit, Carry);
         zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
     }
 
-    /// A session's query form is its `request-target` and its `consolidation-numbering`:
-    /// zenoh-pico's omits the asker's target and numbers `none` 0, zenoh's carries it and numbers
-    /// the default 0 where the build carries the capability. Turned red by a form that reads
-    /// another policy, or a default that carries or numbers as zenoh does.
+    /// A session's query form is its `request-target` and its `consolidation-numbering`: the
+    /// default carries the asker's target as its policy's default says, and numbers `none` 0;
+    /// zenoh's numbers the default 0 where the build carries the capability. Turned red by a form
+    /// that reads another policy, or a default that numbers as zenoh.
     #[test]
     fn a_query_form_is_the_target_and_numbering_its_policy_states() {
         let defaults = SessionPolicy::defaults();
@@ -959,24 +959,24 @@ mod tests {
             QueryForm::of(&defaults).numbering,
             defaults.consolidation_numbering()
         );
-        if !RequestTarget::STATED && !ConsolidationNumbering::STATED {
-            assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
-            assert!(
-                !QueryForm::DEFAULT.carries_target(),
-                "zenoh-pico's omits it"
-            );
+        assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
+        assert_eq!(
+            QueryForm::DEFAULT.carries_target(),
+            RequestTarget::DEFAULT == RequestTarget::Carry
+        );
+        if !ConsolidationNumbering::STATED {
             assert_eq!(
                 QueryForm::DEFAULT.numbering,
                 ConsolidationNumbering::NoneAtZero,
                 "zenoh-pico's numbers none 0"
             );
         }
-        if RequestTarget::DOMAIN.contains(RequestTarget::Carry) {
+        if RequestTarget::DOMAIN.contains(RequestTarget::Omit) {
             let mut policy = SessionPolicy::defaults();
             policy
-                .select_request_target(RequestTarget::Carry)
+                .select_request_target(RequestTarget::Omit)
                 .expect("inside the domain");
-            assert!(QueryForm::of(&policy).carries_target());
+            assert!(!QueryForm::of(&policy).carries_target());
         }
         if ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::AutoAtZero) {
             let mut policy = SessionPolicy::defaults();
@@ -1601,13 +1601,12 @@ mod tests {
                     UnwritableReply::Refuse
                 );
             }
-            if !RequestTarget::STATED && !RequestTarget::own_allowance_stated(pico) {
-                assert!(RequestTarget::DOMAIN.contains(RequestTarget::Omit));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).request_target(),
-                    RequestTarget::Omit
-                );
-            }
+            // No original states a value of its own: cell `Z_QUERY_TARGET_ALL 0 scene` and cell
+            // `Z_QUERY_TARGET_ALL_COMPLETE 0 scene`.
+            assert_eq!(
+                SessionPolicy::of_original(pico).request_target(),
+                RequestTarget::DEFAULT
+            );
             if !ConsolidationNumbering::STATED
                 && !ConsolidationNumbering::own_allowance_stated(pico)
             {
@@ -1973,7 +1972,6 @@ mod tests {
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(UnwritableReply, UnwritableReply::Refuse);
-        pico!(RequestTarget, RequestTarget::Omit);
         pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);

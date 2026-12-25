@@ -191,6 +191,7 @@ wz-capi-coop:tests::app_listen:::d0f00013 3  # wz-capi-coop --features <8> tests
 wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 1  # wz-capi-coop --features <2> tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy
 wz-capi-coop:tests::arena:5b89fa93 0  # wz-capi-coop --features <8> tests::arena
 wz-capi-coop:tests::arena:747397d5 0  # wz-capi-coop --features <2> tests::arena
+wz-capi-coop:tests::arena:::06b6484d 0  # wz-capi-coop --features <1> tests::arena::
 wz-capi-coop:tests::arena:::3eccc9ea 0  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <3> tests::arena::
 wz-capi-coop:tests::arena:::8ddc8707 0  # wz-capi-coop --features <1> tests::arena::
 wz-capi-coop:tests::arena:::b791bf90 0  # wz-capi-coop --features <6> tests::arena::
@@ -230,6 +231,8 @@ wz-capi-coop:tests::filter_scope:::da050f60 0  # wz-capi-coop --features <6> tes
 wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc 0  # wz-capi-coop --features <2> tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end
 wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc 0  # wz-capi-coop --features <4> tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room
 wz-capi-coop:tests::get_target:::81d94584 0  # wz-capi-coop --features <5> tests::get_target::
+wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb 0  # wz-capi-coop --features <6> tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends
+wz-capi-coop:tests::gossip::searches:::32dbcbdb 102  # wz-capi-coop --features <6> tests::gossip::searches::
 wz-capi-coop:tests::group:::273be786 26  # wz-capi-coop --features <3> tests::group::
 wz-capi-coop:tests::group:::321a6a5d 21  # wz-capi-coop --features <3> tests::group::
 wz-capi-coop:tests::group:::3e3eb178 32  # wz-capi-coop --features <6> tests::group::
@@ -716,14 +719,12 @@ wz-runtime-coop:faces:::381af856 0  # wz-runtime-coop --features <3> faces::
 wz-runtime-coop:faces:::83785510 0  # wz-runtime-coop --features <4> faces::
 wz-runtime-coop:faces::tests:::233372a0 0  # wz-runtime-coop --features <5> faces::tests::
 wz-runtime-coop:faces::tests:::4444886b 0  # wz-runtime-coop --features <4> faces::tests::
-wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b 0  # wz-runtime-coop --features <27> faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to
 wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0 0  # wz-runtime-coop --features <1> faces::tests::a_link_s_own_timer_bounds_the_read_s_wait
 wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 0  # wz-runtime-coop --features <2> faces::tests::a_port_s_own_timer_bounds_the_read_s_wait
 wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb 0  # wz-runtime-coop --features <3> faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted
 wz-runtime-coop:faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up:8cd72ffe 0  # wz-runtime-coop --features <3> faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up
 wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7 0  # wz-runtime-coop --features <2> faces::tests::with_the_admission_links_that_both_ran
 wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 0  # wz-runtime-coop --features <2> ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer
-wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b 0  # wz-runtime-coop --features <27> ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun
 wz-runtime-coop:link_body::tests:::561b2707 0  # wz-runtime-coop --features <1> link_body::tests::
 wz-runtime-coop:locator_text::tests:::1ed0b3c0 0  # wz-runtime-coop --features <1> locator_text::tests::
 wz-runtime-coop:locator_text::tests:::43f3d306 0  # wz-runtime-coop --features <1> locator_text::tests::
@@ -909,6 +910,8 @@ wz-session-core:session_actions::bundle_tests::egress_gate::overwrite:::095eebaf
 wz-session-core:session_actions::bundle_tests::expiry_without_a_run:::c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::expiry_without_a_run::
 wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 0  # wz-session-core --features <4> session_actions::bundle_tests::facts_lock::
 wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 0  # wz-session-core --features <9> session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told
+wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 0  # wz-session-core --features <9> session_actions::bundle_tests::group_tx_tests::
+wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e 0  # wz-session-core --features <10> session_actions::bundle_tests::group_tx_tests::
 wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb 0  # wz-session-core --features <3> session_actions::bundle_tests::keep_alive_pace::
 wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a 0  # wz-session-core --features <2> session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability
 wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a 0  # wz-session-core --features <2> session_actions::bundle_tests::lease_expiry::
@@ -922,6 +925,7 @@ wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_t
 wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 0  # wz-session-core --features <5> session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life
 wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 0  # wz-session-core --features <4> session_actions::bundle_tests::paced_window::
 wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 0  # wz-session-core --features <3> session_actions::bundle_tests::reply_egress_gate::
+wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 0  # wz-session-core --features <14> session_actions::bundle_tests::retraction_naming::
 wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 0  # wz-session-core --features <13> session_actions::bundle_tests::ring_lend::
 wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b 0  # wz-session-core --features <7> session_actions::bundle_tests::sent_whole_lend::
 wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:b4d063ab 0  # wz-session-core --features <3> session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says
@@ -935,6 +939,7 @@ wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no
 wz-session-core:session_tables::row_fact:::bf2ca060 0  # wz-session-core --features <1> session_tables::row_fact::
 wz-session-core:session_tables::tests:::08f80a50 0  # wz-session-core --features <25> session_tables::tests::
 wz-session-core:session_tables::tests:::2ca7426a 0  # wz-session-core --features <3> session_tables::tests::
+wz-session-core:session_tables::tests:::43253f51 0  # wz-session-core --features <1> session_tables::tests::
 wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678 0  # wz-session-core --features <1> session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other
 wz-session-core:session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names:c412d79b 0  # WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on wz-session-core --features <1> session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names
 wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b 0  # wz-session-core --features <1> session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone

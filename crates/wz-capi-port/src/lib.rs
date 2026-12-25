@@ -1502,8 +1502,8 @@ pub enum StatementNotHonoured {
     AdmissionRetry,
     /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
     AtomicTx,
-    /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
-    /// `targeted-publication`) is addressed to.
+    /// The one node a query or a liveliness get (policy `targeted-query`), a publish or a
+    /// publisher (policy `targeted-publication`) is addressed to.
     TargetPeer,
     /// The set of nodes a publish is addressed to, all of them or none (policy
     /// `targeted-publication`).
@@ -1595,6 +1595,15 @@ impl StatementNotHonoured {
             Ok(())
         }
     }
+
+    /// The answer of an engine that asks no one node's link alone for its liveliness tokens: a get
+    /// of the tokens addressed to `node` is refused, and one addressed to none passes.
+    pub fn of_tokens(node: Option<&wz_session_core::session_zid::SessionZid>) -> Result<(), Self> {
+        match node {
+            Some(_) => Err(Self::TargetPeer),
+            None => Ok(()),
+        }
+    }
 }
 
 impl From<LinksNotHonoured> for StatementNotHonoured {
@@ -1619,7 +1628,8 @@ impl core::fmt::Display for StatementNotHonoured {
                  (policy multi-route-atomic-tx)"
             }
             Self::TargetPeer => {
-                "this engine does not address a query, a publish or a publisher to one node \
+                "this engine does not address a query, a liveliness get, a publish or a publisher \
+                 to one node \
                  (policy targeted-query or targeted-publication)"
             }
             #[cfg(feature = "publish-targets")]
@@ -1719,7 +1729,7 @@ pub enum BatchStep {
 pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.
     Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
-    /// Nothing of its own: a put sent as its filter's row keeps it, the plain way where the row
+    /// Nothing of its own but, where it brings one, its body (the second field): a write sent as its filter's row keeps it, the plain way where the row
     /// keeps one ([`crate::SessionApi::keep_write_filter_plain`]) and the put is plain on the
     /// node, and answered [`FilteredPut::NotPlain`] otherwise. The facts are the row's, which its caller reads where they lie
     /// ([`FilterFacts::beside_loan`]); they say how the put rides, which the engine judges before
@@ -1727,9 +1737,16 @@ pub enum FilteredWrite<'a> {
     /// room, as zenoh-pico's write is handed its publisher's congestion control and tries its
     /// transmit lock by it (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). An
-    /// entity whose writes carry more than its row's facts (a time, a retry, metadata) states it
-    /// in options of its own.
-    Bare(&'a FilterFacts),
+    /// entity whose writes carry more than its row's facts, or a write that states more than
+    /// `WriteOwn` holds (a retry, a set of links), states it in options of its own.
+    ///
+    /// `WriteOwn::NONE` beside them for a put of its payload alone that rides as they say. Levels of
+    /// the write's own are the facts' with what the write states laid over: their destination is the
+    /// facts'. The plain way the row keeps stays the entity's.
+    Bare(
+        &'a FilterFacts,
+        wz_session_core::publish_options::WriteOwn<'a>,
+    ),
 }
 
 /// What a put through a write filter did.
@@ -3202,6 +3219,12 @@ mod tests {
                 target_peer: Some(node),
                 ..QueryAsk::PLAIN
             }),
+            Err(StatementNotHonoured::TargetPeer)
+        );
+        let every = GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Reply);
+        assert_eq!(StatementNotHonoured::of_tokens(every.tokens_node()), Ok(()));
+        assert_eq!(
+            StatementNotHonoured::of_tokens(Some(&node)),
             Err(StatementNotHonoured::TargetPeer)
         );
         assert_eq!(
