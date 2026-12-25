@@ -207,8 +207,6 @@ Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
 for the scenarios of the examples bridge (`examples`); each part compiles the family once.
-Layer Z8c, the same rows on the cooperative engine, is the same shards and has no part for the
-examples.
 
 Layer C1bzr is the fifth, and the first parted by what its parts read (`INPUT_PARTED`). Run
 whole it documents some 1,900 reduced configurations, about 19,000 s, which the night shards.
@@ -550,7 +548,6 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C1mc": ("WZ_C1MC_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1mc"]),
     "E19": ("WZ_E19_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "E19"]),
     "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
-    "Z8c": ("WZ_Z8C_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts", "--engine", "coop"]),
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
     "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
     "C1ef": ("WZ_C1EF_PART", ["python3", "scripts/lib/each_feature.py", "parts"]),
@@ -1746,7 +1743,6 @@ def selftest() -> int:
     assert PARTED_LANES["Cmut"][0] == "WZ_CMUT_PART", PARTED_LANES
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
     assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
-    assert PARTED_LANES["Z8c"][0] == "WZ_Z8C_PART", PARTED_LANES
     assert PARTED_LANES["C1bzr"][0] == "WZ_C1BZR_PART", PARTED_LANES
     assert PARTED_LANES["C1bz"][0] == "WZ_C1BZ_PART", PARTED_LANES
     cases += 1

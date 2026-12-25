@@ -369,17 +369,6 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         &["python3", "scripts/lib/z8_upstream_suite.py", "parts"],
     ),
     (
-        "Z8c",
-        "WZ_Z8C_PART",
-        &[
-            "python3",
-            "scripts/lib/z8_upstream_suite.py",
-            "parts",
-            "--engine",
-            "coop",
-        ],
-    ),
-    (
         "C1bzr",
         "WZ_C1BZR_PART",
         &["python3", "scripts/lib/reduced_docs_gate.py", "parts"],

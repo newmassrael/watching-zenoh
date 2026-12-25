@@ -2,9 +2,9 @@
 
 Status: design, 2026-12-20.
 
-Layer Z8c runs upstream's test of its regions against the family's `zenoh` on the cooperative
-engine. Its row is `unmeasured` (`docs/z8-expected-coop.tsv:30`), and the nightly reading of
-2026-12-19 has two kinds of failure in it. All 14 tests of scenario 1 end in their own 60 s
+Layer Z8 runs upstream's test of its regions against the family's `zenoh` on the cooperative
+engine. Its row was `unmeasured` when this was written (`docs/z8-expected.tsv`), and the nightly
+reading of 2026-12-19 has two kinds of failure in it. All 14 tests of scenario 1 end in their own 60 s
 timeout or in the 180 s bound: 10 with `Elapsed` and 4 with no end. About 50 tests of scenarios
 2 to 8 deliver every sample and then fail the count of registrations: `left: 0` against 1, 2 or
 3. This note covers both. Section 1 is the client gateway, which stops scenario 1. Section 2 is
@@ -59,7 +59,7 @@ is `Client`, for the whole life of the session. That rule came with af313189ec
 The rule is upstream's for a client that is not a node. On the auto preset every remote of a
 client is north, so after its dial it takes no other transport. It is wrong for a client that
 keeps a south. So on this engine no peer ever reaches the gateway, the three peer groups stay
-apart, and the put loop never ends. The first Z8c reading of the file on record (2026-12-13, the
+apart, and the put loop never ends. The first reading of the file on this engine on record (2026-12-13, the
 row above) already stops in scenario 1. af313189ec (2026-12-06) is older than that reading.
 
 The tokio engine's accept loop has no such hold. It asks the router to place each face and drops
@@ -233,7 +233,7 @@ it red.
    - Red by: the install of the span observer, and the dispatch's `demux`. The facade's feature
      line is read by the lane's `regions`.
 
-How the lane confirms it: Layer Z8c's `regions`. Scenario 1 should then end its put loops, with
+How the lane confirms it: Layer Z8's `regions`. Scenario 1 should then end its put loops, with
 the counts still at 0 until section 2 lands. After section 2, the row moves from `unmeasured` to
 what it measures, in the commit that makes it better.
 

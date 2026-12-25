@@ -969,18 +969,6 @@ packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections"
 decl = ["docs/z8-expected.tsv", "docs/z8-examples-expected.tsv"]
 
 [[lane]]
-id = "Z8c"
-fn = "layer_z8c_upstream_suite_coop"
-class = "E"
-tier = "postsubmit"
-cadence = "change"
-reason = "it runs the upstream suite of the pinned zenoh checkout the machine provides, which the key does not hold"
-# Layer Z8's family and its argv lists (above), each crate built on the cooperative engine, and the
-# table of that engine's rows, named here for the same reason.
-packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
-decl = ["docs/z8-expected-coop.tsv"]
-
-[[lane]]
 id = "Irg"
 fn = "layer_irg_opcount_get"
 class = "E"
