@@ -11,7 +11,7 @@ const COOKIE_GIVEN: [u8; COOKIE] = [7; COOKIE];
 /// The id of the Requests it sends on, which is not the requester's.
 const OWN_REQUEST: u8 = 9;
 /// A quarter of the ten seconds its lease has.
-const KEEPS_EVERY: Instant = 2_500_000_000;
+const KEEPS_EVERY: Instant = 2_500_000;
 
 /// What one client declared, and the id of the Request it waits on.
 #[derive(Default)]
