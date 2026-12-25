@@ -8296,6 +8296,60 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         links.len()
     }
 
+    /// Whether a link of the session carries the priorities and delivers with the reliability a
+    /// link to `locator` would: what upstream asks of the transport it holds to a node before it
+    /// opens another link to it (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `l.priorities == priorities`). The priorities are those `prio=` states, and the class what
+    /// `rel=` states, else what the scheme's link delivers with; a locator whose metadata does not
+    /// read states neither.
+    #[cfg(all(
+        feature = "transport-multilink",
+        feature = "session-unicast",
+        any(
+            all(
+                not(feature = "tx-lend-only"),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            wz_data_send
+        )
+    ))]
+    pub fn holds_link_as(&self, locator: &str) -> bool {
+        use crate::reliability::Reliability;
+        let view = crate::endpoint::read_endpoint(locator);
+        #[cfg(feature = "session-extqos")]
+        let stated = crate::extqos::qos_link_from_metadata(view.metadata)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        #[cfg(feature = "session-extqos")]
+        let class = stated.reliability;
+        #[cfg(not(feature = "session-extqos"))]
+        let class = None;
+        let class = class.unwrap_or_else(|| {
+            if crate::link::LinkKind::scheme_is_reliable(view.scheme.as_str()) {
+                Reliability::Reliable
+            } else {
+                Reliability::BestEffort
+            }
+        });
+        let same = |link: &LinkState<R>| {
+            #[cfg(feature = "session-extqos")]
+            if link.class.band() != stated.priorities {
+                return false;
+            }
+            link.reliability() == Some(class)
+        };
+        let links = self
+            .links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if links.is_empty() {
+            return same(&self.link);
+        }
+        links.iter().any(|link| same(link))
+    }
+
     /// Total links in the aggregation set (alive or not). `0` for a single-link
     /// (non-aggregating) session. The multilink join's `max_links` room check
     /// reads this.

@@ -497,6 +497,16 @@ impl LinkKind {
         Self::RELIABLE.holds(*self)
     }
 
+    /// Whether the link `scheme` names delivers reliably where its locator states no class: the
+    /// answer of the kind whose locators carry no metadata of their own. No scheme no link is named
+    /// by does.
+    pub fn scheme_is_reliable(scheme: &str) -> bool {
+        Self::ALL.iter().any(|kind| {
+            let facts = kind.facts();
+            facts.reliable && facts.metadata.is_empty() && facts.scheme == scheme
+        })
+    }
+
     /// R311y473 — the DIALABLE LOCATOR for this protocol at `address`: the string
     /// a foreign peer has to be able to parse and connect to.
     ///

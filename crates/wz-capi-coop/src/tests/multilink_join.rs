@@ -1860,6 +1860,7 @@ mod told_of {
                     zid: config_zid(id),
                     transport_mode: Some(crate::SessionTransport::Qos),
                     gossip: Some(GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
+                    dial_set: crate::DialSet::Every,
                     ..config
                 })
                 .listen(listens)
