@@ -1652,8 +1652,8 @@ impl Default for HeldPublishDrop {
     }
 }
 
-/// `write-filter-scope`: Where a publisher's or a querier's write filter sends a put, a
-/// delete or a get. `session` is zenoh-pico's: one answer for the whole session, so once a
+/// `write-filter-scope`: Which links a put, a delete or a get is sent on, of those its
+/// entity may use. `session` is zenoh-pico's: one answer for the whole session, so once a
 /// peer of any link or group declared a match the write goes to every link and every group,
 /// and a multicast group whose members declare nothing to the session sends every write to
 /// every link. `link` adds an answer per link: a unicast link is sent the write only when
@@ -1663,11 +1663,22 @@ impl Default for HeldPublishDrop {
 /// filter's answer for the whole session, which a matching status reports, is the same
 /// under every value. `off` asks no peer what it declared and holds no write back: every
 /// write goes to every link its entity may use, for a deployment whose peers declare
-/// nothing.
-/// Upstream: Decides a publisher's or a querier's write filter once for the whole session,
-/// open when a peer behind any of its transports declared a match, and then sends the put
-/// or the query to every peer the session holds (`vendor/zenoh-pico/src/api/api.c` @
-/// `!_z_write_filter_active(&pub->_filter)`).
+/// nothing. `peer-told` is zenoh's: the filter holds writes back as under `session`, and
+/// every put and delete, a publisher's or not, passes over a unicast link whose peer said
+/// it wants none of it. Two peers tell each other all they hold and then that this was all,
+/// so once that end came a subscriber not declared is not there; a peer that never sends
+/// the end, a router, a client and every group are sent the write. A get is sent as under
+/// `session`. It is a value here and not a policy of its own, because one rule says where a
+/// write goes: what a publisher's filter read of its peers and what a link's peer told are
+/// the same declarations. The tokio engine routes a put so under every value, and reads
+/// `peer-told` as `session`.
+/// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
+/// whole session, open when a peer behind any of its transports declared a match, and then
+/// sends the put or the query to every peer the session holds
+/// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`):
+/// `session`. zenoh's peer routes each put, a publisher's or not, to the peers that
+/// declared a matching subscriber or have not ended their initial declarations
+/// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn compute_data_route(`): `peer-told`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteFilterScope {
     /// `session`.
@@ -1676,6 +1687,8 @@ pub enum WriteFilterScope {
     Link,
     /// `off`.
     Off,
+    /// `peer-told`.
+    PeerTold,
 }
 
 impl WriteFilterScope {
@@ -1685,11 +1698,12 @@ impl WriteFilterScope {
             Self::Session => "session",
             Self::Link => "link",
             Self::Off => "off",
+            Self::PeerTold => "peer-told",
         }
     }
 
-    const CHOICES: [&str; 3] = ["session", "link", "off"];
-    const ALL: [Self; 3] = [Self::Session, Self::Link, Self::Off];
+    const CHOICES: [&str; 4] = ["session", "link", "off", "peer-told"];
+    const ALL: [Self; 4] = [Self::Session, Self::Link, Self::Off, Self::PeerTold];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_WRITE_FILTER_SCOPE");
@@ -2990,16 +3004,16 @@ impl Default for EstablishmentFailure {
     }
 }
 
-/// `link-activation`: When a session whose read task does not start with its open opens its
-/// links: its listeners, its groups and its dials. `at-open` is upstream's and
-/// zenoh-pico's: the open binds, joins and dials before it returns, and fails when the
-/// session's links do not come up. `at-first-run` holds them back until the read task first
-/// runs, and opens them on the thread that runs it: the program's run of a task it armed,
-/// or the start of the library's read task, which then answers what the open would have. A
-/// task withdrawn before it runs leaves the session with no link, and its close has none to
-/// end. What the program declared meanwhile goes out in each link's first replay. A session
-/// whose read task starts with its open, and one the application drives, open their links
-/// at the open under either value.
+/// `link-activation`: When a session opens its links: its listeners, its groups and its
+/// dials. `at-open` is upstream's and zenoh-pico's: the open binds, joins and dials before
+/// it returns, and fails when the session's links do not come up. `at-first-run` has the
+/// open return before them, once it judged the config and took the session's memory: the
+/// first step made of the session begins them and the steps after it complete them, on the
+/// thread that makes each, the library's read task, a task the program runs or a step or a
+/// read of the program's. Links that do not come up then close the session, and the time
+/// the config gives its connection counts from the first step. A session never stepped, as
+/// one whose task is withdrawn before it runs, has no link, and its close has none to end.
+/// What the program declared meanwhile goes out in each link's first replay.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
@@ -3446,6 +3460,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ),
     ("held-publish-drop", Original::ZenohC, "held-faces"),
     ("held-publish-drop", Original::Zenoh, "held-faces"),
+    ("write-filter-scope", Original::ZenohC, "peer-told"),
+    ("write-filter-scope", Original::Zenoh, "peer-told"),
     ("querier-matching-includes", Original::ZenohC, "on"),
     ("querier-matching-includes", Original::Zenoh, "on"),
     ("aggregate-filter-match", Original::ZenohC, "intersects"),
@@ -3762,10 +3778,14 @@ pub struct SessionPolicy {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`):
     /// `every-face`.
     held_publish_drop: HeldPublishDropBound,
-    /// `write-filter-scope`. Upstream: Decides a publisher's or a querier's write filter
-    /// once for the whole session, open when a peer behind any of its transports declared a
-    /// match, and then sends the put or the query to every peer the session holds
-    /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`).
+    /// `write-filter-scope`. Upstream: zenoh-pico decides a publisher's or a querier's
+    /// write filter once for the whole session, open when a peer behind any of its
+    /// transports declared a match, and then sends the put or the query to every peer the
+    /// session holds (`vendor/zenoh-pico/src/api/api.c` @
+    /// `!_z_write_filter_active(&pub->_filter)`): `session`. zenoh's peer routes each put,
+    /// a publisher's or not, to the peers that declared a matching subscriber or have not
+    /// ended their initial declarations (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+    /// `fn compute_data_route(`): `peer-told`.
     write_filter_scope: WriteFilterScopeBound,
     /// `querier-matching-includes`. Upstream: zenoh-pico counts a peer's queryable toward a
     /// querier's matching status when the peer declared it in answer to the querier's
@@ -4333,6 +4353,7 @@ impl SessionPolicy {
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             key_declaration_demand: Bound::inside(KeyDeclarationDemand::of_original(original)),
             held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
+            write_filter_scope: Bound::inside(WriteFilterScope::of_original(original)),
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
             )),
@@ -4443,6 +4464,11 @@ impl SessionPolicy {
             self,
             Self::select_held_publish_drop,
             HeldPublishDrop::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_write_filter_scope,
+            WriteFilterScope::STATED,
         )?;
         pick.select(
             self,
@@ -10602,17 +10628,28 @@ type WriteFilterScopeBound = Bound<WriteFilterScope, { WriteFilterScope::HELD }>
 
 impl PolicyValue for WriteFilterScope {
     const POLICY: &'static str = "write-filter-scope";
-    const ALL: &'static [Self] = &[Self::Session, Self::Link, Self::Off];
-    const IDS: &'static [&'static str] = &["session", "link", "off"];
-    const NAMES: &'static str = "write-filter-scope\0session\0link\0off";
+    const ALL: &'static [Self] = &[Self::Session, Self::Link, Self::Off, Self::PeerTold];
+    const IDS: &'static [&'static str] = &["session", "link", "off", "peer-told"];
+    const NAMES: &'static str = "write-filter-scope\0session\0link\0off\0peer-told";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_SESSION"),
             option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_LINK"),
             option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_PEER_TOLD"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_PEER_TOLD"),
+        Self::PeerTold as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_PEER_TOLD"),
+        Self::PeerTold as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -10626,6 +10663,39 @@ impl PolicyValue for WriteFilterScope {
 
     fn index(self) -> usize {
         self as usize
+    }
+}
+
+impl WriteFilterScope {
+    /// Whether the build's environment states `write-filter-scope` (`WZ_POLICY_WRITE_FILTER_SCOPE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_WRITE_FILTER_SCOPE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::PeerTold,
+            Original::Zenoh => Self::PeerTold,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_PEER_TOLD"),
+            Original::Zenoh => option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_PEER_TOLD"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -21763,7 +21833,7 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "write-filter-scope",
-        "session",
+        "peer-told",
         <WriteFilterScope as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22186,7 +22256,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
-        Statement::new("write-filter-scope", "session"),
+        Statement::new("write-filter-scope", "peer-told"),
         Statement::new("querier-matching-includes", "on"),
         Statement::new("aggregate-filter-match", "intersects"),
         Statement::new("multicast-declarations", "off"),
@@ -22498,7 +22568,7 @@ const OWN_ZENOH: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "write-filter-scope",
-        "session",
+        "peer-told",
         <WriteFilterScope as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22921,7 +22991,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
-        Statement::new("write-filter-scope", "session"),
+        Statement::new("write-filter-scope", "peer-told"),
         Statement::new("querier-matching-includes", "on"),
         Statement::new("aggregate-filter-match", "intersects"),
         Statement::new("multicast-declarations", "off"),
