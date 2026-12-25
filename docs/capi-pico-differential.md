@@ -630,6 +630,18 @@ closure moved to it; and its check of a payload or a string of no bytes it made 
 after it answered that the making succeeded. zenoh-c's check answers the same, against its own text of
 a check and of a creation, so there wz keeps to the text and is apart from both libraries.
 
+The 77 functions that answer a state came next, with the five of an error reply: what a sample, a
+query, a reply, a Hello, a link, a transport and an entity say of themselves. What they moved in wz:
+a publisher and a querier keep their key past `z_close` and match nothing there, and every entity of
+a closed session has the null id; a query of no parameters answers the null view; a string array of
+no strings is the null array, which its check answers false of, as zenoh-pico's and zenoh-c's are,
+where wz had made it a handle; a matching status or a cancel asked of a value that holds nothing is
+`Z_EINVAL`, where a null loan and it had been answered by one code; and a payload or a slice of a
+length no object has is refused, where a payload had answered another length. What stays apart is
+zenoh-pico's: it lends a reply's sample or error whichever the reply holds, calls a reply no
+queryable made one answered with an OK, sends a reply on the key of no text to a query that takes
+any, and says an error reply of no byte it copied is not valid.
+
 ## 10. What each part would have caught, and what it still would not
 
 | Example | Caught by | How |

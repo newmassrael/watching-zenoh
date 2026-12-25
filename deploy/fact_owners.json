@@ -107,10 +107,6 @@
       "why": "the AP engine's runtime, which no C library links; docs/c-abi-architecture.md section 3 makes it another driver of the same L2/L3"
     },
     {
-      "crate": "wz-runtime-tokio-multicast-tests",
-      "why": "tests of the AP runtime, built for no image"
-    },
-    {
       "crate": "wz-runtime-tokio-test-support",
       "why": "fixtures of the AP runtime, built only for its tests"
     }
@@ -138,10 +134,6 @@
     },
     {
       "name": "PooledIdMap",
-      "at": "crates/wz-session-core/src/id_map.rs"
-    },
-    {
-      "name": "CountedIdMap",
       "at": "crates/wz-session-core/src/id_map.rs"
     },
     {
@@ -181,10 +173,6 @@
       "at": "crates/wz-session-core/src/row_pool.rs"
     },
     {
-      "name": "CountedSeq",
-      "at": "crates/wz-session-core/src/row_pool.rs"
-    },
-    {
       "name": "FaceSlots",
       "at": "crates/wz-session-core/src/handed.rs"
     },
@@ -199,10 +187,6 @@
     {
       "name": "KeyArena",
       "at": "crates/wz-session-core/src/key_arena.rs"
-    },
-    {
-      "name": "OnceRows",
-      "at": "crates/wz-runtime-coop/src/once_rows.rs"
     },
     {
       "name": "BlockRows",
@@ -1080,7 +1064,6 @@
     "wz-capi-coop::arena::PlaceTables.abi_value",
     "wz-capi-coop::arena::PlaceTables.handle",
     "wz-capi-coop::arena::PlaceTables.lookup",
-    "wz-capi-coop::arena::TransportTables.cells",
     "wz-capi-coop::engine::CoopConfig.groups",
     "wz-capi-coop::engine::ToPublish::DroppedOn.faces",
     "wz-capi-coop::engine::gossip::held::OwedSpace._bytes",
@@ -1357,7 +1340,6 @@
         "wz-capi-coop::engine::ProgramDrive",
         "wz-capi-coop::engine::Session",
         "wz-capi-coop::engine::open::Lent",
-        "wz-capi-coop::engine::open::on_use::OpenHold",
         "wz-capi-coop::open_plan::PlannedOpen",
         "wz-capi-coop::open_source::OpenInput",
         "wz-capi-coop::scout::autoconnect::Connecting",
@@ -1365,6 +1347,7 @@
         "wz-capi-pico::advanced_block::Block",
         "wz-capi-pico::drive_mode::DriveThread",
         "wz-capi-pico::last_timestamp::SessionTime",
+        "wz-capi-pico::session::OpenRoom",
         "wz-capi-pico::session::PicoSessionHandle",
         "wz-capi-pico::session_ext::PicoSessionExt",
         "wz-capi-pico::session_places::PicoPlaces",

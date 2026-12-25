@@ -30,6 +30,7 @@ use crate::e2e::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::write_defaults;
+use crate::refusal_slot::tell_refusal;
 use crate::result::ZResult;
 use crate::sized::{Out, SizedOut};
 use crate::sized_in::{read_in, SizedIn};

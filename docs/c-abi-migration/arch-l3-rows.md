@@ -505,8 +505,8 @@ holder.
 
 **H7c2c, the peers' legs.**
 
-- A get's request id is its handle's word (`session_tables::request_of`: the index in the low
-  half, the generation above), so the find of a get by its id is one look with the generation
+- A get's request id is its handle's word (`session_tables::request_of`: the index's low byte,
+  the generation just above it, what is left of the index above both), so the find of a get by its id is one look with the generation
   compared. A row held again is named by another id, so an answer to the get it held before finds
   none; an id is held again only when its row's generation wraps.
 - Every leg to a peer, a link's or a group's, carries the get's id; the link's and the group's

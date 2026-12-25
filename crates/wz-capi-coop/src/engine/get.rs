@@ -202,7 +202,7 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>, call: Opti
             .held
             .each(|reply| hand_taken::<Abi>(taken, call, &reply.record(rid)))
     };
-    if let Some(reply) = taken.timeout_reply() {
+    if let Some(reply) = taken.timeout_reply(rid) {
         hand_taken::<Abi>(taken, call, &reply);
     }
 }
@@ -266,10 +266,9 @@ const _: () = assert!(
 /// feature columns ([`filter_row_form`]) and the row's bytes.
 pub type FilterRowReading = (u32, u16, usize);
 
-/// The feature columns of a write filter's row in this build: the session's tables' own, and
-/// whether the tables take their memory on use, which sizes the row's key.
+/// The feature columns of a write filter's row in this build, the session's tables' own.
 const fn filter_row_form() -> u16 {
-    wz_session_core::session_tables::WRITE_FILTER_ROW_FEATURES << 1 | cfg!(wz_on_use) as u16
+    wz_session_core::session_tables::WRITE_FILTER_ROW_FEATURES
 }
 
 /// Whether a write filter's row takes no more bytes than `before` read of it in this build's
@@ -290,10 +289,10 @@ pub const fn filter_row_fits(before: &[FilterRowReading]) -> bool {
 }
 
 /// The row of a write filter as the merge-base d06ef06537 held it, read by `bx -- cargo check` of
-/// `-p wz-capi-coop --features query` on x86_64, of `--no-default-features --features query
-/// --target thumbv7em-none-eabihf`, and of `-p wz-capi-pico`: 152, 104 and 144 bytes, which the
-/// finished fold holds with the querier's timeout in the row.
-const FILTER_ROW_HELD: [FilterRowReading; 3] = [(64, 1248, 152), (32, 1056, 104), (64, 1121, 144)];
+/// `-p wz-capi-coop --features query` on x86_64 and of `--no-default-features --features query
+/// --target thumbv7em-none-eabihf`: 152 and 104 bytes, which the finished fold holds with the
+/// querier's timeout in the row.
+const FILTER_ROW_HELD: [FilterRowReading; 2] = [(64, 624, 152), (32, 528, 104)];
 
 const _: () = assert!(
     filter_row_fits(&FILTER_ROW_HELD),

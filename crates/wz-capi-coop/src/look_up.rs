@@ -17,11 +17,10 @@
 //! record keeps the first Hello whole, where it was read ([`FirstHello`]). A look takes the bytes
 //! of its sockets and of what it keeps beside them as it begins and gives them back once its answer is
 //! read (`PlaceHolder`): a transmit slot of the session's links, which the walk's own link has no
-//! use of while the walk looks, so a session reserves nothing for its looks; where the tables take
-//! their memory on use it is the lookup's from the open on. Which sockets is the
+//! use of while the walk looks, so a session reserves nothing for its looks. Which sockets is the
 //! ABI's: a socket for each interface on a host (`scout::LookMembers`), one datagram socket where
-//! the platform walks no interface (`scout_datagram::LookSocket`), each called by the one
-//! function the engine reads ([`LookupPort`]).
+//! the platform walks no interface (`scout_datagram::LookSocket`), each called by the one function
+//! the engine reads ([`LookupPort`]).
 
 use core::alloc::Layout;
 use core::ptr::NonNull;
@@ -30,11 +29,9 @@ use alloc::string::String;
 
 use wz_capi_port::ScoutAsk;
 
-#[cfg(not(wz_on_use))]
 use crate::arena::LinkCellFlag;
 use wz_runtime_coop::faces::NodeZid;
 use wz_session_core::bounded::ARENA_ALIGN;
-#[cfg(not(wz_on_use))]
 use wz_session_core::byte_cells::{ByteBuf, LentByteCells};
 use wz_session_core::caps;
 use wz_session_core::credential_identity::zid_from_wire;
@@ -158,7 +155,6 @@ pub(crate) enum LookStep {
 
 /// The bytes a cell holds so that the place `look` ([`lookup_place`]) lies in it wherever the cell
 /// starts.
-#[cfg(not(wz_on_use))]
 pub(crate) const fn cell_holding(look: Layout) -> usize {
     look.size().saturating_add(ARENA_ALIGN - 1)
 }
@@ -166,7 +162,6 @@ pub(crate) const fn cell_holding(look: Layout) -> usize {
 /// Whether cells of `bytes` each hold the place of a look over `port` ([`cell_holding`]): what
 /// the open asks of the room its plan gives the looks before it takes anything ([`admit`]), and
 /// what a lookup's holder asks of the cells it is made over.
-#[cfg(not(wz_on_use))]
 fn room_holds(port: LookupPort, bytes: usize) -> bool {
     bytes >= cell_holding(lookup_place(port))
 }
@@ -175,7 +170,6 @@ fn room_holds(port: LookupPort, bytes: usize) -> bool {
 /// looks its node up as `ask` says: cells of `room_bytes` (`ArenaPlan::lookup_room_bytes`)
 /// too short for a look's place, or none, are no memory for a look, and the open is refused with
 /// nothing to give back. A session that looks nothing up (`None`) is admitted.
-#[cfg(not(wz_on_use))]
 pub(crate) fn admit(
     ask: Option<&LookAsk>,
     room_bytes: usize,
@@ -193,19 +187,10 @@ pub(crate) fn admit(
 /// What gives a lookup the bytes of its looks' place: a table of cells of the session's arena, its
 /// links' transmit slots, or the one its plan lays out where those are too short to hold a look
 /// (`ArenaPlan::lay_lookup`).
-#[cfg(not(wz_on_use))]
 pub(crate) type LookupRoom = LentByteCells<LinkCellFlag>;
-/// What gives a lookup the bytes of its looks' place where the tables take their memory on use: an
-/// allocation of the lookup's own, taken at the open.
-#[cfg(wz_on_use)]
-pub(crate) type LookupRoom = crate::arena::OwnHandle;
 
 /// What a look's place lies in, given back as it is dropped.
-#[cfg(not(wz_on_use))]
 type LookBytes = ByteBuf<LinkCellFlag>;
-/// What a look's place lies in, given back as it is dropped.
-#[cfg(wz_on_use)]
-type LookBytes = LookupRoom;
 
 /// The place of a look: its sockets and what it keeps beside them.
 struct LookPlace {
@@ -256,7 +241,6 @@ impl LookPlace {
 /// The one who holds a look's place, which each look reads the same wherever it lies: a session
 /// whose tables lie in its arena takes a cell of them for each look and gives it back once its
 /// answer is read, so the link the walk dials next may take the same cell.
-#[cfg(not(wz_on_use))]
 struct PlaceHolder {
     port: LookupPort,
     room: LookupRoom,
@@ -264,7 +248,6 @@ struct PlaceHolder {
     held: Option<LookPlace>,
 }
 
-#[cfg(not(wz_on_use))]
 impl PlaceHolder {
     /// The holder of the place of looks over `port` in a cell of `room`; `None` where it has no
     /// cell, or cells too short for the place ([`room_holds`]).
@@ -304,51 +287,6 @@ impl PlaceHolder {
     /// Let go of the look in the place: its sockets closed, and the place given back.
     fn let_go(&mut self) {
         self.held = None;
-    }
-}
-
-/// The one who holds a look's place where the tables take their memory on use: the lookup, from
-/// the open on, as a place taken by each look would be one allocation more of each.
-#[cfg(wz_on_use)]
-struct PlaceHolder(LookPlace);
-
-#[cfg(wz_on_use)]
-impl PlaceHolder {
-    /// The holder of the place of looks over `port` in `room`; `None` where it is too short for
-    /// the place ([`lookup_place`]).
-    fn over(port: LookupPort, room: LookupRoom) -> Option<Self> {
-        let place = room.place();
-        if place.bytes() < lookup_place(port).size() {
-            return None;
-        }
-        // SAFETY: the allocation holds the place, aligned as an arena's spans are (`place_of`), and
-        // is the place's alone until the place drops it, after the sockets in it.
-        Some(Self(unsafe {
-            LookPlace::placed(port, place.as_ptr(), room)
-        }))
-    }
-
-    /// The place of a look that begins, its record of no Hello.
-    fn begin(&mut self) -> Option<&mut LookPlace> {
-        self.0.parts().1.record.clear();
-        Some(&mut self.0)
-    }
-
-    /// The place held.
-    fn held(&self) -> Option<&LookPlace> {
-        Some(&self.0)
-    }
-
-    /// The place held, to write.
-    fn held_mut(&mut self) -> Option<&mut LookPlace> {
-        Some(&mut self.0)
-    }
-
-    /// Let go of the look in the place, its sockets closed: the place is the lookup's for its life.
-    fn let_go(&mut self) {
-        let (at, state) = self.0.parts();
-        state.looking = None;
-        at.close();
     }
 }
 
@@ -493,5 +431,5 @@ impl Lookup {
     }
 }
 
-#[cfg(all(test, feature = "std", not(wz_on_use)))]
+#[cfg(all(test, feature = "std"))]
 mod tests;

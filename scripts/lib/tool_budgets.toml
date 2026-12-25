@@ -762,6 +762,10 @@ where = "local"
 mem_mb = 1536
 where = "local"
 
+[tool."git_scratch.py"]
+mem_mb = 512
+where = "local"
+
 [tool."git_tree.py"]
 mem_mb = 512
 where = "local"

@@ -4511,7 +4511,7 @@ mod tests {
         .expect("a readable file");
         let connect = vec![
             "tcp/127.0.0.1:7447#root_ca_certificate_file=/nonexistent/wz-tls.pem".to_owned(),
-            format!("tls/127.0.0.1:7447#root_ca_certificate_file={own_path};verify_name_on_connect=false"),
+            format!("tls/127.0.0.1:7447#root_ca_certificate_file={own_path};verify_name_on_connect=false;connect_certificate_base64=RElBTA==;connect_private_key_raw=DIALKEY"),
             "tls/127.0.0.1:7448#retry_period_init_ms=10".to_owned(),
         ];
         let listen = vec![
@@ -4527,6 +4527,8 @@ mod tests {
         };
         assert_eq!((dial.role, dial.row), (TlsRole::Dial, 1));
         assert_eq!(dial.tls.root_ca_pem.as_deref(), Some(&b"OWN"[..]));
+        assert_eq!(dial.tls.connect_cert_pem.as_deref(), Some(&b"DIAL"[..]));
+        assert_eq!(dial.tls.connect_key_pem.as_deref(), Some(&b"DIALKEY"[..]));
         assert!(!dial.tls.verify_name_on_connect);
         assert!(!dial.tls.require_client_auth);
         assert_eq!(dial.handshake_timeout_ms, None);
@@ -4642,6 +4644,33 @@ mod tests {
         let bounded = ["tls/127.0.0.1:7447#tls_handshake_timeout_ms=soon".to_owned()];
         assert!(of(&bounded, &[]).is_ok_and(|own| own.is_empty()));
         assert!(of(&[], &bounded).is_err(), "CONTROL");
+    }
+
+    /// Whether an endpoint's link closes at its peer's expiry is what its own key says, over what
+    /// the session's says, either way; an engine that closes no link at it is told so by neither.
+    /// CONTROL: an endpoint whose own keys leave it out takes the session's. Turned red by a key of
+    /// the endpoint lost, or by one that can turn the close on and not off.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn a_tls_endpoints_own_close_at_expiry_wins_over_the_sessions() {
+        fn closes<E: EngineBuild>(session: bool, key: &str) -> bool {
+            let tls = CapiTlsConfig {
+                close_link_on_expiration: session,
+                ..CapiTlsConfig::default()
+            };
+            let at = [format!("tls/127.0.0.1:7447#enable_mtls=true{key}")];
+            let (own, _) = endpoint_material_of::<E>(&tls, &TlsUnread::default(), &at, &[], false)
+                .expect("no file is named");
+            own[0].tls.close_link_on_expiration
+        }
+        for session in [false, true] {
+            assert_eq!(closes::<Everything>(session, ""), session, "CONTROL");
+            for own in [false, true] {
+                let key = format!(";close_link_on_expiration={own}");
+                assert_eq!(closes::<Everything>(session, &key), own, "over {session}");
+                assert!(!closes::<NoLinkExpiry>(session, &key));
+            }
+        }
     }
 
     /// Where a session reads its certificate files is its policy's: a session of an original whose

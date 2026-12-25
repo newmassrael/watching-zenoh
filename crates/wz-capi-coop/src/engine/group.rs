@@ -34,7 +34,6 @@ use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
-#[cfg(not(wz_on_use))]
 use wz_session_core::bounded::{At, Laid, Lent, UnmadeTable};
 use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
@@ -89,8 +88,6 @@ use {
     wz_session_core::multicast_stats::MulticastStatsRecorder,
     wz_session_core::owned_send::OwnedSend,
 };
-#[cfg(wz_on_use)]
-use {crate::arena::ArenaRefused, wz_session_core::bounded::OnUse};
 
 use super::direct::FaceRecords;
 use super::direct::PlaceKey;
@@ -534,17 +531,11 @@ impl<'a> JoinsToRead<'a> {
     }
 }
 
-/// The groups' rows: lent by the arena at the open, or, where the tables take their memory on use,
-/// taken of the allocator at the open, all at once, as a counted table's first push takes its
-/// rows. A row never moves while the rows stand.
-#[cfg(not(wz_on_use))]
+/// The groups' rows, lent by the arena at the open. A row never moves while the rows stand.
 type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, Lent>;
-#[cfg(wz_on_use)]
-type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, OnUse>;
 
 /// The groups' rows as the open's lend lent them, none made: each is made where it lies once the
 /// keys its member table hashes under are drawn (`GroupRows::over`).
-#[cfg(not(wz_on_use))]
 pub(super) struct LentGroupRows<
     K: ?Sized + DynSink + 'static,
     C: ClockSource + 'static,
@@ -553,7 +544,6 @@ pub(super) struct LentGroupRows<
 >(UnmadeTable<GroupSlot<K, C, G, Abi>, { usize::MAX }>);
 
 /// No rows: what the open's hold keeps once the rows are made over what it held.
-#[cfg(not(wz_on_use))]
 impl<
         K: ?Sized + DynSink + 'static,
         C: ClockSource + 'static,
@@ -590,7 +580,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 {
     /// The bytes of one group's row of the session's groups' rows, a row the open lays out where
     /// the arena holds it (`crate::arena::ArenaPlan::lay_group_rows`).
-    #[cfg(not(wz_on_use))]
     pub(crate) const GROUP_ROW_BYTES: usize =
         core::mem::size_of::<GroupSlot<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>();
 
@@ -699,13 +688,11 @@ impl<
     > GroupRows<K, C, G, Abi>
 {
     /// The rows of `rows` groups at `at` of `laid`, where the plan laid them out, none made.
-    #[cfg(not(wz_on_use))]
     pub(super) fn laid_rows(laid: &Laid, at: At, rows: usize) -> LentGroupRows<K, C, G, Abi> {
         LentGroupRows(laid.unmade(at, rows))
     }
 
     /// The rows `lent` holds, one of them made where it lies for each of `joins`.
-    #[cfg(not(wz_on_use))]
     pub(super) fn over(
         lent: LentGroupRows<K, C, G, Abi>,
         joins: JoinsToRead<'_>,
@@ -713,24 +700,6 @@ impl<
         member_keys: MemberKeys,
     ) -> Self {
         Self::filled(lent.0.table(), joins, chains, member_keys)
-    }
-
-    /// The rows of `rows` groups, taken of the allocator now, one made where it lies for each of
-    /// `joins`, as many. Refused when the allocator has no room for them.
-    #[cfg(wz_on_use)]
-    pub(super) fn counted(
-        rows: usize,
-        joins: JoinsToRead<'_>,
-        chains: &super::ChainSource,
-        member_keys: MemberKeys,
-    ) -> Result<Self, ArenaRefused> {
-        let made = Self::filled(BoundedVec::counted(rows), joins, chains, member_keys);
-        if made.rows.len() < rows {
-            return Err(ArenaRefused::NoMemory {
-                bytes: rows.saturating_mul(core::mem::size_of::<GroupSlot<K, C, G, Abi>>()),
-            });
-        }
-        Ok(made)
     }
 
     /// A row made in `table` for each of `joins`, as many as it takes and the build's groups count
@@ -6457,7 +6426,7 @@ mod place_tests {
 
     /// A session's chain buffers, one of 16 bytes, left to the heap for as long as the tests run.
     fn one_chain() -> super::super::ChainSource {
-        #[cfg(not(any(wz_on_use, feature = "grow-with-peers")))]
+        #[cfg(not(feature = "grow-with-peers"))]
         {
             use wz_session_core::bounded::{Arena, ARENA_ALIGN};
             #[repr(C, align(16))]
@@ -6478,7 +6447,7 @@ mod place_tests {
                 1,
             )
         }
-        #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
+        #[cfg(feature = "grow-with-peers")]
         wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
             .expect("the allocator has the chain table's count")
     }
@@ -6708,7 +6677,6 @@ mod place_tests {
             join_of(GROUP_READ),
             join_of("udp/239.7.7.8:7447#iface=lan7"),
         ];
-        #[cfg(not(wz_on_use))]
         let table = {
             use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
@@ -6758,18 +6726,6 @@ mod place_tests {
             let rows = Table::laid_rows(&laid, at, 2);
             Table::over(rows, to_read(&joins), &chains, member_keys())
         };
-        #[cfg(wz_on_use)]
-        let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
-            .expect("the allocator has the chain table's count");
-        #[cfg(wz_on_use)]
-        // Counted as the plan counts the groups a config names, the one way an open counts them.
-        let table = Table::counted(
-            crate::arena::group_rows(joins.len()),
-            to_read(&joins),
-            &chains,
-            member_keys(),
-        )
-        .expect("the allocator holds the rows");
         let places = table.places();
         let groups = Groups::of(&places);
         let first = groups.slot(0).expect("the first group's row");
@@ -6960,28 +6916,6 @@ mod place_tests {
             "the join held wrote its own"
         );
         assert_eq!(row.cells().finished(), Some(false), "it runs");
-    }
-}
-
-#[cfg(all(test, wz_on_use))]
-mod on_use_row_tests {
-    use super::*;
-
-    /// Where the tables take their memory on use, a group's row holds none of its members' rows
-    /// before a member comes: the member table, whose rows hold the members' rejoin buffers, takes
-    /// a row at the member's first use, as every other on-use table does, so a group of one member
-    /// holds one member's row and not the build's bound of them. Turned red by a member table that
-    /// lays out every row of the bound inside the group's row.
-    #[test]
-    fn an_on_use_group_row_holds_no_member_row_before_a_member() {
-        let table = core::mem::size_of::<MemberPlace>();
-        let rejoin = core::mem::size_of::<MemberRejoin>();
-        let cells = core::mem::size_of::<RowCells>();
-        assert!(
-            table.saturating_add(rejoin) <= 1024,
-            "member table {table} B, rejoin {rejoin} B, row cells {cells} B, for {GROUP_MEMBERS} \
-             members"
-        );
     }
 }
 
