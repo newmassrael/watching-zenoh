@@ -307,21 +307,20 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
     assert_eq!(engine.faces_up(), 1);
 }
 
-/// How long a host that tries a refused connect again takes to answer it, in the test below:
-/// longer than [`LATE_RETRY_MS`], so that no retry is left once the first refusal is read, and
-/// shorter than the second a stand-in waits to be spoken to.
-const REFUSAL_MS: u64 = 500;
+/// How long a host that tries a refused connect again takes to answer it, in the test below: two
+/// of them within [`LATE_RETRY_MS`].
+const REFUSAL_MS: u64 = 100;
 
 /// The open's retry in the test below.
 const LATE_RETRY_MS: u64 = 250;
 
 /// An endpoint whose host answers its refusal late is dialled twice by the open and each dial is
-/// waited for to its answer, the open's retry bounding neither: zenoh-pico's peer connects each
-/// pending locator in turn, reads its connect timeout between two rounds alone, and tries every
-/// locator left over once more before its open returns
+/// waited for to its answer, while the open's time lasts: zenoh-pico's peer connects each pending
+/// locator in turn, and tries every locator left over once more before its open returns
 /// (`vendor/zenoh-pico/src/net/session.c` @ `_z_open_connect_locator(`,
 /// `vendor/zenoh-pico/src/transport/manager.c` @ `_z_add_peers_impl(`). So the open takes the two
-/// refusals' time and returns on the face that answered, at any retry shorter than them.
+/// refusals' time and returns on the face that answered. Refusals that outlast the open's time end
+/// it (`a_stated_connect_timeout_is_where_the_whole_open_ends`).
 #[test]
 fn an_endpoint_refused_late_holds_the_open_for_two_refusals() {
     each_seed(|seed| {
@@ -946,9 +945,10 @@ fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
             let sim = Sim::new(0x5eed_d1b2);
             let _second = answers.then(|| sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None));
             let dials = Dials::new();
-            dials.plan_to(Locator::udp(STAND_IN_AT), DialPlan::Unanswered);
-            if !answers {
-                dials.plan_to(Locator::udp(SECOND_AT), DialPlan::Unanswered);
+            if answers {
+                dials.plan_to(Locator::udp(STAND_IN_AT), DialPlan::Unanswered);
+            } else {
+                dials.plan(DialPlan::Unanswered);
             }
             let to = [STAND_IN_AT, SECOND_AT]
                 .iter()
@@ -973,7 +973,8 @@ fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
 }
 
 /// An open that holds each endpoint as a peer of its own ends whole at its stated connect timeout
-/// too: the endpoints dialled beside the first share what it left of it, and one still to dial
+/// too: the endpoints dialled beside the first, one whose link is silent and one whose dial is,
+/// have what it left of it, and one still to dial
 /// when it is over is given no time. The CONTROL tries each once, the open's timeout each. Turned
 /// red by a face beside given one try past the timeout (`RetryPace::left`).
 #[cfg(all(feature = "link-times", feature = "listen"))]
@@ -989,9 +990,7 @@ fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
         let sim = Sim::new(0x5eed_d1b3);
         let _first = sim.stand_in(CatchAll::None);
         let dials = Dials::new();
-        for silent in [SECOND_AT, THIRD_AT] {
-            dials.plan_to(Locator::udp(silent), DialPlan::Unanswered);
-        }
+        dials.plan_to(Locator::udp(THIRD_AT), DialPlan::Unanswered);
         let to = [STAND_IN_AT, SECOND_AT, THIRD_AT]
             .iter()
             .map(|at| format!("udp/{at}"))

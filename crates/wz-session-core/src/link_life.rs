@@ -4926,9 +4926,8 @@ mod tests {
             "the second wait is cut to the bound"
         );
         assert_eq!(link.input(LinkInput::Tick, 250 * MS).dial(), Some(0));
-        link.input(LinkInput::DialRefused, 250 * MS);
-        let last = link.input(LinkInput::DialRefused, 250 * MS + 1);
-        assert!(last.ends_session());
+        let last = link.input(LinkInput::DialRefused, 250 * MS);
+        assert!(last.ends_session(), "the endpoint after it has no time");
         assert_eq!(link.phase(), LinkPhase::Closed);
     }
 
