@@ -31,7 +31,8 @@
 #[cfg(feature = "session-unicast")]
 use core::cell::UnsafeCell;
 #[cfg(feature = "session-unicast")]
-use core::mem::{ManuallyDrop, MaybeUninit};
+use core::mem::ManuallyDrop;
+use core::mem::MaybeUninit;
 #[cfg(feature = "session-unicast")]
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::Ordering;
