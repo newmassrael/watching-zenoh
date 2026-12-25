@@ -552,6 +552,8 @@ impl SampleMarshal {
     /// # Safety
     /// `at` is valid for writes of a marshal and aligned for one, and `parts` outlive it: both are
     /// their holder's, let go together.
+    // Out of line: a kept sample and a kept reply each laid in the four views.
+    #[inline(never)]
     pub(crate) unsafe fn write_over(at: *mut Self, parts: &SampleParts) {
         // SAFETY: the caller's: `at` takes a marshal, and the parts outlive it.
         unsafe { at.write(Self::viewing(core::ptr::from_ref(&parts.sample), true)) };
