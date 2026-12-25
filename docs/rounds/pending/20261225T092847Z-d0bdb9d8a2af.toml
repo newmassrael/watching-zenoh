@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three places read a bound of the build where the storage has it or a type names it: the whole key a retraction may name is bound by the buffer it is composed in, the list of published rows names its bound in its type alone, and the parting of a session's page of rows and keys is declared as room the build lays out. The block an open takes before it reads its config had two unsafe places no test of their own modules read, under a name the interpreter's table of units did not know, so each has a test now and the name is in the table. The step that deleted the on-use form states the bytes it was read at, and what it kept has a step of its own that says who deletes it and on whose answer.
+'''
+changes = '''
+- crates/wz-session-core/src/session_actions.rs and bounded.rs: a whole key is bound by KeyexprBuf::CAPACITY
+- crates/wz-capi-coop/src/engine/push/published.rs and tools/wz-verify limit_read_gate.rs: the list's bound is read in its type, and FIRST_KEY of the registry's page is an allowed site with its reason
+- crates/wz-capi-coop/src/open_ahead.rs and engine/open/ahead.rs: a test each of the places a config is read to
+- scripts/lib/miri_inventory.py: wz_open_ahead is read as the feature host-pages
+- deploy/size-steps/register/ALLOC-2.toml and ALLOC-grown-chains.toml, docs/size/steps/tables-at-open.md section 4
+'''
+verification = '''
+- The preflight of 7ab2fbf7b06 onto main 45bacab8d9b exits 0
+- Named tests, 0 failed: wz-capi-coop with host-pages, ahead, 8, of which 2 are new; wz-verify limit_read 17
+- clippy with all targets, exit 0, before main was merged: wz-capi-coop default, with host-pages, with every feature, and two forms nondefault_legs.py lists; wz-session-core default
+- prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate and fact_owner_gate exit 0; miri_inventory --selftest and --check exit 0
+- Sizes against main d7609b62e75, the on-use step in it: nostd 0, pdef +64, api +16, ship +80, RAM 0, the same as that step alone
+- Not run: limit_read_gate itself, the two new tests under the interpreter, a whole test suite, and wz-session-core with every feature
+'''
+carry = '''
+- ALLOC-grown-chains waits on the owner's answer whether a bundle that states no limit of size may take memory after its open.
+'''

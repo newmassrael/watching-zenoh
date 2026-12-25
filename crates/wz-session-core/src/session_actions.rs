@@ -16285,7 +16285,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             match self.retraction_form(kind) {
                 RetractionName::NoKey => 0,
                 RetractionName::AsDeclared => names.map_or(0, |(_, rest)| rest.len()),
-                RetractionName::Whole => crate::caps::MAX_KEYEXPR_BYTES,
+                RetractionName::Whole => crate::wireexpr_resolve::KeyexprBuf::CAPACITY,
             }
         }
         #[cfg(not(feature = "declare-undeclare"))]
