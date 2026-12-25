@@ -1333,8 +1333,7 @@ mod tests {
             .collect();
         let bytes: Vec<u8> = turns.iter().copied().flatten().copied().collect();
         for first in &records {
-            let whole = read(first);
-            let kept = kept_of(first, said_of(&whole).kind).expect("kept");
+            let kept = kept_of(first).expect("kept");
             let mut sample = kept.sample();
             let (mut frame, mut rest) = kept.first(&bytes, &mut sample).expect("a repeat");
             assert_says(&sample, turns[0]);

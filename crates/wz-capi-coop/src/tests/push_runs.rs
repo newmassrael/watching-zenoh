@@ -349,8 +349,8 @@ fn the_pushes_of_a_link_on_many_keys_are_each_a_repeat_on_its_key() {
 }
 
 /// A key two subscribers hear, one none hears and an id its peer let go of come between the Pushes on
-/// a key one hears: each Push is heard by whoever its own key reaches, and the one key's are repeats
-/// in the next frame still. Red on a Push handed to the first of the rows its key reaches, on one of
+/// a key one hears: each Push is heard by whoever its own key reaches, and each whose key names
+/// something is known by its bytes. Red on a Push handed to the first of the rows its key reaches, on one of
 /// a key no row hears handed to the row of the last, and on one kept put out by either.
 #[test]
 fn a_key_of_no_row_alone_between_repeats_reaches_its_own() {
@@ -363,11 +363,11 @@ fn a_key_of_no_row_alone_between_repeats_reaches_its_own() {
         hear(&engine, &heard, b'b', "demo/two");
         let one = (0, Some("demo/one"));
         let mut told = Vec::new();
-        // The first frame's first is read to be kept, and what comes behind the key of two is read
-        // through.
+        // The first frame's first is read to be kept, and one on an id that names nothing is read to
+        // be dropped.
         for (between, reached, handed) in [
-            ((0, Some("demo/two")), &[b'a', b'b'][..], 0),
-            ((0, Some("none/of/them")), &[], 2),
+            ((0, Some("demo/two")), &[b'a', b'b'][..], 2),
+            ((0, Some("none/of/them")), &[], 3),
             ((9, None), &[], 2),
         ] {
             let before = repeats(&engine);
@@ -414,13 +414,13 @@ fn takes_of_a_frame(
     (pushes + of_runs, repeats(engine) - ran)
 }
 
-/// A frame of Pushes on one key takes the session's lock once, for its first Push, read whole and
-/// kept; the repeats after it begin their calls with nothing of the session held, and a frame whose
-/// first Push repeats one kept takes it none. The CONTROL is that the repeats were handed. Turned
+/// A frame of Pushes on one key takes the session's lock for its first Push, read whole and kept, and
+/// for the second, whose key is told of the one kept; the repeats after it begin their calls with
+/// nothing of the session held, and a frame whose first Push repeats one kept takes it none. The CONTROL is that the repeats were handed. Turned
 /// red by a run that begins its call under the session's lock (`Session::begin_repeat`).
 #[cfg(feature = "std")]
 #[test]
-fn a_frame_of_pushes_takes_the_sessions_lock_for_its_first_alone() {
+fn a_frame_of_pushes_takes_the_sessions_lock_until_its_key_is_told() {
     const N: u8 = 16;
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -436,7 +436,7 @@ fn a_frame_of_pushes_takes_the_sessions_lock_for_its_first_alone() {
             usize::from(N) - 1,
             "CONTROL: all but the first are repeats"
         );
-        assert_eq!(took, 1, "the first Push's take alone");
+        assert_eq!(took, 2, "the first Push's take, and its key's");
         let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, frame());
         assert_eq!(ran, usize::from(N), "CONTROL: each is a repeat");
         assert_eq!(took, 0, "a frame of repeats takes none");
@@ -459,8 +459,9 @@ fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
         let count = || heard.lock().unwrap().len();
         router.send(Command::DeclareKeyexpr(7, "demo/seven"));
         router.send(Command::DeclareKeyexpr(8, "demo/eight"));
-        router.send(Command::Push("demo/z", b"v"));
-        sim.reads_until(&engine, "the first", || count() == 1);
+        // The first is kept, and the second read with the session held for the first of its keys.
+        router.send(Command::PushBatch("demo/z", 2));
+        sim.reads_until(&engine, "the first two", || count() == 2);
         let whole = [(0, Some("demo/x")), (0, Some("demo/y"))];
         let ids = [(7, None), (8, None)];
         for ([one, other], takes) in [(whole, if cfg!(wz_pushes_apart) { 0 } else { 3 }), (ids, 3)]
@@ -475,11 +476,14 @@ fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
     });
 }
 
-/// A key two subscribers hear is kept for neither: each Push on it is read, and a read that keeps
-/// none asks for no stretch of repeats. Turned red by a Push kept with the first of its calls, and
-/// by a look for a repeat of nothing.
+/// A key two subscribers hear is known by its bytes, each Push on it handed to both by the walk that
+/// hands any record, in no run: its rows are found with nothing of the session held where they are told
+/// to a read team's threads (`wz_pushes_apart`), and under a take a Push elsewhere. Turned red by a
+/// Push handed to the first of its rows alone, and by a take of the lock a read team's threads would
+/// meet on.
+#[cfg(feature = "std")]
 #[test]
-fn a_push_two_subscribers_hear_is_read_each_time() {
+fn a_push_two_subscribers_hear_is_handed_to_both_by_the_walk_of_its_rows() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -487,10 +491,17 @@ fn a_push_two_subscribers_hear_is_read_each_time() {
         let heard = Heard::default();
         hear(&engine, &heard, b'a', "demo/**");
         hear(&engine, &heard, b'b', "demo/x");
+        let count = || heard.lock().unwrap().len() / 2;
         router.send(Command::PushBatch("demo/x", 8));
-        sim.reads_until(&engine, "the samples", || heard.lock().unwrap().len() == 16);
-        assert_eq!(repeats(&engine), 0);
+        sim.reads_until(&engine, "the first frame", || count() == 8);
+        assert_eq!(repeats(&engine), 7, "all but the first");
+        let frame = (Command::PushBatch("demo/x", 8), 8);
+        let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, frame);
+        assert_eq!(ran, 8);
+        assert_eq!(took, if cfg!(wz_pushes_apart) { 0 } else { 8 });
         assert_eq!(engine.takes.stretches.load(Ordering::SeqCst), 0);
+        let each: Vec<u8> = heard.lock().unwrap().iter().map(|(row, ..)| *row).collect();
+        assert_eq!(each, b"ab".repeat(16), "each in the table's order");
     });
 }
 
