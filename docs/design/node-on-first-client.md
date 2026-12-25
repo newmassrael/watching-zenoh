@@ -408,10 +408,13 @@ is built: between the two a session takes heap at its first client, less of it b
    | b. its facts in the table's own entry, its tier a bit in a word for 64 ids | 4 | 512 |
 
    | step 3: a route names its faces by their seats | 1 | 64 |
+   | step 4b, part 2: the first eight faces' places made with the router | 0 | 0 |
 
    The four after part b were the table's entry, `FaceRuntime`, its marks and `AliasRoutes`. A kept
    route held the runtime by `Arc`, and a face's alias routes other faces' runtimes, so neither could
-   move into a row before routes named faces by place. The one left is `AliasRoutes`.
+   move into a row before routes named faces by place. The one left after step 3 was `AliasRoutes`,
+   which lies in the seat since: the legs held are of one count of the aliases' changes, which a
+   version's row states, so a Put routed by an older version is served none kept for a newer key.
 2. Declarations: the pools pass to the router, the index, the router's key arena; the old stores go.
    In parts, by the same reading:
 
@@ -512,14 +515,22 @@ is built: between the two a session takes heap at its first client, less of it b
      deleted, and the heap test of section 7 at 0. Then the cells of section 8. In parts, each read by
      `what_a_first_client_takes_of_the_heap_by_the_peers_beside_it` (`router` and `host-pages`):
 
-     | What the first client takes, over a session that becomes no node | Blocks | Bytes held |
-     |---|---:|---:|
-     | 1. the router made at the open, beside 0 peers | 19 | 3,828 |
-     | beside 1 | 85 | 4,568 |
-     | beside 2 | 137 | 4,672 |
-     | beside 8 | 590 | 15,972 |
+     | What the first client takes, over a session that becomes no node | Beside 0 peers | 1 | 2 | 8 |
+     |---|---:|---:|---:|---:|
+     | 1. the router made at the open: blocks | 19 | 85 | 137 | 590 |
+     | bytes held | 3,828 | 4,568 | 4,672 | 15,972 |
+     | 2. its first faces' places made with it: blocks | 0 | 56 | 99 | 493 |
+     | bytes held | 0 | 640 | 680 | 12,060 |
 
      Before part 1 the router's own came on top: 124 blocks and 12,988 bytes, which are taken at the
-     open now. What is left held is the first run of seats and the first leaves of the face
-     tables; what is left and not held is the peer mesh's lists, built and copied for each face, and
-     the route memos a write of the tables makes again.
+     open now. Part 2 makes the first run of seats, the first rows of the faces and their chains and
+     each region's place with the router, and keeps them after the last face; reads a peer's zid and
+     names a face in a log with no heap; keeps the sessions to shed only for a capacity control that
+     asks for them; and lists the faces taken over in the frame up to eight. What is left is the peer
+     mesh's: its lists, built and copied for each face, and the route memos a write of the tables
+     makes again.
+
+     **Finished** is the heap test of section 7 at 0 for each count of peers, and the rows on the
+     reservation: a peer no client comes to holds their addresses and touches none of their pages,
+     asserted by the resident-page test of section 6. Until then such a peer holds the router of its
+     open on the heap, 131 blocks and 17,340 bytes in that build.
