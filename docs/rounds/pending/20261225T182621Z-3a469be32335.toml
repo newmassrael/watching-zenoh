@@ -1,0 +1,79 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A derive of a lock is keyed by the code it reads alone
+
+xtask-lock and cargo-locks imported the whole merge driver, and through it
+the generator of the declarations, for a TOML reader, the resolution of a
+lock and a scratch directory. So every change to scripts/lib/wz_config.py
+or scripts/lib/derived_merge.py called both, and what stands behind
+xtask-lock in the chain, though neither writes another byte for it.
+
+The three bodies are modules of their own: scripts/lib/decl_toml.py (the
+floor interpreter's TOML reader), scripts/lib/lock_resolve.py (a Cargo.lock
+read, and resolved from the crates it pins) and scripts/lib/own_scratch.py
+(a scratch directory named by its process). The merge driver and the two
+derives import them. The two actions no longer declare wz_config.py,
+derived_merge.py or git_tree.py, and size-file, opcount-file, counts-file,
+hosted-read and size-view declare the TOML reader in place of wz_config.py.
+
+What a pattern of bx.toml covers was read in three places. One is left,
+scripts/lib/bx_patterns.py, by one compiled expression a pattern.
+
+This also records the item before it whose code landed with
+flake-zenoh-39 and whose round was not carried: the programs of a
+regeneration are products, and no derive of a landing compiles.
+
+The generated Rust is written by a derive of the landing that compiled the
+xtask itself. In an account that held none of its crates compiled, that was
+734 and 846 seconds of a landing, where the generation is under a minute. The
+xtask is now a product as its codec generator is: made once in the fleet for
+what it is compiled from, and laid in the copy the derive runs in. One script
+builds either program of that workspace and replaces the script of one; the
+derive runs the three laid programs, and stops where one of them is not laid.
+A program that serves every checkout may not work on the one it was compiled
+in, so the xtask takes the checkout it is run in, and the door to the pinned
+generator is judged by the checkout that holds the submodule.
+
+Of the sixteen derives this was the only one that compiled. The filing of a
+round could, where its gates binary was not laid: a gate asked inside an action
+is now judged by the laid binary or not asked. The rehearsal of the derives
+runs them over a cargo that reads or fetches a workspace and refuses the rest,
+and the derives that take laid programs are run over a cargo that keeps a log,
+which has to stay empty.
+
+A test of the same crate ended its whole test process: the thread it has panic
+on purpose did not say so to the panic hook. It does now.
+'''
+changes = '''
+- scripts/lib/decl_toml.py, scripts/lib/lock_resolve.py, scripts/lib/own_scratch.py: new, bodies moved out of scripts/lib/wz_config.py and scripts/lib/derived_merge.py
+- scripts/lib/cargo_locks.py: imports those and not the merge driver
+- scripts/lib/bx_patterns.py: covers by one expression a pattern, covered and files_covered; the readers of scripts/lib/derived_merge.py and scripts/lib/sibling_import_path_gate.py are deleted
+- bx.toml: the inputs of nine actions as their code reads now
+- scripts/lib/fixtures.toml, scripts/lib/fixtures.py: the TOML reader beside wz_config.py where a recipe runs it
+- twenty modules of scripts/lib import read_decl_toml from where it is
+- tools/wz-verify/wz-verify/src/gates/round_fed_gate_reach.rs: a row that says which legs run the lock library
+- brought in by the item before (flake-zenoh-38): scripts/build-xtask.sh builds xtask or codec-gen; scripts/build-codec-gen.sh is deleted
+- brought in by the item before (flake-zenoh-38): bx.toml gains [actions.xtask], whose product [actions.regen-codegen] names in its inputs
+- brought in by the item before (flake-zenoh-38): scripts/regen-codegen.sh runs the laid xtask and has no cargo call
+- brought in by the item before (flake-zenoh-38): xtask/src/main.rs and crates/wz-codegen-build/src/lib.rs take the checkout a program is run in
+- brought in by the item before (flake-zenoh-38): scripts/wz-verify.sh builds nothing in an action but the one that makes its binary
+- brought in by the item before (flake-zenoh-38): scripts/lib/derive_rehearsal.py refuses a derive that asks cargo to compile
+- brought in by the item before (flake-zenoh-38): crates/wz-codegen-build/src/legs.rs says that its stray leg's thread is meant to panic
+'''
+verification = '''
+- the old and the new pattern reader over 200,000 drawn pairs of a pattern and a path: 36,930 covered, 0 differ
+- mutation: own_scratch.py taken out of xtask-lock's inputs turned sibling_import_path_gate.py --check red
+- cargo_locks.py --check: 23 and 1 locks, 0 behind their manifests; derived_merge.py --selftest 163 cases, its replay 160 same
+- wz_config.py --selftest 1103 of 1103; the selftests of the other changed modules rc 0, that of capi_abi_baseline_gate.py not run
+- cargo test -p wz-verify round_fed_gate_reach: 12 passed; clippy of wz-verify rc 0; cargo check of wz-plan rc 0
+- land_preflight.py --tip: rc 0
+- not run: the actions cargo-locks, xtask-lock and wz-config-write through bx
+- the item before (flake-zenoh-38): crates/wz-codegen-build: products:: 6 of 6 and the library's 62 pass, clippy with warnings denied passes
+- the item before (flake-zenoh-38): xtask checked without its default feature
+- the item before (flake-zenoh-38): each new refusal was seen red with its guard taken out: the derive's, the gate's, the rehearsal's, the key's and the checkout's
+- the item before (flake-zenoh-38): selftests of derive_outputs_gate and derive_rehearsal pass, and the check of the first
+- the item before (flake-zenoh-38): not run here: the two actions themselves, which the landing runs
+'''
+carry = '''
+- none
+'''
