@@ -50,6 +50,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::ffi::{c_char, c_int};
 
 // The gate's rule is the SCE `algorithm` document `sources/algorithms/abi_gate_verdict.scxml`,

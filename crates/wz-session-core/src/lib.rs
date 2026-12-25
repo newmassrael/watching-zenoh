@@ -32,6 +32,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Decision D2 of docs/session-lifecycle-intent.md: a lifecycle verb is accepted
 // only from a peer whose key a secure channel proved, so a build with no such
 // channel has no peer it could accept one from. It fails here, closed, rather

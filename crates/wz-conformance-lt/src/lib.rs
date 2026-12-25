@@ -84,6 +84,9 @@
 //! group on is read as an index or an address ([`pixit::InterfaceRef`]), the form every host's
 //! sockets take.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod adapter;
 pub mod cancel;
 pub mod clock;

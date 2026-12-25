@@ -2467,6 +2467,7 @@ zmij = "=1.0.23"
 # R2776 — TEST-ONLY oracle: the `Shake128` zenoh's `compute_sn` calls, against
 # which `src/initial_sn.rs` checks the sponge it spells over `keccak`.
 sha3 = { version = "0.10", default-features = false }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

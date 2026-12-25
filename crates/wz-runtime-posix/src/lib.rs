@@ -66,6 +66,9 @@
 ))]
 
 #[cfg(test)]
+use wz_test_panics as _;
+
+#[cfg(test)]
 extern crate std;
 
 // The heap profile's waits share a session's wake among its wakers (`net::PosixWaits::wake`), and a

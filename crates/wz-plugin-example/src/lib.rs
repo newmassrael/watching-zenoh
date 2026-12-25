@@ -30,6 +30,9 @@
 //! start-failure path no way to be exercised, and an unexercised error path is
 //! the one that is wrong when it finally runs.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::ffi::{c_char, c_int};
 use core::sync::atomic::{AtomicU32, Ordering};
 

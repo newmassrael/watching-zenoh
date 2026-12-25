@@ -61,6 +61,9 @@
 //! and are kept for the reason it keeps them: the shift register reports idle
 //! before the data is settled.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod dma;
 pub mod phy;
 pub mod regs;

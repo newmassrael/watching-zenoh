@@ -46,6 +46,9 @@
 //! once when they share no address and no upper tester: the crate keeps no state of its own but
 //! the documents of the suite, read once.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 mod catalog;
 mod execute;
 mod interpreted;

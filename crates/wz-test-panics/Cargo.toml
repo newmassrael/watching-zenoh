@@ -22,6 +22,7 @@ path = "src/lib.rs"
 # The child runs whose end the tests of `tests/system` read.
 [dev-dependencies]
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The tests whose subject is the host itself, the end of a process, as one executable named after the
 # crate: a run of several packages prints a test by its executable's name alone

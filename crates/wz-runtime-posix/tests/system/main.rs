@@ -8,5 +8,7 @@
 //! In the builds whose sockets name what a wait is made on, the heap profile's; no other build has
 //! another host under it.
 
+use wz_test_panics as _;
+
 #[cfg(all(any(unix, windows), feature = "alloc", not(feature = "session-slot")))]
 mod files;

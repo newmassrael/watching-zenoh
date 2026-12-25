@@ -4,4 +4,6 @@
 //! The tests of this crate whose subject is the host itself, as one executable: the end of a process
 //! a thread panicked in. A test of a file is `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 mod files;

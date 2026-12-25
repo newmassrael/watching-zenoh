@@ -5,4 +5,6 @@
 //! account of this process's sockets, and the dial or the end a child is read as up by. A test of a
 //! file is `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 mod files;

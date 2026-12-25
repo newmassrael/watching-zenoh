@@ -2072,6 +2072,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the tokio engine's tests take.
 wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "owned-key-rests", "queryable", "liveliness", "test-groups", "push", "group-dialects", "addressed-tokens"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true
