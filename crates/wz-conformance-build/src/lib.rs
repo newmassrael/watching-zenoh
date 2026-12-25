@@ -985,13 +985,15 @@ mod generator_agreement {
 
     /// The statement vectors as `wz_config.py --emit statement-vectors` prints them for the
     /// declaration of the tree under test. Python reads the declaration with the ABI crates' roots
-    /// (their `rides_on_any` cfgs), so those are this test's reads too.
+    /// (their `rides_on_any` cfgs), zenoh's default configuration and its own memory budget, so
+    /// those are this test's reads too. The modules it imports follow from naming the program.
     fn stated_vectors() -> serde_json::Value {
-        use wz_codegen_build::{data, data_dir};
+        use wz_codegen_build::data;
 
         let generator = data("scripts/lib/wz_config.py");
-        let _imports = data_dir("scripts/lib");
         let _declaration = data("deploy/wz-config.toml");
+        let _defaults = data("crates/wz-zenoh/DEFAULT_CONFIG.json5");
+        let _budgets = data("scripts/lib/tool_budgets.toml");
         let _abi_roots = [
             data("crates/wz-capi-core/src/lib.rs"),
             data("crates/wz-capi-pico/src/lib.rs"),
