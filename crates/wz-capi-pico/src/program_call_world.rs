@@ -220,8 +220,8 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
             };
             world.turns_to_rest();
 
-            let told: Arc<Mutex<Option<(Vec<(&'static str, ZResult)>, bool, usize)>>> =
-                Arc::default();
+            type Told = (Vec<(&'static str, ZResult)>, bool, usize);
+            let told: Arc<Mutex<Option<Told>>> = Arc::default();
             let into = Arc::clone(&told);
             world.call_inside_next_send(&node, move || {
                 let held = held.get();
