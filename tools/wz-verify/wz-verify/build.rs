@@ -48,9 +48,9 @@ fn take(root: &Path, at: &Path, sources: &mut BTreeMap<String, String>) {
     sources.insert(name, text);
 }
 
-/// The digest of the sources that decide what each gate says, by its name, and of those that decide
-/// what the grammar reads of a file.
-fn digests(manifest: &Path) -> (BTreeMap<String, String>, String) {
+/// The digest of the sources that decide what each gate says, by its name, with how many gates' files
+/// are among them, and the digest of those that decide what the grammar reads of a file.
+fn digests(manifest: &Path) -> (BTreeMap<String, (String, usize)>, String) {
     let root = manifest.parent().expect("the workspace's directory");
     let mut sources = BTreeMap::new();
     for entry in std::fs::read_dir(root).unwrap_or_else(|e| panic!("{}: {e}", root.display())) {
@@ -80,7 +80,12 @@ fn digests(manifest: &Path) -> (BTreeMap<String, String>, String) {
         digest.digest().to_string()
     };
     let gates = code::of_gates(&sources).into_iter();
-    let gates = gates.map(|(gate, paths)| (gate, digest(paths))).collect();
+    let of_gates = |path: &&String| path.starts_with("wz-verify/src/gates/");
+    let gates = gates.map(|(gate, paths)| {
+        let count = paths.iter().filter(of_gates).count();
+        (gate, (digest(paths), count))
+    });
+    let gates = gates.collect();
     (gates, digest(code::of_reader(&sources)))
 }
 
@@ -144,10 +149,16 @@ fn main() {
     );
     out.push_str("pub fn code_of(name: &str) -> Option<&'static str> {\n    match name {\n");
     for (name, _) in &gates {
-        let digest = &digests[name];
+        let (digest, _) = &digests[name];
         writeln!(out, "        {name:?} => Some({digest:?}),").expect("a String takes writes");
     }
     out.push_str("        _ => None,\n    }\n}\n");
+    out.push_str("\n/// How many gates' files are among the sources of each gate of [`ALL`], in its order.\n");
+    out.push_str("#[cfg(test)]\npub const HAVE: &[usize] = &[\n");
+    for (name, _) in &gates {
+        writeln!(out, "    {},", digests[name].1).expect("a String takes writes");
+    }
+    out.push_str("];\n");
     // One test per gate, so each is run, and fails, by its name.
     out.push_str(
         "\n/// Each gate over this repository, held to giving a verdict, a refusal as well as a pass, and to\n\

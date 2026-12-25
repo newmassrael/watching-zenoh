@@ -13,8 +13,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const HERE: &str = "wz-verify/";
 const GATES: &str = "wz-verify/src/gates/";
-/// It hands a gate its turn by the list of all of them, and nothing a gate says is made there.
-const MAIN: &str = "wz-verify/src/main.rs";
+/// What handles the list of all gates and makes nothing a gate says: who hands a gate its turn, and
+/// who writes the list. What they name is no gate's.
+const LISTS: [&str; 3] = [
+    "wz-verify/src/main.rs",
+    "wz-verify/build.rs",
+    "wz-verify/src/code.rs",
+];
 
 const READER: &str = "wz-corpus/";
 
@@ -52,7 +57,8 @@ pub fn of_gates(sources: &BTreeMap<String, String>) -> BTreeMap<String, BTreeSet
     let mut used: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (path, text) in sources {
         let words = words_of(text);
-        let every = words.contains("gates") && words.contains("ALL") && path != MAIN;
+        let every =
+            words.contains("gates") && words.contains("ALL") && !LISTS.contains(&path.as_str());
         let named = gates
             .iter()
             .filter(|(name, _)| path.starts_with(HERE) && (every || words.contains(**name)))
@@ -119,6 +125,7 @@ mod tests {
                 "use wz_corpus::a; // b_gate\nfn c_gate() {}",
             ),
             ("wz-verify/src/main.rs", "gates::ALL"),
+            ("wz-verify/build.rs", "gates ALL"),
             ("wz-verify/src/gate.rs", "use wz_corpus::a;"),
             ("wz-verify/src/gates/a_gate.rs", "use super::b_gate::f;"),
             ("wz-verify/src/gates/b_gate.rs", "// c_gate\n    /// c_gate"),
@@ -139,11 +146,12 @@ mod tests {
             .collect()
     }
 
-    const SHARED: [&str; 5] = [
+    const SHARED: [&str; 6] = [
         ".cargo/config.toml",
         "Cargo.lock",
         "gate.rs",
         "main.rs",
+        "wz-verify/build.rs",
         "wz-corpus/src/lib.rs",
     ];
 
