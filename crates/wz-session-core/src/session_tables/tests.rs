@@ -77,6 +77,13 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
         .handle
 }
 
+/// How many replies the tables hold, of every get, read through what their set lends the hold.
+#[cfg(feature = "storage-profile")]
+fn rows_held<P: Storage>(tables: &mut SessionTables<Calls, P>) -> usize {
+    let lend = tables.held_lend();
+    tables.held.lend(lend).len()
+}
+
 /// The keys and payloads the standing get `get` holds back, in order, read where they lie.
 #[cfg(feature = "storage-profile")]
 fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
@@ -1583,10 +1590,10 @@ fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
             .unwrap();
         tables.declare_token(pattern, form).unwrap();
         for key in ["a/b", "a/c", "a/**", "a", "a//b", deep.as_str()] {
-            let facts = KeyFacts::of(key);
+            let mut asked = AskedKey::new(key);
             let met: Vec<bool> = tables
                 .entity_rows()
-                .map(|(_, row)| pattern_meets(row, key, facts))
+                .map(|(_, row)| pattern_meets(row, &mut asked))
                 .collect();
             let want = keyexpr_intersects(pattern, key);
             assert_eq!(
@@ -1596,6 +1603,60 @@ fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
             );
         }
     }
+}
+
+/// A pin reads the facts of its message's key where a row's answer needs them, and once: a row whose
+/// pattern is the key's text or holds a wildcard answers without them, whether the walk matches the
+/// rows or its key's plan names them. Turned red by
+/// a walk that reads the facts as it is made (`PinnedFanOut::from_origin`) or again for each row.
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
+#[test]
+fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
+    let read = crate::keyexpr_match::keys_read;
+    let mut tables = latched_tables();
+    let mut declare = |key: &str, n| {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    };
+    declare("a/b", 1);
+    declare("a/*", 2);
+    let plan = KeyPlan::default();
+    let planned = tables.read_plan("a/b", &plan);
+    let before = read();
+    for mut fan in [
+        PinnedFanOut::new("a/b", None),
+        PinnedFanOut::of_peer("a/b", None, planned),
+        PinnedFanOut::local("a/b"),
+    ] {
+        assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
+    }
+    assert!(tables.own_sample_reaches_any("a/b"));
+    assert_eq!(read() - before, 0, "no row needed them");
+    for (n, key) in [(3, "c"), (4, "d")] {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    let before = read();
+    let mut fan = PinnedFanOut::new("a/b", None);
+    assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
+    assert_eq!(read() - before, 1, "two rows needed them");
+}
+
+/// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
+/// included, as the match answers for it: a growable backing, which has no bound, pins that row.
+/// Turned red by a match that takes such a key.
+#[cfg(not(feature = "key-set-closed"))]
+#[test]
+fn a_key_deeper_than_the_bound_pins_no_row() {
+    let mut tables = latched_tables();
+    let deep = "a/".repeat(crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) + "b";
+    tables
+        .declare_subscriber("**", Locality::Any, KeyForm::default(), latched(5))
+        .unwrap();
+    let reached = pinned_in_turn(&mut tables, &mut PinnedFanOut::new(&deep, None));
+    assert_eq!(reached.is_empty(), crate::bounded::ENFORCES_CAPACITY);
 }
 
 /// A message on a key a peer declared reaches the rows a walk reaches through the key's plan, and
@@ -4597,9 +4658,13 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         [(std::string::String::from("a"), kept.to_vec())],
         "the first get holds the one of its tied replies the rule keeps, alone"
     );
-    assert_eq!(tables.held.len(), 2, "CONTROL: each get holds a row");
+    assert_eq!(rows_held(&mut tables), 2, "CONTROL: each get holds a row");
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
-    assert_eq!(tables.held.len(), 1, "what a retired get held went with it");
+    assert_eq!(
+        rows_held(&mut tables),
+        1,
+        "what a retired get held went with it"
+    );
     assert_eq!(held_by(&mut tables, first.handle).len(), 1, "and no other");
 }
 
@@ -4702,7 +4767,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
             ReplyAdmitted::Held
         ));
     }
-    let held = |tables: &mut Tables| tables.held.len();
+    let held = rows_held;
     assert_eq!(held(&mut tables), keys.len(), "CONTROL: a row a key held");
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
@@ -4980,7 +5045,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
     }
 
     let mut tables = of_build::<Calls>();
-    let held = |tables: &mut Tables| tables.held.len();
+    let held = rows_held;
     for at_deadline in [
         HeldRepliesAtDeadline::Deliver,
         HeldRepliesAtDeadline::Discard,
@@ -5493,8 +5558,13 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     );
 }
 
-/// The most bytes of keys a test's placed tables keep.
-pub(crate) const PLACED_KEY_BYTES: usize = 4096;
+/// The most bytes of keys a test's placed tables keep: the build's, and no fewer than a test of
+/// them states.
+pub(crate) const PLACED_KEY_BYTES: usize = if crate::caps::KEY_ARENA_BYTES > 4096 {
+    crate::caps::KEY_ARENA_BYTES
+} else {
+    4096
+};
 
 /// A session's tables of the region policy, their rows and their key arena, in a block of their
 /// own.
@@ -6151,7 +6221,6 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
         let mut asked = Vec::new();
         let fired = tables.queryables_lent().fire_matching_queryables(
             "q/a",
-            KeyFacts::of("q/a"),
             crate::pubsub::HeardFrom::remote_through(
                 false,
                 crate::link_restriction::FaceLink::UNNAMED,
@@ -9299,7 +9368,6 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
         let mut asked = Vec::new();
         let fired = tables.queryables_lent().fire_matching_queryables(
             "q/a",
-            KeyFacts::of("q/a"),
             crate::pubsub::HeardFrom::remote_through(
                 remote,
                 crate::link_restriction::FaceLink::UNNAMED,
@@ -17597,12 +17665,19 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
 /// declaration answers, as zenoh-pico finds a resource once on a declaration. A key declared for
 /// the first time asks besides whether another declaration holds the id it takes. Turned red by a
 /// second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
-/// telling (`SessionTables::tell_keyexpr`).
+/// telling (`SessionTables::tell_keyexpr`), or by a search for a key whose text the key arena holds
+/// for nothing.
 #[test]
 fn a_declaration_finds_the_declaration_of_its_key_once() {
+    use crate::bounded::{KeyFound, KeyMaker};
     use crate::slot_map::finds;
 
+    type Key = <Built as Storage>::Key;
     let mut tables = of_build::<Calls>();
+    // Keys that are shared answer that nothing holds a new text, and no declaration is looked for
+    // by it.
+    let unheld = <<Built as Storage>::Keys as KeyMaker<Key>>::lookup(&tables.keys, "demo/once");
+    let by_key = usize::from(!KeyFound::<Key>::held_by_none(&unheld));
     let mut finds_of = |entity| {
         let ask = Asked {
             key: "demo/once",
@@ -17616,7 +17691,7 @@ fn a_declaration_finds_the_declaration_of_its_key_once() {
     let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     let (first, made, row) = finds_of(subscriber(1));
     assert!(made, "CONTROL: the first declares the key");
-    assert_eq!(first, 2, "the key, then the id it takes");
+    assert_eq!(first, by_key + 1, "the key, then the id it takes");
     let held = [
         ("a subscriber", subscriber(2)),
         (

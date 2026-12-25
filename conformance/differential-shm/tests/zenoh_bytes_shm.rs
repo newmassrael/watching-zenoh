@@ -65,7 +65,11 @@ macro_rules! shm_cases {
                 ));
                 let buf2: ZShmMut = provider.alloc(50usize).wait().unwrap();
                 let z2 = ZBytes::from(buf2);
-                out.push(format!("shm mut: len {} as_shm {}", z2.len(), z2.as_shm().is_some()));
+                out.push(format!(
+                    "shm mut: len {} as_shm {}",
+                    z2.len(),
+                    z2.as_shm().is_some()
+                ));
                 let mut w = ZBytes::writer();
                 w.append(z.clone());
                 w.append(ZBytes::from("tail"));
@@ -89,8 +93,14 @@ shm_cases!(wz, wz_zenoh, wz_core);
 fn a_payload_and_its_buffer_in_shared_memory() {
     let _g = serial();
     let (u, w) = (up::scenario(), wz::scenario());
-    assert!(u.iter().any(|l| l.contains("as_shm true")), "no buffer was found in a payload: {u:#?}");
-    assert!(u.iter().any(|l| l.contains("as_shm false")), "no payload without a buffer: {u:#?}");
+    assert!(
+        u.iter().any(|l| l.contains("as_shm true")),
+        "no buffer was found in a payload: {u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l.contains("as_shm false")),
+        "no payload without a buffer: {u:#?}"
+    );
     assert_eq!(u, w);
 }
 

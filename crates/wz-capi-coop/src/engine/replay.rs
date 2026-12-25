@@ -3887,6 +3887,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (walked, each)
     }
 
+    /// For each face whose link came up, its place and the places marked owed once the entity `row`
+    /// was offered to every face as one an operation declares (`Replays::tell_made_faces`), the
+    /// link of that face alone not lent. The marks are let go of between, each peer having been
+    /// told the entity already.
+    pub(crate) fn owed_where_not_lent(
+        &self,
+        row: wz_capi_port::EntityRow,
+    ) -> Vec<(usize, Vec<usize>)> {
+        let Some(mut live) = self.live() else {
+            return Vec::new();
+        };
+        let core = &mut live.0;
+        let row = Self::told_row(core, row).expect("the entity stands");
+        let up: Vec<usize> = super::tables(&core.app).up_faces().places().collect();
+        up.into_iter()
+            .map(|refuses| {
+                let mut made = Made::NONE;
+                assert!(made.push(row), "an operation has room for one row");
+                let refused =
+                    core.tell_made_faces(&mut made, |_, at, _| (at != refuses).then_some(false));
+                assert!(!refused, "no link refused the row");
+                let tables = super::tables_mut(&mut core.app);
+                let marked: Vec<usize> = (0..core.faces.places())
+                    .filter(|&at| tables.owes_face(at))
+                    .collect();
+                for &at in &marked {
+                    tables.owes_nothing(at);
+                }
+                (refuses, marked)
+            })
+            .collect()
+    }
+
     /// The places the tables mark as owed (`SessionTables::owes_face`), and how many places the
     /// face table has.
     pub(crate) fn marked_owed(&self) -> (Vec<usize>, usize) {
