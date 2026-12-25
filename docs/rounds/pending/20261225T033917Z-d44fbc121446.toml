@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three tests of a unicast receive's sweep ended a fragment chain at the first instant of its window's end. A chain has waited its whole window since the deadlines count from the end of the reading they are taken at, one millisecond later, so the three failed in every build with reassembly. They now sweep at the window, where the chain still stands, and one millisecond past it, where it ends.
+'''
+changes = '''
+- wz-session-core, src/unicast_rx.rs: the three sweep tests
+'''
+verification = '''
+- In the library's form and in the pico ABI's fixed-memory form: passed, on the tree the tips are merged in
+- clippy, all targets, 0: the default form, every feature, the library's form
+'''
+carry = '''
+- None
+'''
