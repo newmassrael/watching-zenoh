@@ -84,7 +84,7 @@ wz-capi-c:session::coop_engine::tests::roles:::998a50ec 0  # wz-capi-c --feature
 wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 0  # wz-capi-c --features <7> session::coop_engine::tests::shared_memory::
 wz-capi-c:session::coop_engine::tests::stated_links:::3ed11361 1  # carried from wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c (the leg before it was renamed)
 wz-capi-c:session::coop_engine::tests::stated_links:::b6fd1cf8 1  # carried from wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 (the leg before it was renamed)
-wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 1  # carried from wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff (the leg before it was renamed)
+wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 1  # carried from wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff (the leg before it was renamed)
 wz-capi-c:session::coop_engine::tests::tokens::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy:bc14d86a 1  # wz-capi-c --features <8> session::coop_engine::tests::tokens::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy
 wz-capi-c:session_step::tests:::46149011 0  # wz-capi-c --features <5> session_step::tests::
 wz-capi-c:sim_world:::8c5de7a0 0  # wz-capi-c --features <6> sim_world::

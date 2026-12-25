@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz-capi-coop: a session whose router speaks for it on its faces refuses a set of links, a retry and the all-or-none form by name, whatever its policies say
+A session opened as a router sends its puts and asks its gets by its router's tables, on every face they name. The router reads none of the three statements, so the session took each and kept it by nothing. A put limited to one link was heard by a client that link does not lead to.
+
+The Rust doors have said all along that a router session refuses them always. The engine now does, and the C doors' text says so too. A target node is carried as before.
+
+Whether a session honours a stated set is now judged in the one body every declaration passes through. A publisher of the C library and every declaration of the pico library called it directly, past the two copies of the question.
+'''
+changes = '''
+- wz-capi-coop engine.rs, engine/push/put.rs: routes_its_own is asked by the refusals of links, a retry and the all-or-none form
+- wz-capi-coop engine.rs: declare_row judges a stated set for every kind; the two copies above it are gone
+- wz-capi-c publisher.rs: a publisher on a set its session does not honour answers Z_EUNAVAILABLE
+- wz-capi-c switch_doors.rs, wz_capi_c.h: what a session opened as a router refuses
+- scripts/lib/nondefault_test_legs.toml: a leg for the new test; the C test's leg under its new name
+'''
+verification = '''
+- tests::router_role::a_routing_session in the leg's form: 3 passed; with routes_its_own answering no, the new test fails and the client hears all three puts
+- wz-capi-c stated_links: 4 passed; wz-capi-coop tests::link_sets: 20 passed; wz-capi-pico link_sets: 9 passed
+- clippy, all targets, warnings denied: wz-capi-coop in two forms, wz-capi-c in two forms: exit 0
+- the static gates and the door's judgement of the tip: exit 0
+- nostd, pdef, api and ship images: no byte moved
+- not run: the layers
+'''
+carry = '''
+- the Rust doors' text says a router session refuses a target node too, which the cooperative engine carries
+'''
