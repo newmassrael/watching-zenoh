@@ -5288,6 +5288,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .kernel_of
                 .store(core::ptr::null_mut(), Ordering::Release);
             face.words.carried.store(false, Ordering::Release);
+            #[cfg(wz_joins_apart)]
+            face.words.close_left.store(false, Ordering::Release);
         }
         Self {
             row: NonNull::from(face),
@@ -7087,6 +7089,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*at).words.kernel_of).write(AtomicPtr::new(core::ptr::null_mut()));
                 addr_of_mut!((*at).words.joined_taken).write(AtomicBool::new(false));
                 addr_of_mut!((*at).words.carried).write(AtomicBool::new(false));
+                #[cfg(wz_joins_apart)]
+                addr_of_mut!((*at).words.close_left).write(AtomicBool::new(false));
             }
             #[cfg(any(wz_owners, feature = "udp-listen"))]
             addr_of_mut!((*at).words.reader).write(LinkReader::new(row));
@@ -7530,6 +7534,11 @@ pub(super) struct DirectWords<
     /// which their kernel routes on the joined links.
     #[cfg(wz_face_joins)]
     carried: AtomicBool,
+    /// Whether the close of this row's link, joined to another row's face, found that face's send
+    /// place held and was left to the look that loses the link (`PeerSite::leave_close`). Written
+    /// under the session's lock.
+    #[cfg(wz_joins_apart)]
+    close_left: AtomicBool,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
     #[cfg(any(wz_owners, feature = "udp-listen"))]
@@ -8650,6 +8659,10 @@ pub(super) struct SeatCalls {
     pub(super) gets_ended: SeatGets,
     /// Matching verdicts that moved (`Session::tell_matching`).
     pub(super) matching: bool,
+    /// The columns to be told of room for a get, and whether none came in time
+    /// (`Session::tell_get_room`).
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    pub(super) get_room: Option<bool>,
     /// The reading the periodic jobs are due by (`Session::run_due_tickers`).
     pub(super) jobs_due_ms: Option<u64>,
 }
@@ -8662,6 +8675,10 @@ impl SeatCalls {
         if self.lost_tokens {
             return false;
         }
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if self.get_room.is_some() {
+            return false;
+        }
         !(self.gets_ended || self.matching || self.jobs_due_ms.is_some())
     }
 
@@ -8672,6 +8689,9 @@ impl SeatCalls {
             lost_tokens: self.lost_tokens || more.lost_tokens,
             gets_ended: self.gets_ended || more.gets_ended,
             matching: self.matching || more.matching,
+            // Room that came is told before a wait that ended without it.
+            #[cfg(all(feature = "advanced", feature = "query"))]
+            get_room: self.get_room.into_iter().chain(more.get_room).min(),
             jobs_due_ms: self.jobs_due_ms.max(more.jobs_due_ms),
         }
     }
@@ -8969,6 +8989,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .is_some_and(|(row, _)| core::ptr::eq(*row, self.face.kernel_row())),
                 "a joined link leaves its face with the face's place free"
             );
+            // A close that found the face's place held was left here, where it is held: told
+            // while the link is still one of the face's, so its Close says what it leaves.
+            #[cfg(wz_joins_apart)]
+            if self.face.words.close_left.swap(false, Ordering::AcqRel) {
+                if let Some(records) = records_of(self.slot) {
+                    records.actions.end_link_beside_others(
+                        wz_session_core::close_reason::CloseReason::Generic,
+                    );
+                }
+            }
             let deleted = records_of(self.slot).is_some_and(|records| {
                 records.actions.del_link(&records.actions.link);
                 records.actions.transport_deleted()
@@ -12734,6 +12764,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.end_left_gets();
         }
         self.tell_matching(calls.matching);
+        // After the gets that ended, whose ends the machines read first.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if let Some(last) = calls.get_room {
+            self.tell_get_room(last);
+        }
         calls.jobs_due_ms
     }
 
@@ -12846,6 +12881,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.owes_parts.load(Ordering::Acquire) {
             self.pay_owed_parts(core, now_us);
         }
+        // Before the ledger is settled, which reads when it is next due.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        let get_room = core.engine.get_room.take(now_us);
         let matching = self.serve_ledger(core, now_us);
         SessionServed {
             calls: SeatCalls {
@@ -12856,6 +12894,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_owners)]
                 gets_ended: tables_mut(&mut core.app).leave_ended_gets(),
                 matching,
+                #[cfg(all(feature = "advanced", feature = "query"))]
+                get_room,
                 jobs_due_ms: core.jobs_due_at(now_us),
             },
             // A port whose time to be listened on again came is listened on where ports are asked.
@@ -12926,12 +12966,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut held.0;
         let now_us = core.now_us();
         let now_ms = core.engine.session_time.ms_at(now_us);
+        // Before the ledger is settled, which reads when it is next due.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        let get_room = core.engine.get_room.take(now_us);
         let matching = self.serve_ledger(core, now_us);
         let gets_ended = self.ended_gets(core);
         let jobs_due_ms = core.jobs_due_at(now_us);
         drop(held);
         self.end_gets(gets_ended);
         self.tell_matching(matching);
+        // After the gets that ended, whose ends the machines read first.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if let Some(last) = get_room {
+            self.tell_get_room(last);
+        }
         Some((
             QuietPass {
                 now_us,

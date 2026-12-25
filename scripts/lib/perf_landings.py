@@ -2874,9 +2874,7 @@ def selftest() -> int:
         expect("a pair that could not be measured is said, and kept as unread",
                prun(read_pair=measured_pair) == EXIT_UNREAD and '"unread"' in pjournal.read_text(encoding="utf-8"))
 
-    found_here = check(ROOT)
-    expect("the committed register reads, every board's command is declared or its gap named, and every "
-           "instrument is in the tree", found_here == [], found_here)
+    # What this tree declares is `--check`'s to judge, a leg of its own beside this one.
     expect("every board reads by a kind this module compares", all(b.kind in (COUNT, RATIO) for b in BOARDS.values()))
     # Red when a board whose command is declared stays unread, or one whose command is not is taken as read.
     windows_boards = [BOARDS[name] for name in ("pico-windows-x64", "pico-windows-x86")]
