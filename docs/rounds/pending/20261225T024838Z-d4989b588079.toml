@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A pinned query borrows what its Request asks where the reader left it, and holds no copy of it. A Request is asked whether it carries a publication before the session is taken for it. The step pays back most of the bytes that S2Q-6b to S2Q-12 added to the images.
+'''
+changes = '''
+- wz-session-core: AskedQuery is one type for a Query read in place, a decoded one and the session's own get; pin_request and own_query take a room for it
+- wz-capi-coop: publish_request takes the session itself, asked only of a Request that carries a publication; a query takes it once
+- size steps: the row S2Q-13, the rows S2Q-11 and S2Q-12 corrected on what pays them, S2's limit by phase, and the design note's section 9.9
+'''
+verification = '''
+- the tip is 96fb4cd3be7 on S2Q-12's merged tip ed46696a1fb; the product code is 1ddfd772606
+- wz-session-core by name (query, pinned, in_place, driver_loop, walk): 735 passed with every feature, 604 in the lend-only form
+- wz-capi-coop by name: 633 passed with app-transport, push and listen; a publication's Request with queryables 1 passed, without them 1 passed
+- clippy, warnings denied, rc 0: wz-session-core with every feature; wz-capi-coop by default, and with query and no default
+- images, S2Q-12's reading less this one: nostd -48, pdef -416, api -416, static RAM 0; ship not read
+- the static gates rc 0
+'''
+carry = '''
+- S2 still owes nostd 16, pdef 160 and api 160, which S2Q-14 is to pay. The instructions of a query answered and the stack of the one-thread form are not read at this tip.
+'''
