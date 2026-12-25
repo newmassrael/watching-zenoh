@@ -1181,19 +1181,23 @@ mod tests {
         (calls, transport)
     }
 
-    std::thread_local! {
-        static MARK: u8 = const { 0 };
-    }
-
-    /// The calling thread's word: the address of its own mark, which no other running thread
-    /// shares, and never 0.
-    fn this_thread() -> usize {
-        MARK.with(|mark| core::ptr::from_ref(mark) as usize)
-    }
+    /// The word of the thread a test drives its transport on, which it poses as unless it says
+    /// otherwise.
+    const DRIVE: usize = 1;
+    /// The word of another thread of the program's.
+    const OTHER: usize = 2;
 
     std::thread_local! {
         /// The word the calling thread poses as (`posed`).
-        static POSED: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
+        static POSED: core::cell::Cell<usize> = const { core::cell::Cell::new(DRIVE) };
+    }
+
+    /// What `f` answers with the calling thread posing as another of the program's.
+    fn elsewhere<R>(f: impl FnOnce() -> R) -> R {
+        let own = POSED.replace(OTHER);
+        let answer = f();
+        POSED.set(own);
+        answer
     }
 
     /// The word the calling thread poses as, so one thread of a test is the drive thread and
@@ -1204,7 +1208,7 @@ mod tests {
 
     /// A transport over `Port` that can be bound to a drive thread.
     fn bindable() -> (Arc<Calls>, TransportHold) {
-        read_by(this_thread)
+        read_by(posed)
     }
 
     /// A stream link of `transport`, opened from the calling thread.
@@ -1596,35 +1600,41 @@ mod tests {
         );
     }
 
-    /// Whether the transport is bound, and the marks of its links, are read with no hold of its
-    /// table: a thread asks them while another holds the table, and is answered. Turned red by a
-    /// binding read in a hold (`AppTransport::waits_are_looks`, `AppTransport::is_bound`) or
-    /// marks read in one (`AppTransport::marked`), whose thread waits for the hold to end.
+    /// Whether the transport is bound, whether a thread may call the program, and the marks of its
+    /// links are read with no hold of its table, as at every look of a step: a thread asks them
+    /// while another holds the table and waits for the answer, in every schedule of the two. The
+    /// CONTROL is the same answers with the table free. Turned red by a reading made in a hold
+    /// (`AppTransport::waits_are_looks`, `is_bound`, `may_call`, `marked`), which is a deadlock
+    /// the model checker's search fails on.
+    #[cfg(feature = "model")]
     #[test]
     fn a_bound_transport_and_its_marks_are_read_while_another_holds_the_table() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-        let (_, transport) = bindable();
-        let link = open(&transport);
-        transport.received(link, b"abc", None).unwrap();
-        let word = transport.bind_drive().expect("binds");
-        let (told, heard) = mpsc::channel();
-        std::thread::scope(|scope| {
-            transport.with(|_| {
-                let transport = &transport;
-                scope.spawn(move || {
-                    let marked = transport.marked(link);
-                    let _ = told.send((transport.is_bound(), transport.waits_are_looks(), marked));
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let (_, transport) = bindable();
+            let link = open(&transport);
+            transport.received(link, b"abc", None).unwrap();
+            let word = transport.bind_drive().expect("binds");
+            let read = || {
+                elsewhere(|| {
+                    (
+                        transport.is_bound(),
+                        transport.waits_are_looks(),
+                        transport.may_call(),
+                        transport.marked(link),
+                    )
+                })
+            };
+            let answers = (true, true, false, true);
+            assert_eq!(read(), answers, "CONTROL: the table free");
+            scope(|threads| {
+                transport.with(|_| {
+                    assert_eq!(threads.spawn(read).join(), answers, "the table held");
                 });
-                assert_eq!(
-                    heard.recv_timeout(Duration::from_secs(10)),
-                    Ok((true, true, true)),
-                    "answered while the table is held"
-                );
             });
+            transport.release_drive(word);
+            assert!(!transport.is_bound(), "the binder let it go");
         });
-        transport.release_drive(word);
-        assert!(!transport.is_bound(), "CONTROL: the binder let it go");
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never
@@ -1734,9 +1744,7 @@ mod tests {
     fn a_close_made_due_off_the_drive_thread_is_made_by_the_drive_threads_settle() {
         let (calls, transport) = bindable();
         let unbound = open(&transport);
-        std::thread::scope(|scope| {
-            scope.spawn(|| transport.release(unbound));
-        });
+        elsewhere(|| transport.release(unbound));
         assert_eq!(
             calls.closes.lock().unwrap().as_slice(),
             [unbound],
@@ -1746,11 +1754,9 @@ mod tests {
         let word = transport
             .bind_drive()
             .expect("the opener binds the transport");
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                transport.release(link);
-                transport.settle();
-            });
+        elsewhere(|| {
+            transport.release(link);
+            transport.settle();
         });
         assert_eq!(
             calls.closes.lock().unwrap().as_slice(),
@@ -1784,9 +1790,7 @@ mod tests {
             !transport.calls_owed.load(Ordering::Relaxed),
             "CONTROL: nothing due"
         );
-        std::thread::scope(|scope| {
-            scope.spawn(|| transport.release(link));
-        });
+        elsewhere(|| transport.release(link));
         assert!(
             transport.calls_owed.load(Ordering::Relaxed),
             "the hold that left the close due set it"
@@ -1810,10 +1814,7 @@ mod tests {
     /// leaves it set once every close is made.
     #[test]
     fn a_close_queued_beside_a_settle_is_never_left_behind_a_clear_bit() {
-        const DRIVE: usize = 1;
-        const OTHER: usize = 2;
-        let (calls, transport) = read_by(posed);
-        POSED.set(DRIVE);
+        let (calls, transport) = bindable();
         let (first, second) = (open(&transport), open(&transport));
         let word = transport.bind_drive().expect("the drive thread binds");
         let owed = || transport.calls_owed.load(Ordering::Acquire);
@@ -1860,9 +1861,7 @@ mod tests {
         let (calls, transport) = bindable();
         let link = open(&transport);
         let word = transport.bind_drive().expect("binds");
-        std::thread::scope(|scope| {
-            scope.spawn(|| transport.release(link));
-        });
+        elsewhere(|| transport.release(link));
         assert!(calls.closes.lock().unwrap().is_empty(), "CONTROL: left due");
         transport.release_drive(word);
         assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
@@ -1875,12 +1874,7 @@ mod tests {
     fn an_open_off_the_drive_thread_asks_the_program_nothing_and_is_refused() {
         let (calls, transport) = bindable();
         let word = transport.bind_drive().expect("binds");
-        let link = std::thread::scope(|scope| {
-            scope
-                .spawn(|| open(&transport))
-                .join()
-                .expect("the other thread")
-        });
+        let link = elsewhere(|| open(&transport));
         assert!(
             calls.opens.lock().unwrap().is_empty(),
             "the program was asked to open nothing"
@@ -1912,56 +1906,12 @@ mod tests {
         assert!(!transport.waits_are_looks(), "CONTROL: not bound yet");
         let word = transport.bind_drive().expect("binds");
         assert!(transport.waits_are_looks());
-        let other = std::thread::scope(|scope| {
-            scope
-                .spawn(|| (transport.bind_drive(), transport.may_call()))
-                .join()
-                .expect("the other thread")
-        });
+        let other = elsewhere(|| (transport.bind_drive(), transport.may_call()));
         assert_eq!(other, (Err(DriveRefused::OtherThread), false));
         assert!(transport.may_call());
         transport.release_drive(word);
         assert!(!transport.waits_are_looks(), "the binder let it go");
-        let freed = std::thread::scope(|scope| {
-            scope
-                .spawn(|| transport.may_call())
-                .join()
-                .expect("the other thread")
-        });
-        assert!(freed);
-    }
-
-    /// Whether the transport is bound, and whether a thread may call the program, is read with no
-    /// hold of the table: answered while another thread holds it, as at every look of a step.
-    /// CONTROL: the same answers with the table free. Turned red by a reading that takes the
-    /// table's lock, which waits out the hold and answers nothing within the bound.
-    #[test]
-    fn the_binding_is_read_with_no_hold_of_the_table() {
-        let (_, transport) = bindable();
-        let word = transport.bind_drive().expect("binds");
-        let read = || {
-            (
-                transport.is_bound(),
-                transport.waits_are_looks(),
-                transport.may_call(),
-            )
-        };
-        let free = std::thread::scope(|scope| scope.spawn(read).join().expect("the other thread"));
-        assert_eq!(free, (true, true, false), "CONTROL: the table free");
-        let (tell, told) = std::sync::mpsc::channel();
-        let held = std::thread::scope(|scope| {
-            transport.with(|_| {
-                scope.spawn(|| tell.send(read()).expect("the test waits"));
-                told.recv_timeout(std::time::Duration::from_secs(10)).ok()
-            })
-        });
-        assert_eq!(
-            held,
-            Some((true, true, false)),
-            "answered under another's hold"
-        );
-        transport.release_drive(word);
-        assert!(!transport.is_bound(), "the binder let it go");
+        assert!(elsewhere(|| transport.may_call()));
     }
 
     /// A call into the program of a bound transport is marked for its length on the calling thread
@@ -1999,15 +1949,8 @@ mod tests {
             !transport.in_program_call(transport.caller()),
             "the mark goes with the call"
         );
-        let elsewhere = transport.call(|_| {
-            std::thread::scope(|scope| {
-                scope
-                    .spawn(|| transport.in_program_call(transport.caller()))
-                    .join()
-                    .expect("the other thread")
-            })
-        });
-        assert!(!elsewhere, "another thread is not inside the call");
+        let other = transport.call(|_| elsewhere(|| transport.in_program_call(transport.caller())));
+        assert!(!other, "another thread is not inside the call");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             transport.call(|_| -> u8 { panic!("the program's call unwinds") })
         }));
@@ -2398,7 +2341,7 @@ mod tests {
         let transport = AppTransport::over_port(
             AppLinkTable::new(),
             ProbePort(Arc::clone(&probe)),
-            bindable.then_some(this_thread as fn() -> usize),
+            bindable.then_some(posed as fn() -> usize),
         );
         let _ = probe.transport.set(TransportHold::loose(&transport));
         (probe, transport)
@@ -2434,13 +2377,7 @@ mod tests {
             "the mark goes with the call"
         );
 
-        let elsewhere = std::thread::scope(|scope| {
-            scope
-                .spawn(|| transport.send_once(link, b"x"))
-                .join()
-                .expect("the other thread")
-        });
-        assert_eq!(elsewhere, Sent::NotHere);
+        assert_eq!(elsewhere(|| transport.send_once(link, b"x")), Sent::NotHere);
         assert_eq!(
             probe.marked.lock().unwrap().len(),
             1,

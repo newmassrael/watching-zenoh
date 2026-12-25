@@ -3248,7 +3248,7 @@ pub mod peer_planner;
 /// do. The fixed-memory admin nodes assert at compile time that their session
 /// count is within `SLOT_COUNT` and that one typed slot
 /// (`SessionSlots::slot_bytes`) is within `SLOT_SIZE`, and
-/// `crates/wz-session-core/tests/it/files/session_slot_pool_deploy.rs` holds the numbers
+/// `crates/wz-session-core/tests/system/files/session_slot_pool_deploy.rs` holds the numbers
 /// equal to the deploy file's. `SLOT_SIZE` stays a ceiling and is not the typed
 /// slot's size: a session's socket queue and reassembly staging are static link
 /// storage, not bytes of the slot. The emitted pool struct is not instantiated
