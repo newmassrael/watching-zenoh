@@ -2482,3 +2482,7 @@ change = "I881af80f077ecbcea8fccd7ec80fa64be5a331e9"
 [[landed]]
 step = "LC-K6"
 change = "I7b0e4d2c95fa1863de47c0b5a92f6d3801e7c54b"
+
+[[landed]]
+step = "S2Q-15a"
+change = "I63222ec6c1121f146bd52504fd34df12d138e6bf"
