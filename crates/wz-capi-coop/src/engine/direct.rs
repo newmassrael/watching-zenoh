@@ -20643,6 +20643,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
+        #[cfg(wz_send_lock)]
+        let _lock = self.send_held();
         let send = row.site.hold_send()?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&row.words.put_holds);
