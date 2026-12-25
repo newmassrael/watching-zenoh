@@ -24387,8 +24387,8 @@ layer_z_zenohd_interop() {
     # every arm is SILENT and the sweep's anti-vacuity rule reds -- deliberately,
     # because a build that cannot broadcast is not a node this key was measured
     # on. Additive like the rest: `--multicast-locator` is absent from every
-    # other leg's argv here, and the router-hat legs that do not pass it keep the
-    # demo's own default group. Both restatements of this line carry it.
+    # other leg's argv here, and the router-hat legs that do not pass it join no
+    # group. Both restatements of this line carry it.
     # R2203 adds `time-hlc` (open-debt item 220). The wire sweep's FOURTH shape
     # reads the `T` flag of a RELAYED Put, and without this feature `NodeHlc` is
     # zero-sized and `is_stamping()` returns false unconditionally
@@ -29075,6 +29075,13 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --exact "${WZ_TEST_PREFIX}one_call_builds_every_upper_tester_and_says_where_it_is"
+    # The suite's PICS answers held to the Init, the Open and the Join each of those programs sends.
+    wz_test_args wz-integration-tests conformance_answers_on_the_wire
+    _runci_leg pics-answers-on-the-wire --after upper-tester-programs -- _runci_guarded_test \
+        "C1cc every_library_states_on_the_wire_what_its_pics_answers" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}every_library_states_on_the_wire_what_its_pics_answers"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them

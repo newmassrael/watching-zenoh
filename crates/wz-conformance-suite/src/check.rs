@@ -13,7 +13,7 @@ use crate::selection::{is_item_id, Selection};
 use crate::{
     AnswerFile, AnswerKind, Aspect, Catalogue, CitedAnswers, Class, Layer, PicsItem, PixitKind,
     Requirement, Suite, ANSWERS_FORMAT, CITED_ANSWERS_FORMAT, FORMAT_VERSION, PICS_FORMAT,
-    PIXIT_FORMAT, REQUIREMENTS_FORMAT,
+    PIXIT_FORMAT, REQUIREMENTS_FORMAT, STATING_MESSAGES,
 };
 
 /// The top-level directories of the pinned upstream checkout, the ones a base requirement's
@@ -415,6 +415,22 @@ fn check_pics(suite: &Suite, out: &mut Vec<String>) {
                     out.push(format!("{at}: states both a list of values and a range"))
                 }
             },
+        }
+        for (n, message) in item.stated_in.iter().enumerate() {
+            if !STATING_MESSAGES.contains(&message.as_str()) {
+                out.push(format!(
+                    "{at}: is stated in {message}, which is none of {}",
+                    STATING_MESSAGES.join(", ")
+                ));
+            }
+            if item.stated_in[..n].contains(message) {
+                out.push(format!("{at}: is stated in {message} twice"));
+            }
+        }
+        if item.answer == AnswerKind::Support && !item.stated_in.is_empty() {
+            out.push(format!(
+                "{at}: a support item has no value a message states"
+            ));
         }
         if item.reference.is_empty() {
             out.push(format!("{at}: names no requirement it decides"));
@@ -1281,6 +1297,29 @@ why = "The fixture says so."
         let pics = edit(PICS_FIXTURE, "reference = [\"B-FIX-1\"]", "reference = []");
         let found = violations(&[REQUIREMENTS], &pics, PIXIT_FIXTURE);
         refused(&found, "T-ONE: names no requirement it decides");
+    }
+
+    #[test]
+    fn a_value_item_is_stated_in_messages_of_the_opening_each_once() {
+        let stated = |id: &str, messages: &str| {
+            let of = format!("id = \"{id}\"\n");
+            let pics = edit(PICS_FIXTURE, &of, &format!("{of}stated_in = {messages}\n"));
+            violations(&[REQUIREMENTS], &pics, PIXIT_FIXTURE)
+        };
+        let plain = violations(&[REQUIREMENTS], PICS_FIXTURE, PIXIT_FIXTURE);
+        assert_eq!(stated("T-VAL", r#"["Init", "Open", "Join"]"#), plain);
+        refused(
+            &stated("T-VAL", r#"["Frame"]"#),
+            "T-VAL: is stated in Frame, which is none of Init, Open, Join",
+        );
+        refused(
+            &stated("T-VAL", r#"["Init", "Init"]"#),
+            "T-VAL: is stated in Init twice",
+        );
+        refused(
+            &stated("T-ONE", r#"["Init"]"#),
+            "T-ONE: a support item has no value a message states",
+        );
     }
 
     #[test]

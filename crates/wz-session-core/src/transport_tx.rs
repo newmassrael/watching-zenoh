@@ -764,8 +764,8 @@ pub struct LinkTx<R: SessionRuntime> {
     /// and rule a group's transmit state keeps too ([`crate::transmitted`]).
     #[cfg(feature = "transport-keepalive")]
     pub transmitted: crate::transmitted::Transmitted<AtomicBool>,
-    /// Whether a KeepAlive is owed: its tick ended while the link had no room for it, and it is
-    /// sent at the link's next turn unless the line spoke first
+    /// Whether a KeepAlive is owed: its tick ended with the line silent, and it is sent in the turn
+    /// that ended it, or at the link's next turns while it has no room, unless the line spoke first
     /// (`SessionLinkActions::send_owed_keep_alive`).
     #[cfg(feature = "transport-keepalive")]
     pub keep_alive_owed: R::Flag,
