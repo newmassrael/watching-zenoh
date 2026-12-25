@@ -105,6 +105,11 @@ APPEND = Path(__file__).resolve().parents[1] / "append-round.sh"
 #: The store the rounds and the edits go to, and its ledger's segments beside it.
 STORE = Path(__file__).resolve().parents[2] / "docs" / ".atomic" / "workspace.atomic.json"
 
+#: What the selftest runs beside the modules this one imports (changed_gate_selftests.py): a landing that changes the
+#: filing's scripts runs it first.
+ARM_READS = {"--selftest": ("scripts/file-round.sh", "scripts/append-round.sh", "scripts/lib/ledger-round.sh",
+                            "scripts/lib/home-path-scan.sh", "scripts/lib/tool_budgets.toml")}
+
 PROSE_KEYS = ("decision", "changes", "verification", "carry")
 KEYS = ("impact",) + PROSE_KEYS
 
@@ -504,8 +509,9 @@ def selftest() -> int:
         failed += 0 if ok else 1
         write_failed, write_total = _selftest_write(root / "write")
         append_failed, append_total = _selftest_append(root / "append")
-        failed += write_failed + append_failed
-    total = len(arms) + 2 + write_total + append_total
+        filing_failed, filing_total = _selftest_filing(root / "filing")
+        failed += write_failed + append_failed + filing_failed
+    total = len(arms) + 2 + write_total + append_total + filing_total
     print(f"round_descriptor selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
@@ -612,7 +618,7 @@ def _selftest_write(root: Path) -> tuple[int, int]:
 #: names it says it took and does not.
 _STORE = """#!/bin/bash
 if [ "$1" = query ]; then
-    printf 'a/b\\nc/d\\n'
+    [ "$2" = --list-changelog ] && echo "Round 6" || printf 'a/b\\nc/d\\n'
     exit 0
 fi
 [ "$(cat "$FX/full" 2>/dev/null)" != "$3" ] || { echo "no room"; exit 1; }
@@ -643,6 +649,75 @@ echo "$gate $#" >>"$FX/asked"
 grep -n "$gate" "$@" /dev/null | sed "s/^\\([^:]*:[0-9]*\\):.*/  - \\1: refused by $gate/"
 ! grep -q "$gate" "$@"
 """
+
+
+def _selftest_filing(root: Path) -> tuple[int, int]:
+    """The filing itself, `scripts/file-round.sh` over a tree of its own with the store and the gates' binary stood
+    in for: (failed, total). Only a landing runs that script to its end, so what breaks it stops the queue."""
+    import gate_provenance_lint  # the script runs it last
+
+    lib = Path(__file__).resolve().parent
+    into = root / "scripts" / "lib"
+    into.mkdir(parents=True)
+    # Copies, since each script takes the tree it stands in for its own.
+    names, todo = set(), ["round_descriptor", "gate_provenance_lint"]
+    while todo:
+        name = todo.pop()
+        if name in names or not (lib / f"{name}.py").is_file():
+            continue
+        names.add(name)
+        text = (lib / f"{name}.py").read_text(encoding="utf-8")
+        (into / f"{name}.py").write_text(text, encoding="utf-8")
+        todo += re.findall(r"^\s*(?:import|from)\s+(\w+)", text, re.MULTILINE)
+    for name in ("file-round.sh", "append-round.sh", "lib/ledger-round.sh", "lib/home-path-scan.sh", "lib/tool_budgets.toml"):
+        (root / "scripts" / name).write_text((lib.parent / name).read_text(encoding="utf-8"), encoding="utf-8")
+    (root / "scripts" / "wz-verify.sh").write_text(_GATES, encoding="utf-8")
+    (root / "mnemosyne.toml").write_text("[workspace]\n", encoding="utf-8")
+    table = root / gate_provenance_lint.LANDINGS
+    table.parent.mkdir(parents=True)
+    pending, store = root / inventory_edits.FOLDER, root / "bin" / "mnemosyne-cli"
+    pending.mkdir(parents=True)
+    store.parent.mkdir()
+    store.write_text(_STORE, encoding="utf-8")
+    store.chmod(0o755)
+    env = dict(os.environ, PATH=f"{store.parent}{os.pathsep}{os.environ['PATH']}", HOME="/fixture-home/someone", FX=str(root))
+    total = failed = 0
+
+    def filed(files: dict[str, str]) -> tuple[int, list[str], list[str], str]:
+        """The status of a filing of `files`, the rounds the store took, the files left, and what it said."""
+        for path in pending.iterdir():
+            path.unlink()
+        for name, text in files.items():
+            (pending / name).write_text(text, encoding="utf-8")
+        (root / "filed").write_text("", encoding="utf-8")
+        table.write_text(gate_provenance_lint.render_landings({}), encoding="utf-8")
+        run = subprocess.run(["bash", str(root / "scripts" / "file-round.sh")], cwd=root, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, check=False)
+        return (run.returncode, (root / "filed").read_text(encoding="utf-8").splitlines(),
+                sorted(path.name for path in pending.iterdir()), run.stdout)
+
+    def of(decision: str, *left: str, impact: str = "a/b") -> str:
+        fields: dict[str, object] = {"impact": [impact], "decision": f"{decision}\n", LEAVES: list(left)}
+        return render({**fields, **{key: "Said.\n" for key in PROSE_KEYS[1:]}})
+
+    edits = f"lane{inventory_edits.SUFFIX}"
+    for name, files, want in (
+        ("a round and none beside it is filed and deleted", {"2.toml": of("Now.")}, (0, ["Round 7|Now.|a/b"], [])),
+        # Red when a round of an item that came back is filed, stays in the tree, or takes a number.
+        ("what a round leaves out is deleted and not filed",
+         {"1.toml": of("Before."), "2.toml": of("Now.", "1.toml", edits), "3.toml": of("Another's."), edits: "no edits\n"},
+         (0, ["Round 7|Now.|a/b", "Round 8|Another's.|a/b"], [])),
+        # Red when an item is refused for the round it leaves out, which the item landed before it left out too.
+        ("one that leaves out what is gone already is filed", {"2.toml": of("Now.", "1.toml", edits)},
+         (0, ["Round 7|Now.|a/b"], [])),
+        ("one refused deletes nothing, what it leaves out neither",
+         {"1.toml": of("Before."), "2.toml": of("Now.", "1.toml", impact="x/y")}, (1, [], ["1.toml", "2.toml"])),
+    ):
+        *got, said = filed(files)
+        total += 1
+        failed += tuple(got) != want
+        print(f"  {'ok  ' if tuple(got) == want else 'FAIL'} filing: {name}" + ("" if tuple(got) == want else f": {got}\n{said}"))
+    return failed, total
 
 
 def _selftest_append(root: Path) -> tuple[int, int]:
