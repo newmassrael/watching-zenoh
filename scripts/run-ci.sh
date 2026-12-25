@@ -3801,6 +3801,10 @@ layer_c0_test_discipline() {
     # a module that leaned on it ran when called one way and failed the other. An ast read.
     _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
     _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
+    # What a script asks of a module of scripts/lib is there and takes the arguments it is given.
+    # A landing is asked it of what it changes (land_preflight.py, gate `calls`); here, every script.
+    _runci_leg sibling_call_gate.selftest -- python3 scripts/lib/sibling_call_gate.py --selftest
+    _runci_leg sibling_call_gate --after sibling_call_gate.selftest -- python3 scripts/lib/sibling_call_gate.py --check
     # A generated file under out/** still states the digest of the documents it is generated
     # from, recomputed by the pinned SCE's rule without SCE: the commit hook asks it of the
     # index, this of the tree, so a commit that never ran the hook is judged too.

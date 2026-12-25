@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing is asked whether what its scripts, and the scripts that call them, ask of a module of scripts/lib is there and takes the arguments it is given; Layer C0 asks it of every script. One function given another parameter had left a caller on main that ended in a TypeError, and nothing read that call before it was made.
+'''
+changes = '''
+- scripts/lib/sibling_call_gate.py reads each script's calls of its siblings against their definitions, scope by scope: --range for a landing, --check for all of HEAD.
+- land_preflight.py asks it of each candidate as gate `calls`, and Layer C0 runs its selftest and its check.
+- batch_control.py gives the pico reference build the environment that build has taken since November; without it the call was a TypeError.
+'''
+verification = '''
+- sibling_call_gate.py --selftest: 95 cases pass, and each of 13 changes of the gate turns it red. --check passes over 293 scripts in 13 seconds; before the two repairs it named their two calls and no other.
+- land_preflight.py --selftest passes with the gate's own case: a caller the item left alone is refused, and the same item with its caller changed is not.
+- queue_forms.py --selftest passes. Of 18 static gates 17 pass; the feature surface census is red on main itself.
+- Not run: batch_control.py, neither its selftest nor its reference build. The time of --range as committed is not measured.
+'''
+carry = '''
+- What a decorator, an assignment, a method, functools.partial or an unpacked call takes is not judged.
+- The time of --range on a wide landing is to be read where the door runs it; a reading of every script is its upper bound.
+'''
