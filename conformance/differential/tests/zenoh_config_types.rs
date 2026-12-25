@@ -45,55 +45,171 @@ fn read_all<T: DeserializeOwned + Debug + Serialize>(input: &str) -> Vec<String>
         Err(e) => format!("{what}: Err({})", plain(&e)),
     };
     vec![
-        line("json5", json5::from_str::<T>(input).map_err(|e| e.to_string())),
-        line("json", serde_json::from_str::<T>(input).map_err(|e| e.to_string())),
-        line("yaml", serde_yaml::from_str::<T>(input).map_err(|e| e.to_string())),
+        line(
+            "json5",
+            json5::from_str::<T>(input).map_err(|e| e.to_string()),
+        ),
+        line(
+            "json",
+            serde_json::from_str::<T>(input).map_err(|e| e.to_string()),
+        ),
+        line(
+            "yaml",
+            serde_yaml::from_str::<T>(input).map_err(|e| e.to_string()),
+        ),
     ]
 }
 
 const BOOLS: &[&str] = &[
-    "true", "false", "{ router: true }", "{ peer: true, client: false }", "{}", "1", "\"x\"",
-    "null", "[]", "{ router: 1 }", "{ bogus: true }", "{ router: true, router: false }",
+    "true",
+    "false",
+    "{ router: true }",
+    "{ peer: true, client: false }",
+    "{}",
+    "1",
+    "\"x\"",
+    "null",
+    "[]",
+    "{ router: 1 }",
+    "{ bogus: true }",
+    "{ router: true, router: false }",
 ];
 const INTS: &[&str] = &[
-    "0", "-5", "5", "9223372036854775807", "9223372036854775808", "18446744073709551615",
-    "18446744073709551616", "1.5", "-1.5", "\"1\"", "{ router: -1, peer: 2 }", "{ client: \"x\" }",
-    "true", "null", "{}", "{ router: 9223372036854775808 }",
+    "0",
+    "-5",
+    "5",
+    "9223372036854775807",
+    "9223372036854775808",
+    "18446744073709551615",
+    "18446744073709551616",
+    "1.5",
+    "-1.5",
+    "\"1\"",
+    "{ router: -1, peer: 2 }",
+    "{ client: \"x\" }",
+    "true",
+    "null",
+    "{}",
+    "{ router: 9223372036854775808 }",
 ];
 const FLOATS: &[&str] = &[
-    "0", "1", "-1", "2.5", "1e308", "18446744073709551615", "{ router: 1.5 }", "{ peer: 3, client: 0.5 }",
-    "\"x\"", "true", "null", "{}", "[]",
+    "0",
+    "1",
+    "-1",
+    "2.5",
+    "1e308",
+    "18446744073709551615",
+    "{ router: 1.5 }",
+    "{ peer: 3, client: 0.5 }",
+    "\"x\"",
+    "true",
+    "null",
+    "{}",
+    "[]",
 ];
 const MATCHERS: &[&str] = &[
-    "[]", "[\"router\"]", "[\"router\", \"peer\", \"client\"]", "[\"peer\", \"peer\"]", "[\"alien\"]",
-    "\"router\"", "{ router: [] }", "{ router: [\"peer\"], client: [\"router\", \"peer\"] }",
-    "{ peer: \"router\" }", "null", "{}", "[1]", "{ bogus: [] }",
+    "[]",
+    "[\"router\"]",
+    "[\"router\", \"peer\", \"client\"]",
+    "[\"peer\", \"peer\"]",
+    "[\"alien\"]",
+    "\"router\"",
+    "{ router: [] }",
+    "{ router: [\"peer\"], client: [\"router\", \"peer\"] }",
+    "{ peer: \"router\" }",
+    "null",
+    "{}",
+    "[1]",
+    "{ bogus: [] }",
 ];
 const ENDPOINTS: &[&str] = &[
-    "[]", "[\"tcp/a:1\"]", "[\"tcp/a:1\", \"udp/b:2\"]", "[\"bad\"]", "{ router: [\"tcp/a:1\"] }",
-    "{ router: [], peer: [\"udp/b:2\"], client: [\"tcp/c:3\"] }", "\"tcp/a:1\"", "[1]", "null", "{}",
-    "[\"tcp/a:1?rel=0\"]", "[\"tcp/a:1#iface=lo\"]", "[\"tcp/[::1]:7447\"]",
+    "[]",
+    "[\"tcp/a:1\"]",
+    "[\"tcp/a:1\", \"udp/b:2\"]",
+    "[\"bad\"]",
+    "{ router: [\"tcp/a:1\"] }",
+    "{ router: [], peer: [\"udp/b:2\"], client: [\"tcp/c:3\"] }",
+    "\"tcp/a:1\"",
+    "[1]",
+    "null",
+    "{}",
+    "[\"tcp/a:1?rel=0\"]",
+    "[\"tcp/a:1#iface=lo\"]",
+    "[\"tcp/[::1]:7447\"]",
 ];
 const GROUPS: &[&str] = &[
-    "[]", "[\"tcp/a:1\"]", "[{ strategy: \"allOf\", locators: [\"tcp/a:1\", \"tcp/b:2\"] }]",
-    "[{ strategy: \"oneOf\", locators: [] }]", "[{ strategy: \"both\", locators: [\"tcp/a:1\"] }]",
-    "[{ locators: [\"tcp/a:1\"] }]", "{ router: [\"tcp/a:1\"] }", "{ client: [{ strategy: \"allOf\", locators: [\"tcp/a:1\"] }] }",
-    "null", "{}", "[\"bad\"]",
+    "[]",
+    "[\"tcp/a:1\"]",
+    "[{ strategy: \"allOf\", locators: [\"tcp/a:1\", \"tcp/b:2\"] }]",
+    "[{ strategy: \"oneOf\", locators: [] }]",
+    "[{ strategy: \"both\", locators: [\"tcp/a:1\"] }]",
+    "[{ locators: [\"tcp/a:1\"] }]",
+    "{ router: [\"tcp/a:1\"] }",
+    "{ client: [{ strategy: \"allOf\", locators: [\"tcp/a:1\"] }] }",
+    "null",
+    "{}",
+    "[\"bad\"]",
 ];
 const STRATEGIES: &[&str] = &[
-    "\"always\"", "\"greater-zid\"", "{ router: \"always\" }", "{ to_router: \"always\", to_peer: \"greater-zid\" }",
-    "{ router: { to_peer: \"always\" } }", "{ peer: { to_router: \"greater-zid\", to_client: \"always\" } }",
-    "\"x\"", "{}", "{ to_x: \"always\" }", "{ router: \"always\", to_peer: \"always\" }", "null", "1",
+    "\"always\"",
+    "\"greater-zid\"",
+    "{ router: \"always\" }",
+    "{ to_router: \"always\", to_peer: \"greater-zid\" }",
+    "{ router: { to_peer: \"always\" } }",
+    "{ peer: { to_router: \"greater-zid\", to_client: \"always\" } }",
+    "\"x\"",
+    "{}",
+    "{ to_x: \"always\" }",
+    "{ router: \"always\", to_peer: \"always\" }",
+    "null",
+    "1",
     "{ router: \"always\", peer: \"always\", client: \"greater-zid\" }",
 ];
 const PRIORITIES: &[&str] = &[
-    "\"data\"", "\"real_time\"", "\"background\"", "\"foo\"", "\"+1\"", "+1", "1", "7", "8", "0", "-1",
-    "-7", "-8", "1.5", "null", "[]", "{}", "3", "100", "-100", "255", "256",
+    "\"data\"",
+    "\"real_time\"",
+    "\"background\"",
+    "\"foo\"",
+    "\"+1\"",
+    "+1",
+    "1",
+    "7",
+    "8",
+    "0",
+    "-1",
+    "-7",
+    "-8",
+    "1.5",
+    "null",
+    "[]",
+    "{}",
+    "3",
+    "100",
+    "-100",
+    "255",
+    "256",
 ];
 const RANGES: &[&str] = &[
-    "\"0..99\"", "\"100..\"", "\"..100\"", "\"..\"", "\"5..5\"", "\"9..1\"", "\"x..9\"", "\"9..y\"", "\"9\"",
-    "\"\"", "\"-1..5\"", "\"1..-5\"", "\"18446744073709551615..\"", "\"..18446744073709551616\"",
-    "\" 1..2\"", "\"1 ..2\"", "\"1...2\"", "\"1..2..3\"", "5", "null",
+    "\"0..99\"",
+    "\"100..\"",
+    "\"..100\"",
+    "\"..\"",
+    "\"5..5\"",
+    "\"9..1\"",
+    "\"x..9\"",
+    "\"9..y\"",
+    "\"9\"",
+    "\"\"",
+    "\"-1..5\"",
+    "\"1..-5\"",
+    "\"18446744073709551615..\"",
+    "\"..18446744073709551616\"",
+    "\" 1..2\"",
+    "\"1 ..2\"",
+    "\"1...2\"",
+    "\"1..2..3\"",
+    "5",
+    "null",
 ];
 
 macro_rules! types_cases {
@@ -596,7 +712,10 @@ fn a_positive_priority_in_json_and_yaml_is_taken_by_wz() {
         v.into_iter()
             .map(|l| {
                 let (k, rest) = l.split_once(" -> ").unwrap();
-                (format!("{k} {}", rest.split(':').next().unwrap()), rest.to_string())
+                (
+                    format!("{k} {}", rest.split(':').next().unwrap()),
+                    rest.to_string(),
+                )
             })
             .collect()
     };
@@ -618,7 +737,10 @@ fn a_positive_priority_in_json_and_yaml_is_taken_by_wz() {
             let key = format!("{input} {fmt}");
             let (x, y) = (&u[&key], &w[&key]);
             assert!(x.contains("invalid type"), "upstream: {key}: {x}");
-            assert!(y.contains("invalid priority increment (> +7)"), "wz: {key}: {y}");
+            assert!(
+                y.contains("invalid priority increment (> +7)"),
+                "wz: {key}: {y}"
+            );
             seen += 1;
         }
     }
@@ -638,7 +760,11 @@ fn quality_of_service_conversions() {
 
 #[test]
 fn the_tree_of_publisher_rules() {
-    compare("publisher tree", &up::publisher_tree(), &wz::publisher_tree());
+    compare(
+        "publisher tree",
+        &up::publisher_tree(),
+        &wz::publisher_tree(),
+    );
 }
 
 #[test]
