@@ -3268,7 +3268,8 @@
 # the link whose settled band holds it, both ways, and each link's row says what it lost
 # (`link-facts`), and a buffer of shared memory (`transport-shm`) is acknowledged to the peer of
 # the link it came in on, read off the links' handoffs (`router`, whose build lends a link's
-# session by its row).
+# session by its row). The program's hold of every link's transmit admission (`transmit-hold`)
+# holds a face of two links by the face's own place.
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e gossip" = ""
@@ -3276,6 +3277,7 @@
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e router" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e transmit-hold" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-shm" = ""
 
