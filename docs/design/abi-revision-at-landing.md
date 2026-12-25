@@ -268,7 +268,10 @@ verification to minutes):
    library no longer takes, in a build with the policy's capability or in one without it, and another
    value where a program states none, are refused unless an approved record (a `"meaning"`, or the
    `"break"` of a retired capability) says the name and the value in backticks in its summary. The
-   base is that declaration and no second list of it, so there is nothing to bring up to date.
+   base is that declaration and no second list of it, so there is nothing to bring up to date. A
+   value of zenoh-pico's own that a cell of the pico differential judges its defect (the policy's
+   `defect`) is left by the owner's standing ruling of 2026-12-24, which the record cites in
+   `approved_by`; every other change is the owner's to approve by itself, and the refusal says which.
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released
 majors from the generated file through `pico_windows_package.py`'s readers, as today from `revision.rs`.
