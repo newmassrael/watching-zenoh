@@ -3203,10 +3203,10 @@ mod tests {
     /// domain leaves out.
     #[test]
     fn a_profile_composes_where_its_resolution_does() {
-        let resolves = |overrides| {
+        fn resolves(overrides: Overrides<'_, '_>) -> bool {
             let (mut policy, mut limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
             resolve_without_a_document(overrides, &mut policy, &mut limits).is_ok()
-        };
+        }
         for profile in &PROFILES {
             let alone = Overrides {
                 profile: Some(profile),

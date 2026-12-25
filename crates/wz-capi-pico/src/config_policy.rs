@@ -2229,6 +2229,8 @@ mod tests {
         let config = |text: &str, facts: &[&str]| (String::from(text), states(facts), states(&[]));
         let refused = |text: &str| (String::from(text), None, None);
         let config_refuses = |text: &str| (String::from(text), None, states(&[]));
+        // A session's statement, refused as a runtime's document states it.
+        let session = |text: &str, facts: &[&str]| (String::from(text), states(facts), None);
         // The program's transport and the ids of keys are refused by a build without them.
         let application = "{ zext: { transport: \"application\" } }";
         let application = if cfg!(feature = "app-transport") {
@@ -2262,7 +2264,7 @@ mod tests {
             refused("{ zext: [] }"),
             refused("{ zext: 1 }"),
             refused("{ zext: \"x\" }"),
-            both(
+            session(
                 "{ \"z\\u0065xt\": { profile: \"standard\" } }",
                 &["profile standard"],
             ),
@@ -2271,14 +2273,14 @@ mod tests {
             both("{ zext: { transport: \"system\" } }", &["transport System"],),
             application,
             refused("{ zext: { transport: \"carrier-pigeon\" } }"),
-            both("{ zext: { profile: \"standard\" } }", &["profile standard"],),
-            both(
+            session("{ zext: { profile: \"standard\" } }", &["profile standard"],),
+            session(
                 "{ zext: { profile: \"standard\", \"owned-address\": \"192.0.2.7\" } }",
                 &["profile standard", "owned address 192.0.2.7"],
             ),
             refused("{ zext: { profile: \"no-such-profile\" } }"),
             refused("{ zext: { profile: 1 } }"),
-            both(
+            session(
                 "{ zext: { policies: { \"zid-derivation\": \"address-ports\" } } }",
                 &["policy zid-derivation = address-ports"],
             ),
