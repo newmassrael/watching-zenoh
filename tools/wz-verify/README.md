@@ -91,6 +91,18 @@ No verdict cache: RFC 0001 already keys a lane's verdict by the digest of what i
 (`docs/rfc/0001-*.md` section 4), so a second cache here would be a second key for one
 question. What this tool saves comes from one process lexing and parsing each file once.
 
+## How the binary is built
+
+A submission, a derive of a landing and the hook that judges it each wait for the binary of a key nobody has
+built, and any change of a gate makes a new key. So `[profile.release]` builds the crates of this workspace at a
+low level, in many units and with no link-time pass, and what they stand on at a high one: a dependency moves with
+the lock alone, and a build takes it from the compiler's cache. A run of a gate costs somewhat more for it, which
+the build repays many times over. `[profile.hold]`, in which each gate is run over the whole repository
+(Layer C0wv), keeps the high level: there the run is the time.
+
+`wz-round-prose` is a binary apart for the same wait: the filing of a round asks it and nothing else, and it is
+keyed by its own crate, the reader and the manifests.
+
 ## Parity with the Python gates
 
 A Python gate stays authoritative until its port is wired (PORTING.md, "Wiring a ported gate");

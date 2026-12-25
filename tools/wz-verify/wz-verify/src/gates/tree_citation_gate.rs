@@ -5,9 +5,10 @@
 //!
 //! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! tree_citation_gate`. It is the port of the script of the same name, whose output it gave byte
-//! for byte; that script is deleted, and the rule is this file's. Docstrings are read from the
-//! Python syntax (`wz_corpus::pyparse`). `scripts/append-round.sh` runs `--prose` on a round's
-//! prose files before the entry is appended.
+//! for byte; that script is deleted, and the rule is the crate `wz-round-prose`'s (`tree`), whose
+//! binary a landing's filing runs: `scripts/append-round.sh` asks it `--prose` of a round's prose
+//! files before the entry is appended. Docstrings are read from the Python syntax
+//! (`wz_corpus::pyparse`).
 //!
 //! # The rule
 //!
@@ -17,8 +18,6 @@
 //! first two segments name nothing tracked, and a bare file name are not graded. `--check` reads
 //! the comments of the tracked sources, scripts and hooks, not their code or Markdown; `--prose`
 //! reads the files it is handed, a round's prose before it freezes.
-//!
-//! The rule is the crate `wz-round-prose`'s (`tree`), whose binary a landing's filing runs.
 //!
 //! # Differences from the script
 //!
