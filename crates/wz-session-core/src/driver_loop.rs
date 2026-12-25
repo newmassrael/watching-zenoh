@@ -2208,15 +2208,15 @@ struct LeftAsk<'a, 'f> {
     /// The record as it was judged, which lends its view where it is handed under its read, and
     /// [`RecordView::Left`] where it is handed after it.
     record: InPlaceRecord<'a, 'f>,
-    /// Whether the reader kept it and lends it again ([`EventSink::kept_request`]).
-    #[cfg(feature = "session-unicast")]
-    kept: bool,
 }
 
 /// What a record left for its host asks or says ([`LeftAsk`]), of the frame alone.
 #[cfg(wz_asked_requests)]
 enum Asked<'f> {
     Request(crate::query::RequestAsk<'f>),
+    /// A Request its reader kept and lends again ([`EventSink::kept_request`]).
+    #[cfg_attr(not(feature = "session-unicast"), allow(dead_code))]
+    Kept(crate::query::RequestAsk<'f>),
     #[cfg(wz_asked_replies)]
     Reply(crate::reply::ReplyAsk<'f>),
     /// The end of a request's replies, as its view: an id and a range of the frame.
@@ -2226,12 +2226,21 @@ enum Asked<'f> {
     Viewed,
 }
 
-/// The room lies in each link's row, so what is left of a reply takes none a Query does not.
-#[cfg(wz_asked_replies)]
-const _: () = assert!(
-    core::mem::size_of::<crate::reply::ReplyAsk<'static>>()
-        <= core::mem::size_of::<crate::query::RequestAsk<'static>>()
-);
+/// The room lies in each link's row, so a record left there takes no more than a Query, its record
+/// and whether it was kept, on every target. A build without the heap reads no value of a query, so
+/// its Query is the smaller, and no host of it keeps a room.
+#[cfg(all(wz_asked_replies, feature = "alloc"))]
+const _: () = {
+    struct Query {
+        _ask: crate::query::RequestAsk<'static>,
+        _record: InPlaceRecord<'static, 'static>,
+        _kept: bool,
+    }
+    assert!(
+        core::mem::size_of::<LeftAsk<'static, 'static>>() <= core::mem::size_of::<Query>(),
+        "what is left of a reply grows the row"
+    );
+};
 
 /// The memory an [`AskPlace`] leaves its record in, which its host keeps where no frame of a walk
 /// holds it. Whole whatever its bytes are: written by the first record left in it, and by nothing
@@ -2345,8 +2354,6 @@ impl AskPlace {
     #[cfg(wz_asked_requests)]
     #[inline(never)]
     fn leave<'a, 'f>(&mut self, record: InPlaceRecord<'a, 'f>, kept: bool, leaves: bool) -> bool {
-        #[cfg(not(feature = "session-unicast"))]
-        let _ = kept;
         debug_assert!(!self.left, "a record is left over one no one was handed");
         // SAFETY: the room is this place's alone and valid for writes (`Self::under_walk`), and the
         // lifetimes alone are changed. What is handed under its read is handed before this lend of
@@ -2363,19 +2370,19 @@ impl AskPlace {
         let left = room.write(LeftAsk {
             ask: Asked::Viewed,
             record,
-            #[cfg(feature = "session-unicast")]
-            kept,
         });
         // Each kind written where it lies by an arm of its own, its envelope and then the rest: one
         // value of every kind would be held here and copied there.
         let by_view = match record.record {
             RecordView::Request(read) => {
-                left.ask = Asked::Request(crate::query::RequestAsk::envelope(
-                    read,
-                    record.effective_qos(),
-                ));
+                let ask = crate::query::RequestAsk::envelope(read, record.effective_qos());
+                left.ask = if kept {
+                    Asked::Kept(ask)
+                } else {
+                    Asked::Request(ask)
+                };
                 match &mut left.ask {
-                    Asked::Request(ask) => {
+                    Asked::Request(ask) | Asked::Kept(ask) => {
                         ask.read_query(read);
                         cfg!(wz_request_publication) && !ask.carries_query()
                     }
@@ -2421,13 +2428,13 @@ impl AskPlace {
             // A Request is handed by a call of its own, whose record is of that kind alone, so the
             // host's hand of it asks no kind; what answers one by another.
             match &left.ask {
-                Asked::Request(ask) => {
+                Asked::Request(ask) | Asked::Kept(ask) => {
                     let record = InPlaceRecord {
                         record: RecordView::Asked(ask, left.record.request_read()),
                         ..left.record
                     };
                     #[cfg(feature = "session-unicast")]
-                    if sink.keeps_requests() && left.kept {
+                    if sink.keeps_requests() && matches!(left.ask, Asked::Kept(_)) {
                         sink.kept_request(record);
                     } else {
                         sink.record(record);
