@@ -11163,10 +11163,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether `face`, whose read slot the read in the seat holds, may go to a thread of the read
     /// team (`owners`): its link is up and its turns ask nothing a readiness set cannot wait for.
-    /// A link that waits for a receive buffer, one whose end is over and, with the engine's router,
+    /// A link whose reading stopped for room, one whose end is over and, with the engine's router,
     /// one the router does not read now stay with the seat, whose wait leaves their input out
-    /// until it may be read: a set would find it ready at every wait. So does one that waits for the
-    /// holder of its face's place, which wakes the seat's reader. So does a link that reads its
+    /// until it may be read: a set would find it ready at every wait. A link that waits for a
+    /// receive buffer or for the holder of its face's place stays its owner's
+    /// (`Self::owner_waits_on`), so what it reads after is handed out by an owner and not in the
+    /// seat, which a callback that blocks would hold. So does a link that reads its
     /// port's socket (`DirectFace::shares_port`): a set holds a socket once, under one face's key,
     /// and on Windows on one port alone, while any reader of it takes what came for the others.
     #[cfg(wz_owners)]
@@ -11179,11 +11181,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let read = face.site.facts().read();
-        read.established
-            && !read.waits_for_buffer
-            && !Self::waits_for_place(read)
-            && !read.waits_for_room
-            && !face.words.owes.word().link_over()
+        read.established && !read.reads_stopped && !face.words.owes.word().link_over()
+    }
+
+    /// Have the owner's `set` wait for what the link of `face`, just turned, is waited on for, held
+    /// as `owned` by the entry `on` under the key `base` names its row by: its input, and its room
+    /// too where it owes a write or its reader owes what it had no room for, unless the holder of
+    /// the face's place wakes the owner for that. A link whose input waits for a receive buffer is
+    /// let go of by the set, which would find it ready at every wait: whether it is, the face then
+    /// turned at each look until a buffer is free.
+    #[cfg(wz_owners)]
+    fn owner_waits_on(
+        face: &DirectFace<L, C, Abi>,
+        owned: &mut super::owners::Owned,
+        on: wz_runtime_coop::session_drive::WaitOn,
+        base: usize,
+        set: &dyn wz_runtime_coop::session_drive::ReadySet,
+    ) -> bool {
+        let facts = face.site.facts();
+        let read = facts.read();
+        if read.waits_for_buffer {
+            set.let_go(on);
+            (owned.on, owned.room) = (None, false);
+            return true;
+        }
+        #[cfg(wz_runtime_link_owes)]
+        let owes = facts.owes_write();
+        #[cfg(not(wz_runtime_link_owes))]
+        let owes = false;
+        let room = (owes || read.waits_for_room) && !Self::waits_for_place(read);
+        if room != owned.room && set.hold(on, base.wrapping_add(owned.at), room) {
+            owned.room = room;
+        }
+        false
     }
 
     /// Give the face of `claim`, a read's in the seat, to a thread of the read team where its turn
@@ -11662,8 +11692,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let owes = facts.owes_write();
             #[cfg(not(wz_runtime_link_owes))]
             let owes = false;
-            let waits =
-                !(came || facts.read().holds_input || owes || now_us >= self.row_due_us(face));
+            // A link the set holds no more waits for a buffer, and one that waits for the holder of
+            // its place is woken for by it: neither is among what the wait found.
+            let read = facts.read();
+            let waits = !(came
+                || owned.on.is_none()
+                || Self::waits_for_place(read)
+                || read.holds_input
+                || owes
+                || now_us >= self.row_due_us(face));
             // Input a send over the link took off its socket, or a timer of its stack's, is no
             // set's to find.
             #[cfg(feature = "quic")]
@@ -11718,12 +11755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Let go of by a stop the turn made on this thread: the set holds it no more.
             if self.owns_now(owned.at, member, run) {
                 if claims.iter().any(|claim| self.keeps_owned(claim, on)) {
-                    #[cfg(wz_runtime_link_owes)]
-                    let owes = face.site.facts().owes_write();
-                    #[cfg(wz_runtime_link_owes)]
-                    if owes != owned.room && set.hold(on, base.wrapping_add(owned.at), owes) {
-                        owned.room = owes;
-                    }
+                    pending |= Self::owner_waits_on(face, owned, on, base, set);
                 } else {
                     gone.lend(owned.at);
                 }

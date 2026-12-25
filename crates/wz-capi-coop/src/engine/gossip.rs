@@ -437,7 +437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if owes {
                 told = true;
                 #[cfg(wz_plans)]
-                self.write_told_of(at, false, None);
+                self.write_told_of(at, true, None);
             }
         }
         #[cfg(not(wz_plans))]
