@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use wz_corpus::cargo_answers;
 use wz_corpus::records::Records;
-use wz_corpus::{ObjectId, Read};
+use wz_corpus::{Corpus, ObjectId, Read};
 
 use crate::gate::{declared_reads, held_main, Context, Gate, Reads, Report};
 
@@ -151,15 +151,21 @@ fn named_with(cx: &Context, mut said: String, reads: Reads) -> Option<String> {
         said.push_str(&cargo_answers::state("metadata", root, root).ok()?);
     }
     if !reads.paths.is_empty() {
-        let corpus = cx.corpus().ok()?;
-        for (path, entry) in corpus.entries() {
-            if reads.covers(&Read::Path(path.clone())) {
-                let id = corpus.oid(path).ok()??;
-                said.push_str(&format!("{} {id} {path}\n", entry.mode()));
-            }
-        }
+        said.push_str(&files_of(cx.corpus().ok()?, reads)?);
     }
     Some(ObjectId::of_blob(said.as_bytes()).to_string())
+}
+
+/// Each file of `tree` that `reads` declares, with its mode and what names its content.
+fn files_of(tree: &Corpus, reads: Reads) -> Option<String> {
+    let mut said = String::new();
+    for (path, entry) in tree.entries() {
+        if reads.covers(&Read::Path(path.clone())) {
+            let id = tree.oid(path).ok()??;
+            said.push_str(&format!("{} {id} {path}\n", entry.mode()));
+        }
+    }
+    Some(said)
 }
 
 /// The holds' own directory in the planner's store.
@@ -180,8 +186,12 @@ pub fn hold_unless_kept(
     hold: impl FnOnce(),
 ) -> bool {
     let key = || {
-        let said = format!("gate-hold 1\n{binary}\n{}\n", gate.name());
-        named_with(&Context::new(root.to_path_buf()), said, gate.reads()?)
+        let (cx, reads) = (Context::new(root.to_path_buf()), gate.reads()?);
+        // A hold counts the commit the tree stands on beside running over the tree.
+        let commit = crate::change::read(root, "HEAD", cx.tracer()).ok()?;
+        let commit = files_of(&commit, reads)?;
+        let said = format!("gate-hold 1\n{binary}\n{}\n{commit}\n", gate.name());
+        named_with(&cx, said, reads)
     };
     let scratch = wz_corpus::scratch::TempDir::new("wz-verify-lane-asked-").expect("a directory");
     let declared = gate.fixtures().is_empty() && gate.lane_runs(&scratch.path).is_empty();
@@ -379,6 +389,11 @@ mod tests {
         assert!(now("b1"));
         assert!(!now("b1"));
         assert!(now("b2"));
+        // Red when the commit is no part of it: the tree is as it was, over another one.
+        fx.commit(&[("a.txt", Some("two\n"))], &[]);
+        std::fs::write(fx.root().join("a.txt"), "longer\n").unwrap();
+        assert!(now("b2"));
+        assert!(!now("b2"));
         // A machine with no records holds it every time.
         assert!(hold_unless_kept(None, "b2", gate, fx.root(), || {}));
     }
