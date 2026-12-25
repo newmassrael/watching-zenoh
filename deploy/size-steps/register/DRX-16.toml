@@ -1,0 +1,13 @@
+title = "an answer reads the kinds it was asked"
+design = "docs/size/steps/decl-receive.md"
+section = "17"
+status = "branch"
+branch = "drx-answer-fields-1226"
+change = "If01f05ed75a3dd7bcd056dd7d7bc753375757ac2"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-15-listeners"]
+# A step for instructions.
+estimate = [-64, 128]
+deletes = ["the answer's test of the kind it was handed, a group's and a link's"]
