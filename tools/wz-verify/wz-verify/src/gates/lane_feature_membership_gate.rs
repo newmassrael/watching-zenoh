@@ -31,6 +31,7 @@
 //! 3. An offset is a byte offset where the script's is a character offset; offsets are only
 //!    compared with offsets of the same text, which order the same either way.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
@@ -803,8 +804,17 @@ fn tree(corpus: &Corpus) -> Report {
     let packages: BTreeSet<String> = package_manifest_names(corpus, CRATES)
         .into_values()
         .collect();
-    let resolver =
-        |package: &str, feats: &[String]| feature_closure::closure(corpus, package, feats);
+    // Each test a lane runs asks for its binary's closure again, and there are few closures.
+    let known = RefCell::new(HashMap::new());
+    let resolver = |package: &str, feats: &[String]| {
+        let asked = (package.to_string(), feats.to_vec());
+        if let Some(closure) = known.borrow().get(&asked) {
+            return Ok(BTreeSet::clone(closure));
+        }
+        let closure = feature_closure::closure(corpus, package, feats)?;
+        known.borrow_mut().insert(asked, closure.clone());
+        Ok(closure)
+    };
     match check(corpus, TESTS_DIR, RUN_CI, CRATES, &resolver, &packages) {
         Ok(res) => report(&res),
         Err(e) => Report::refused(format!("lane-feature-membership: FAIL -- {e}")),

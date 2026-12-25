@@ -15,8 +15,8 @@ owner = "s2stack-1222"
 # nostd +128, pdef +416, api +416, static RAM 0 in each. Less what S2Q-10 read alone (+176, +256, +256) this
 # step is the figures below. By the symbols in pdef: StreamFlow::let_go_lent 87, the walk's two calls of
 # it 20 more, and the receive's end, which gives the buffer back only where the batch was not left.
-# What pays the +128, +416 and +416 back is S2Q-9, landed before it: with it S2Q-10 read -912, -1008 and
-# -1008, so the three steps of the call after the receive come to -960, -848 and -848.
+# S2Q-9, landed before it, gave back only what S2Q-7 had cost, so the +128, +416 and +416 are owed: S2Q-13
+# pays the most of them (section 9.9).
 # Read at b4d6a6601e3, two threads, against main 98c14191105: a query answered 28,224 to 28,208, where
 # S2Q-10 alone read 298 more; its link is asked to receive twice. S2Q-12 has what a receive and an idle
 # read cost.

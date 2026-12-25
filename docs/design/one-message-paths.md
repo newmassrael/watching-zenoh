@@ -54,7 +54,7 @@ was and waits, drops or cuts the message as it does any.
 
 | step | what | saves | receive after |
 |---|---|---|---|
-| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its body's header (`RepeatedPush`), the row it reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
+| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its body's header (`RepeatedPush`), the row it reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with one's bytes at that count is that row's, whatever its body says | 1,600 | 1,050 |
 | R2 | a run: the call on the row is begun once for the records that hit one after another, so the session's lock, the pin and the let-go are the run's and not the message's; an undeclaration moves the count and waits for the call as it does now, so it waits for one callback at most | 550 | 500 |
 
 The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
@@ -80,12 +80,14 @@ it hands every Push with nothing of the session held, over the left-right lists 
 (`PublishedRows`), so the count its runs stand on is of the changes written to those lists, and a
 run's call is begun in a list the read holds in place of the session.
 
-Kept is a Put or a Del that says nothing but its key, its QoS, its time, its encoding, its attachment and its
-payload, on a key its peer names, that reached exactly one subscriber. Its body's header says which parts
-follow, so a repeat reads the time and the encoding by their codecs' own readers, then the attachment and the
-payload. One with a source, or with an extension other than one attachment, is read whole. One that says a
-part beside its payload is handed in a call of its own, as a stretch is of samples that differ in their
-payload alone. A link that keeps none asks nothing of a record; nothing is kept while an interceptor, a sample's judge or the
+Kept is a Put or a Del that says nothing but its key, its QoS, its time, its encoding, its source, its attachment
+and its payload, on a key its peer names, that reached exactly one subscriber. What tells a repeat is the bytes
+up to its body's header alone. Its body is its own to say, so a publisher that changes its encoding, nodes that
+take turns on one key, and a put after a deletion all repeat one kept Push. The body's header, and an encoding
+right behind it, are kept beside those bytes as the last record said them, and compared with them in one go: only
+where they differ are they read again, and the next is compared with the new ones. The time, the source, the
+attachment and the payload are read of each record. One with any other extension is read whole, as is one whose
+source the read of a whole Push may refuse. A link that keeps none asks nothing of a record; nothing is kept while an interceptor, a sample's judge or the
 node's clock has a say in each sample. What a Push kept stands on, and what forgets it:
 
 | stands on | moves as | forgotten by |

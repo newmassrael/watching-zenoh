@@ -5,9 +5,6 @@
 # `listed` is a test the night's census lists, and `unlisted` one it does not, as no build with every
 # feature on has it.
 
-"wz-capi-c session::coop_engine::tests::a_session_counts_what_its_links_sent_and_received" = "listed: asks os-host, peer, stats"
-"wz-capi-c session::coop_engine::tests::a_session_that_asks_for_compression_writes_a_repeated_payload_in_fewer_bytes" = "listed: asks os-host, peer, stats, transport_compression"
-"wz-capi-c session::coop_engine::tests::a_shared_key_form_opens_only_with_its_dictionary" = "listed: asks os-host, peer, shared-key-ids"
 "wz-capi-coop a_width_past_the_builds_owners_is_refused_at_the_door_before_any_start" = "listed: asks read-team"
 "wz-capi-coop engine::a_gets_answered_column_keeps_each_note" = "listed: asks interceptors, query, std"
 "wz-capi-coop engine::deliveries::tests::a_second_thread_delivers_beside_the_first" = "listed: asks read-team, std, threads"
@@ -59,8 +56,6 @@
 "wz-capi-coop tests::group::a_group_its_close_could_not_leave_goes_with_the_engine" = "listed: asks app-transport, connectivity, group, listen, std, threads"
 "wz-capi-coop tests::group::a_lend_only_build_refuses_a_member_of_a_compressing_group" = "listed: asks app-transport, group, std, threads, transport-compression, tx-lend-only"
 "wz-capi-coop tests::group::asked::a_get_cancelled_between_its_links_and_its_groups_asks_no_group" = "listed: asks app-transport, group, local-queryable, query, queryable, std, threads"
-"wz-capi-coop tests::history_gate::a_put_to_a_node_behind_a_closed_gate_reaches_none_until_it_opens" = "listed: asks link-history-gate, listen, publish-target, std"
-"wz-capi-coop tests::history_gate::a_set_with_a_node_behind_a_closed_gate_is_sent_to_none_until_it_opens" = "listed: asks link-history-gate, listen, publish-targets, std"
 "wz-capi-coop tests::host_group::a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member" = "listed: asks group-host, query, queryable, std, threads"
 "wz-capi-coop tests::host_group::a_peer_counts_the_group_it_joined_in_its_registry" = "listed: asks admin-space, group-host, listen, std, transport-stats"
 "wz-capi-coop tests::host_group::a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given" = "listed: asks group-host, host-locators, std"
@@ -84,7 +79,6 @@
 "wz-capi-coop tests::listen_host::a_udp_listener_takes_a_peer_whose_init_a_link_s_read_took_off_its_socket" = "listed: asks model, std, udp-listen"
 "wz-capi-coop tests::multilink_join::an_owned_face_whose_joined_link_reads_the_session_close_ends_at_its_owners_next_turn" = "unlisted: asks !close-scope-link, connectivity, driven-reader, listen, push, std"
 "wz-capi-coop tests::namespace::a_namespace_on_a_session_handed_shared_key_ids_is_refused" = "listed: asks routing-namespace, shared-key-ids, std"
-"wz-capi-coop tests::namespace::two_sessions_of_different_namespaces_hear_nothing_of_each_other" = "listed: asks connectivity, listen, push, routing-namespace, std"
 "wz-capi-coop tests::plain_put::a_namespaced_sessions_bare_puts_are_never_sent_as_prepared" = "listed: asks push, routing-namespace, std"
 "wz-capi-coop tests::redial_heap::an_open_the_heap_refuses_a_paths_lane_takes_nothing_and_dials_nothing" = "listed: asks link-dispatch, std"
 "wz-capi-coop tests::replay::a_put_by_each_way_of_its_own_names_its_key_whole_on_a_new_link_not_told_it" = "listed: asks admission-retry, push, std"
@@ -117,7 +111,6 @@
 "wz-capi-pico files::client_only_dials_a_listener::local_query::a_client_only_build_answers_its_own_get_with_its_own_queryable" = "unlisted: asks !peer, link-tcp, locality-options-query, object-pool, query, queryable"
 "wz-capi-pico get::tests::a_reply_kept_into_a_claimed_slot_lies_there_and_one_past_it_is_refused" = "listed: asks placed-channels, query"
 "wz-capi-pico key_set::tests::sessions::an_advanced_entity_the_set_refuses_answers_the_sets_code" = "listed: asks advanced, app-transport, config-drive, config-limits, config-policy, connectivity, key-set-closed, multi-thread, peer, session-step, time-base"
-"wz-capi-pico link_facts::tests::framed_data_lost_is_summed_over_the_links_and_each_group_once" = "listed: asks link-facts, link-loss-detail"
 "wz-capi-pico link_facts::tests::the_detail_of_a_loss_is_the_engines_count_or_a_refusal_of_both" = "listed: asks link-facts, link-loss-detail"
 "wz-capi-pico link_stability_tests::a_listener_holds_its_clients_and_its_dialling_peer_under_load" = "listed: asks link-tcp, log-sink, multi-thread, peer, query, queryable"
 "wz-capi-pico models::a_batched_round_trip_comes_back_without_the_clock" = "listed: asks advanced, app-transport, config-drive, liveliness, model, multi-thread, peer, query, queryable, session-step, time-base"

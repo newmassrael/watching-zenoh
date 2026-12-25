@@ -1,0 +1,13 @@
+title = "from a lent unit to its frame: the link asked no more whether it holds input, no head through memory"
+design = "docs/size/steps/receive-hand.md"
+section = "4"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["rxs-B4-1"]
+# Judged on instructions, estimated: 63 to 93 of any Push by the count of the note's section 4, 31 to 46
+# if it gives the half of its count that B4-1 gave. Lines of code read for the first time, estimated: 3 to
+# 4, each a miss less, since the first level is short of room and not of places (note 1). Its misses are read
+# over twenty layouts: one strays by 10.
+deletes = ["the walk's ask for more behind a unit the link knows is the last", "the ask of what the read tells, answered by the walk", "a frame's head written to memory and read back"]

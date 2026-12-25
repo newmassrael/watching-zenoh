@@ -354,12 +354,20 @@ A lane parted by its legs (`runci_plan.LEG_PARTED`: Layer C0, C1ay, C1mc) is jud
 part by part: a part is a set of legs joined by `--after`, named by its first leg, a bx unit with
 a digest, a receipt and a row of its own (`<lane>:<part>`). A hosted job runs such a lane whole,
 so its step was one red however many parts failed, and a part that turned red under a lane already
-red opened nothing. Three readings keep the part the unit everywhere:
+red opened nothing. Four readings keep the part the unit everywhere:
 
-- **The ledger's lines.** A red ledger prints a line a failed leg, `runci legs failed: <lane>
-  <leg>`, and then their count, `runci legs closed: <lane> <n>` (`_runci_legs_close`). A log
-  that lost a line or the count names no set (`runci_plan.failed_legs`), which is never read as
-  "no new red".
+- **The ledger's lines.** A ledger says each leg as it begins and as it ends, a line each:
+  `runci legs <word>: <lane> <leg>`, the word one of `began`, `passed`, `failed`, `declined` and
+  `skipped` (`_runci_legs_say`). A red one repeats each failed leg when it closes, and then their
+  count, `runci legs closed: <lane> <n>` (`_runci_legs_close`). A log that lost a line or the
+  count names no set (`leg_words.failed_legs`), which is never read as "no new red".
+- **A step whose conclusion is no verdict.** A step a run cut while it ran, and one the workflow lets
+  fail, which the API calls a success, are read by the words their legs left
+  (`leg_words.legs_said`, `red_life.by_words`), in every lane with a ledger and not only a parted
+  one. A leg that failed is a red with its name. A leg that began and did not end, and one declared
+  that has no word, have no verdict: a cut step's row names them. No verdict is a red from the
+  first cut, so none has to last some days to count as one. Of a parted lane, each part whose legs
+  all ended has its verdict though the step was cut.
 - **The hosted reading.** The sheriff reads a red step of such a lane as a fail of each part a
   failed leg belongs to and a pass of every other, at the commit's own parts, and a green step as
   a pass of each part (`red_life.by_parts`). A red part's row names the legs it failed
@@ -404,5 +412,8 @@ lane's test key (section 10).
   The testenv lane owns its filter.
 - The fleet's postsubmit tier and hosted CI write the same rows. While no clone is the fleet's
   sheriff, hosted CI is the only source.
+- A lane whose leg judges many units in one command (Layer Vcov, Vtsan, Vasan, Vmiri over
+  `scripts/verify.sh`) says one word for all of them, and a lane with no ledger says none: a cut there
+  still names no unit. `verdict_ledger.py` does not read the words yet.
 - A red of a class S lane (a statistic) is judged by its sample (two-tier-verification.md 10). Its
   `verified` needs a passing sample at the new key, which the hosted runs do not yet run.

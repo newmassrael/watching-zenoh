@@ -542,6 +542,7 @@ pub struct SocketOps {
     sealed: unsafe fn(&SocketPlace) -> Result<bool, SocketFault>,
     shutdown: unsafe fn(&SocketPlace),
     delivered: unsafe fn(&SocketPlace) -> bool,
+    holds_sent: unsafe fn(&SocketPlace) -> bool,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
     #[cfg(feature = "link-interfaces")]
     interfaces_of: InterfacesOf,
@@ -735,6 +736,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             sealed: no_seal,
             shutdown: stream_shutdown::<S>,
             delivered: stream_delivered::<S>,
+            holds_sent: stream_holds_sent::<S>,
             ends: stream_ends::<S>,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: stream_interfaces_of::<S>,
@@ -862,6 +864,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             sealed: datagram_sealed::<S>,
             shutdown: no_shutdown,
             delivered: no_delivery,
+            holds_sent: no_delivery,
             ends: no_ends,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: datagram_interfaces_of::<S>,
@@ -996,6 +999,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         sealed: no_seal,
         shutdown: no_shutdown,
         delivered: no_delivery,
+        holds_sent: no_delivery,
         ends: no_ends,
         #[cfg(feature = "link-interfaces")]
         interfaces_of: no_interfaces,
@@ -1572,6 +1576,13 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.delivered)(self.place()) })
     }
 
+    /// Whether the stack still holds what the peer has not acknowledged of the stream
+    /// (`StreamSocket::holds_sent`); `true` for a socket with no stream.
+    pub fn holds_sent(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.holds_sent)(self.place()) })
+    }
+
     /// The two ends of a stream's connection (`StreamSocket::ends`); `None` for a datagram
     /// socket, which has no connection.
     pub fn ends(&self) -> Option<StreamEnds<'_>> {
@@ -2071,6 +2082,11 @@ unsafe fn stream_shutdown<S: StreamSocket>(place: &SocketPlace) {
 unsafe fn stream_delivered<S: StreamSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.delivered()
+}
+
+unsafe fn stream_holds_sent<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.holds_sent()
 }
 
 unsafe fn stream_ends<S: StreamSocket + 'static>(place: &SocketPlace) -> Option<StreamEnds<'_>> {
