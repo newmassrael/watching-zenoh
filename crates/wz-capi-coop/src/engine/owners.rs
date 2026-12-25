@@ -69,6 +69,7 @@ use core::time::Duration;
 
 #[cfg(feature = "driven-reader")]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
+use wz_platform::caller_span::CallerSpan;
 use wz_platform::os;
 use wz_runtime_coop::kept::{KeptHold, Shared};
 use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
@@ -259,16 +260,21 @@ pub(crate) struct Owners {
     /// The session's seat in the pool's list of sessions, under the pool's lock alone
     /// (`Self::seat`).
     seat: UnsafeCell<PoolSeat>,
+    /// The tracing span the session was opened in, which an owner's turns of it run in: an owner is
+    /// the process's, made in whichever session's start came first, and its thread carries none of
+    /// theirs.
+    opener: CallerSpan,
 }
 
 impl Owners {
-    /// No face owned.
+    /// No face owned, of a session the calling thread opens.
     pub(crate) fn new() -> Self {
         Self {
             of_row: core::array::from_fn(|_| AtomicU32::new(NOBODY)),
             owed: AtomicU8::new(0),
             jobs_due_ms: AtomicU64::new(0),
             seat: UnsafeCell::new(PoolSeat::new()),
+            opener: CallerSpan::current(),
         }
     }
 
@@ -678,7 +684,7 @@ impl Reach {
         unsafe { self.owners.as_ref() }
     }
 
-    /// [`PooledSession::own_pass`].
+    /// [`PooledSession::own_pass`], in the span the session was opened in.
     fn own_pass(
         &self,
         member: usize,
@@ -692,14 +698,17 @@ impl Reach {
             gone: LentSet::new(),
             wait_ms: None,
         };
-        self.call(PoolCall::OwnPass {
-            member,
-            run,
-            base,
-            mine,
-            came,
-            set,
-            pass: &mut pass,
+        let opener = &self.owners().opener;
+        opener.in_scope(|| {
+            self.call(PoolCall::OwnPass {
+                member,
+                run,
+                base,
+                mine,
+                came,
+                set,
+                pass: &mut pass,
+            });
         });
         pass
     }
@@ -722,9 +731,10 @@ impl Reach {
         self.call(PoolCall::GiveBack(rows));
     }
 
-    /// [`PooledSession::hand_owed`].
+    /// [`PooledSession::hand_owed`], in the span the session was opened in.
     fn hand_owed(&self) {
-        self.call(PoolCall::HandOwed);
+        let opener = &self.owners().opener;
+        opener.in_scope(|| self.call(PoolCall::HandOwed));
     }
 
     /// [`PooledSession::now_us`].
@@ -2418,6 +2428,8 @@ mod tests {
 
     use wz_runtime_coop::kept::Shared;
 
+    #[cfg(feature = "driven-reader")]
+    use super::CallerSpan;
     use super::{
         Entry, HoldSession, LentSet, MakeSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place,
         PooledSession, Reach, RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS,
@@ -2671,6 +2683,8 @@ mod tests {
         /// Its clock, in microseconds; [`Fake::HOST`] for the host's, which moves as the owners'
         /// threads run.
         clock_us: AtomicU64,
+        /// The span each of its turns and each making of its owed calls ran in.
+        spans: wz_host_sync::Mutex<Vec<Option<tracing::span::Id>>>,
     }
 
     impl Fake {
@@ -2692,6 +2706,7 @@ mod tests {
                 owed_made: AtomicUsize::new(0),
                 owed_threads: Mutex::new(Vec::new()),
                 clock_us: AtomicU64::new(Self::HOST),
+                spans: wz_host_sync::Mutex::new(Vec::new()),
             };
             Shared::try_boxed(fake).unwrap_or_else(|_| panic!("the heap holds a session"))
         }
@@ -2777,6 +2792,7 @@ mod tests {
             if let Some(first) = self.first.lock().unwrap().take() {
                 first();
             }
+            self.spans.lock().push(tracing::Span::current().id());
             // Held at its first turn, as a session's own pass holds its link (`Owned::on`).
             for owned in &mut mine.faces {
                 let on = WaitOn::Socket(owned.at);
@@ -2835,6 +2851,7 @@ mod tests {
         }
 
         fn hand_owed(&self) {
+            self.spans.lock().push(tracing::Span::current().id());
             self.owed_threads
                 .lock()
                 .unwrap()
@@ -3760,6 +3777,55 @@ mod tests {
             2,
             "unnamed after the start, the places it laid"
         );
+    }
+
+    /// One owner that holds faces of sessions opened in different spans, one of them in none, turns
+    /// each session's faces and makes its owed calls in the span that session was opened in, where
+    /// the build carries spans (`wz-platform`'s `tracing-instrument`, without which the carrier is
+    /// of no size), and in none where it does not. The owner is turned by the test itself, in no
+    /// span. CONTROL: the owner made at the first session's start holds every face. Turned red by a
+    /// turn or an owed call made outside its session's span (`Reach::own_pass`,
+    /// `Reach::hand_owed`), or in the one the owner was made in.
+    #[cfg(feature = "driven-reader")]
+    #[test]
+    fn an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in() {
+        let dispatch = tracing::Dispatch::new(tracing_subscriber::registry());
+        tracing::dispatcher::with_default(&dispatch, || {
+            let pool = pool(1);
+            let handed = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+            let into = handed.clone();
+            assert!(pool.drive_owners(Box::new(move |owner| into.lock().push(owner))));
+            let (one, other) = (tracing::info_span!("one"), tracing::info_span!("other"));
+            assert!(one.id().is_some(), "the subscriber gives spans ids");
+            let fakes = [
+                (one.in_scope(Fake::new), one.id()),
+                (other.in_scope(Fake::new), other.id()),
+                (Fake::new(), None),
+            ];
+            for (fake, _) in &fakes {
+                assert!(fake.give(pool, 0, RUN), "the one owner takes the face");
+                assert_eq!(fake.owners.owner_of(0), Some(0));
+                assert!(fake.owe(pool), "and is owed the session's calls");
+            }
+            let mut owner = handed.lock().pop().expect("handed at the start");
+            assert!(handed.lock().is_empty(), "CONTROL: one owner");
+            let mut waits = Vec::new();
+            assert!(matches!(
+                owner.turn(&mut waits),
+                wz_capi_port::DrivenTurn::Wait { .. }
+            ));
+            let carries = core::mem::size_of::<CallerSpan>() > 0;
+            for (fake, opened_in) in &fakes {
+                let opened_in = opened_in.clone().filter(|_| carries);
+                assert_eq!(
+                    *fake.spans.lock(),
+                    [opened_in.clone(), opened_in],
+                    "its owed calls and its face's turn, in its opener's span alone"
+                );
+            }
+            drop(owner);
+            stop_all(pool, &fakes.each_ref().map(|(fake, _)| fake));
+        });
     }
 
     /// An owner its driver drops before it ended, as an executor that went drops its tasks, frees

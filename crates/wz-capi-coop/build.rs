@@ -51,6 +51,8 @@
 //! A bare put is sent as the last take that sent one of its filter kept it, with
 //! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
 //! reads it: where each face's place is apart, and in the send-lock form. A
+//! put so sent may name the nodes it goes to (`wz_kept_lists`) and ask what became of it on each
+//! link (`wz_kept_reports`; `wz_kept_asks` where either), where the faces tell their nodes. A
 //! bare put a take sent to every group of a session
 //! whose put goes to its groups alone is sent so too, as the cfg `wz_prepared_group_puts` reads it:
 //! in the same two forms.
@@ -213,6 +215,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_puts)");
+    println!("cargo:rustc-check-cfg=cfg(wz_kept_asks)");
+    println!("cargo:rustc-check-cfg=cfg(wz_kept_lists)");
+    println!("cargo:rustc-check-cfg=cfg(wz_kept_reports)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_group_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_promises)");
@@ -351,6 +356,16 @@ fn main() {
     if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_COMMIT_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
+    // Whether the queue of a program's link may lie apart from its row: on a target whose system
+    // gives pages, a memory of which gives each link past a session's first its queue as it takes
+    // its row (`ArenaMemory::link_queues`). Elsewhere the block holds every queue, past the rows.
+    println!("cargo:rustc-check-cfg=cfg(wz_queues_parted)");
+    if set("CARGO_FEATURE_APP_TRANSPORT")
+        && !matches!(policy, TablePolicy::OnUse)
+        && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS"))
+    {
+        println!("cargo:rustc-cfg=wz_queues_parted");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
     match link_supply(&policy) {
@@ -467,6 +482,21 @@ fn main() {
     // holds beside the session's lock as zenoh-pico's transmit lock.
     if pushes && (face_places || send_lock) {
         println!("cargo:rustc-cfg=wz_prepared_puts");
+        // Such a put may name the nodes it goes to and ask what became of it on each link, both
+        // read off what each face tells with no lock: its node, which a face tells in a build that
+        // takes links off its ports.
+        if set("CARGO_FEATURE_LISTEN") {
+            let lists = set("CARGO_FEATURE_PUBLISH_REACHED_TARGETS");
+            if lists {
+                println!("cargo:rustc-cfg=wz_kept_lists");
+            }
+            if write_reports {
+                println!("cargo:rustc-cfg=wz_kept_reports");
+            }
+            if lists || write_reports {
+                println!("cargo:rustc-cfg=wz_kept_asks");
+            }
+        }
     }
     // The same for a bare put a take sent to every group of a session none of whose faces is up:
     // under each group row's place where the places are apart, and under the send lock elsewhere.
@@ -818,13 +848,16 @@ fn main() {
         }
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // periodic jobs, the queries waited for, the lists published and the plans. Their rows lie
-    // apart from the fields the open writes where the session's block is the system's pages and an
-    // arena is reserved in it, which leaves them no page of a session that uses none.
+    // answers owed, the periodic jobs, the queries waited for, the lists published and the plans.
+    // Their rows lie apart from the fields the open writes where the session's block is the system's
+    // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
-    let engine_tables =
-        plans || pushes_apart || set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_REPLAY_CACHE");
+    let engine_tables = plans
+        || pushes_apart
+        || owes_answers
+        || set("CARGO_FEATURE_TICKER")
+        || set("CARGO_FEATURE_REPLAY_CACHE");
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
         if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_HOST_PAGES") {

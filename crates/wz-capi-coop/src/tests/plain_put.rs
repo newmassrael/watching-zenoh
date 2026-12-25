@@ -838,7 +838,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
             .is_some());
         assert_eq!(put(), FilteredPut::NotPlain, "CONTROL: withdrawn");
         assert!(engine
-            .change_write_filter(filter, |held| (held.state_plain(), None))
+            .change_write_filter(filter, |held| (held.state_plain(false), None))
             .is_some());
         assert_eq!(put(), FilteredPut::Sent(Ok(0)), "stated again");
         assert_eq!(
@@ -858,7 +858,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         }
         let whole = filter_on(&engine, "demo/y");
         assert!(engine
-            .change_write_filter(whole, |held| (held.state_plain(), None))
+            .change_write_filter(whole, |held| (held.state_plain(false), None))
             .is_some());
         assert!(!engine.plan_state(whole).0, "a key named whole keeps none");
     });
@@ -1032,6 +1032,7 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
                             wz_session_core::publish_options::WriteOwn {
                                 levels: wz_session_core::qos::OwnLevels::of(states),
                                 body,
+                                asks: None,
                             }
                         )
                     ),
@@ -1543,8 +1544,31 @@ fn a_write_that_brings_a_body_is_sent_from_its_plan() {
             Some(Ok(0)),
             "a put after it"
         );
+        assert!(engine
+            .change_write_filter(filter, |held| (held.state_plain(true), None))
+            .is_some());
+        let taking = |own| {
+            let bare = wz_capi_port::FilteredWrite::Bare(super::bare_facts(), own);
+            engine.publish_filtered(filter, b"v", bare)
+        };
+        assert_eq!(
+            taking(WriteOwn::NONE),
+            FilteredPut::NotPlain,
+            "a payload alone is not all such an entity sends"
+        );
+        assert_eq!(taking(super::brings(&put)), FilteredPut::Sent(Ok(0)));
+        assert_eq!(
+            engine.publish_kept(filter, b"v", super::bare_facts()),
+            None,
+            "nor is it sent from the plan"
+        );
+        assert_eq!(
+            kept(b"v".into(), super::brings(&put)),
+            Some(Ok(0)),
+            "CONTROL: which stands"
+        );
         sim.reads_until(&engine, "the router to receive every write sent", || {
-            router.seen(|s| s.pushes) == 6
+            router.seen(|s| s.pushes) == 8
         });
     });
 }
@@ -2248,7 +2272,7 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
 /// puts: the first with the link whole (the CONTROL: sent, no reason); the second once the link's
 /// writer is lost (`Sim::lose_writes_to`), whose leg's own write in its call is dropped and
 /// closes the face's gate; the third, whose leg finds the link's sends closed. Turned red by a leg
-/// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
+/// settled as sent although its link ended within the call that sent it (`ReportedLegs::settle_on`
 /// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
 /// link took nothing of with its sends closed as any other, or by a put whose link ended within
 /// it answered other than the session's policy says (`leg_failure` on a writer gone).
@@ -2891,6 +2915,12 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             FilteredPut::Suppressed
         );
         assert_eq!(engine.held_back_puts(), 4, "each held-back put is counted");
+        assert!(engine.holds_back(filter), "asked before it is made");
+        assert_eq!(engine.held_back_puts(), 5, "and counted by the answer");
+        assert!(
+            !engine.may_be_kept(filter),
+            "no plan of a filter that holds"
+        );
         router.send(Command::DeclareSubscriber(1, "demo/**"));
         sim.reads_until(&engine, "the filter to open", || {
             !engine.write_filter_active(filter)
@@ -2899,7 +2929,8 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
-        assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
+        assert!(!engine.holds_back(filter), "a filter that is open");
+        assert_eq!(engine.held_back_puts(), 5, "a put that is sent is not");
     });
 }
 

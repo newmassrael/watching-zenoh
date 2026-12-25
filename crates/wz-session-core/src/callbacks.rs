@@ -22,9 +22,9 @@ pub trait SampleCallback: Send + Sync {
     /// sample is lent as it lies, and a callback not to see its timestamp leaves it out.
     fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool);
 
-    /// Hand the callback a stretch of samples that differ in their payload and the buffer it lies
-    /// in alone: `sample` first, then each sample `next` writes over it, for as long as `next`
-    /// answers that it wrote one. What a callback does once a sample beside the program's own
+    /// Hand the callback a stretch of samples of one key: `sample` first, then each sample `next`
+    /// writes over it, for as long as `next` answers that it wrote one, which may differ from the one
+    /// before in any part but the key. What a callback does once a sample beside the program's own
     /// call, a sink that can does once a stretch.
     #[inline]
     fn hand_each<'s>(

@@ -1,4 +1,4 @@
-image ubuntu22
+image ubuntu24
 clang
 libclang-dev
 pkg-config

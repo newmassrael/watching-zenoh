@@ -402,10 +402,11 @@ fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_m
             },
             KEY,
             false,
-            |id| tables.faces.get(&id).map(|state| HeldFace::of(id, state)),
+            |id| tables.faces.seat_of(&id),
         )
         .iter()
-        .map(|face| face.id)
+        // SAFETY: the route is of `tables`, whether it kept it or computed it here.
+        .map(|seat| unsafe { tables.faces.seated(*seat) }.id)
         .collect()
     }
     for sharing in [RoutingTableSharing::Rwlock, RoutingTableSharing::Snapshot] {

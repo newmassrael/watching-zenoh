@@ -175,7 +175,8 @@ holds a set and its rows for every place of the face table.
 
 ### 5.1 The measurement, read, and the fallback taken
 
-Read with `crates/wz-capi-pico/tests/region_pages.rs` (`1f8b29c56f`) on a Linux host, the library
+Read with `crates/wz-capi-pico/tests/system/files/region_pages.rs` (at `1f8b29c56f`, where it was
+`tests/region_pages.rs`) on a Linux host, the library
 `--no-default-features --features os-host,peer,multi-thread` (no liveliness, so the flip built
 without part 2; the default features name `config-policy` and so `runtime-plan`, the lent form in
 both arms), the flip as first written: `listen` and `group` choosing the region, the region

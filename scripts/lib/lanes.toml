@@ -160,6 +160,18 @@ cadence = "change"
 reason = "its hosted job (lane-digests) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
+id = "C0wv"
+fn = "layer_c0wv_gate_tests"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "its hosted job (gate-tests) provisions what it runs against on the machine, which the key does not hold"
+# A gate reads this repository, and what no gate should read is what the lane looks for.
+decl = ["**"]
+# Every hold at once with ten threads peaked at 18.9 GB of which 14.4 GiB were needed.
+resources = { parallelism = 8, mem_gb = 16 }
+
+[[lane]]
 id = "C1det"
 fn = "layer_c1det_simulated_world_seeds"
 class = "D"

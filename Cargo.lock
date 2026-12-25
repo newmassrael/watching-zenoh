@@ -4703,6 +4703,7 @@ dependencies = [
  "rustls",
  "sce-forge-runtime",
  "tracing",
+ "tracing-subscriber",
  "wz-admin",
  "wz-auth",
  "wz-capi-port",
@@ -5170,7 +5171,6 @@ dependencies = [
  "rcgen",
  "rustls",
  "socket2",
- "wz-test-panics",
 ]
 
 [[package]]
@@ -5669,6 +5669,7 @@ dependencies = [
  "wz-host-sync",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-own",
  "wz-package-face",
  "wz-package-slot",
  "wz-platform",
@@ -5844,6 +5845,9 @@ dependencies = [
 [[package]]
 name = "wz-test-panics"
 version = "0.1.0"
+dependencies = [
+ "wz-host-test-support",
+]
 
 [[package]]
 name = "wz-tls-mbedtls"
@@ -6202,6 +6206,7 @@ dependencies = [
  "tracing",
  "win-sys",
  "winapi",
+ "wz-host-test-support",
  "zenoh-buffers",
  "zenoh-core",
  "zenoh-macros",
