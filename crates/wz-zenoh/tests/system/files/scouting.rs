@@ -112,8 +112,8 @@ fn a_scout_asks_again_until_it_is_stopped_and_then_hands_nothing_more() {
     assert_eq!(heard.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
-/// The first peers of upstream's second regions scenario (`zenoh/tests/regions/scenario2.rs`): three
-/// peers of one region, each on a group of its own and told where those before it listen, keep the
+/// The first peers of upstream's second regions scenario (`zenoh/tests/regions/scenario2.rs` @
+/// `async fn test_regions_scenario2_order1_putsub() {`): three peers of one region, each on a group of its own and told where those before it listen, keep the
 /// peers of no region of theirs in their south, and two such peers on the group of the first find it
 /// there. The first holds all four. Turned red by an open that refuses a peer that keeps its south
 /// apart on a group; never answers with one that does not scout.
