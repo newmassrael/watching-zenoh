@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import functools
 import os
 import pathlib
 import posixpath
@@ -117,10 +118,17 @@ def _with_no_tests(manifest: str) -> str:
     return "\n".join(out)
 
 
-def _of_workspace(manifest: str, table: str) -> list[str]:
-    """The paths of the packages `manifest` takes by name from its workspace's table, in its text `table`."""
-    return [path for name in dict.fromkeys(_INHERITED.findall(manifest))
-            for path in re.findall(rf'^{re.escape(name)}\s*=\s*\{{[^}}]*?\bpath\s*=\s*"([^"\\]+)"', table, re.MULTILINE)]
+@functools.lru_cache(maxsize=8)
+def _table_paths(manifest: str) -> dict[str, str]:
+    """The path of each package a manifest names in an entry with one, by the entry's name."""
+    return dict(re.findall(r'^\s*([\w-]+)\s*=\s*\{[^}]*?\bpath\s*=\s*"([^"\\]+)"', manifest, re.MULTILINE))
+
+
+def _of_workspace(manifest: str, workspace: str) -> list[str]:
+    """The paths of the packages `manifest` takes by name from the table of its workspace, whose manifest
+    is `workspace`."""
+    paths = _table_paths(workspace)
+    return [paths[name] for name in _INHERITED.findall(manifest) if name in paths]
 
 
 def reached(root: pathlib.Path, workspace: str, looked: bool = False) -> set[str]:
