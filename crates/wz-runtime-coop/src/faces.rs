@@ -7138,7 +7138,15 @@ mod tests {
     impl SessionDatagramLink for Quiet {
         fn service(&self) {}
 
-        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+            None
+        }
+
+        fn unit_over(
+            &self,
+            _unit: crate::session_drive::HeldUnit,
+            _after: crate::session_drive::AfterUnit,
+        ) -> bool {
             false
         }
 
@@ -7890,7 +7898,15 @@ mod tests {
     impl SessionDatagramLink for Turned {
         fn service(&self) {}
 
-        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+            None
+        }
+
+        fn unit_over(
+            &self,
+            _unit: crate::session_drive::HeldUnit,
+            _after: crate::session_drive::AfterUnit,
+        ) -> bool {
             false
         }
 
@@ -8109,7 +8125,15 @@ mod tests {
         impl SessionDatagramLink for Writing {
             fn service(&self) {}
 
-            fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+                None
+            }
+
+            fn unit_over(
+                &self,
+                _unit: crate::session_drive::HeldUnit,
+                _after: crate::session_drive::AfterUnit,
+            ) -> bool {
                 false
             }
 
@@ -8148,7 +8172,15 @@ mod tests {
     impl SessionDatagramLink for Waited {
         fn service(&self) {}
 
-        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+            None
+        }
+
+        fn unit_over(
+            &self,
+            _unit: crate::session_drive::HeldUnit,
+            _after: crate::session_drive::AfterUnit,
+        ) -> bool {
             false
         }
 
@@ -8173,7 +8205,15 @@ mod tests {
     impl SessionDatagramLink for Timed {
         fn service(&self) {}
 
-        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+            None
+        }
+
+        fn unit_over(
+            &self,
+            _unit: crate::session_drive::HeldUnit,
+            _after: crate::session_drive::AfterUnit,
+        ) -> bool {
             false
         }
 
@@ -11373,7 +11413,15 @@ mod tests {
     impl SessionDatagramLink for Sending {
         fn service(&self) {}
 
-        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+            None
+        }
+
+        fn unit_over(
+            &self,
+            _unit: crate::session_drive::HeldUnit,
+            _after: crate::session_drive::AfterUnit,
+        ) -> bool {
             false
         }
 
@@ -12474,7 +12522,15 @@ mod tests {
     impl SessionDatagramLink for Handed {
         fn service(&self) {}
 
-        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+            None
+        }
+
+        fn unit_over(
+            &self,
+            _unit: crate::session_drive::HeldUnit,
+            _after: crate::session_drive::AfterUnit,
+        ) -> bool {
             false
         }
     }
