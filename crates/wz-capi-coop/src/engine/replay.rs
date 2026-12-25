@@ -112,7 +112,12 @@ use wz_session_core::session_tables::told::Telling;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
-#[cfg(any(feature = "interest-answer", feature = "group", feature = "liveliness"))]
+#[cfg(any(
+    feature = "interest-answer",
+    feature = "group",
+    feature = "liveliness",
+    all(feature = "gossip", not(wz_told_at_once))
+))]
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(feature = "group", feature = "push", feature = "query"))]
 use wz_session_core::wire_id::ExprId;
