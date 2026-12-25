@@ -2367,12 +2367,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
     ) {
         self.begin_declare();
+        let refused = super::dropped::refusals(core, self.records.face, declare);
         self.engine.dispatch_declare(
             core,
             &self.records,
             declare,
             #[cfg(feature = "liveliness")]
             token,
+        );
+        super::dropped::tell_refused(
+            core,
+            self.records.face,
+            #[cfg(wz_group_senders)]
+            self.sender(),
+            declare,
+            refused,
         );
     }
 
