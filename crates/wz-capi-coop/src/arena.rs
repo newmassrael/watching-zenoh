@@ -163,9 +163,9 @@ use wz_runtime_coop::session_drive::LentRows;
 #[cfg(wz_queues_parted)]
 use wz_session_core::app_link_table::FurtherQueues;
 #[cfg(feature = "app-transport")]
-use wz_session_core::app_link_table::LentQueues;
-#[cfg(feature = "app-transport")]
 use wz_session_core::app_link_table::LinkQueueMemory;
+#[cfg(feature = "app-transport")]
+use wz_session_core::app_link_table::{LentQueues, QueueRows};
 #[cfg(wz_links_lent)]
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
@@ -2456,32 +2456,32 @@ impl ProgramLinks {
         let queue = self.queue()?;
         #[cfg(wz_queues_parted)]
         {
-            let base = laid.span(self.rows_at, LentQueues::parted_bytes(rows, bare, queue)?);
-            let first = if rows > 0 {
-                laid.zeroed_span(self.first_at, LentQueues::row_bytes(queue))
+            let base = laid.span(self.rows_at, LentQueues::parted_bytes(links)?);
+            let first = if links.rows > 0 {
+                laid.zeroed_span(self.first_at, LentQueues::row_bytes(links.queue))
             } else {
                 base
             };
             let further = match apart {
                 Some(memory) => FurtherQueues::Taken(memory),
                 None => {
-                    let (links, bytes) = self.further();
-                    let bytes = links.checked_mul(bytes)?;
+                    let (further, bytes) = self.further();
+                    let bytes = further.checked_mul(bytes)?;
                     FurtherQueues::Here(laid.zeroed_span(self.further_at, bytes))
                 }
             };
             // SAFETY: the plan laid each span out for the table alone, on an arena's alignment, the
             // first for the head and the rows and the others for the queues, now zero; they are the
             // arena's, a count of whose block the rows are lent with (`SessionArena::keeps_rows`).
-            Some(unsafe { LentQueues::parted(base, rows, bare, queue, first, further) })
+            Some(unsafe { LentQueues::parted(base, links, first, further) })
         }
         #[cfg(not(wz_queues_parted))]
         {
-            let span = laid.zeroed_span(self.rows_at, LentQueues::bytes(rows, bare, queue)?);
+            let span = laid.zeroed_span(self.rows_at, LentQueues::bytes(links)?);
             // SAFETY: the plan laid the span out for the table alone, now zero, on an arena's
             // alignment, of the bytes the rows and their queues take, and it is the arena's, a
             // count of whose block the rows are lent with (`SessionArena::keeps_rows`).
-            Some(unsafe { LentQueues::over(span, rows, bare, queue) })
+            Some(unsafe { LentQueues::over(span, links) })
         }
     }
 }
@@ -6539,7 +6539,7 @@ mod tests {
                 (
                     ArenaPart::ProgramLinkRows,
                     1,
-                    LentQueues::parted_bytes(3, 1, queue).expect("a span")
+                    LentQueues::parted_bytes(QueueRows::of(3, 1, queue)).expect("a span")
                 ),
                 (ArenaPart::FirstLinkQueue, 1, LentQueues::row_bytes(queue)),
                 (
@@ -6555,11 +6555,11 @@ mod tests {
             [(
                 ArenaPart::ProgramLinkRows,
                 1,
-                LentQueues::bytes(3, 1, queue).expect("a span")
+                LentQueues::bytes(QueueRows::of(3, 1, queue)).expect("a span")
             )]
         );
         let lent = lent_program_links(&plan, &AllocatorMemory).expect("a table laid out");
-        assert_eq!((lent.rows(), lent.bare(), lent.queue()), (3, 1, queue));
+        assert_eq!(lent.links(), QueueRows::of(3, 1, queue));
         let mut alone = empty_plan();
         lay_program_links(&mut alone, (1, 0), queue);
         assert_eq!(
@@ -6611,7 +6611,7 @@ mod tests {
         let table = LentQueues::parted_bytes(links.rows.get(), links.bare.get(), queue)
             .and_then(Arena::span)
             .expect("the rows");
-        let first = Arena::span(LentQueues::row_bytes(queue)).expect("a queue");
+        let first = Arena::span(LentQueues::row_bytes(rows.queue)).expect("a queue");
         assert_eq!(
             kept.reserved_over(apart)
                 .zip(none.reserved_over(apart))
@@ -6653,10 +6653,10 @@ mod tests {
         let mut plan = empty_plan();
         lay_program_links(&mut plan, (3, 1), queue);
         let lent = lent_program_links(&plan, &HostPages).expect("a table laid out");
-        assert_eq!((lent.rows(), lent.bare(), lent.queue()), (3, 1, queue));
+        assert_eq!(lent.links(), QueueRows::of(3, 1, queue));
         assert_eq!(
             plan.reserved_over(true),
-            LentQueues::parted_bytes(3, 1, queue)
+            LentQueues::parted_bytes(QueueRows::of(3, 1, queue))
                 .and_then(Arena::span)
                 .zip(Arena::span(LentQueues::row_bytes(queue)))
                 .map(|(rows, first)| rows + first)
