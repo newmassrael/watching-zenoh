@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three forms of main did not build or did not pass: a library of zenoh-pico without the settings of a publisher, a library whose sessions carry no all-or-none put, and a coop runtime whose links read no band. Each is repaired where it read what its build does not have.
+'''
+changes = '''
+- session_value.rs imports the engine's hold and an ABI's places only where a publisher's settings read them
+- put.rs asks whether a put states the all-or-none form only in a build that carries the form out; the field is absent elsewhere
+- The test of what a port is told states a band on a serial line only where the build reads the QoS metadata of a link
+'''
+verification = '''
+- C1bnl:wz-capi-pico.49a48c5e8b53 failed to compile on main 9696b19740b with no field atomic_tx, and is run again on this change
+- C1bnl:wz-runtime-coop.a77203d71e14 failed one test of 973 there, and is run again on this change
+- The import is the change of the lane that found the fixture of the reference library not building
+'''
+carry = '''
+- The leg units run after a landing; none of the three was seen before one, as no check compiles before a landing
+'''

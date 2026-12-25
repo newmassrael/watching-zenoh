@@ -99,7 +99,14 @@ impl<'a> PutBy<'a> {
     /// Whether the put states the all-or-none form, which this build carries out.
     #[cfg(all(wz_face_places, feature = "group"))]
     fn reaches_all_or_none(&self) -> bool {
-        cfg!(wz_atomic_tx) && matches!(self, Self::Options(opts) if opts.atomic_tx)
+        #[cfg(wz_atomic_tx)]
+        {
+            matches!(self, Self::Options(opts) if opts.atomic_tx)
+        }
+        #[cfg(not(wz_atomic_tx))]
+        {
+            false
+        }
     }
 
     /// How the put rides, which decides whether it may be dropped on a link with no room
