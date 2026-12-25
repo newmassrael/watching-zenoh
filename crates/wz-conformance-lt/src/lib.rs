@@ -15,7 +15,10 @@
 //! - [`adapter`]: the system adapter of a live run over the test links, the channel of the test
 //!   management protocol and the adapter control ports.
 //! - [`pixit`]: where one test environment places a test link.
-//! - [`tap`]: the octets of the links as they cross, told to a tap beside the run.
+//! - [`tap`]: the octets of the links as they cross, told to a tap beside the run, and where a
+//!   message is among them.
+//! - [`fault`]: what the adapter could not carry out, as values.
+//! - [`cancel`]: the cancel of a run, which wakes whatever the run waits on.
 //!
 //! It is built on `std`, the SCE Rust runtime's `test` module, and `socket2` for a dial from a
 //! chosen source address, and on nothing of any implementation: the implementation under test is
@@ -29,7 +32,13 @@
 //! the link. [`adapter::LiveAdapter::pixit_link`] places the end where the test environment's
 //! PIXIT says ([`pixit::TestLinkPixit`]): the listener at `X-LT-LOCATORS`, the dial to
 //! `X-IUT-LOCATORS` from an optional source address. The channel of the test management protocol
-//! is added over a connection the test system made ([`adapter::LiveAdapter::tmp`]).
+//! is dialled where the upper tester listens ([`adapter::LiveAdapter::dial_tmp`]), or added over a
+//! connection the test system made ([`adapter::LiveAdapter::tmp`]).
+//!
+//! A dial is given its time on the run's clock ([`adapter::Environment::dial_within`]). A link or
+//! channel that cannot be made is a value that says which it is and why ([`fault::Unopened`]):
+//! returned where the adapter is asked for it, and among the adapter's faults where the run
+//! finds it.
 //!
 //! # Splitting a write
 //!
@@ -44,8 +53,15 @@
 //! When the implementation ends the link, by the end of its stream or by a reset
 //! ([`stream_link::Closed`]), the run receives a `link-closed` on the link's adapter control
 //! port, made by [`adapter::AdapterControl::link_closed`], at the instant the end was read. A
-//! send on a link that ended, and anything else the adapter cannot carry out, is written to its
+//! send on a link that ended, and anything else the adapter cannot carry out, is one of its
 //! faults ([`adapter::LiveAdapter::faults`]) and is no message of any port.
+//!
+//! # Cancelling a run
+//!
+//! The adapter's [`cancel::Cancel`] may be given from any thread. It ends what the adapter waits
+//! on, whatever the run's clock says: the wait for an input, a dial, the gap of a split write,
+//! and a read or a write of a link, whose socket it shuts down. A cancelled adapter answers that
+//! nothing more will arrive, so a run on it advances through its timers to its end at once.
 //!
 //! # Giving a clock
 //!
@@ -55,10 +71,12 @@
 //!
 //! # Tapping the links
 //!
-//! An adapter made with [`adapter::LiveAdapter::with_tap`] tells its [`tap::Tap`] of every read
+//! An adapter whose [`adapter::Environment`] has a tap tells the [`tap::Tap`] of every read
 //! and write on each link and channel as the socket made it, on the run's clock, with the link's
 //! port, its ends and the implementation's interface as the PIXIT names it
-//! (`X-TEST-LINK-INTERFACE`).
+//! (`X-TEST-LINK-INTERFACE`). With a tap or without, the adapter keeps which of those reads or
+//! writes each message crossed as ([`adapter::LiveAdapter::crossings`]). A tap that refuses
+//! octets is a fault.
 //!
 //! # Multicast
 //!
@@ -67,7 +85,9 @@
 //! sockets take.
 
 pub mod adapter;
+pub mod cancel;
 pub mod clock;
+pub mod fault;
 pub mod pixit;
 pub mod stream_link;
 pub mod tap;
