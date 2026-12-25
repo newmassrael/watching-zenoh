@@ -365,14 +365,13 @@ pub(in crate::engine) fn reserve_session<
     // adds one, and what lies past them: every page before them was as the block was taken.
     #[cfg(wz_rows_late)]
     if let Some((block, account)) = state.late() {
-        let into = |at: NonNull<u8>| (at.as_ptr() as usize).wrapping_sub(block.as_ptr() as usize);
         // SAFETY: the rows were lent above, in the block `account` is of, which the state's hold
         // and then the session's keep as long as the tables.
         let whole = unsafe {
             RegistryRegion::commit_rows(
                 StateRegion::registry_at(state.as_ptr()),
                 (block, account),
-                (into(after_arena), into(app_rows), state.block_bytes()),
+                (after_arena, state.block_bytes()),
                 rows_kept,
             )
         };
