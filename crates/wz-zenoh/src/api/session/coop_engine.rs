@@ -1785,6 +1785,13 @@ mod tests {
     ))]
     mod router_rules;
     #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod routers;
+    #[cfg(all(
         feature = "shared-memory",
         feature = "app-transport",
         feature = "program-driver",
@@ -1903,6 +1910,48 @@ mod tests {
                 panic!("{stated}: {refused}");
             }
         }
+    }
+
+    /// A document that states `routing/peer` opens, and is warned of as it is read, as upstream's is,
+    /// which gives the section no effect. CONTROL: a document without it is read with no such warning.
+    /// Turned red by a configuration that writes the section into the document the plan reads, whose
+    /// mode the engine then refuses the open by, or that reads the section and says nothing.
+    #[test]
+    fn a_document_that_states_the_deprecated_peer_routing_is_warned_of_and_opens() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        /// How many events said that a key they name is deprecated.
+        struct Deprecations(Arc<AtomicUsize>);
+        struct Said(bool);
+        impl tracing::field::Visit for Said {
+            fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 |= format!("{value:?}").contains("deprecated and have no effect");
+            }
+        }
+        impl<S: tracing::Subscriber> Layer<S> for Deprecations {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                let mut said = Said(false);
+                event.record(&mut said);
+                self.0.fetch_add(usize::from(said.0), Ordering::Relaxed);
+            }
+        }
+
+        let warned = |stated: &str| {
+            let told = Arc::new(AtomicUsize::new(0));
+            let told_to = tracing_subscriber::registry().with(Deprecations(told.clone()));
+            let config = tracing::subscriber::with_default(told_to, || alone(stated));
+            if let Err(refused) = crate::open(config).wait() {
+                panic!("{stated}: {refused}");
+            }
+            told.load(Ordering::Relaxed) > 0
+        };
+        assert!(
+            !warned("routing: { interests: { timeout: 5000 } }"),
+            "CONTROL"
+        );
+        assert!(warned(r#"routing: { peer: { mode: "linkstate" } }"#));
     }
 
     /// A document that states a key this engine does not act on is refused by the key, where the same

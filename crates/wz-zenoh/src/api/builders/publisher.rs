@@ -304,6 +304,8 @@ impl Wait for PublicationBuilder<PublisherBuilder<'_, '_>, PublicationBuilderPut
             self.publisher.links,
             self.publisher.retry,
             self.publisher.atomic,
+            #[cfg(feature = "link-history-gate")]
+            None,
             #[cfg(feature = "unstable")]
             self.publisher.reliability,
             self.timestamp,
@@ -332,6 +334,8 @@ impl Wait for PublicationBuilder<PublisherBuilder<'_, '_>, PublicationBuilderDel
             self.publisher.links,
             self.publisher.retry,
             self.publisher.atomic,
+            #[cfg(feature = "link-history-gate")]
+            None,
             #[cfg(feature = "unstable")]
             self.publisher.reliability,
             self.timestamp,
@@ -630,6 +634,8 @@ impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderPut> {
             self.publisher.links,
             self.publisher.retry,
             self.publisher.atomic,
+            #[cfg(feature = "link-history-gate")]
+            Some(self.publisher.id),
             #[cfg(feature = "unstable")]
             self.publisher.reliability,
             self.timestamp,
@@ -656,6 +662,8 @@ impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderDelete> {
             self.publisher.links,
             self.publisher.retry,
             self.publisher.atomic,
+            #[cfg(feature = "link-history-gate")]
+            Some(self.publisher.id),
             #[cfg(feature = "unstable")]
             self.publisher.reliability,
             self.timestamp,

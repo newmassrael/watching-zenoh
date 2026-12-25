@@ -108,8 +108,9 @@ from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree, git  # noqa
 
 ROOT = Path(__file__).resolve().parents[2]
 EXIT_OK, EXIT_USAGE = 0, 2
-#: The two sets, as bx.toml names them.
+#: The sets, as bx.toml names them: the two planned here, and the one perf_landings.py plans.
 LANES_SET, SET = "postsubmit-lanes", "postsubmit-forms"
+COUNTS_SET = "postsubmit-counts"
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0", "C0s", "C0wv")
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
@@ -146,7 +147,7 @@ ITEMS_NAMED = 5
 class Last(NamedTuple):
     """What bx knows of a unit: the stamp its last answer holds for ("" for none, or one of the whole tree) and when
     that was; whether it is red; whether it was asked for and is `running` or `unanswered`, and at which stamp; the
-    commits it answered and was asked for at."""
+    commits it answered and was asked for at; and the last it passed at."""
     stamp: str = ""
     at: float = 0.0
     red: bool = False
@@ -154,6 +155,7 @@ class Last(NamedTuple):
     asked_stamp: str = ""
     commit: str = ""
     asked_commit: str = ""
+    green: str = ""
 
 
 def _moment(at: object) -> float:
@@ -178,7 +180,7 @@ def known_units(text: str) -> dict[str, Last]:
             out[str(row["unit"])] = Last("" if last.get("whole_tree") else str(last.get("stamp") or ""),
                                          _moment(last["at"]) if last else 0.0, bool(row.get("red_since")),
                                          state, str(asked.get("stamp") or ""), str(last.get("commit") or ""),
-                                         str(asked.get("commit") or ""))
+                                         str(asked.get("commit") or ""), str(row.get("green") or ""))
         except (AttributeError, KeyError, TypeError, ValueError) as err:
             raise ValueError(f"line {number} of what is known is not a unit's: {err!r}") from err
     return out

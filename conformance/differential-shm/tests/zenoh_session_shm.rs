@@ -128,7 +128,11 @@ macro_rules! session_cases {
             pub fn scenario() -> Vec<String> {
                 let mut out = vec![];
                 case("default", "", &mut out);
-                case("a small pool", "transport_optimization: { pool_size: 1048576 }", &mut out);
+                case(
+                    "a small pool",
+                    "transport_optimization: { pool_size: 1048576 }",
+                    &mut out,
+                );
                 case("shared memory off", "enabled: false", &mut out);
                 case(
                     "transport optimisation off",
@@ -156,7 +160,11 @@ macro_rules! session_cases {
                 ));
 
                 // The clients of the application.
-                let clients = Arc::new(ShmClientStorage::builder().with_default_client_set().build());
+                let clients = Arc::new(
+                    ShmClientStorage::builder()
+                        .with_default_client_set()
+                        .build(),
+                );
                 match $z::open(config("")).with_shm_clients(clients).wait() {
                     Ok(session) => out.push(format!(
                         "with clients: opens, first ask is {}",
@@ -177,10 +185,23 @@ session_cases!(wz, wz_zenoh, wz_core);
 fn the_provider_of_a_session_is_what_upstream_gives() {
     let _g = serial();
     let (u, w) = (up::scenario(), wz::scenario());
-    assert!(u.iter().any(|l| l == "default: first ask is Initializing"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "shared memory off: first ask is Disabled"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "into_option at once: false"), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("with clients: opens")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l == "default: first ask is Initializing"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l == "shared memory off: first ask is Disabled"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "into_option at once: false"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l.starts_with("with clients: opens")),
+        "{u:#?}"
+    );
     assert_eq!(u, w);
 }
 

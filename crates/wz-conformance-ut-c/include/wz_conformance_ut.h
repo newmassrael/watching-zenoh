@@ -60,11 +60,13 @@ typedef struct {
     char text[256];
 } wzut_detail;
 
-/* mode: 0 client, 1 peer, 2 router. */
+/* mode: 0 client, 1 peer, 2 router; max_message_size: the longest message the session rejoins from
+ * fragments, in bytes. */
 typedef struct {
     uint8_t mode;
     const char *connect_to;
     const char *listen_on;
+    int64_t max_message_size;
 } wzut_session_open;
 
 /* congestion: 0 drop, 1 block; reliability: 0 reliable, 1 best effort; express: 0 or 1. */

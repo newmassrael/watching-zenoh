@@ -72,8 +72,6 @@ use crate::query_sink::QuerySink;
 use crate::reply::ReplyRegistry;
 use crate::reply_sink::ReplySink;
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
-#[cfg(feature = "alloc")]
-use crate::session_tables::TableRows;
 use crate::session_tables::{RowCallbacks, SessionTables};
 use crate::sink::{SampleDelivery, SampleSink};
 #[cfg(all(feature = "alloc", feature = "switchboard"))]
@@ -89,8 +87,7 @@ use crate::wireexpr_resolve::ComposeRoom;
 /// the session.
 ///
 /// `P` is the storage of both registries: the build's [`Profile`], or the policy of the session
-/// that holds them, a region's that places them by their description ([`Requesters::places`]) or
-/// the on-use policy's.
+/// that holds them, a region's that places them by their description ([`Requesters::places`]).
 pub struct Requesters<R: ReplySink, G: ReplySink, P: Storage = Profile> {
     /// The pending queries (`z_get`), bounded by [`crate::caps::MAX_PENDING_QUERIES`].
     pub replies: ReplyRegistry<R, P>,
@@ -122,32 +119,9 @@ impl<R: ReplySink, G: ReplySink> Requesters<R, G> {
     }
 }
 
-/// How many rows each registry of [`Requesters`] holds: the values of their limits the session's
-/// open resolved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RequesterRows {
-    /// The pending queries (`MAX_PENDING_QUERIES`).
-    pub queries: usize,
-    /// The pending liveliness snapshots (`MAX_PENDING_LIVELINESS_GETS`); lent none in a build
-    /// without `liveliness-get`.
-    pub liveliness_gets: usize,
-}
-
 /// The lines a description holds for one [`Requesters`], at most: the pending queries' and, with
 /// `liveliness-get`, the pending snapshots' and their markers'.
 pub const REQUESTER_LINES: usize = crate::reply::REPLY_REGISTRY_LINES + 2;
-
-impl RequesterRows {
-    /// The counts the lines of the requesters' description are lent ([`Requesters::places`]).
-    pub const fn counts(&self) -> crate::bounded::RowCounts {
-        crate::bounded::RowCounts::NONE
-            .with(crate::bounded::RowCount::Queries, self.queries)
-            .with(
-                crate::bounded::RowCount::LivelinessGets,
-                self.liveliness_gets,
-            )
-    }
-}
 
 impl<R: ReplySink, G: ReplySink, P: crate::bounded::LaidOut> Requesters<R, G, P> {
     /// The description of requesters at `at`: each registry's lines, and the queries' handle to the
@@ -205,30 +179,6 @@ mod requester_description_tests {
                 "a table lies in the requesters"
             );
         }
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<R: ReplySink, G: ReplySink> Requesters<R, G, crate::bounded::OnUse> {
-    /// No query pending, each registry of at most the rows `rows` states, under the build's bound,
-    /// taken at its first entry, the keyexpr each query was asked under counted against `keys`,
-    /// the session's key budget, and held to `limits` as [`Requesters::with_limits`] holds one.
-    /// Nothing is taken, so nothing is refused here: a get past a registry's count, or one the
-    /// allocator or the budget has no room for, is refused when it is held.
-    pub fn counted(
-        keys: crate::on_use::BudgetKeys,
-        rows: RequesterRows,
-        limits: &crate::limits::SessionLimits,
-    ) -> Self {
-        let mut requesters = Self {
-            replies: ReplyRegistry::counted(keys, rows.queries),
-            #[cfg(feature = "liveliness-get")]
-            liveliness_gets: LivelinessGetRegistry::counted(rows.liveliness_gets),
-            #[cfg(not(feature = "liveliness-get"))]
-            _gets: core::marker::PhantomData,
-        };
-        requesters.limit_to(limits);
-        requesters
     }
 }
 
@@ -365,20 +315,10 @@ impl RequesterTables for NoRequesters {
     fn drain_prunes<S: LivelinessGetPrune>(&mut self, _sink: &S) {}
 }
 
-/// The calls a table of pending gets answers where a session keeps one (`Requesters::counted`,
-/// [`Requesters::clear`]), answered for a session that asks nothing, so the session's code that
-/// counts and empties its requester side is the same for both.
+/// The call a table of pending gets answers where a session keeps one ([`Requesters::clear`]),
+/// answered for a session that asks nothing, so the session's code that empties its requester side
+/// is the same for both.
 impl NoRequesters {
-    /// No requester side to count: nothing is held, whatever the rows say.
-    #[cfg(feature = "alloc")]
-    pub fn counted(
-        _keys: crate::on_use::BudgetKeys,
-        _rows: RequesterRows,
-        _limits: &crate::limits::SessionLimits,
-    ) -> Self {
-        Self
-    }
-
     /// Nothing is pending, so nothing ends.
     pub fn clear(&mut self) {}
 }
@@ -984,20 +924,6 @@ pub trait LivelinessTables<Sink, Id> {
     );
 }
 
-/// An [`ObserverTables`] of the on-use policy, whose zero bytes are tables of the build's bound and
-/// no row, counted where they lie, each table taking its memory at its first row
-/// ([`SlotObserverOf::count_at`]).
-#[cfg(feature = "alloc")]
-pub trait CountedTables: ObserverTables + crate::bounded::ZeroEmpty {
-    /// What the tables are counted by: how many rows of each kind.
-    type Rows;
-
-    /// Count tables of no entity, each held to at most the rows `rows` states, under the build's
-    /// bound, their keys counted against `keys`, the session's key budget. Nothing is taken, so
-    /// nothing is refused.
-    fn count_to(&mut self, keys: crate::on_use::BudgetKeys, rows: Self::Rows);
-}
-
 /// The application's tables of the storage policies: the subscriber table, the queryable registry,
 /// the liveliness subscribers' table and the session's own tokens, each the record of its kind.
 /// `S` is a subscription's sink, `Q` a queryable's, `L` a liveliness subscriber's.
@@ -1363,15 +1289,6 @@ impl<F: RowCallbacks, P: Storage>
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<F: RowCallbacks> CountedTables for SessionTables<F, crate::bounded::OnUse> {
-    type Rows = TableRows;
-
-    fn count_to(&mut self, keys: crate::on_use::BudgetKeys, rows: TableRows) {
-        SessionTables::<F, crate::bounded::OnUse>::count_to(self, keys, &rows);
-    }
-}
-
 /// The observer with no registration of any kind.
 pub struct NoSinks;
 
@@ -1714,84 +1631,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             }),
             Err(UnlentRows::NoCeiling) => Ok(0),
         }
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, crate::bounded::OnUse, M> {
-    /// An observer with nothing registered, made by value as [`Self::count_at`] counts one where it
-    /// lies. Refused as it is.
-    pub fn counted(
-        keys: crate::on_use::BudgetKeys,
-        rows: <K::Tables<crate::bounded::OnUse> as CountedTables>::Rows,
-        limits: &crate::limits::SessionLimits,
-    ) -> Result<Self, LendRefused>
-    where
-        K::Tables<crate::bounded::OnUse>: CountedTables,
-    {
-        let mut observer = core::mem::MaybeUninit::<Self>::zeroed();
-        // SAFETY: the place is this frame's alone, valid for writes of an observer, aligned for it
-        // and of all zero bytes; `count_at` wrote a whole observer there when it answers `Ok`.
-        unsafe {
-            Self::count_at(
-                core::ptr::NonNull::from(&mut observer).cast(),
-                keys,
-                rows,
-                limits,
-            )?;
-            Ok(observer.assume_init())
-        }
-    }
-
-    /// The observer at `at`, of all zero bytes, counted where it lies, with nothing registered: its
-    /// application tables each held to the rows `rows` states (the tables read their own of them,
-    /// [`CountedTables::count_to`]), under the build's bound, taken at each table's first row,
-    /// their keys counted against `keys`, the session's key budget, and held to `limits` as
-    /// [`SlotObserverOf::limit_to`] holds one. The declaration watchers' lists hold as many rows
-    /// each as `limits` admits watchers, taken at each list's first watcher. Refused, nothing
-    /// written, only when `limits` admits more watchers than the build: nothing is taken here.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of an observer and aligned for it, its bytes are all zero, and
-    /// nothing else reaches it. On `Ok` it holds a whole observer; refused, its bytes are as they
-    /// were.
-    pub unsafe fn count_at(
-        at: core::ptr::NonNull<Self>,
-        keys: crate::on_use::BudgetKeys,
-        rows: <K::Tables<crate::bounded::OnUse> as CountedTables>::Rows,
-        limits: &crate::limits::SessionLimits,
-    ) -> Result<(), LendRefused>
-    where
-        K::Tables<crate::bounded::OnUse>: CountedTables,
-    {
-        // The rows of a watcher list are the session's `MAX_DECL_OBSERVERS` whatever the policy.
-        #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "liveliness-token"
-        ))]
-        let watchers = Self::decl_watcher_rows(limits)?;
-        let at = at.as_ptr();
-        // SAFETY: the caller's: the place is this call's, of all zero bytes. The two fields whose
-        // zero bytes are not a value are written first; every other is `ZeroEmpty` (the tables by
-        // `CountedTables`, the room and each watcher table of this policy, the matching sink's marker
-        // no bytes), so the observer is whole before a reference to it is made.
-        unsafe {
-            #[cfg(feature = "switchboard")]
-            core::ptr::addr_of_mut!((*at).switchboard).write(SwitchboardRegistry::new());
-            #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-            core::ptr::addr_of_mut!((*at).token_holders).write(TokenHolders::new());
-            let observer = &mut *at;
-            observer.tables.count_to(keys, rows);
-            #[cfg(feature = "declare-subscriber")]
-            observer.remote_subscribers.count_to(watchers);
-            #[cfg(feature = "declare-queryable")]
-            observer.remote_queryables.count_to(watchers);
-            #[cfg(feature = "liveliness-token")]
-            observer.liveliness.count_to(watchers);
-            observer.limit_to(limits);
-        }
-        Ok(())
     }
 }
 
@@ -2772,27 +2611,45 @@ mod tests {
 
     /// An observer with nothing registered whose application tables are the session's one table set
     /// of the build's policy.
-    #[cfg(not(all(feature = "alloc", feature = "heap-tables-refused")))]
-    fn observer_of_build<K: super::ObserverSinks>(
-    ) -> super::SlotObserverOf<K, crate::built_tables::Built> {
-        super::SlotObserverOf::new()
-    }
-
-    /// An observer with nothing registered whose application tables are the session's one table set
-    /// of the build's policy, counted at the build's bound and held to the default limits.
-    #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
     fn observer_of_build<K: super::ObserverSinks>(
     ) -> super::SlotObserverOf<K, crate::built_tables::Built>
     where
-        K::Tables<crate::built_tables::Built>:
-            super::CountedTables<Rows = crate::session_tables::TableRows>,
+        K::Tables<crate::built_tables::Built>: crate::built_tables::OfBuild,
     {
-        super::SlotObserverOf::counted(
-            crate::built_tables::budget_keys(),
-            crate::built_tables::rows(),
-            &crate::limits::SessionLimits::defaults(),
-        )
-        .expect("the default limits admit the build's watchers")
+        let observer = super::SlotObserverOf {
+            tables: crate::built_tables::OfBuild::of_build(),
+            #[cfg(feature = "switchboard")]
+            switchboard: super::SwitchboardRegistry::new(),
+            #[cfg(feature = "declare-subscriber")]
+            remote_subscribers: Default::default(),
+            #[cfg(feature = "declare-queryable")]
+            remote_queryables: Default::default(),
+            #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
+            matching: core::marker::PhantomData,
+            #[cfg(feature = "liveliness-token")]
+            liveliness: Default::default(),
+            #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
+            token_holders: super::TokenHolders::new(),
+            room: Default::default(),
+        };
+        // The region policy's watchers' lists are lent their rows as its tables are, in memory the
+        // test process leaks: the observer holds their handles and moves with them.
+        #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+        let observer = {
+            let mut observer = observer;
+            let lines = super::SlotObserverOf::<K, crate::built_tables::Built>::places(0);
+            // SAFETY: the lines are of the observer that lies in this frame, whose lists hold no
+            // watcher and are reached by nothing else here; the rows are leaked, so they stand
+            // unmoved for as long as the observer does.
+            core::mem::forget(unsafe {
+                crate::bounded::TestRows::lend(
+                    core::ptr::NonNull::from(&mut observer).cast::<u8>(),
+                    lines.seq_lines(),
+                )
+            });
+            observer
+        };
+        observer
     }
 
     type Req = Requesters<BoxedReplySink, BoxedReplySink>;
@@ -5292,7 +5149,9 @@ mod placed_tests {
     //! session's limits: what bounds each table, where their keys lie, and that the tables answer
     //! a peer side of another policy.
     use super::*;
-    use crate::bounded::{seq_bytes, Arena, Lent, Region, TableLender, ARENA_ALIGN};
+    use crate::bounded::{
+        seq_bytes, Arena, Lent, Region, RowCount, RowCounts, TableLender, ARENA_ALIGN,
+    };
     use crate::key_arena::{KeyArena, KeySpace};
     use crate::limit_binding::LimitSpec;
     use crate::limits::SessionLimits;
@@ -5302,7 +5161,7 @@ mod placed_tests {
     use crate::reply_acceptance::ReplyAcceptance;
     use crate::reply_sink::{BoxedReplySink, ReplyRef};
     use crate::session_tables::tests::{placed, PLACED_KEY_BYTES};
-    use crate::session_tables::KeyForm;
+    use crate::session_tables::{KeyForm, TableRows};
     use crate::sink::{BoxedSink, SampleRef};
     use crate::wire_id::RequestId;
     use core::ptr::NonNull;
@@ -5818,11 +5677,9 @@ mod placed_tests {
                 .space_of(key_bytes, limits.max_keyexpr_bytes_held())
         };
         let lines = Placing::places(core::mem::offset_of!(PlacedRequesters, requesters));
-        let counts = RequesterRows {
-            queries: caps::MAX_PENDING_QUERIES,
-            liveliness_gets: caps::MAX_PENDING_LIVELINESS_GETS,
-        }
-        .counts();
+        let counts = RowCounts::NONE
+            .with(RowCount::Queries, caps::MAX_PENDING_QUERIES)
+            .with(RowCount::LivelinessGets, caps::MAX_PENDING_LIVELINESS_GETS);
         let bytes = seq_bytes(lines.seq_lines(), &counts).expect("within the address space");
         let memory_layout =
             std::alloc::Layout::from_size_align(bytes.max(1), ARENA_ALIGN).expect("a layout");
@@ -6130,245 +5987,5 @@ mod token_listener_tests {
         let observer = SlotObserverOf::<NoSinks>::default();
         assert_eq!(listeners(&observer).on_decl_len(), 0);
         assert_eq!(listeners(&observer).on_undecl_len(), 0);
-    }
-}
-
-#[cfg(all(test, feature = "alloc"))]
-mod on_use_tests {
-    //! An observer and a face's requesters of the on-use policy: each table made with its count and
-    //! no memory, taking its rows at its first entry and refusing past its count, its keys counted
-    //! against the session's key budget.
-    use super::placed_tests::TableSinks;
-    use super::*;
-    use crate::bounded::OnUse;
-    use crate::limits::SessionLimits;
-    use crate::locality::Locality;
-    use crate::on_use::KeyBudget;
-    use crate::registry_error::RegisterError;
-    use crate::reply::ReplyHandle;
-    use crate::reply_acceptance::ReplyAcceptance;
-    use crate::reply_sink::{BoxedReplySink, ReplyRef};
-    use crate::session_tables::{KeyForm, TableRows};
-    use crate::sink::{BoxedSink, SampleRef};
-    use crate::wire_id::RequestId;
-
-    /// A key budget of `bytes` the test leaks, so it outlives every table and key counted against
-    /// it.
-    fn budget(bytes: usize) -> &'static KeyBudget {
-        std::boxed::Box::leak(std::boxed::Box::new(KeyBudget::new(
-            bytes,
-            SessionLimits::defaults().max_keyexpr_bytes_held(),
-        )))
-    }
-
-    /// The handle the tables of a test make their keys through, counted against `budget`.
-    fn keys_of(budget: &'static KeyBudget) -> crate::on_use::BudgetKeys {
-        // SAFETY: the budget is leaked, so it neither moves nor goes while the tables and their keys
-        // live.
-        unsafe { budget.keys() }
-    }
-
-    fn sink() -> BoxedSink {
-        BoxedSink::new(|_sample: &SampleRef<'_>| {})
-    }
-
-    fn reply_sink() -> BoxedReplySink {
-        BoxedReplySink::new(|_reply: &ReplyRef<'_>| {}, |_rid: RequestId| {})
-    }
-
-    /// An observer of table-set subscriptions counted `subscribers` rows of that set under
-    /// `limits`, its keys counted against `budget`.
-    fn counted_observer(
-        subscribers: usize,
-        budget: &'static KeyBudget,
-        limits: &SessionLimits,
-    ) -> SlotObserverOf<TableSinks, OnUse> {
-        let rows = TableRows {
-            subscribers,
-            ..TableRows::default()
-        };
-        SlotObserverOf::<TableSinks, OnUse>::counted(keys_of(budget), rows, limits)
-            .expect("the build's limits admit the build's watchers")
-    }
-
-    /// The table set of an on-use observer holds the rows its count gives it and takes nothing
-    /// before its first subscription: one row counted, the second subscription is refused as a full
-    /// table, and the pattern of the first is counted against the budget. Turned red by an observer
-    /// whose tables are made with the build's bound rather than the counts it is handed, or are not
-    /// handed the budget.
-    #[test]
-    fn an_on_use_observer_holds_the_subscriptions_its_count_gives_it() {
-        let budget = budget(256);
-        let mut observer = counted_observer(1, budget, &SessionLimits::defaults());
-        assert!(!observer.tables.subscribers_table().holds_rows());
-        observer
-            .tables
-            .declare_subscriber("demo/a", Locality::Any, KeyForm::default(), sink())
-            .expect("the one row is free");
-        assert!(observer.tables.subscribers_table().holds_rows());
-        let refused = observer
-            .tables
-            .declare_subscriber("demo/b", Locality::Any, KeyForm::default(), sink())
-            .expect_err("one row was counted");
-        assert!(matches!(refused.why, RegisterError::TableFull));
-        assert!(observer.tables.has_local_matching("demo/a"));
-        assert!(budget.counts().used > 0, "the pattern is counted");
-    }
-
-    /// The watchers' lists of an on-use observer hold the session's `MAX_DECL_OBSERVERS` rows each,
-    /// not the build's: lowered to one, a second watcher is refused on each plane. Turned red by
-    /// lists made with the build's bound rather than the session's count.
-    #[cfg(feature = "declare-subscriber")]
-    #[test]
-    fn on_use_watcher_lists_hold_the_sessions_count_and_refuse_one_more() {
-        use crate::decl_sink::BoxedDeclSink;
-        use crate::limit_binding::Quota;
-
-        /// An observer whose watchers are boxed closures, its subscriptions kept in the session's
-        /// one table set.
-        struct WatchedSinks;
-
-        impl ObserverSinks for WatchedSinks {
-            type Subscriber = BoxedSink;
-            type SubscriberId = crate::session_tables::SubscriberHandle;
-            type QueryableId = crate::session_tables::QueryableHandle;
-            type LivelinessSubscriberId = crate::session_tables::LivelinessSubscriberHandle;
-            type Delivery = ();
-            type Tables<P: Storage> = SessionTables<super::placed_tests::BoxedRows, P>;
-            type Queryable = NoSink;
-            type LivelinessSubscriber = NoSink;
-            type Declared = BoxedDeclSink;
-            type Undeclared = crate::decl_sink::BoxedUndeclSink;
-        }
-
-        let mut lowered = SessionLimits::defaults();
-        // A build whose value is one, or whose domain holds its value alone, has no lower one.
-        if crate::caps::MAX_DECL_OBSERVERS < 2
-            || lowered
-                .select_max_decl_observers(Quota::at_most(1))
-                .is_err()
-        {
-            return;
-        }
-        let mut observer = SlotObserverOf::<WatchedSinks, OnUse>::counted(
-            keys_of(budget(64)),
-            Default::default(),
-            &lowered,
-        )
-        .expect("one watcher is under the build's");
-        observer
-            .remote_subscribers
-            .on_subscriber_declared_sink(BoxedDeclSink::new(|_| {}))
-            .expect("within the row");
-        assert_eq!(
-            observer
-                .remote_subscribers
-                .on_subscriber_declared_sink(BoxedDeclSink::new(|_| {})),
-            Err(RegisterError::TableFull)
-        );
-        #[cfg(feature = "declare-queryable")]
-        {
-            observer
-                .remote_queryables
-                .on_queryable_declared_sink(BoxedDeclSink::new(|_| {}))
-                .expect("within the row");
-            assert_eq!(
-                observer
-                    .remote_queryables
-                    .on_queryable_declared_sink(BoxedDeclSink::new(|_| {})),
-                Err(RegisterError::TableFull)
-            );
-        }
-        #[cfg(feature = "liveliness-token")]
-        {
-            observer
-                .liveliness
-                .on_token_declared_sink(BoxedDeclSink::new(|_| {}))
-                .expect("within the row");
-            assert_eq!(
-                observer
-                    .liveliness
-                    .on_token_declared_sink(BoxedDeclSink::new(|_| {})),
-                Err(RegisterError::TableFull)
-            );
-        }
-    }
-
-    /// The requesters of one face of the on-use policy, with the heap profile's reply sinks.
-    type Counting = Requesters<BoxedReplySink, BoxedReplySink, OnUse>;
-
-    /// Hold query `rid` pending in `requesters`, accepting a reply on any key.
-    fn hold(requesters: &mut Counting, rid: RequestId) -> Result<ReplyHandle, RegisterError> {
-        requesters
-            .replies
-            .register_sink(rid, 1, None, ReplyAcceptance::Any, reply_sink())
-    }
-
-    /// Two pending queries counted: the third get is refused as a full table and the row its end
-    /// gives back holds the next; a get gated on its keyexpr counts the key against the budget and
-    /// gives it back when it ends. Turned red by requesters made with the build's bound rather than
-    /// their count, or not handed the budget (a gated get is then refused).
-    #[test]
-    fn on_use_requesters_refuse_a_get_past_their_count_and_count_its_key() {
-        use crate::key_arena::block_bytes;
-        let budget = budget(256);
-        let rows = RequesterRows {
-            queries: 2,
-            liveliness_gets: 1,
-        };
-        let mut requesters = Counting::counted(keys_of(budget), rows, &SessionLimits::defaults());
-        hold(&mut requesters, 1).expect("a row is free");
-        requesters
-            .replies
-            .register_sink(
-                2,
-                1,
-                None,
-                ReplyAcceptance::Matching("demo/q/2"),
-                reply_sink(),
-            )
-            .expect("the last row is free and the budget has room for the key");
-        assert_eq!(
-            budget.counts().used,
-            block_bytes("demo/q/2".len()).expect("short"),
-            "the gated get's key is counted"
-        );
-        assert!(!requesters.replies.has_room(), "both rows hold a query");
-        assert!(matches!(
-            hold(&mut requesters, 3),
-            Err(RegisterError::TableFull)
-        ));
-        assert_eq!(requesters.replies.len(), 2, "the refusal held nothing");
-        assert!(requesters.replies.unregister(2));
-        assert_eq!(budget.counts().used, 0, "the get's end gave its key back");
-        hold(&mut requesters, 3).expect("the row given back holds the next");
-    }
-
-    /// A face's liveliness snapshots of the on-use policy hold their count: one counted, the second
-    /// is refused, and a drain of the markers keeps the rows. Turned red by a registry made with the
-    /// build's bound rather than its count.
-    #[cfg(feature = "liveliness-get")]
-    #[test]
-    fn on_use_liveliness_gets_hold_their_count() {
-        if crate::caps::MAX_PENDING_LIVELINESS_GETS < 2 {
-            return;
-        }
-        let rows = RequesterRows {
-            queries: 1,
-            liveliness_gets: 1,
-        };
-        let mut requesters =
-            Counting::counted(keys_of(budget(64)), rows, &SessionLimits::defaults());
-        let gets = &mut requesters.liveliness_gets;
-        assert_eq!(gets.register(7, Some(10), reply_sink()), Ok(true));
-        assert!(gets.register(8, None, reply_sink()).is_err());
-        assert_eq!(gets.sweep_timed_out(11), 1);
-        let drained: std::vec::Vec<u64> = gets.take_finalized().into_iter().collect();
-        assert_eq!(drained, std::vec![7]);
-        assert_eq!(
-            gets.register(9, None, reply_sink()),
-            Ok(true),
-            "the drain kept the rows"
-        );
     }
 }

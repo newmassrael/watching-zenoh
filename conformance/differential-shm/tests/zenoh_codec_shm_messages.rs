@@ -82,7 +82,6 @@ macro_rules! message_cases {
             use std::fmt::Debug;
 
             use $b::{
-                buffer::Buffer,
                 reader::DidntRead,
                 writer::{DidntWrite, HasWriter},
                 ZBuf, ZSlice, ZSliceKind,

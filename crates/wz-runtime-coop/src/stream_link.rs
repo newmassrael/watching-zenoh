@@ -769,21 +769,21 @@ pub fn endpoint_buffers(
         .map_err(|_| LinkOpenError::Unsupported)
 }
 
-/// [`LinkOpenError::Unsupported`] for `endpoint` where it states a buffer of its stream
-/// ([`endpoint_buffers`]): the answer of a stack, a dial or a listener that sizes no socket, so none
-/// opens a link and leaves a key the endpoint states unapplied.
-#[cfg(feature = "stream-socket-buffers")]
-pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
-    match endpoint_buffers(endpoint)? {
-        wz_session_core::locator_grammar::StreamBuffers::NONE => Ok(()),
-        _ => Err(LinkOpenError::Unsupported),
+/// [`LinkOpenError::Unsupported`] for `endpoint` where it states an option of its link's socket: a
+/// buffer of its stream ([`endpoint_buffers`]), or where the socket is bound and how its packets are
+/// marked ([`crate::socket_place`]). The answer of a stack, a dial or a listener that applies none,
+/// so none opens a link and leaves a key the endpoint states unapplied; each key is one only a
+/// build whose links read it is asked of (`stream-socket-buffers`, `link-socket-place`), as the
+/// reader of any other refuses the text.
+pub fn refuse_stated_options(endpoint: &str) -> Result<(), LinkOpenError> {
+    #[cfg(feature = "stream-socket-buffers")]
+    if endpoint_buffers(endpoint)? != wz_session_core::locator_grammar::StreamBuffers::NONE {
+        return Err(LinkOpenError::Unsupported);
     }
-}
-
-/// See the form of this function with `stream-socket-buffers`: a build that sizes no socket reads
-/// no endpoint's buffers, so none is refused for one.
-#[cfg(not(feature = "stream-socket-buffers"))]
-pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
+    #[cfg(feature = "link-socket-place")]
+    if crate::locator_text::place_words(endpoint).any() {
+        return Err(LinkOpenError::Unsupported);
+    }
     let _ = endpoint;
     Ok(())
 }
@@ -853,9 +853,9 @@ pub trait StreamDial {
     /// of its own (a plain connection) is the dial of the address; a secure channel checks the
     /// server by the host `peer` names, and takes the material of that endpoint. The provided form
     /// is the dial of the address: for a dial that sizes no socket, which refuses an endpoint that
-    /// states a buffer ([`refuse_stated_buffers`]).
+    /// states one of its options ([`refuse_stated_options`]).
     fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
-        refuse_stated_buffers(peer.endpoint())?;
+        refuse_stated_options(peer.endpoint())?;
         self.dial_started(to)
     }
 
@@ -881,13 +881,11 @@ pub trait StreamDial {
 
     /// [`Self::listen`] on `at` for `endpoint`, the text the session listens on: what the stack
     /// calls for every port it listens on, as [`Self::dial_for`] is for a dial. A listener that
-    /// sizes no socket refuses an endpoint that states a buffer (`stream-socket-buffers`).
+    /// applies no option to its socket refuses an endpoint that states one
+    /// ([`refuse_stated_options`]).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
-        #[cfg(feature = "stream-socket-buffers")]
-        refuse_stated_buffers(endpoint)?;
-        #[cfg(not(feature = "stream-socket-buffers"))]
-        let _ = endpoint;
+        refuse_stated_options(endpoint)?;
         self.listen(at)
     }
 }
@@ -6007,6 +6005,47 @@ mod tests {
         assert_eq!(endpoint_buffers(""), Ok(StreamBuffers::NONE));
     }
 
+    /// A dial and a listener that place no socket refuse an endpoint that states where it is bound
+    /// or how it is marked before they connect or bind. Turned red by a provided form that drops the
+    /// keys and dials anyway (`refuse_stated_options`).
+    #[cfg(feature = "link-socket-place")]
+    #[test]
+    fn a_dial_that_places_nothing_refuses_an_endpoint_that_states_a_place() {
+        struct Plain(Cell<u32>);
+        impl StreamDial for Plain {
+            type Stream = NoStream;
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            type Listener = crate::stream_link::NoListen<NoStream>;
+            fn dial(&self, _to: SocketAddr) -> Result<NoStream, LinkOpenError> {
+                self.0.set(self.0.get() + 1);
+                Err(LinkOpenError::Refused)
+            }
+        }
+        let plain = Plain(Cell::new(0));
+        let to = SocketAddr::from(([127, 0, 0, 1], 7447));
+        for endpoint in [
+            "tcp/127.0.0.1:7447#iface=lo",
+            "tcp/127.0.0.1:7447#bind=127.0.0.1:0",
+            "tls/127.0.0.1:7447#dscp=8",
+        ] {
+            assert!(matches!(
+                plain.dial_for(to, DialPeer::of(endpoint)),
+                Err(LinkOpenError::Unsupported)
+            ));
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            assert!(matches!(
+                plain.listen_for(to, endpoint),
+                Err(LinkOpenError::Unsupported)
+            ));
+        }
+        assert_eq!(plain.0.get(), 0, "nothing dialled");
+        assert!(matches!(
+            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447")),
+            Err(LinkOpenError::Refused)
+        ));
+        assert_eq!(plain.0.get(), 1, "CONTROL: a plain endpoint is dialled");
+    }
+
     /// The pipes the tests hold, each kind its own type: those that wait for room and those that
     /// try their writes, each resetting its peer on a close or not.
     type Pipes = OneOf<
@@ -8663,6 +8702,41 @@ mod tests {
         assert_eq!(stream.copied.get(), cut.len());
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), None);
+    }
+
+    /// Batches whole in front of a unit that cannot be read are lent before the link ends for it, and
+    /// what lies behind it never is: the receive that lends the batches leaves the unit to the next,
+    /// which ends the link by this end's refusal. The CONTROL is the link that stands between the
+    /// two. Turned red by a receive that ends the link before it lends what came in front, by one that
+    /// lends a unit past the buffer, and by one that reads on behind it.
+    #[cfg(feature = "placed-reads")]
+    #[test]
+    fn what_lies_before_a_unit_no_place_can_read_is_lent_before_the_link_ends() {
+        let link = placing(buffer());
+        let stream = link.held::<Placing>();
+        let too_long = batch(&[7u8; 33]);
+        stream.put(
+            &[
+                &batch(b"one")[..],
+                &batch(b"two"),
+                &too_long,
+                &batch(b"behind"),
+            ]
+            .concat(),
+        );
+        let mut lent = std::vec::Vec::new();
+        let mut lend = || {
+            link.lend(OnUnit::new(&mut |unit: &[u8], _: bool| {
+                lent.push(unit.to_vec());
+                AfterUnit::ReadOn
+            }))
+        };
+        assert!(lend());
+        assert_eq!(link.lost(), None, "CONTROL: the link stands");
+        assert!(!lend());
+        assert!(!lend(), "an ended link lends nothing");
+        assert_eq!(lent, [&b"one"[..], b"two"]);
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// A link closed inside the receive that holds its stream's place leaves the stream unread there,

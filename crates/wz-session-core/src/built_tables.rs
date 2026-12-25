@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The tables a test makes as its build makes its own: of the policy the build gives a session's
-//! tables, by the constructor the build's open calls. A build that refuses the growable policy's
+//! The tables a test makes, of the policy its build has. A build that refuses the growable policy's
 //! tables (`heap-tables-refused`, which the C library's final build names) makes them of the
-//! on-use policy, counted at the build's bound against a key budget of the default limits, as
-//! that library's open does; every other build makes them of its [`Profile`](crate::bounded::Profile).
+//! region policy, as that library's are: their rows and their keys lie apart, laid out where they
+//! stay, and what a test holds and moves is their handles, however many rows the build bounds them
+//! to. Every other build makes them of its [`Profile`](crate::bounded::Profile).
 //! A test that reads the growable policy's own behaviour names that policy and is built only
 //! where the build keeps it.
 
@@ -14,42 +14,59 @@ use crate::session_tables::{RowCallbacks, SessionTables, TableRows};
 /// The policy the build's own tables are of.
 #[cfg(not(all(feature = "alloc", feature = "heap-tables-refused")))]
 pub(crate) type Built = crate::bounded::Profile;
-/// The policy the build's own tables are of: the growable one is refused, so the on-use one.
+/// The policy the build's own tables are of: the growable one is refused, so the region one.
 #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
-pub(crate) type Built = crate::bounded::OnUse;
+pub(crate) type Built = crate::bounded::Region;
 
 /// Every table at the build's bound, for a test to lower one of.
 pub(crate) fn rows() -> TableRows {
     TableRows::BUILD
 }
 
-/// The keys of tables counted against a budget of the default limits, which the test leaks so
-/// that it outlives the tables and every key of them.
-#[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
-pub(crate) fn budget_keys() -> crate::on_use::BudgetKeys {
-    let limits = crate::limits::SessionLimits::defaults();
-    let budget: &'static crate::on_use::KeyBudget = std::boxed::Box::leak(std::boxed::Box::new(
-        crate::on_use::KeyBudget::new(limits.key_arena_bytes(), limits.max_keyexpr_bytes_held()),
-    ));
-    // SAFETY: the budget is leaked, so it neither moves nor goes while the tables and their keys
-    // live.
-    unsafe { budget.keys() }
-}
-
 /// Tables of no rows of the build's policy, as the build's open makes them: on a policy that
 /// enforces a bound, held to every table's build bound, as such an open holds its tables to the
 /// rows its limits resolved; on the growable one, bound by the allocator alone.
+#[cfg(not(all(feature = "alloc", feature = "heap-tables-refused")))]
 pub(crate) fn of_build<F: RowCallbacks>() -> SessionTables<F, Built> {
-    #[cfg(not(all(feature = "alloc", feature = "heap-tables-refused")))]
-    {
-        let mut tables = SessionTables::new();
-        if <Built as crate::bounded::Storage>::ENFORCES_CAPACITY {
-            tables.limit_to(&rows());
-        }
-        tables
+    let mut tables = SessionTables::new();
+    if <Built as crate::bounded::Storage>::ENFORCES_CAPACITY {
+        tables.limit_to(&rows());
     }
-    #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
-    {
-        SessionTables::counted(budget_keys(), &rows())
+    tables
+}
+
+/// Tables of no rows of the build's policy, held to every table's build bound and keeping at most
+/// the build's bytes of keys, their rows and keys in memory the test process leaks.
+#[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+pub(crate) fn of_build<F: RowCallbacks>() -> SessionTables<F, Built> {
+    crate::session_tables::tests::placed(&rows(), crate::caps::KEY_ARENA_BYTES).0
+}
+
+/// Tables a holder that names them by their type alone is made with ([`of_build`]).
+pub(crate) trait OfBuild {
+    fn of_build() -> Self;
+}
+
+impl<F: RowCallbacks> OfBuild for SessionTables<F, Built> {
+    fn of_build() -> Self {
+        of_build()
+    }
+}
+
+#[cfg(all(test, feature = "alloc", feature = "heap-tables-refused"))]
+mod tests {
+    use super::*;
+    use crate::bounded::Static;
+    use crate::session_tables::tests::Calls;
+
+    /// What a test of the C library's build holds of its tables is their handles: a small part of
+    /// tables that keep every row in themselves, which two or three frames of a test in the debug
+    /// profile fill a test thread's stack with. Turned red by a policy of the build's test tables
+    /// that keeps its rows inline.
+    #[test]
+    fn the_tables_a_test_holds_keep_no_row_in_themselves() {
+        let held = core::mem::size_of::<SessionTables<Calls, Built>>();
+        let inline = core::mem::size_of::<SessionTables<Calls, Static>>();
+        assert!(held < inline / 16, "{held} of {inline} bytes");
     }
 }

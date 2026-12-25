@@ -11,18 +11,43 @@
 //! pico-defect is held to that row; a cell of a function still in not-compared.toml is told with
 //! both records and judges nothing, which is what its rows are written from.
 //!
-//! The cells whose row says pico-defect, each with both answers and the arbiter that decides
-//! (docs/capi-pico-differential.md, 4.5):
+//! A cell whose row says pico-defect has zenoh-pico's place and the promise it breaks in the row
+//! (docs/capi-pico-differential.md, 4.5). Those whose arbiter takes more words than a row, each
+//! with both answers:
 //!
 //! - `z_slice_copy_from_buf 3 zero`: zenoh-pico answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (-78) and
 //!   leaves the gravestone, as its copy of no byte is the null slice its check then reads as an
 //!   allocation that failed; wz answers 0 and an empty slice. The header documents only "0 if
 //!   creation is successful"; zenoh-c at its pin documents the call as failing for a NULL start
-//!   with a length above zero only, and 0 otherwise, so an empty copy succeeds.
+//!   with a length above zero only, and 0 otherwise, so an empty copy succeeds, and answers that 0.
+//!   Its check then answers false, which its text says of any empty slice; wz's answers true, as
+//!   zenoh-pico's own does of the empty slice `z_slice_from_buf` makes.
 //! - `z_string_copy_from_str 2 empty`: zenoh-pico answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (-78) and
 //!   leaves the gravestone, as its copy of no byte is the null slice its check reads as a failed
 //!   allocation; wz answers 0 and an empty string. The header documents only "0 if creation is
-//!   successful"; zenoh-c at its pin answers -1 for a NULL text alone, and 0 otherwise.
+//!   successful"; zenoh-c at its pin answers -1 for a NULL text alone, and 0 otherwise. Its check of
+//!   the string it then made answers false, as zenoh-pico's does: that wz's answers true is where wz
+//!   differs from both.
+//! - cell `z_bytes_from_buf 3 zero`, cell `z_bytes_from_str 2 empty` and cell
+//!   `z_string_from_str 2 empty`: zenoh-pico answers 0, which its header says of a creation or a
+//!   conversion that is successful, and its check of what it made answers false: it contradicts
+//!   itself, and that is the first ground. The second is zenoh-c's text at its pin: 0 is success, the check is true of a valid
+//!   value and false of a gravestone, and a string is made a gravestone of a NULL text alone. What
+//!   zenoh-c answers is no ground, for it is what zenoh-pico answers: its check too is false of a
+//!   value of no bytes. wz answers 0 and true, by the text and apart from both libraries.
+//! - cell `z_reply_err_clone 2 live-empty` and cell `z_reply_err_take_from_loaned 2 live-empty`: the
+//!   same contradiction on an error reply of no byte. zenoh-pico answers 0 and its check, which its
+//!   header calls one of validity, answers false of the reply it handed over; wz answers 0 and true.
+//! - cell `z_reply_err 1 typical`, its other three and cell `z_reply_ok 1 loan-of-gravestone`:
+//!   zenoh-pico answers a pointer to a member the reply does not hold, read as an empty one. Its
+//!   header leaves the call to a program that asked `z_reply_is_ok` first; zenoh-c at its pin
+//!   promises NULL for a reply that holds no such member, which wz answers. Cell
+//!   `z_reply_is_ok 1 loan-of-gravestone` is what a program asks first: zenoh-pico answers true of a
+//!   reply no queryable made.
+//! - cell `z_query_reply 2 live-empty` and cell `z_query_reply_del 2 live-empty`, with their
+//!   `loan-of-gravestone`: to a query that takes a reply on any key zenoh-pico answers 0 and sends one
+//!   under expression id 0 with no suffix, which names no key; wz answers `Z_ERR_KEYEXPR_NOT_MATCH`
+//!   and sends nothing.
 //! - `zp_config_insert 3 invalid-utf8`: zenoh-pico answers 0 and keeps bytes that are no text; wz
 //!   answers `Z_EINVAL` (-75) and keeps the value it held. The header says no more of the value than
 //!   "Property value to be inserted"; zenoh-c at its pin refuses the insert of one with the same
@@ -43,7 +68,7 @@ use wz_integration_tests::common::{
 
 /// The functions whose cells run here. One leaves not-compared.toml when every cell of it has a
 /// row in cells.toml that names this file's test.
-const FUNCTIONS: [&str; 91] = [
+const FUNCTIONS: [&str; 271] = [
     "z_keyexpr_is_canon",
     "z_reply_err_clone",
     "z_reply_err_loan",
@@ -135,6 +160,186 @@ const FUNCTIONS: [&str; 91] = [
     "ze_declare_background_advanced_subscriber",
     "zp_start_lease_task",
     "zp_start_read_task",
+    "z_bytes_from_buf",
+    "z_bytes_from_str",
+    "z_closure_hello",
+    "z_closure_hello_call",
+    "z_closure_hello_drop",
+    "z_closure_hello_loan",
+    "z_closure_hello_move",
+    "z_closure_hello_take",
+    "z_closure_link",
+    "z_closure_link_call",
+    "z_closure_link_drop",
+    "z_closure_link_event",
+    "z_closure_link_event_call",
+    "z_closure_link_event_drop",
+    "z_closure_link_event_loan",
+    "z_closure_link_event_move",
+    "z_closure_link_event_take",
+    "z_closure_link_loan",
+    "z_closure_link_move",
+    "z_closure_link_take",
+    "z_closure_matching_status",
+    "z_closure_matching_status_call",
+    "z_closure_matching_status_drop",
+    "z_closure_matching_status_loan",
+    "z_closure_matching_status_move",
+    "z_closure_matching_status_take",
+    "z_closure_query",
+    "z_closure_query_call",
+    "z_closure_query_drop",
+    "z_closure_query_loan",
+    "z_closure_query_move",
+    "z_closure_query_take",
+    "z_closure_reply",
+    "z_closure_reply_call",
+    "z_closure_reply_drop",
+    "z_closure_reply_loan",
+    "z_closure_reply_move",
+    "z_closure_reply_take",
+    "z_closure_sample",
+    "z_closure_sample_call",
+    "z_closure_sample_drop",
+    "z_closure_sample_loan",
+    "z_closure_sample_move",
+    "z_closure_sample_take",
+    "z_closure_transport",
+    "z_closure_transport_call",
+    "z_closure_transport_drop",
+    "z_closure_transport_event",
+    "z_closure_transport_event_call",
+    "z_closure_transport_event_drop",
+    "z_closure_transport_event_loan",
+    "z_closure_transport_event_move",
+    "z_closure_transport_event_take",
+    "z_closure_transport_loan",
+    "z_closure_transport_move",
+    "z_closure_transport_take",
+    "z_closure_zid",
+    "z_closure_zid_call",
+    "z_closure_zid_drop",
+    "z_closure_zid_loan",
+    "z_closure_zid_move",
+    "z_closure_zid_take",
+    "z_info_peers_zid",
+    "z_info_routers_zid",
+    "z_info_transports",
+    "z_internal_closure_hello_check",
+    "z_internal_closure_hello_null",
+    "z_internal_closure_link_check",
+    "z_internal_closure_link_event_check",
+    "z_internal_closure_link_event_null",
+    "z_internal_closure_link_null",
+    "z_internal_closure_matching_status_check",
+    "z_internal_closure_matching_status_null",
+    "z_internal_closure_query_check",
+    "z_internal_closure_query_null",
+    "z_internal_closure_reply_check",
+    "z_internal_closure_reply_null",
+    "z_internal_closure_sample_check",
+    "z_internal_closure_sample_null",
+    "z_internal_closure_transport_check",
+    "z_internal_closure_transport_event_check",
+    "z_internal_closure_transport_event_null",
+    "z_internal_closure_transport_null",
+    "z_internal_closure_zid_check",
+    "z_internal_closure_zid_null",
+    "z_publisher_declare_background_matching_listener",
+    "z_publisher_declare_matching_listener",
+    "z_querier_declare_background_matching_listener",
+    "z_querier_declare_matching_listener",
+    "z_slice_from_buf",
+    "z_string_from_str",
+    "ze_advanced_publisher_declare_background_matching_listener",
+    "ze_advanced_publisher_declare_matching_listener",
+    "ze_advanced_subscriber_declare_background_sample_miss_listener",
+    "ze_advanced_subscriber_declare_sample_miss_listener",
+    "ze_closure_miss",
+    "ze_closure_miss_call",
+    "ze_closure_miss_drop",
+    "ze_closure_miss_loan",
+    "ze_closure_miss_move",
+    "ze_closure_miss_take",
+    "ze_internal_closure_miss_check",
+    "ze_internal_closure_miss_null",
+    "z_cancellation_token_cancel",
+    "z_cancellation_token_is_cancelled",
+    "z_entity_global_id_eid",
+    "z_entity_global_id_zid",
+    "z_hello_locators",
+    "z_hello_whatami",
+    "z_hello_zid",
+    "z_link_auth_identifier",
+    "z_link_dst",
+    "z_link_event_kind",
+    "z_link_event_link",
+    "z_link_event_link_mut",
+    "z_link_group",
+    "z_link_interfaces",
+    "z_link_is_reliable",
+    "z_link_is_streamed",
+    "z_link_mtu",
+    "z_link_priorities",
+    "z_link_reliability",
+    "z_link_src",
+    "z_link_zid",
+    "z_publisher_get_matching_status",
+    "z_publisher_id",
+    "z_publisher_keyexpr",
+    "z_querier_get_matching_status",
+    "z_querier_id",
+    "z_querier_keyexpr",
+    "z_query_accepts_replies",
+    "z_query_attachment",
+    "z_query_consolidation_auto",
+    "z_query_consolidation_latest",
+    "z_query_consolidation_monotonic",
+    "z_query_consolidation_none",
+    "z_query_encoding",
+    "z_query_keyexpr",
+    "z_query_parameters",
+    "z_query_payload",
+    "z_query_source_info",
+    "z_queryable_id",
+    "z_queryable_keyexpr",
+    "z_reply_err",
+    "z_reply_err_encoding",
+    "z_reply_err_payload",
+    "z_reply_is_ok",
+    "z_reply_ok",
+    "z_reply_replier_id",
+    "z_sample_attachment",
+    "z_sample_congestion_control",
+    "z_sample_encoding",
+    "z_sample_express",
+    "z_sample_keyexpr",
+    "z_sample_kind",
+    "z_sample_payload",
+    "z_sample_priority",
+    "z_sample_reliability",
+    "z_sample_source_info",
+    "z_sample_timestamp",
+    "z_source_info_id",
+    "z_source_info_sn",
+    "z_subscriber_id",
+    "z_subscriber_keyexpr",
+    "z_timestamp_id",
+    "z_timestamp_ntp64_time",
+    "z_transport_event_kind",
+    "z_transport_event_transport",
+    "z_transport_event_transport_mut",
+    "z_transport_is_multicast",
+    "z_transport_is_qos",
+    "z_transport_is_shm",
+    "z_transport_whatami",
+    "z_transport_zid",
+    "ze_advanced_publisher_get_matching_status",
+    "ze_advanced_publisher_id",
+    "ze_advanced_publisher_keyexpr",
+    "ze_advanced_subscriber_id",
+    "ze_advanced_subscriber_keyexpr",
+    "zp_hello_locators",
 ];
 
 /// `capi_pico_differential.py` with `args`, run to its end.

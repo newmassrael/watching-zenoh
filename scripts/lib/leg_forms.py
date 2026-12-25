@@ -1328,9 +1328,18 @@ class Reader:
     def script(self, form: Form, key: str) -> tuple[frozenset[str], dict[str, str]]:
         """What the build script of a package says in a form; Unread where it cannot be asked."""
         p = self.package(key)
-        features = self.sets(form).get(key)
         if p is None or not p.script:
             return frozenset(), {}
+        stated = self.stated(form, key)
+        return self.scripts.run(p.d, p.build_deps, self.sets(form)[key] or frozenset(), form.env, stated)
+
+    def stated(self, form: Form, key: str) -> tuple[tuple[str, str], ...]:
+        """What the packages a package depends on state to its build script in a form; Unread where one
+        it reads cannot be asked."""
+        p = self.package(key)
+        features = self.sets(form).get(key)
+        if p is None or not p.script:
+            return ()
         if features is None:
             raise Unread("its features are not read")
         stated: dict[str, str] = {}
@@ -1345,7 +1354,7 @@ class Reader:
             except Unread as err:
                 if self.scripts.reads_word(p.d, word_of(q.links)):
                     raise Unread(f"a statement of {q.d} is not read: {err}") from err
-        return self.scripts.run(p.d, p.build_deps, features, form.env, tuple(sorted(stated.items())))
+        return tuple(sorted(stated.items()))
 
     def answers(self, form: Form, key: str, asked: Iterable[Condition]) -> tuple[set[Condition], set[Condition]]:
         """The conditions of the package key a form answers, and those it leaves unknown."""

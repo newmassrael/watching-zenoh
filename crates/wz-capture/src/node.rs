@@ -550,7 +550,7 @@ impl NodeCensus {
     fn take_the_lists_facts(&mut self, dissection: &crate::Dissection) {
         self.words = dissection.list_zenoh_words();
         self.interfaces = dissection.list_interfaces();
-        self.interface_names = crate::filter::InterfaceNames::of(dissection.interface_names());
+        self.interface_names = crate::filter::InterfaceNames::of(dissection.described_interfaces());
         self.round_trips_ns = dissection.list_round_trips_ns();
     }
 
@@ -1558,6 +1558,7 @@ impl NodeMemory {
                 first_produced: frames.produced() - frames.len() as u64,
                 produced: frames.produced(),
                 last_packet: 0,
+                also: Vec::new(),
             });
             parts.push(part);
         }
@@ -1643,6 +1644,7 @@ impl NodeMemory {
                 first_produced: frames.produced() - frames.len() as u64,
                 produced: frames.produced(),
                 last_packet: 0,
+                also: Vec::new(),
             });
             parts.push(part);
         }

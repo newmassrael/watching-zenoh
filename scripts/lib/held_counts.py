@@ -18,6 +18,11 @@ large it is (`summed`: citations by their file, bytes of copies), what one holds
 the text, and the sum alone is held. One that fell is said by nothing: the next landing is held to it,
 because main's tip is then the tree that has it.
 
+A tree may say why a holder is owed by nobody (`answers`: the `allow` of a census row). Those words let
+in a holder main does not have where the landing wrote them. Words main's tree says already were written
+of what main has, or had: a row that outlives what it named lets nothing back in, so such a row fails no
+check and may wait for the next change of its file.
+
 A gate asked of one tree says its counts and that it has nothing to compare them with (`NO_BASE`).
 
 ## A count that must rise
@@ -58,7 +63,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, NamedTuple
+from types import MappingProxyType
+from typing import Callable, Iterable, Mapping, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -85,17 +91,28 @@ NAMED = 20
 
 
 class Held(NamedTuple):
-    """One count of a tree, as it is compared: `tree_counts.Counts` with whether its sum alone is held."""
+    """One count of a tree, as it is compared: `tree_counts.Counts` with whether its sum alone is held, and
+    why a holder is owed by nobody, where the tree says so."""
 
     holders: dict[str, int]
     repair: str
     summed: bool = False
+    answers: Mapping[str, str] = MappingProxyType({})
+
+    def answered(self, holder: str, base: Held) -> bool:
+        """Whether this tree says of `holder` what `base` does not."""
+        return holder in self.answers and self.answers[holder] != base.answers.get(holder)
+
+    def more(self, base: Held) -> dict[str, int]:
+        """The holders `base` has fewer of, each with how many more are here."""
+        rises = {holder: n - base.holders.get(holder, 0) for holder, n in self.holders.items()}
+        return {holder: n for holder, n in rises.items() if n > 0 and (self.summed or not self.answered(holder, base))}
 
     def past(self, base: Held) -> int:
         """How many of these `base` does not have."""
         if self.summed:
             return max(0, sum(self.holders.values()) - sum(base.holders.values()))
-        return sum(max(0, n - base.holders.get(holder, 0)) for holder, n in self.holders.items())
+        return sum(self.more(base).values())
 
 
 class Unreadable(Exception):
@@ -230,8 +247,9 @@ def judge(base: dict[str, Held], head: dict[str, Held], rows: list[Raise]) -> tu
             said.append(f"`{name}` has {past} main does not ({now} here, {was} on main), as allowed: "
                         + "; ".join(row.why for row in mine))
             continue
-        more = [f"{holder} ({before.holders.get(holder, 0)} on main, {n} here)"
-                for holder, n in sorted(held.holders.items()) if n > before.holders.get(holder, 0)]
+        more = [f"{holder} ({before.holders.get(holder, 0)} on main, {held.holders[holder]} here"
+                + ("; what is said of it is main's" if holder in held.answers and not held.summed else "") + ")"
+                for holder in sorted(held.more(before))]
         gone = [holder for holder in sorted(before.holders) if holder not in held.holders]
         allows = f", and the rows allow {sum(row.by for row in mine)}" if mine else ""
         findings.append(f"`{name}`: {past} main does not have ({now} here, {was} on main){allows}. More than main's:\n"
@@ -276,7 +294,7 @@ def rust_counts(base: str, head: str, run: Callable[..., subprocess.CompletedPro
         raise Unreadable(f"wz-verify counts ended in {done.returncode}: {done.stderr.strip()}", landing)
     try:
         trees = json.loads(done.stdout.strip().splitlines()[-1])
-        found = [{f"{gate}/{count}": Held(of["held"], of["repair"], of["summed"]) for gate, counts in trees[commit].items()
+        found = [{f"{gate}/{count}": Held(of["held"], of["repair"], of["summed"], of["answers"]) for gate, counts in trees[commit].items()
                   for count, of in counts.items()} for commit in (base, head)]
     except (IndexError, KeyError, TypeError, AttributeError, ValueError) as err:
         raise Unreadable(f"wz-verify counts printed no counts of the two commits ({err!r})", False) from err
@@ -311,9 +329,15 @@ def compare(root: Path, base: str, head: str,
 
 
 def every_count(base: str, head: str) -> tuple[dict[str, Held], dict[str, Held]]:
+    def of_the_gates() -> tuple[dict[str, Held], dict[str, Held]]:
+        began = time.monotonic()
+        found = rust_counts(base, head)
+        print(f"held-counts: the gates of tools/wz-verify, their binary found or made: {time.monotonic() - began:.1f} s")
+        return found
+
     # The one thread waits on the gates' program while this one counts.
     with concurrent.futures.ThreadPoolExecutor(1) as beside:
-        asked = beside.submit(rust_counts, base, head)
+        asked = beside.submit(of_the_gates)
         here = module_counts(((base, False), (head, True)))
         rust = asked.result()
     return {**here[0], **rust[0]}, {**here[1], **rust[1]}
@@ -404,6 +428,20 @@ def selftest() -> int:
     expect("one main does not have is held to none", len(judge({}, counts(a={"x": 1}), [])[1]), 1)
     many = judge({}, counts(a={f"h{n:02}": 1 for n in range(NAMED + 3)}), [])[1][0]
     expect("a long list is cut and says so", ("h19 (" in many, "h20 (" in many, "and 3 more" in many), (True, False, True))
+
+    def says(why: str | None, summed: bool = False, **held: int) -> dict[str, Held]:
+        return {"g/a": Held(held, "write fewer", summed, {} if why is None else {"x": why})}
+
+    # Red when the row of a thing that went lets it back in: main has the row and has no x.
+    said, found = judge(says("two facts"), says("two facts", x=2), [])
+    expect("what main says already lets nothing in", (
+        said, len(found), "2 main does not have" in found[0], "x (0 on main, 2 here; what is said of it is main's)" in found[0]),
+        ([], 1, True, True))
+    expect("nor one more of what it was said of", len(judge(says("two facts", x=2), says("two facts", x=3), [])[1]), 1)
+    expect("what the landing says does", judge(says(None), says("two facts", x=2), []), ([], []))
+    expect("in place of what main said too", judge(says("two facts"), says("read anew", x=2), []), ([], []))
+    expect("and of no other holder", len(judge(says(None), says("two facts", x=2, y=1), [])[1]), 1)
+    expect("nor of a sum", len(judge(says(None, True), says("two facts", True, x=2), [])[1]), 1)
     row = Raise("s", "g/a", 1, "it is needed")
     said, found = judge(counts(a={"x": 1}), counts(a={"x": 2}), [row])
     expect("a row allows as many as it says", (found, "it is needed" in said[0]), ([], True))
@@ -474,13 +512,15 @@ def selftest() -> int:
         except Unreadable as why:
             return None, why.landing
 
-    one = {"g": {"a": {"held": {"x": 1}, "repair": "write fewer", "summed": False}}}
-    size = {"g": {"a": {"held": {"x": 1}, "repair": "write fewer", "summed": True}}}
+    one = {"g": {"a": {"held": {"x": 1}, "repair": "write fewer", "summed": False, "answers": {"x": "why"}}}}
+    size = {"g": {"a": {"held": {"x": 1}, "repair": "write fewer", "summed": True, "answers": {}}}}
     # Red when a count held by its sum is held by its holders, or the other way round.
     expect("their counts are read", answered(0, json.dumps({"B": one, "H": size}) + "\n"),
-           ((counts(a={"x": 1}), counts(True, a={"x": 1})), None))
-    unsaid = {"g": {"a": {"held": {"x": 1}, "repair": "write fewer"}}}
-    expect("one that does not say how it is held is none", answered(0, json.dumps({"B": unsaid, "H": unsaid})), (None, False))
+           (({"g/a": Held({"x": 1}, "write fewer", False, {"x": "why"})}, counts(True, a={"x": 1})), None))
+    for key in ("summed", "answers"):
+        unsaid = {"g": {"a": {name: of for name, of in one["g"]["a"].items() if name != key}}}
+        expect(f"one that does not say its `{key}` is none", answered(0, json.dumps({"B": unsaid, "H": unsaid})),
+               (None, False))
     expect("a landing they cannot count is refused", answered(1, "", "counts: g: FAIL -- cannot count H: why"), (None, True))
     expect("a read they do not declare is the landing's", answered(1, "", "gate g read x outside its READS"), (None, True))
     expect("main's is no judgment", answered(1, "", "counts: g: FAIL -- cannot count B: why"), (None, False))

@@ -719,11 +719,9 @@ fn a_size_of_zero_is_refused_by_both_and_so_is_a_chunk_or_info_of_it() {
     let _g = serial();
     // A zero size, a chunk descriptor with a zero length, and the info of a buffer of no bytes.
     let zero = [0u8];
-    for kind in ["nonzero"] {
-        let (a, b) = (up::read_as(kind, &zero), wz::read_as(kind, &zero));
-        assert_eq!(a, b);
-        assert_eq!(a.0, "err");
-    }
+    let (a, b) = (up::read_as("nonzero", &zero), wz::read_as("nonzero", &zero));
+    assert_eq!(a, b);
+    assert_eq!(a.0, "err");
     let chunk_zero_len = [1u8, 2, 0];
     let (a, b) = (
         up::read_as("chunk", &chunk_zero_len),

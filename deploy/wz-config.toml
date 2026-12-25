@@ -25,10 +25,11 @@
 #                                     its crate with (generated);
 #   * the Cargo features               `--features <abi> <.config>` turns a Kconfig result into
 #                                     the `cargo build` arguments of an ABI crate;
-#   * the three manifests              wz-capi-core, wz-capi-pico and wz-capi-c each spell the
-#                                     same capability graph by hand in `[features]`, because Cargo
-#                                     cannot include a fragment; `--check` fails when a manifest
-#                                     drifts from it.
+#   * the ABI crates' manifests        wz-capi-pico and wz-capi-c each spell the same capability
+#                                     graph by hand in `[features]`, because Cargo cannot include
+#                                     a fragment; `--check` fails when a manifest drifts from it,
+#                                     and when the Rust API turns on a capability of its engine
+#                                     without one this file says it implies.
 #
 # The file is read by a reader of one small TOML shape (the hosted Python floor has no `tomllib`):
 # `key = value` on one line, the value a string, an integer or an array of strings, or a `'''`
@@ -39,7 +40,7 @@
 #
 # A capability is a plane a build either has or does not: the doors it exports and the runtime
 # behind them. `implies` is a capability that must be on when this one is. `abis` is where the
-# capability is exported (core is the model under both ABIs and always has it). `default` is
+# capability is exported (`core` is the Rust API's sessions, on no ABI crate, and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
 # capability off. `off_features` is a table of ABIs, each with the features of its crate, none of
@@ -48,8 +49,8 @@
 # there exactly where `upstream_on` names that
 # original, so no extension of wz's is on until a build or a document turns it on (owner,
 # 2026-12-07), and `wz_config.py` refuses a `default` that departs from it
-# (`upstream_default_findings`). Core, the model under the ABIs,
-# has in its own default build what any ABI that exports the capability has in its. The generated
+# (`upstream_default_findings`). `core`
+# has in a build that names nothing what any ABI that exports the capability has in its. The generated
 # Kconfig states the pico ABI's default, as an image built from it is a pico node, and each crate's
 # Cargo `default` states its own ABI's. zenoh-pico's own switches for a capability are the `maps`
 # rows to it under the upstream switches below, so a build that already writes a pico `config.h` can state the same
@@ -4360,8 +4361,8 @@ note = "the token and the liveliness subscriber; pico's liveliness get needs QUE
 original = "zenoh-pico"
 switch = "Z_FEATURE_INTEREST"
 class = "always"
-anchor = "crates/wz-capi-core/Cargo.toml"
-note = "declare-interest is part of every capi-core build"
+anchor = "crates/wz-capi-coop/Cargo.toml"
+note = "declare-interest is part of every build of the engine"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -4468,7 +4469,7 @@ note = "z_open joins a group as the session's one transport, with no unicast lin
 original = "zenoh-pico"
 switch = "Z_FEATURE_UNICAST_TRANSPORT"
 class = "always"
-anchor = "crates/wz-capi-core/Cargo.toml"
+anchor = "crates/wz-capi-coop/Cargo.toml"
 note = "the unicast transport"
 
 [[upstream_switch]]
@@ -4684,8 +4685,8 @@ note = "the batch compression codec, through session-extcompression"
 original = "zenoh-c"
 switch = "transport_tcp"
 class = "always"
-anchor = "crates/wz-capi-core/Cargo.toml"
-note = "the tcp/ link"
+anchor = "crates/wz-runtime-posix/src/links.rs"
+note = "the tcp/ link, which every build on the host's links opens"
 
 [[upstream_switch]]
 original = "zenoh-c"
@@ -13124,7 +13125,7 @@ id = "establishment-failure"
 kind = "choice"
 kconfig = "WZ_POLICY_ESTABLISHMENT_FAILURE"
 choices = ["close-with-reason", "fin"]
-default = "fin"
+default = "close-with-reason"
 upstream = "Closes the link of a unicast establishment that fails with a Close that says why, at either end (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let _ = link_unicast.close(reason).await;`)."
 scope = "session"
 binding = "open"
@@ -13137,22 +13138,28 @@ What a session tells its peer when the establishment of a unicast link fails:
 a message out of its step, sizes or extensions it refuses, or an answer that
 does not come in time. `close-with-reason` is zenoh's: the peer is sent a
 Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
-and accept do, writes nothing and closes the link, and the peer reads the end
-of the stream. The session's own record of why the link ended is the same
+and accept do, writes nothing and closes the link: the peer reads the end of
+the stream, and the peer of a link over datagrams reads nothing and holds its
+place until its own deadline. The session's own record of why the link ended is the same
 under either value. An established session that closes tells its peer under
 either value, and a peer a full listener has no room for, or a link the link
 admission refuses for another to the same node, is answered by link-refusal.
 '''
 
 [policy.original_default]
-# zenoh-pico's accept task closes the socket of a handshake that failed
-# (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# What zenoh-pico's header promises of a refused handshake
+# (`vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @
+# `//     1) in response to an OPEN message which is not accepted;`). Its accept task closes the
+# socket of a handshake that failed (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
 # `_Z_INFO("Connection accept handshake failed with error %d", ret);`), and its dial lets the link
 # go (`vendor/zenoh-pico/src/transport/manager.c` @
-# `ret = _z_unicast_open_client(&tp_param, zl, local_zid);`): neither writes a Close.
-zenoh-pico = "fin"
-zenoh-c = "close-with-reason"
-zenoh = "close-with-reason"
+# `ret = _z_unicast_open_client(&tp_param, zl, local_zid);`): neither writes a Close, which breaks
+# that promise and is not followed: the cell `z_open 0 scene-refused-answer` of
+# deploy/capi-pico-differential/cells.toml.
+zenoh-pico = "close-with-reason"
+
+[policy.basis]
+fin = "upstream: zenoh-pico writes no Close on the link of a handshake that failed, at either end (`vendor/zenoh-pico/src/transport/unicast/accept.c` @ `_Z_INFO(\"Connection accept handshake failed with error %d\", ret);`)."
 
 [[policy]]
 id = "link-activation"
@@ -13556,7 +13563,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "fin"
-establishment-failure = "fin"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
@@ -13684,7 +13691,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
 link-refusal = "fin"
-establishment-failure = "fin"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
@@ -13821,56 +13828,6 @@ help = '''
 Upstream's `mode = router`. It is a peer that also stamps the messages it relays: the
 capability `timestamping` is the node clock that role holds, which upstream's router has on
 by default.
-'''
-
-# When a session of the cooperative engine takes the memory of its tables
-# (docs/size/steps/heap-native.md, section 9). A form and not a capability: no door or plane
-# comes or goes with it, so it selects none and the option adds its cargo feature to the build the
-# configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
-# the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their
-# tables grow whatever is named. Every original takes each object's memory when it first exists;
-# wz's presets of them reserve a session's at its open (the owner's ruling,
-# docs/size/steps/tables-at-open.md), and what a program can tell apart is where a full heap refuses.
-[[axis]]
-id = "table-memory"
-kconfig = "WZ_TABLE_MEMORY"
-prompt = "When a session of the cooperative engine takes the memory of its tables"
-default = "at-open"
-help = '''
-At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
-each table's first row, as the originals allocate. Either way a table holds the build's bound
-of its limit and refuses the one past it; what moves is when its memory is taken, and so whether
-a full heap refuses at the open or at the declaration that needed the room.
-'''
-
-[[axis_option]]
-id = "at-open"
-axis = "table-memory"
-kconfig = "WZ_TABLE_MEMORY_AT_OPEN"
-prompt = "At the open, from the session's limits, and nothing after (D12)"
-# Every original allocates each object as it comes to exist, zenoh-pico from the heap
-# (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)
-# and a zenoh session, which zenoh-c's is, into maps that grow with each declaration
-# (`zenoh/src/api/session.rs` @ `pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`).
-# The preset of each states this option all the same: wz's memory for a session is the open's.
-upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
-help = '''
-The session's tables are laid out at its open (a region the build lays out, or lent from the
-arena the open reserves), and no allocation is made after it. The form of every preset and
-profile.
-'''
-
-[[axis_option]]
-id = "on-use"
-axis = "table-memory"
-kconfig = "WZ_TABLE_MEMORY_ON_USE"
-prompt = "At each table's first row and each declaration's key, as the originals allocate"
-features = ["tables-on-use"]
-basis = "upstream: zenoh-pico allocates each object from the heap as it comes to exist (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)"
-help = '''
-`tables-on-use`: the open writes nothing for a table, and each table takes its rows from the
-allocator at its first row, up to the build's bound of its limit. A full heap refuses the
-declaration that needed the room, not the open.
 '''
 
 [[image]]

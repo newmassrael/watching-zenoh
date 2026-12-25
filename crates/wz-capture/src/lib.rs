@@ -303,6 +303,10 @@ mod selection_since_tests;
 // front of the datagram flows it holds.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod list_moves_tests;
+// The same readings, over messages that become readable after ones that sort
+// behind them.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod late_order_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod window_tests;
 // A map that is cheap to copy while it is being grown, which is what lets a plane
@@ -581,6 +585,12 @@ mod payload_typed;
 mod payload_typed_tests;
 pub mod pcap;
 pub mod pcapng;
+// How many bytes of a container its walks went over, for a test that holds a
+// step to the bytes that arrived.
+#[cfg(test)]
+mod container_reads;
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod container_reads_tests;
 // Open-debt item 924, step 1 — the differential gate of the two-pass
 // dissection: every unit of a set of captures read a second time, from its
 // bytes and its first reading's facts, must produce the same records.
@@ -1463,7 +1473,29 @@ pub(crate) struct ListMark {
     /// The packet of the last message of this list that named one, the value a
     /// message with no packet of its own inherits.
     pub(crate) last_packet: usize,
+    /// The produced-indexes at or past `produced` of messages taken all the
+    /// same, ascending. A list's messages stand in the order they were read,
+    /// and one that began earlier can be read later, so what sorts before a
+    /// point of capture order is not always a list's first messages.
+    pub(crate) also: alloc::vec::Vec<u64>,
 }
+
+impl ListMark {
+    /// Whether the message of the list with produced-index `produced` was taken.
+    fn took(&self, produced: u64) -> bool {
+        produced < self.produced || self.also.binary_search(&produced).is_ok()
+    }
+
+    /// One past the last message taken.
+    fn end(&self) -> u64 {
+        self.also.last().map_or(self.produced, |last| last + 1)
+    }
+}
+
+/// A message's place in capture order over the whole capture: the packet it
+/// resolves to, its list, and its produced-index there. The third part is a
+/// produced-index and not a position, so a front trim does not move it.
+pub(crate) type OrderKey = (usize, usize, u64);
 
 /// What `FlowDissection::capture_order_from` returns: the positions in capture
 /// order, the running packet at the end, and the largest key.
@@ -1526,10 +1558,11 @@ impl<'a> CaptureOrder<'a> {
         self.keys.len()
     }
 
-    /// The capture packet the walk's first message resolves to, and its last's;
-    /// `None` for a walk that takes nothing.
-    pub(crate) fn packet_range(&self) -> Option<(usize, usize)> {
-        Some((self.keys.first()?.0, self.keys.last()?.0))
+    /// The capture packet the first message among `taken` of the walk resolves
+    /// to, and the last one's; `None` where there are none.
+    pub(crate) fn packet_range(&self, taken: core::ops::Range<usize>) -> Option<(usize, usize)> {
+        let keys = self.keys.get(taken)?;
+        Some((keys.first()?.0, keys.last()?.0))
     }
 
     /// The bytes this crate can read of the transport message `row` of the
@@ -1737,18 +1770,108 @@ impl ExactSizeIterator for CaptureOrderIntoIter<'_> {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OrderMarks {
     pub(crate) lists: alloc::vec::Vec<ListMark>,
-    /// `(packet, list, produced-index)` of the last message taken: the key the
-    /// next messages must sort after. The third part is a produced-index and not
-    /// a position, so a front trim does not move it.
-    pub(crate) last_key: Option<(usize, usize, u64)>,
+    /// The key of the last message taken, which the next messages sort after.
+    pub(crate) last_key: Option<OrderKey>,
+}
+
+/// The messages a walk that stopped at some marks has not taken.
+#[derive(Debug)]
+pub(crate) struct NewMessages<'a> {
+    /// They, in capture order.
+    pub(crate) frames: OrderedFrames<'a>,
+    /// Where a walk that takes them all stands.
+    pub(crate) marks: OrderMarks,
+    /// The key of the first of them, when it sorts before the last message
+    /// taken: one that was read after a message that follows it. The walk that
+    /// stopped there would have met it earlier.
+    pub(crate) late: Option<OrderKey>,
+    /// What was read of each list to say so.
+    scans: alloc::vec::Vec<ListScan>,
+    /// The last key of the walk that stopped, its list where it stands now.
+    before: Option<OrderKey>,
+}
+
+/// The part of one list [`NewMessages`] was made from.
+#[derive(Debug)]
+struct ListScan {
+    /// The position the scan began at.
+    start: usize,
+    /// The packet a message there inherits when it names none.
+    inherited: usize,
+    /// The packet each message from `start` on resolves to.
+    packets: alloc::vec::Vec<usize>,
+}
+
+impl NewMessages<'_> {
+    /// How many of the messages sort before `place`.
+    pub(crate) fn before(&self, place: OrderKey) -> usize {
+        self.frames
+            .keys
+            .partition_point(|&key| self.key(key) < place)
+    }
+
+    /// Whether one of them that sorts before the last message taken declares.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn declares_late(&self) -> bool {
+        let late = self.before.map_or(0, |last| self.before(last));
+        self.frames
+            .iter()
+            .take(late)
+            .any(|(_, _, _, row)| agg::KeyexprSpaces::declares(&row))
+    }
+
+    /// The remembered form of a walk's key: its position as a produced-index.
+    fn key(&self, (packet, list, position): (usize, usize, usize)) -> OrderKey {
+        let first = self.marks.lists[list].first_produced;
+        (packet, list, first + position as u64)
+    }
+
+    /// Where a walk stands that took the first `taken` of the messages and
+    /// nothing after them.
+    pub(crate) fn marks_after(&self, taken: usize) -> OrderMarks {
+        let (took, left) = self.frames.keys.split_at(taken);
+        let mut left_in: alloc::vec::Vec<alloc::vec::Vec<usize>> =
+            alloc::vec![alloc::vec::Vec::new(); self.marks.lists.len()];
+        for &(_, list, position) in left {
+            left_in[list].push(position);
+        }
+        let lists = self
+            .marks
+            .lists
+            .iter()
+            .zip(&self.scans)
+            .zip(left_in)
+            .map(|((whole, scan), mut left)| {
+                left.sort_unstable();
+                let Some(&first_left) = left.first() else {
+                    return whole.clone();
+                };
+                let end = scan.start + scan.packets.len();
+                ListMark {
+                    produced: whole.first_produced + first_left as u64,
+                    last_packet: match first_left.checked_sub(scan.start + 1) {
+                        Some(at) => scan.packets[at],
+                        None => scan.inherited,
+                    },
+                    also: (first_left..end)
+                        .filter(|position| left.binary_search(position).is_err())
+                        .map(|position| whole.first_produced + position as u64)
+                        .collect(),
+                    ..whole.clone()
+                }
+            })
+            .collect();
+        OrderMarks {
+            lists,
+            last_key: took.last().map(|&key| self.key(key)).or(self.before),
+        }
+    }
 }
 
 /// What a memory that goes on goes on with ([`Dissection::goes_on_since`]).
 pub(crate) struct GoingOn<'a> {
-    /// The messages it has not taken, in capture order.
-    pub(crate) frames: OrderedFrames<'a>,
-    /// Where it stands once it has.
-    pub(crate) marks: OrderMarks,
+    /// The messages it has not taken, and where it stands once it has.
+    pub(crate) new: NewMessages<'a>,
     /// Where what it keeps by a list's position or a session's token is named
     /// now.
     pub(crate) moves: list_moves::ListMoves,
@@ -3870,13 +3993,34 @@ impl FlowDissection {
     /// message it opens into is stamped with its own packet's instant whenever
     /// that is.
     fn earliest_unread_ns(&self) -> Option<u64> {
+        // A byte whose packet stated no instant, or that was trimmed, is stamped
+        // by its reader's clock.
         let clock = self.session.observed_at_nanos();
         let mut earliest: Option<u64> = None;
-        let mut offer = |at: Option<u64>| {
-            if let Some(at) = at {
+        self.each_unread(|unread| {
+            if let Some(at) = unread.at_ns.or(clock) {
                 earliest = Some(earliest.map_or(at, |seen| seen.min(at)));
             }
-        };
+        });
+        earliest
+    }
+
+    /// The earliest capture packet a message this flow has not read yet can
+    /// still begin in, or `None` when no byte it holds is still to be read into
+    /// one: [`Self::earliest_unread_ns`], in the unit capture order is made of.
+    /// Bytes whose packet the flow no longer names may have come in any.
+    fn earliest_unread_packet(&self) -> Option<usize> {
+        let mut earliest: Option<usize> = None;
+        self.each_unread(|unread| {
+            let packet = unread.packet.unwrap_or(0);
+            earliest = Some(earliest.map_or(packet, |seen| seen.min(packet)));
+        });
+        earliest
+    }
+
+    /// Hand `offer` where every byte this flow holds and has read into no
+    /// message came from, over both directions.
+    fn each_unread(&self, mut offer: impl FnMut(tcp::Unread)) {
         for direction in [Direction::A, Direction::B] {
             let side = dir_index(direction);
             let assembler = self.assembler(direction);
@@ -3892,16 +4036,19 @@ impl FlowDissection {
                 },
                 Framing::Encrypted(state) => {
                     if self.session.buffered(direction) > 0 {
-                        for at in &state.opened_records[side].instants {
-                            offer(at.or(clock));
+                        let opened = &state.opened_records[side];
+                        for (&(_, record), &at_ns) in opened.spans.iter().zip(&opened.instants) {
+                            offer(tcp::Unread {
+                                packet: assembler.packet_for_offset(record),
+                                at_ns,
+                            });
                         }
                     }
                     state.partial_record_from(side).unwrap_or(end)
                 }
             };
-            offer(assembler.earliest_unread_instant(from, clock));
+            assembler.unread(from).for_each(&mut offer);
         }
-        earliest
     }
 
     /// Release the bytes of `direction`'s stream before absolute `offset`,
@@ -4367,10 +4514,37 @@ impl FlowDissection {
     pub(crate) fn capture_order_from(
         &self,
         start: usize,
-        mut last: usize,
+        last: usize,
         after: Option<(usize, u64)>,
         end: usize,
     ) -> Option<OrderRun> {
+        let base = self.frames.produced() - self.frames.len() as u64;
+        let (keyed, last) = self.capture_keys_from(start, last, end);
+        if let (Some(before), Some(first)) = (after, keyed.first()) {
+            if *first <= before {
+                return None;
+            }
+        }
+        let largest = keyed.last().copied().or(after);
+        Some((
+            keyed
+                .into_iter()
+                .map(|(_, produced)| (produced - base) as usize)
+                .collect(),
+            last,
+            largest,
+        ))
+    }
+
+    /// The keys [`Self::capture_order_from`] orders the messages by, ascending,
+    /// and the packet a message after them inherits.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn capture_keys_from(
+        &self,
+        start: usize,
+        mut last: usize,
+        end: usize,
+    ) -> (Vec<(usize, u64)>, usize) {
         let base = self.frames.produced() - self.frames.len() as u64;
         let end = end.min(self.frames.len());
         let mut keyed: Vec<(usize, u64)> = Vec::with_capacity(end.saturating_sub(start));
@@ -4390,20 +4564,7 @@ impl FlowDissection {
         // Total, so unstable is deterministic. Already sorted is the common
         // case and costs one pass.
         keyed.sort_unstable();
-        if let (Some(before), Some(first)) = (after, keyed.first()) {
-            if *first <= before {
-                return None;
-            }
-        }
-        let largest = keyed.last().copied().or(after);
-        Some((
-            keyed
-                .into_iter()
-                .map(|(_, produced)| (produced - base) as usize)
-                .collect(),
-            last,
-            largest,
-        ))
+        (keyed, last)
     }
 
     /// The bytes ONE message of this flow was decoded from, sliced out of the
@@ -6249,8 +6410,8 @@ mod message_list_census {
             released_frames: _,
             chain_bytes_lost: _,
             decryption_secrets: _,
-            // The names of the capture's interfaces: a table, not a list.
-            interface_names: _,
+            // The capture's interfaces: a table, not a list.
+            described_interfaces: _,
             // R2171 — a COORDINATE, not a list: one past the highest packet
             // index fed in, so a caller resuming after a capture file knows
             // where the file stopped. Nothing decoded is held here.
@@ -7677,11 +7838,11 @@ pub struct Dissection {
     /// only have fixed it by parsing the file a second time itself, which is a
     /// second reader of the same bytes and the drift this crate keeps closing.
     decryption_secrets: Vec<pcapng::DecryptionSecrets>,
-    /// Every interface the capture's Interface Description Blocks numbered, with
-    /// its section and the name it stated, as the walk met them: what a
-    /// selector's `iface` term reads a packet's interface id against. Empty for
-    /// a classic pcap, which names no interface, and for a live tap.
-    interface_names: Vec<pcapng::InterfaceName>,
+    /// Every interface the capture's headers described, with its section, as the
+    /// walk met them: what a selector's `iface` term reads a packet's interface
+    /// id against. One for each file header of a classic pcap, which names none;
+    /// empty for a live tap.
+    described_interfaces: Vec<pcapng::InterfaceDescription>,
     /// R2171 (open-debt item 547) — one past the highest `packet_index` any
     /// push has carried, and zero for a dissection nothing was fed.
     ///
@@ -7776,7 +7937,7 @@ impl Default for Dissection {
             released_frames: DroppedFrameCensus::default(),
             chain_bytes_lost: 0,
             decryption_secrets: Vec::new(),
-            interface_names: Vec::new(),
+            described_interfaces: Vec::new(),
             next_packet_index: 0,
             row_evidence: alloc::collections::BTreeMap::new(),
             touched: Vec::new(),
@@ -8928,11 +9089,35 @@ impl Dissection {
     /// The packet a message resolves to is a function of the message and of its
     /// flow's run map, and a run map only extends over bytes that have arrived in
     /// order, so a message already folded does not change its key.
+    #[cfg(any(test, feature = "dissect"))]
     pub(crate) fn capture_order_since(
         &self,
         prev: Option<&OrderMarks>,
     ) -> Option<(OrderedFrames<'_>, OrderMarks)> {
-        self.capture_order_since_policy(prev, TrimPolicy::Restart)
+        self.new_messages_since(prev, TrimPolicy::Restart)
+            .filter(|new| new.late.is_none())
+            .map(|new| (new.frames, new.marks))
+    }
+
+    /// The places a message no list holds yet can still take in capture order,
+    /// one for each stream flow that holds bytes it has read into none,
+    /// ascending: a message that is read later sorts at or after the first.
+    ///
+    /// A message a key opens later out of a record kept for one, and one of a
+    /// recovered QUIC stream, can still sort before them.
+    pub(crate) fn unread_places(&self) -> alloc::vec::Vec<OrderKey> {
+        let mut streams = self.flows.iter();
+        let mut places: alloc::vec::Vec<OrderKey> = self
+            .message_lists_with_origin()
+            .enumerate()
+            .filter(|(_, (_, origin, _))| matches!(origin, MessageListOrigin::Stream))
+            .filter_map(|(list, (_, _, frames))| {
+                let packet = streams.next()?.earliest_unread_packet()?;
+                Some((packet, list, frames.produced()))
+            })
+            .collect();
+        places.sort_unstable();
+        places
     }
 
     /// The messages the lists produced after the walk that left `prev` and a
@@ -8954,7 +9139,11 @@ impl Dissection {
             .map(|((_, _, frames), at)| {
                 let first_held = frames.produced() - frames.len() as u64;
                 match at {
-                    Some(at) => first_held.saturating_sub(prev.lists[*at].produced),
+                    Some(at) => {
+                        let mark = &prev.lists[*at];
+                        let taken = mark.also.partition_point(|&at| at < first_held);
+                        first_held.saturating_sub(mark.produced + taken as u64)
+                    }
                     None => first_held,
                 }
             })
@@ -8984,7 +9173,7 @@ impl Dissection {
                 if mark.flow != *flow || mark.origin != *origin {
                     return false;
                 }
-                mark.produced
+                mark.end()
             }
             None => 0,
         };
@@ -9030,7 +9219,7 @@ impl Dissection {
         // empty lists at the end of the enumeration move with every new flow.
         let judged_places_stand = || {
             let mut had = marks.lists.iter().enumerate();
-            had.all(|(at, mark)| mark.produced == 0 || lists.list(at) == at)
+            had.all(|(at, mark)| mark.end() == 0 || lists.list(at) == at)
         };
         if moving.place && !judged_places_stand() {
             return None;
@@ -9038,23 +9227,24 @@ impl Dissection {
         let moves = was.goes_on_as(now, lists, moving, regroups, |list| {
             self.walked_only_transport(list, marks)
         })?;
-        let (frames, marks) = self.capture_order_since_policy(Some(marks), trims)?;
-        Some(GoingOn {
-            frames,
-            marks,
-            moves,
-        })
+        let new = self.new_messages_since(Some(marks), trims)?;
+        Some(GoingOn { new, moves })
     }
 
-    fn capture_order_since_policy(
+    /// The messages a walk that left `prev` has not taken, whatever place they
+    /// take in capture order, or `None` where the lists are not the ones it
+    /// walked: [`Self::capture_order_since`] without its last condition, which
+    /// [`NewMessages::late`] answers.
+    pub(crate) fn new_messages_since(
         &self,
         prev: Option<&OrderMarks>,
         trims: TrimPolicy,
-    ) -> Option<(OrderedFrames<'_>, OrderMarks)> {
+    ) -> Option<NewMessages<'_>> {
         let current: alloc::vec::Vec<(FlowKey, MessageListOrigin, messages::Messages<'_>)> =
             self.message_lists_with_origin().collect();
         let continues = list_continuations(&current, prev.map(|p| p.lists.as_slice()))?;
         let mut marks: alloc::vec::Vec<ListMark> = alloc::vec::Vec::new();
+        let mut scans = alloc::vec::Vec::with_capacity(current.len());
         // Keyed `(packet, list, position)`. The REMEMBERED key is
         // `(packet, list, produced-index)`, because a position moves when a trim
         // takes the front and the produced-index does not; inside one call the
@@ -9067,9 +9257,9 @@ impl Dissection {
             lists.push((flow, frames));
             origins.push(origin);
             let first_produced = frames.produced() - frames.len() as u64;
-            let (start, mut last) = match (prev, continues[list]) {
-                (Some(p), Some(at)) => {
-                    let m = &p.lists[at];
+            let mark = prev.zip(continues[list]).map(|(p, at)| &p.lists[at]);
+            let (start, inherited) = match mark {
+                Some(m) => {
                     // A list that holds an EARLIER first message than the mark
                     // saw is another list standing where the mark's was (its
                     // counter began again), whatever the policy says of a trim.
@@ -9077,7 +9267,7 @@ impl Dissection {
                         || m.origin != origin
                         || first_produced < m.first_produced
                         || (trims == TrimPolicy::Restart && m.first_produced != first_produced)
-                        || m.produced > frames.produced()
+                        || m.end() > frames.produced()
                     {
                         return None;
                     }
@@ -9090,8 +9280,10 @@ impl Dissection {
                     )
                 }
                 // A list the mark never saw: all of it is new.
-                _ => (0, 0usize),
+                None => (0, 0usize),
             };
+            let mut last = inherited;
+            let mut packets = alloc::vec::Vec::with_capacity(frames.len() - start);
             let run_map = self
                 .flows
                 .get(list)
@@ -9106,46 +9298,55 @@ impl Dissection {
                     }
                 };
                 last = packet.unwrap_or(last);
-                keys.push((last, list, position));
+                packets.push(last);
+                if mark.is_none_or(|m| !m.took(first_produced + position as u64)) {
+                    keys.push((last, list, position));
+                }
             }
+            scans.push(ListScan {
+                start,
+                inherited,
+                packets,
+            });
             marks.push(ListMark {
                 flow,
                 origin,
                 first_produced,
                 produced: frames.produced(),
                 last_packet: last,
+                also: alloc::vec::Vec::new(),
             });
         }
         keys.sort_unstable();
-        // The remembered form of a key: its position as a produced-index.
-        let remembered = |&(packet, list, position): &(usize, usize, usize)| {
-            (packet, list, marks[list].first_produced + position as u64)
-        };
         // The last key of the walk before, its list where it stands now.
         let moved = prev.map(|p| list_moves::ListMoves::of(&continues, p.lists.len()));
-        let prev_last = prev
+        let before = prev
             .and_then(|p| p.last_key)
             .map(|(packet, list, produced)| {
                 let list = moved.as_ref().map_or(list, |moved| moved.list(list));
                 (packet, list, produced)
             });
-        if let (Some(before), Some(first)) = (prev_last, keys.first()) {
-            if remembered(first) <= before {
-                return None;
-            }
-        }
-        let last_key = keys.last().map(remembered).or(prev_last);
-        Some((
-            CaptureOrder {
+        let mut new = NewMessages {
+            frames: CaptureOrder {
                 lists,
                 origins,
                 keys,
             },
-            OrderMarks {
+            marks: OrderMarks {
                 lists: marks,
-                last_key,
+                last_key: None,
             },
-        ))
+            late: None,
+            scans,
+            before,
+        };
+        let (first, last) = (new.frames.keys.first(), new.frames.keys.last());
+        let first = first.map(|&key| new.key(key));
+        let last = last.map(|&key| new.key(key));
+        new.late = first.filter(|first| before.is_some_and(|before| *first <= before));
+        // A message read late leaves the last one where it was.
+        new.marks.last_key = last.max(before);
+        Some(new)
     }
 
     /// R2205 (open-debt item 560) — THE BYTES of one message of one list,
@@ -9297,10 +9498,11 @@ impl Dissection {
         &self.decryption_secrets
     }
 
-    /// Every interface the capture's IDBs numbered, with its section and the
-    /// name it stated, in the order the walk met them.
-    pub fn interface_names(&self) -> &[pcapng::InterfaceName] {
-        &self.interface_names
+    /// Every interface the capture's headers described (a pcapng's IDBs, or a
+    /// classic pcap's file headers), with its section, in the order the walk met
+    /// them.
+    pub fn described_interfaces(&self) -> &[pcapng::InterfaceDescription] {
+        &self.described_interfaces
     }
 
     /// Record that a decryption pass over this dissection held key material:
@@ -11678,6 +11880,7 @@ impl Dissection {
         // established as QUIC by its first datagram, so a declaration arriving
         // afterwards would have let that datagram through the zenoh decoder.
         out.declared_quic_ports = quic_udp_ports.to_vec();
+        out.described_interfaces = file.sections.iter().map(|&s| s.into()).collect();
         // Each packet under its own section's header: files joined end to end
         // may each declare another link type and timestamp unit.
         for packet in &file.packets {
@@ -11749,7 +11952,7 @@ impl Dissection {
         // R311y661 (§1.2a) — the file's own key material, carried instead of
         // discarded. See `Dissection::decryption_secrets`.
         out.decryption_secrets = file.decryption_secrets.clone();
-        out.interface_names = file.interface_names.clone();
+        out.described_interfaces = file.described_interfaces.clone();
         // R311y607 — carried BEFORE the packets, so a caller that stops early
         // still learns the capture was incomplete.
         out.capture_reported_drops = Some(file.reported_drops.clone());
@@ -12229,10 +12432,12 @@ impl Dissection {
                         .get_or_insert_with(pcapng::DropLedger::new)
                         .note_block_increment(dropped),
                     CaptureEvent::Interface(i) => {
-                        dissection.interface_names.push(pcapng::InterfaceName {
-                            section: first_section + i.section,
-                            ..i
-                        })
+                        dissection
+                            .described_interfaces
+                            .push(pcapng::InterfaceDescription {
+                                section: first_section + i.section,
+                                ..i
+                            })
                     }
                 }
                 core::ops::ControlFlow::Continue(())
@@ -12509,11 +12714,17 @@ impl CaptureCursor {
             Some(Container::Pcap) => {
                 // A classic pcap declares ONE link type for each section (one
                 // file, or each of files joined end to end) and carries no
-                // interface, no statistics and no secrets, so its events are
-                // frames and only frames, on interface 0 of their section.
+                // statistics and no secrets, so its events are the interface
+                // each file header describes and the frames on it.
                 let walk = self
                     .pcap_mut()
-                    .advance_with(bytes, |link_type, unit, p| {
+                    .walk(bytes, |y| {
+                        let (link_type, unit, p) = match y {
+                            pcap::Yield::Section(s) => {
+                                return on(CaptureEvent::Interface(s.into()))
+                            }
+                            pcap::Yield::Packet(link_type, unit, p) => (link_type, unit, p),
+                        };
                         on(CaptureEvent::Frame(CapturedFrame {
                             index: p.index,
                             section: p.section,
@@ -12612,8 +12823,10 @@ pub enum CaptureEvent<'a> {
     /// A drop count taken from an obsolete Packet Block — an INCREMENT, not a
     /// total (pcapng only).
     Drops(u64),
-    /// An Interface Description Block's interface and name (pcapng only).
-    Interface(pcapng::InterfaceName),
+    /// An interface the container's headers describe: a pcapng's Interface
+    /// Description Block, or the file header a classic pcap's section begins
+    /// with, whose packets are all on that one interface.
+    Interface(pcapng::InterfaceDescription),
 }
 
 /// Why [`CaptureCursor::walk`] stopped.

@@ -186,11 +186,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "sourced by hand, or through scripts/with-sdk-env.sh, on a machine with the SDP",
     ),
     (
-        "scripts/refresh-image-locks.sh",
-        "writes the lockfile of every image under deploy/, which a lane must not write; tokio_exit_ratchet.py --check reads the images' lockfiles with --locked and its refusal names this script",
-        "run by hand by a commit that changes a dependency of a crate an image builds",
-    ),
-    (
         "scripts/regen-calibration.sh",
         "regenerates the calibration module from the capture corpus; a crate test of the lanes checks that the committed module is current",
         "run by hand after a capture is added to captures/corpus/",

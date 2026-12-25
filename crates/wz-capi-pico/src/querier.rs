@@ -937,10 +937,14 @@ mod handle_tests {
         assert_eq!(code, Z_OK);
         // SAFETY: as above: the querier stands until its undeclaration below.
         unsafe {
-            assert!(
-                z_querier_keyexpr(loaned).is_null(),
-                "a closed session lends no key"
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(z_querier_keyexpr(loaned)),
+                Some(key),
+                "a closed session's querier keeps its key"
             );
+            let mut status = crate::matching::z_matching_status_t { matching: true };
+            assert_eq!(z_querier_get_matching_status(loaned, &mut status), Z_OK);
+            assert!(!status.matching, "and matches nothing");
             let mut reply: crate::get::z_owned_closure_reply_t = core::mem::zeroed();
             assert_eq!(
                 crate::get::z_closure_reply(&mut reply, None, None, core::ptr::null_mut()),

@@ -70,11 +70,13 @@
                                        of its own (`postsubmit.LaneReader`)
     python3 scripts/lib/lane_digest.py --digest ID  [--rev R] [--decls-from D]
     python3 scripts/lib/lane_digest.py --digests    [--rev R]             `<id> <digest>` a unit a line
-    python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
+    python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON, with the
+                                       directories the unit reads whole and what names each
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
                                        why the unit moves or not: its key's parts that differ,
                                        and of each input that moved what made it one (`_origin`)
     python3 scripts/lib/lane_digest.py --select --base B [--head H]       one unit id a line
+    python3 scripts/lib/lane_digest.py --range A..B       what a change of job_reads.toml breaks (rc 1)
     python3 scripts/lib/lane_digest.py --plan-for-paths PATH... [--rev R] [--from F]
                                        the units a change to those paths alone moves, one a
                                        line, and how many of how many on stderr (`plan_for_paths`)
@@ -225,7 +227,9 @@ importers call (`_lib_reached`): its top-level statements but its `__main__` gua
 inert values no reached code names (a table of literals, a path `ROOT / "crates"`:
 `_inert_bindings`), the functions a standard wrapper decorates that no reached code names
 (`_WRAPPERS`), and the definitions and values its importers use (`mod.name`, `from mod import
-name`) and those name, transitively.
+name`) and those name, transitively. A name a function, a lambda or a comprehension binds itself (an
+argument, a loop's variable, an assignment) is that scope's and names no definition of the module
+(`_own_names`): in both, a variable spelled as a function reaches nothing of it.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
@@ -373,6 +377,10 @@ EnvReader = Callable[[str | None], dict[str, str]]
 
 class DigestError(RuntimeError):
     """The tree's digest for the lane cannot be computed; the message says what is missing."""
+
+
+class NoJob(DigestError):
+    """The tree has no job of the name asked for."""
 
 
 # -- canonical bytes -----------------------------------------------------------------------------
@@ -993,6 +1001,8 @@ _GLOB_WORD = re.compile(r"(?<![A-Za-z0-9_./*?${}-])((?:\$\{?[A-Za-z_]\w*\}?/)?[A
 _ROOT_NAME = re.compile(r"\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/([A-Za-z0-9_.-]+)(?![A-Za-z0-9_./-])")
 #: The pathspecs of a git command: the words after its `--` (`git diff --name-only -- out`).
 _GIT_PATHSPEC = re.compile(r"\bgit\b(?:[ \t]+(?!--[ \t])[^\s;&|)<>]+)*?[ \t]+--[ \t]+([^\n;&|)<>]*)")
+#: The variable a `git -C` moves to, whose directory its pathspecs are read from.
+_GIT_AT = re.compile(r"[ \t]-C[ \t]+[\"']?\$\{?([A-Za-z_]\w*)")
 #: A word a `cd` or `pushd` moves to: where a command runs, which names what it reads itself.
 _MOVES_TO = re.compile(r"\b(?:cd|pushd)[ \t]+[\"']?$")
 
@@ -2124,6 +2134,89 @@ def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     return out
 
 
+#: `_own_names` of each module some reader still holds.
+_OWN: "weakref.WeakKeyDictionary[ast.Module, frozenset[int]]" = weakref.WeakKeyDictionary()
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _bound_by(body: list[ast.AST]) -> tuple[set[str], set[str]]:
+    """The names the statements of a scope bind there, and those they declare `global`: not what a
+    function, a class or a comprehension in them binds in its own, but a `:=` in a comprehension."""
+    bound: set[str] = set()
+    declared: set[str] = set()
+    stack: list[tuple[ast.AST, bool]] = [(n, False) for n in body]
+    while stack:
+        node, inner = stack.pop()
+        if isinstance(node, ast.NamedExpr):
+            bound.add(node.target.id)
+        elif isinstance(node, ast.Name) and not inner and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, ast.Global):
+            declared.update(node.names)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound.update(a.asname or a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            continue
+        elif isinstance(node, ast.Lambda):
+            continue
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)
+        inner = inner or isinstance(node, _COMPREHENSIONS)
+        stack.extend((c, inner) for c in ast.iter_child_nodes(node))
+    return bound - declared, declared
+
+
+def _own_names(module: ast.Module) -> frozenset[int]:
+    """The ids of the names in a module that a function, a lambda or a comprehension around them
+    binds, once while the module lives: none of them is the module's name of the same spelling, as
+    the compiler decides it. A name whose scope this does not decide (a type parameter, a `:=` in a
+    default) is left out, and so read as the module's."""
+    if module in _OWN:
+        return _OWN[module]
+    own: set[int] = set()
+    # (a node, the names bound around it, those a function in it sees: a class's body binds names
+    # no function of it sees, and may read one it binds from the module).
+    stack: list[tuple[ast.AST, frozenset[str], frozenset[str]]] = [(s, frozenset(), frozenset()) for s in module.body]
+    while stack:
+        node, here, seen = stack.pop()
+        if isinstance(node, ast.Name):
+            if node.id in here:
+                own.add(id(node))
+        elif isinstance(node, _FUNCTIONS):
+            a = node.args
+            args = [*a.posonlyargs, *a.args, *a.kwonlyargs, *(x for x in (a.vararg, a.kwarg) if x)]
+            body = [node.body] if isinstance(node, ast.Lambda) else node.body
+            bound, declared = _bound_by(body)
+            within = (seen - declared) | bound | {x.arg for x in args}
+            stack.extend((b, within, within) for b in body)
+            outside = [*a.defaults, *(d for d in a.kw_defaults if d), *(x.annotation for x in args if x.annotation)]
+            if not isinstance(node, ast.Lambda):
+                outside += [*node.decorator_list, *([node.returns] if node.returns else [])]
+            stack.extend((x, here, seen) for x in outside)
+        elif isinstance(node, ast.ClassDef):
+            bound, declared = _bound_by(node.body)
+            stack.extend((b, here - bound - declared, seen) for b in node.body)
+            stack.extend((x, here, seen) for x in [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)])
+        elif isinstance(node, _COMPREHENSIONS):
+            targets = {n.id for g in node.generators for n in ast.walk(g.target)
+                       if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+            within = seen | targets
+            # The first iterable is evaluated around the comprehension, the rest of it inside.
+            stack.append((node.generators[0].iter, here, seen))
+            stack.extend((c, within, within) for g in node.generators for c in [g.target, *g.ifs])
+            stack.extend((g.iter, within, within) for g in node.generators[1:])
+            made = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            stack.extend((c, within, within) for c in made)
+        else:
+            stack.extend((c, here, seen) for c in ast.iter_child_nodes(node))
+    _OWN[module] = frozenset(own)
+    return _OWN[module]
+
+
 def _postpones_annotations(module: ast.Module) -> bool:
     """Whether the module imports `annotations` from `__future__`: its annotations stay strings,
     so loading it evaluates none and names nothing they spell."""
@@ -2189,6 +2282,7 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             roots.append(stmt)
     for name in sorted(used):
         enter(name)
+    own = _own_names(module)
     out: list[ast.AST] = []
     while roots:
         node = roots.pop()
@@ -2199,7 +2293,8 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             n = getattr(node, "lineno", 0)
             if node.id == "__file__" and 0 < n <= len(lines) and _PY_SPAWN.search(lines[n - 1]):
                 return None
-            enter(node.id)
+            if id(node) not in own:
+                enter(node.id)
         roots.extend(ast.iter_child_nodes(node))
     return out
 
@@ -3640,6 +3735,7 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     # are; unless a reached node can name it by a computed name.
     values = _inert_bindings(module)
     deferred = {id(s) for stmts in values.values() for s in stmts}
+    own_names = _own_names(module)
     # While no reached code runs the script again with other options, the run is this one alone:
     # an option it is given holds, so the `else` of a test of it is not reached.
     alone = True
@@ -3714,7 +3810,7 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             out.append(node)
             dynamic = dynamic or _dynamic(node)
             if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in values
-                    and node.id not in valued):
+                    and node.id not in valued and id(node) not in own_names):
                 valued.add(node.id)
                 roots.extend(s.value for s in values[node.id] if s.value is not None)
             test = node.test if isinstance(node, ast.If) else None
@@ -3737,7 +3833,8 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 roots.append(test)
                 roots.extend(block(node.body))
                 continue
-            if isinstance(node, ast.Name) and node.id in defs and node.id not in named:
+            if (isinstance(node, ast.Name) and node.id in defs and node.id not in named
+                    and id(node) not in own_names):
                 enter(defs[node.id])
             elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
                   and id(node) not in declared):
@@ -4101,7 +4198,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     reaches (`python_runs_refs`).
     A shell text names a directory as a name and a slash too (`out/`, `_DIR_WORD`), as one name
     under a root variable (`"$ROOT/deploy"`, `_ROOT_NAME`) and as a git pathspec, a glob of one the
-    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`), which git reads and does not run; the
+    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`), which git reads and does not run, where a
+    `.` under `git -C "$X"` is the directory X holds, named by the text that gives it; the
     directory a `cd` moves to is where a command runs, not a name of what it reads (`_MOVES_TO`).
     A path with a wildcard names the files it matches (`glob_paths`), in any kind of text. In a
     script read `whole`, a variable only it can read names its path where it is used
@@ -4154,12 +4252,16 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
         for m in (*_DIR_WORD.finditer(body), *_ROOT_NAME.finditer(body), *_globs(body)):
             if named(m.start(1)) and not moves_to(m.start()):
                 take(m.group(1), True)
+        located = _located(body, base)
         for m in _GIT_PATHSPEC.finditer(body):
             if not named(m.start()):
                 continue
+            moved = _GIT_AT.search(body, m.start(), m.start(1))
             for word in m.group(1).split():
                 spec = word.strip("\"'")
                 if not spec or "$" in spec or "`" in spec or spec.startswith(":"):
+                    continue
+                if spec in (".", "./") and moved is not None and moved.group(1) not in located:
                     continue
                 if any(c in spec for c in "*?["):
                     rx = pathspec_regex(posixpath.normpath(spec) if not spec.endswith("/") else spec)
@@ -5387,6 +5489,10 @@ PRESENT = "present"
 #: its blob: this prefix and the sha256 of its leg's name and row (`_leg_narrow`).
 LEG_ROWS = "leg-rows:"
 
+#: The tables a lane of `runci_plan.LEG_TABLE_PARTED` deals its legs to shards by. A part is one leg
+#: on no shard, which opens neither (`nondefault_legs.weights_of`), so no part's key holds them.
+LEG_WEIGHTS = ("scripts/lib/c1bnl_leg_weights.tsv", "scripts/lib/c1bnl_build_weights.tsv")
+
 
 class Analysis(NamedTuple):
     #: the spec's `runci`: the definitions the lane runs, or why the dispatch script is an input whole
@@ -5669,16 +5775,34 @@ _CRATE_REACH: dict[tuple[str, str, bytes, str], tuple["_CrateReach", tuple]] = {
 
 class _CrateReach(NamedTuple):
     """What every part of one crate of an `INPUT_PARTED` lane reads alike: of the whole lane's
-    files, those of the crate's closure and those outside every local package (`files`), with
-    the closure's gitlinks and lock, the root of its workspace, the crate's own sources under
-    `src/` and what each of them says (`doc_part_sources.facts`). A part then only leaves out
-    the sources its feature does not select."""
+    files, those of the crate's closure, those they name (`lane_graph.named_reach`) and the lane's
+    own (`_lanes_own`) (`files`), with the closure's gitlinks and lock, the root of its workspace, the crate's own
+    sources under `src/` and what each of them says (`doc_part_sources.facts`). A part then only
+    leaves out the sources its feature does not select."""
     root: str
     files: frozenset[str]
     links: dict[str, str]
     lock: list[str]
     sources: frozenset[str]
     facts: dict
+    #: the sources whose names decided `files`
+    reads: frozenset[str]
+
+
+def _not_built(ctx: Ctx, a: Analysis) -> Callable[[str], bool]:
+    """Whether an input of the analysis `a` is one for more than the build of a package (`Analysis.why`):
+    a text names it or a directory above it, the entry declares it, the lane asks cargo about the
+    graph it is read for or runs cargo fmt over it, or it is the dispatch script."""
+    places = {k[len("named:"):] for k in a.why if k.startswith("named:")}
+    held = {RUNCI}
+    for k in a.why:
+        if k.startswith("glob:"):
+            held.update(ctx.tree.glob(k[len("glob:"):]))
+    if "graph" in a.why:
+        held |= lane_graph.manifest_inputs(ctx.tree)[0]
+    if "format" in a.why:
+        held |= lane_graph.format_inputs(ctx.tree)[0]
+    return lambda path: "" in places or path in held or lane_graph._held(path, places)
 
 
 def _locally(ctx: Ctx) -> Callable[[str], bool]:
@@ -5696,6 +5820,18 @@ def _locally(ctx: Ctx) -> Callable[[str], bool]:
         return False
 
     return local
+
+
+def _lanes_own(ctx: Ctx, whole: Analysis) -> Callable[[str], bool]:
+    """Whether every part of a lane keeps an input of the lane's analysis `whole`, whatever its own
+    package reads: a file outside every local package that something other than a build made an input
+    (`_not_built`), or the port of a gate the lane's scripts run (`_reach_gate`). The port is a local
+    package's source and no part builds that package, but a run of the gate is judged by it. The rest
+    of the gates' binary, which every gate shares, is in no part's key: a change of it is judged by
+    the lanes of the gates and by the night's whole run of the lane."""
+    local, other = _locally(ctx), _not_built(ctx, whole)
+    run = {k[len("named:"):] for k in whole.why if k.startswith(f"named:{GATE_PORTS}/")}
+    return lambda path: path in run or (not local(path) and other(path))
 
 
 def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
@@ -5716,14 +5852,20 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
 
     def made() -> _CrateReach:
         reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-        local = _locally(ctx)
+        own = _lanes_own(ctx, whole)
+        kept = whole.files & reach
+        # What a dependency's test code names no build of the part's crate opens.
+        dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, set(kept))
+        named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept - dropped, {**whole.views, **views})
         dirs = ctx.spaces[root].packages[key].dirs
         sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
         # A member's part keeps every source, so what each says is never asked.
         read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
-        return _CrateReach(root, frozenset(p for p in whole.files if p in reach or not local(p)),
-                           {p: c for p, c in whole.links.items() if p in reach_links},
-                           sorted({f"{root}: {e}" for e in reach_lock}), sources, read)
+        return _CrateReach(root, frozenset(p for p in whole.files
+                                           if p in kept or p in named or own(p)),
+                           {p: c for p, c in whole.links.items() if p in reach_links or p in named_links},
+                           sorted({f"{root}: {e}" for e in reach_lock}), sources, read,
+                           frozenset(p for p in kept | named if p.endswith((".rs", ".py"))))
 
     return git_tree.kept(_CRATE_REACH, memo, made), feature
 
@@ -5816,8 +5958,11 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
     gates, which is a selection the night's whole run of the lane holds), and it reads the table
     for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
-    of its blob, so a row another leg owns moves no other part. Everything else of the lane's key
-    (its scripts, its definitions, the files outside every local package) is the whole lane's.
+    of its blob, so a row another leg owns moves no other part. It keeps what
+    that build names outside the packages and what is the lane's own (`_lanes_own`): what another
+    leg's package names is that leg's. It holds no table of
+    weights (`LEG_WEIGHTS`). Its scripts and its
+    definitions are the whole lane's.
     DigestError for a part no leg of the table is, or of a package that is no one member of
     `crates/`."""
     entry = ctx.decls.get(lane)
@@ -5835,12 +5980,12 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
                           "which is no one member of crates/")
     reach, left_out = _leg_reach(ctx, *found[0], _leg_ask(leg))
-    local = _locally(ctx)
-    files = {p for p in whole.files if (p in reach.files and p not in left_out) or not local(p)}
+    own = _lanes_own(ctx, whole)
+    files = {p for p in whole.files if (p in reach.files and p not in left_out) or own(p)}
     scripts = dict(whole.scripts)
     rows = "\0".join((leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
-    files.discard(table)
+    files -= {table, *LEG_WEIGHTS}
     views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
     return (Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
                      list(reach.lock), whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes),
@@ -5909,8 +6054,8 @@ def _verify_narrow(ctx: Ctx, lane: str, part: str,
     builds, whichever the whole lane lists, since a part names its crate and the lane's reading of
     its scripts does not. No source a feature gates is left out: a unit's features are resolved
     when the lane runs (`verify_plan.py`), from the profile and the manifests, so every file cargo
-    reads a package graph from stays in every part, whatever package it is in. Everything else of
-    the lane's key is the whole lane's. DigestError for a part whose crate is no one member of
+    reads a package graph from stays in every part, whatever package it is in. What is the
+    lane's own stays (`_lanes_own`); everything else of the lane's key is the whole lane's. DigestError for a part whose crate is no one member of
     `crates/`, or a leg of a lane that declares no package."""
     unit, plus, crate = part.partition(runci_plan.FEATURE_PART_SEP)
     if plus:
@@ -5926,8 +6071,8 @@ def _verify_narrow(ctx: Ctx, lane: str, part: str,
             raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} reads the packages the lane's "
                               "entry declares, and it declares none")
     reaches = [_leg_reach(ctx, root, key, lane_graph.EVERY_FEATURE)[0] for root, key in found]
-    local = _locally(ctx)
-    files = {p for p in whole.files if lane_graph.graph_file(p) or not local(p)}
+    own = _lanes_own(ctx, whole)
+    files = {p for p in whole.files if lane_graph.graph_file(p) or own(p)}
     views = {p: v for p, v in whole.views.items() if p in files}
     links = dict(whole.links)
     commits = ctx.tree.gitlinks()
@@ -5948,12 +6093,12 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
             whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
     """(the analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane, the paths whose
     content decided it and those whose text did, as `_NarrowedAt` has them): the lane's whole
-    analysis less what the part does not read. The part builds the crate alone, so of the files of local
-    packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
-    under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
+    analysis less what the part does not read. The part builds the crate alone, so of the files the
+    lane's builds read it keeps the crate's closure (`lane_graph.inputs`) and what that names, and of
+    the crate's own sources under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
     part `<crate>` of a lane of `runci_plan.CRATE_PARTED`; its gitlinks and its lock are the
     closure's. Everything else of the lane's key (its scripts, its definitions, the files outside
-    every local package) is the whole lane's."""
+    every local package that its texts name) is the whole lane's."""
     if lane in runci_plan.LEG_TABLE_PARTED:
         return _leg_narrow(ctx, lane, part, whole)
     if lane in runci_plan.PRODUCT_PARTED:
@@ -5967,7 +6112,7 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
     return (Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
                      {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
                      whole.probes),
-            frozenset(), frozenset(crate.facts))
+            crate.reads, frozenset(crate.facts))
 
 
 def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
@@ -8495,14 +8640,14 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
     path = f"{WORKFLOW_DIR}/{workflow}"
     text = tree.text(path)
     if text is None:
-        raise DigestError(f"{path} is not in the tree of {tree.commit[:12]}")
+        raise NoJob(f"{path} is not in the tree of {tree.commit[:12]}")
     try:
         doc = yaml.safe_load(text) or {}
     except yaml.YAMLError as err:
         raise DigestError(f"{path} at {tree.commit[:12]} does not parse: {err}") from err
     job = (doc.get("jobs") or {}).get(job_id) if isinstance(doc, dict) else None
     if not isinstance(job, dict):
-        raise DigestError(f"{path} at {tree.commit[:12]} has no job {job_id}")
+        raise NoJob(f"{path} at {tree.commit[:12]} has no job {job_id}")
     definition = json.loads(json.dumps({"env": doc.get("env"), "defaults": doc.get("defaults"), "job": job},
                                        sort_keys=True, default=str))
     matrix = _matrix_values(job)
@@ -8641,6 +8786,31 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
                     frozenset(r.scripts) | frozenset(made.paths), why, dict(r.via)), definition
 
 
+def named_reads(root: Path, rev: str, unit: str) -> dict[str, dict]:
+    """What texts name of the tree for a unit at `rev`. `directories`: those it reads whole, widest
+    first ("" is the tree): of each, how many of the tree's files it holds and the texts that name
+    it, each with the text whose reading led there. A unit that names the tree is moved by every
+    change of it, though nothing of it is unread; what to narrow is what names it. A directory under
+    another listed is left out. `files`: the files named one by one, by the text that names them.
+    `others`: the inputs no text names, by what made them inputs (`_origin`)."""
+    ctx = context(root, rev)
+    a = _job_analysis(ctx, unit)[0] if unit.startswith(JOB_UNIT) else analyse(ctx, *_split_id(unit))
+    named = {k[len("named:"):]: v for k, v in a.why.items() if k.startswith("named:")}
+    dirs = [d for d in named if d == "" or d in ctx.dirs]
+    held = {d: len(list(ctx.tree.under(d))) for d in dirs}
+    files: dict[str, set[str]] = {}
+    for path, readings in named.items():
+        if path not in held:
+            for text, _parent in readings:
+                files.setdefault(text, set()).add(path)
+    return {"directories": {d: {"files": held[d], "named by": sorted(named[d])}
+                            for d in sorted(dirs, key=lambda d: (-held[d], d))
+                            if not any(o != "" and d.startswith(o + "/") for o in dirs)},
+            "files": {text: sorted(paths) for text, paths in sorted(files.items())},
+            "others": {why: {"files": len(paths), "first": paths[:5]} for why, paths in _grouped_origins(
+                ctx, a, sorted(p for p in a.files if f"named:{p}" not in a.why)).items()}}
+
+
 #: What a job builds that its steps do not say where this reader cannot read them, one entry a job.
 JOB_DECL = "scripts/lib/job_reads.toml"
 JOB_DECL_SCHEMA = "wz-job-reads/1"
@@ -8704,6 +8874,42 @@ def job_findings(root: Path, rev: str, units: Iterable[str]) -> list[str]:
         elif not _job_analysis(ctx, unit, declared=False)[0].opaque:
             found.append(f"JOBREADS {JOB_DECL}: the reader reads job {job} whole without its entry; take it out")
     return found
+
+
+def _row_findings(ctx: Ctx, job: str) -> dict[str, str]:
+    """What is wrong with the entry of `JOB_DECL` `job` has at a tree, or with its having none, by kind."""
+    decl = job_decls(ctx.tree.text(JOB_DECL))[0].get(job)
+    unit = job_unit(*job.split(":", 1))
+    found: dict[str, str] = {}
+    try:
+        opaque = _job_analysis(ctx, unit)[0].opaque
+        if opaque:
+            found["opaque"] = (f"job {job} cannot be read {'with' if decl else 'without'} "
+                               f"{'the' if decl else 'an'} entry: {'; '.join(opaque)}")
+        if decl and not _job_analysis(ctx, unit, declared=False)[0].opaque:
+            found["needless"] = f"the reader reads job {job} whole without its entry; take it out"
+    except NoJob as err:
+        if decl:
+            found["no job"] = f"the entry {job} names no job: {err}; take it out"
+    return found
+
+
+def changed_row_findings(root: Path, base: str, head: str) -> tuple[list[str], int]:
+    """What a change of `JOB_DECL` from `base` to `head` breaks, and how many jobs it was asked of: those
+    whose entry it adds, takes out or gives other packages, and no other. A job whose entry stands
+    while a script it runs changed is not asked here: `job_findings` asks every job of the ledger,
+    in Layer C0, after the landing. What `base` already holds of a job is not the change's."""
+    old, new = context(root, base), context(root, head)
+    (was, broken), (now, breaks) = (job_decls(ctx.tree.text(JOB_DECL)) for ctx in (old, new))
+    found = [line for line in breaks if line not in broken]
+    asked = sorted(job for job in was.keys() | now.keys()
+                   if (was[job].packages if job in was else None) != (now[job].packages if job in now else None))
+    for job in asked:
+        got = _row_findings(new, job)
+        # The base costs as much to read again, so it is read only where there is something to excuse.
+        held = _row_findings(old, job) if got else {}
+        found += [f"JOBREADS {JOB_DECL}: {said}" for kind, said in got.items() if kind not in held]
+    return found, len(asked)
 
 
 def _job_record(ctx: Ctx, lane_id: str) -> dict:
@@ -9122,6 +9328,21 @@ def _origin(a: Analysis, path: str, graph: Callable[[], set[str]]) -> str:
     return "no reading of this analysis names it"
 
 
+def _grouped_origins(ctx: Ctx, a: Analysis, paths: Iterable[str]) -> dict[str, list[str]]:
+    """`paths` by what made each an input of `a` (`_origin`), in their order."""
+    held: list[set[str]] = []
+
+    def graph() -> set[str]:
+        if not held:
+            held.append(lane_graph.manifest_inputs(ctx.tree)[0])
+        return held[0]
+
+    grouped: dict[str, list[str]] = {}
+    for path in paths:
+        grouped.setdefault(_origin(a, path, graph), []).append(path)
+    return grouped
+
+
 def _origin_lines(root: Path, rev: str, lane_id: str, decls_from: str | None, paths: list[str]) -> list[str]:
     """For `explain`: what made each of `paths` an input of the unit at `rev`, the paths of one
     reason on one line; none where the unit is opaque there."""
@@ -9133,18 +9354,8 @@ def _origin_lines(root: Path, rev: str, lane_id: str, decls_from: str | None, pa
         return []
     if a.opaque:
         return []
-    held: list[set[str]] = []
-
-    def graph() -> set[str]:
-        if not held:
-            held.append(lane_graph.manifest_inputs(ctx.tree)[0])
-        return held[0]
-
-    grouped: dict[str, list[str]] = {}
-    for path in paths:
-        grouped.setdefault(_origin(a, path, graph), []).append(path)
     return [f"    {why}: {', '.join(items[:5])}" + (f" and {len(items) - 5} more" if len(items) > 5 else "")
-            for why, items in grouped.items()]
+            for why, items in _grouped_origins(ctx, a, paths).items()]
 
 
 def _explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None) -> str:
@@ -9919,6 +10130,23 @@ def selftest() -> int:
             expect("the way does not change with the order the importers are read in", why_back == why_two, why_back)
             fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None, "scripts/word.py": None,
                         "scripts/build.py": None, "scripts/tool.py": None})
+            # Red if a directory read whole is not said with its reader, one under it is said again, or
+            # a file named alone is not said under the text that names it.
+            wide = fxj.commit({"scripts/job.sh": "bash scripts/far.sh\ncat docs/notes/* deploy/table.json\n",
+                               "scripts/far.sh": "ls docs/\n"})
+            named_w = named_reads(fxj.root, wide, job_unit("w.yml", "plain"))
+            got_w = named_w["directories"]
+            # Red if an input no text names by its path has no origin said, or one named is said again.
+            expect("what else made an input of a file is said",
+                   any("under .github/actions/act/" in why and said["files"] == 2 for why, said in named_w["others"].items())
+                   and not any("deploy/table.json" in said["first"] for said in named_w["others"].values()), named_w["others"])
+            expect("a file a unit's text names is said under that text",
+                   "deploy/table.json" in named_w["files"].get("scripts/job.sh", []), named_w["files"])
+            expect("a directory a unit reads whole is said with its files and the text that names it",
+                   got_w["docs"] == {"files": sum(p.startswith("docs/") for p in FIXTURE),
+                                     "named by": [["scripts/far.sh", "scripts/job.sh"]]}
+                   and set(got_w) == {".github/actions/act", "docs"}, got_w)
+            fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None})
             jobs_at = [job_unit("w.yml", j) for j in ("plain", "win", "computed")]
             found = job_findings(fxj.root, jaway, jobs_at)
             decl_text = ('schema = "wz-job-reads/1"\n\n[[job]]\nid = "w.yml:computed"\npackages = ["crates:core"]\n'
@@ -9945,6 +10173,37 @@ def selftest() -> int:
                    and [f for f in found_d if "computed" in f] == []
                    and any("w.yml:plain" in f and "without its entry" in f for f in found_s)
                    and any("w.yml:gone" in f and "names no job" in f for f in found_s), (found, found_d, found_s))
+
+            def row_change(files: dict[str, str | None], since: str) -> tuple[list[str], int, str]:
+                at = fxj.commit(files)
+                return *changed_row_findings(fxj.root, since, at), at
+
+            # Red if a landing may take out a row a job is unreadable without, or is told of no way there.
+            got_r, asked_r, gone_row = row_change({JOB_DECL: decl_text.split("[[job]]")[0]}, jdecl)
+            expect("a row taken out that its job still needs is the change's finding, with where",
+                   asked_r == 1 and len(got_r) == 1 and "job w.yml:computed cannot be read without an entry" in got_r[0]
+                   and "through a variable" in got_r[0], (got_r, asked_r))
+            # Red if a red main holds is charged to a change of another row, or that change goes unjudged.
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("computed", "plain")}, gone_row)
+            expect("a row added that its job does not need is the change's, and an unreadable job of main is not",
+                   asked_r == 1 and len(got_r) == 1 and "job w.yml:plain whole without its entry" in got_r[0],
+                   (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("computed", "win")}, gone_row)
+            expect("a job main could not read either is no finding of the row that does not help it",
+                   (got_r, asked_r) == ([], 1), (got_r, asked_r))
+            got_r, asked_r, again_row = row_change({JOB_DECL: decl_text}, gone_row)
+            expect("a row that makes its job readable passes", (got_r, asked_r) == ([], 1), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("run time", "a later time")}, again_row)
+            expect("a row given another reason alone asks nothing", (got_r, asked_r) == ([], 0), (got_r, asked_r))
+            got_r, asked_r, no_job = row_change({JOB_DECL: decl_text.replace("computed", "nowhere")}, again_row)
+            expect("a row renamed asks both jobs, and one that names no job is a finding",
+                   asked_r == 2 and len(got_r) == 2 and any("w.yml:nowhere names no job" in f for f in got_r)
+                   and any("w.yml:computed cannot be read" in f for f in got_r), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text}, no_job)
+            expect("and taking out the row of no job passes", (got_r, asked_r) == ([], 2), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text + "\n[[job]]\nid = 3\n"}, again_row)
+            expect("a row that does not read is the change's finding", asked_r == 0 and len(got_r) == 1
+                   and "entry 2 is not an `id`" in got_r[0], (got_r, asked_r))
         listed = digests(root, first, env_reader=reader, tables=tables)
         # Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
         # than `digest`: the parity of the Rust port would compare other digests than the plan's.
@@ -10942,6 +11201,36 @@ def selftest() -> int:
         def dm(rev: str, unit: str) -> str:
             return digest(fx5.root, rev, unit, env_reader=reader)
 
+        # What a source names outside every package, by who names it: the lane's build of every
+        # member reads all three, a part of one member its own and what the lane's text names.
+        def outside_moves(fx: Fixture, runci: str, units: list[str], key: Callable[[str, str], str]) -> dict[str, list[str]]:
+            """{who names it: the units a change of a file outside every package moves}, and of a gate
+            the lane runs (`g`) and one it does not (`h`), whose ports are sources of a package."""
+            gates = GATE_PORTS.removesuffix("/src/gates")
+            read = ('pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[],\n    env: &[],\n'
+                    '    outside: &[],\n};\n')
+            texts = {"captures/app.txt": "a\n", "captures/core.txt": "c\n", "captures/lane.txt": "l\n",
+                     "crates/app/src/main.rs": 'const A: &str = include_str!("../../../captures/app.txt");\n'
+                                               'fn main() {}\n',
+                     "crates/core/src/b.rs": 'pub const C: &str = include_str!("../../../captures/core.txt");\n',
+                     f"{gates}/Cargo.toml": '[package]\nname = "gates"\nversion = "0.1.0"\n\n[workspace]\n',
+                     f"{gates}/Cargo.lock": 'version = 3\n\n[[package]]\nname = "gates"\nversion = "0.1.0"\n',
+                     f"{gates}/src/main.rs": "fn main() {}\n", WZ_VERIFY: "true\n",
+                     gate_port("g"): read, gate_port("h"): read,
+                     RUNCI: runci.replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat captures/lane.txt\n"
+                                                                     "    bash scripts/wz-verify.sh g --check\n")}
+            named = fx.commit(texts, None)
+            after = {who: fx.commit({**texts, path: "moved\n" if path.endswith(".txt") else read + "// moved\n"}, None)
+                     for who, path in (("app", "captures/app.txt"), ("core", "captures/core.txt"),
+                                       ("lane", "captures/lane.txt"), ("g", gate_port("g")), ("h", gate_port("h")))}
+            return {who: [u for u in units if key(named, u) != key(rev, u)] for who, rev in after.items()}
+
+        moved = outside_moves(fx5, member_files[RUNCI], ["app", "core"], lambda rev, m: dm(rev, f"C1bz:{m}"))
+        # Red if a part of one member reads what another member's source names (every part would run
+        # on a change of it), or leaves out what its own closure or the lane's text names, or a gate
+        # the lane runs.
+        expect("a member's part reads what its closure or the lane names outside the packages, and no other member's",
+               moved == {"app": ["app"], "core": ["app", "core"], "lane": ["app", "core"], "g": ["app", "core"], "h": []}, moved)
         got = {
             "a source of the crate that gates nothing moves the member's part":
                 dm(start, "C1bz:core") != dm(plain_b, "C1bz:core"),
@@ -10996,6 +11285,12 @@ def selftest() -> int:
         }
         expect("a unit reads a test build of its crate and the manifests, a leg the declared packages",
                all(got.values()), [name for name, held in got.items() if not held])
+        # Red if a unit reads what another unit's crate names outside the packages, or leaves out
+        # what its own closure or the lane's text names there.
+        units5 = ["u.app", "u.core", "programs"]
+        held5 = outside_moves(fx5b, verify_files[RUNCI], units5, dv)
+        expect("a unit reads what its build or the lane names outside the packages, and no other unit's",
+               held5 == {"app": ["u.app"], "core": units5, "lane": units5, "g": units5, "h": []}, held5)
         for bad in ("u.nope", ".core", "u."):
             try:
                 dv(start, bad)
@@ -11278,6 +11573,16 @@ def selftest() -> int:
             row_table.parse = parse_rows
         # Red if each leg's part reads the table again: 1600 legs of a table of 1600 rows.
         expect("a table of legs is read once for all its parts", parses == [1], parses)
+        # Red if a table of weights moves a leg, which is dealt to no shard, or stops moving the lane.
+        weighed = leg_files[RUNCI].replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat " + LEG_WEIGHTS[0] + "\n")
+        light, heavy = (fx6.commit({RUNCI: weighed, LEG_WEIGHTS[0]: f"core:*:0 {n}\n"}, None) for n in (1, 2))
+        expect("a table of weights moves the lane and no leg of it", moved(light, heavy) == [None], moved(light, heavy))
+        # Red if a leg reads what another leg's package names outside the packages, or leaves out
+        # what its own closure or the lane's text names there.
+        legs6 = list(one_leg)
+        held6 = outside_moves(fx6, leg_files[RUNCI], legs6, dl)
+        expect("a leg reads what its build or the lane names outside the packages, and no other leg's",
+               held6 == {"app": ["app:*:2", "app:*:3"], "core": legs6, "lane": legs6, "g": legs6, "h": []}, held6)
         was, mosts = [dl(opened, leg) for leg in one_leg], (_LEG_REACH.most, _GATED_OFF.most)
         try:
             for cache in (_LEG_REACH, _GATED_OFF):
@@ -11450,6 +11755,30 @@ def selftest() -> int:
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
            pattern and pattern.found)
+    # What a manifest names of a dependency: the directory of its own dependency, and its test targets by their roots.
+    with Fixture() as fxd:
+        deeper = fxd.commit({**FIXTURE,
+            "scripts/run-ci.sh": _RUNCI_FIXTURE.replace("    _fixture_helper\n", "    _fixture_helper\n    cat crates/leaf/tests/named.rs\n"),
+            "crates/core/Cargo.toml": (FIXTURE["crates/core/Cargo.toml"].replace("[dependencies]\n", '[dependencies]\nleaf = { path = "../leaf" }\n')
+                                       + '\n[[test]]\nname = "core_it"\npath = "tests/deep/main.rs"\n'),
+            "crates/core/tests/deep/main.rs": "mod more;\n", "crates/core/tests/deep/more.rs": "#[test]\nfn m() {}\n",
+            "crates/leaf/Cargo.toml": FIXTURE["crates/leaf/Cargo.toml"] + '\n[[test]]\nname = "t"\npath = "tests/t.rs"\n',
+            "crates/leaf/src/lib.rs": 'pub const R: &str = include_str!("../tests/read.txt");\n',
+            "crates/leaf/tests/read.txt": "r\n", "crates/leaf/tests/t.rs": "#[test]\nfn t() {}\n",
+            "crates/leaf/tests/named.rs": "#[test]\nfn n() {}\n"}, lane_graph.FIXTURE_LINKS)
+        below = {f[0]: f[2] for f in record(fxd.root, deeper, "C", env_reader=reader)["inputs"]["files"]}
+        # Red if a manifest that names a dependency's directory, or a test target's root, brings the tests back.
+        expect("a dependency's manifest brings back no test, its own or its dependency's",
+               not {"crates/core/tests/deep/main.rs", "crates/core/tests/deep/more.rs", "crates/leaf/tests/t.rs"} & set(below)
+               and "crates/leaf/src/lib.rs" in below, sorted(below))
+        # Red if what a compiled source reads below a tests directory, or what the lane's own text names there, is
+        # left out with the rest: the lane would keep its verdict over a change of it.
+        read_there = {p: fxd.commit({p: text}, None) for p, text in (("crates/leaf/tests/read.txt", "s\n"),
+                                                                     ("crates/leaf/tests/named.rs", "#[test]\nfn n() {\n}\n"))}
+        said = [digest(fxd.root, rev, "C", env_reader=reader) for rev in (deeper, *read_there.values())]
+        expect("a test file a compiled source includes, or the lane names, is its input and moves it",
+               set(read_there) <= set(below) and len(set(said)) == 3
+               and not below["crates/leaf/tests/named.rs"].startswith(lane_graph.TEST_FREE), (sorted(below), said))
     # A package a lane builds only as a dependency: its tests, benches and examples, its test-only
     # modules and its test-only items are no input of the lane, unless a file the lane compiles
     # names one; a lane that builds the package's own tests reads them all.
@@ -12168,6 +12497,61 @@ def selftest() -> int:
     expect("loading wz_package.py reaches no packaging rule",
            loaded is not None and not any(isinstance(n, ast.Attribute) and n.attr == "ship_remap" for n in loaded),
            "the whole text" if loaded is None else "ship_remap")
+    # A name a function binds itself is not the module's: `tool` runs a program, `f` binds or calls
+    # its name. Each form is asked of a module's import (for `f`) and of a script's run.
+    def reaches_tool(body: str) -> tuple[bool, bool]:
+        module = ast.parse('import subprocess\n\n\ndef tool():\n    subprocess.run(["make-it"])\n\n\n' + body)
+        lines_of = ast.unparse(module).splitlines()
+
+        def made(nodes: list[ast.AST] | None) -> bool:
+            return nodes is None or any(isinstance(n, ast.Constant) and n.value == "make-it" for n in nodes)
+
+        opts = py_options(body)
+        assert opts is not None
+        run = ast.parse(ast.unparse(module) + "\n\nf(())\n")
+        return made(_lib_reached(module, frozenset({"f"}), lines_of)), made(_py_reached(run, opts, frozenset()))
+
+    # Red if any of these reads as a call of the module's function.
+    bound_forms = {
+        "a for's variable": "def f(xs):\n    for tool in xs:\n        print(tool)\n",
+        "an argument": "def f(tool):\n    print(tool)\n",
+        "a keyword argument and the rest": "def f(*tool, **kw):\n    print(tool, kw)\n",
+        "an assignment after the read": "def f(xs):\n    while xs:\n        print(tool)\n        tool = xs\n",
+        "a with": "def f(x):\n    with x as tool:\n        print(tool)\n",
+        "an except": "def f(x):\n    try:\n        x()\n    except OSError as tool:\n        print(tool)\n",
+        "a list comprehension": "def f(xs):\n    return [tool for tool in xs if tool]\n",
+        "a set comprehension": "def f(xs):\n    return {tool for tool in xs}\n",
+        "a dict comprehension": "def f(xs):\n    return {tool: tool for tool in xs}\n",
+        "a generator's second loop": "def f(xs):\n    return sorted(y for tool in xs for y in tool)\n",
+        "a lambda's argument": "def f(xs):\n    return sorted(xs, key=lambda tool: tool)\n",
+        "a := in a comprehension": "def f(xs):\n    return [y for y in xs if (tool := y)], tool\n",
+        "an import": "def f(x):\n    import json as tool\n    return tool\n",
+        "a function inside": "def f(x):\n    def tool():\n        return x\n    return tool\n",
+        "a function around it": "def f(tool):\n    def g():\n        return tool\n    return g\n",
+        "a nonlocal": "def f(tool):\n    def g():\n        nonlocal tool\n        tool = 1\n    return g\n",
+        "a match": "def f(x):\n    match x:\n        case [tool, *_]:\n            print(tool)\n",
+    }
+    got = {form: reaches_tool(body) for form, body in bound_forms.items()}
+    for form, reached_ in got.items():
+        expect(f"a name {form} binds is not the module's", reached_ == (False, False), reached_)
+    # Red if a name that is the module's is taken for one a function binds: its build would be in no key.
+    module_forms = {
+        "a call": "def f(x):\n    tool()\n",
+        "one declared global": "def f(x):\n    global tool\n    tool()\n    tool = x\n",
+        "one declared global inside a function that binds it":
+            "def f(tool):\n    def g():\n        global tool\n        tool()\n    return g\n",
+        "a comprehension's first iterable": "def f(x):\n    return [tool for tool in tool()]\n",
+        "an argument's default": "def f(x):\n    def g(tool=tool):\n        return tool\n    return g\n",
+        "a read beside another function's binding": "def f(x):\n    g(x)\n    tool()\n\n\ndef g(tool):\n    return tool\n",
+        "a method's call beside a method of its name":
+            "def f(x):\n    class C:\n        def tool(self):\n            return 1\n\n"
+            "        def g(self):\n            return tool()\n    return C\n",
+        "a class's own read of a name it binds": "def f(x):\n    class C:\n        tool = tool()\n    return C\n",
+        "a read after a comprehension bound it": "def f(xs):\n    ys = [tool for tool in xs]\n    return tool(), ys\n",
+    }
+    got = {form: reaches_tool(body) for form, body in module_forms.items()}
+    for form, reached_ in got.items():
+        expect(f"the module's name is read as its own: {form}", reached_ == (True, True), reached_)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
@@ -12877,6 +13261,14 @@ def selftest() -> int:
         # Red if the directory a `cd` moves to, or a variable's `$docs/`, is read as one the lane reads.
         expect("a directory a cd moves to or a variable holds is no path read",
                not any(p.startswith(("tool/", "docs/")) for p in pfiles["Dn"]), sorted(pfiles["Dn"]))
+    # Red if a `.` given to a git of another directory is read as the directory of the script: a
+    # library's check of a checkout its caller names would put all of scripts/lib in the key.
+    dot_tree = git_tree.MemoryTree({"scripts/lib/a.sh": "", "docs/x.md": ""})
+    dots = {text: names_in(text + "\n", "scripts/lib", dot_tree, frozenset({"scripts", "scripts/lib", "docs"}), "shell").dirs
+            for text in ('git -C "$dir" status --porcelain -- . \':(exclude)target\'', "git -C ${dir} diff HEAD -- .",
+                         "git diff HEAD -- .", "git -C docs diff HEAD -- .", 'git -C "$dir" diff HEAD -- docs')}
+    expect("a dot pathspec under a directory the caller gives names nothing, every other what it named",
+           list(dots.values()) == [set(), set(), {"scripts/lib"}, {"scripts/lib"}, {"docs"}], dots)
     expect("a pathspec glob is matched as git matches it",
            bool(pathspec_regex("*.md").fullmatch("docs/notes/a.md"))
            and bool(pathspec_regex("a[!b]c").fullmatch("axc")) and not pathspec_regex("a[!b]c").fullmatch("abc")
@@ -13462,13 +13854,14 @@ def main() -> int:
     group.add_argument("--tests", metavar="ID",
                        help="the tests of the unit the change moves (narrow): package|target|prefix lines")
     group.add_argument("--select", action="store_true")
+    group.add_argument("--range", metavar="A..B", help=f"what a change of {JOB_DECL} from A to B breaks")
     group.add_argument("--plan-for-paths", nargs="+", metavar="PATH")
     ap.add_argument("--plan-for-diff", metavar="A..B",
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not (args.explain or args.tests) and any(
             (args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests, args.record,
-             args.select, args.plan_for_paths)):
+             args.select, args.range, args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone, with --explain or with --tests")
     if args.selftest:
         with wz_jobs.fixed(2):
@@ -13479,9 +13872,10 @@ def main() -> int:
         finally:
             print(report(), file=sys.stderr)
     if not any((args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests,
-                args.record, args.explain, args.tests, args.select, args.plan_for_paths, args.plan_for_diff)):
+                args.record, args.explain, args.tests, args.select, args.range, args.plan_for_paths,
+                args.plan_for_diff)):
         ap.error("say what to do: --selftest, --check, --lanes, --keyed, --digest, --digests, --record, --explain, "
-                 "--tests, --select, --plan-for-paths or --plan-for-diff")
+                 "--tests, --select, --range, --plan-for-paths or --plan-for-diff")
     if ((args.explain or args.tests) and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain, --tests and --select compare two trees: give --base (or --plan-for-diff with "
                  "--explain or --tests)")
@@ -13505,7 +13899,17 @@ def main() -> int:
             for lane_id, value in digests(args.root, args.rev):
                 print(lane_id, value)
         elif args.record:
-            print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
+            print(json.dumps({**record(args.root, args.rev, args.record),
+                              "named": named_reads(args.root, args.rev, args.record)}, sort_keys=True, indent=1))
+        elif args.range:
+            start, sep, end = args.range.partition("..")
+            if not sep or not start or not end:
+                ap.error("--range takes a range A..B")
+            found, asked = changed_row_findings(args.root, start, end)
+            for line in found:
+                print(line)
+            print(f"lane_digest: {asked} job(s) whose entry of {JOB_DECL} changed, {len(found)} finding(s)")
+            return 1 if found else 0
         elif args.tests:
             if args.plan_for_diff:
                 start, sep, end = args.plan_for_diff.partition("..")

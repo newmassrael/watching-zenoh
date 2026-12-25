@@ -216,12 +216,12 @@ fn refused<S: MulticastSocket>(group: &UdpGroup, e: MulticastError<S::Error>) ->
 }
 
 /// The slots of a group's batch the buffer `rx` holds: a burst (`arena::GROUP_RX_SLOTS`) in one
-/// the session lent or sized, which lays out that many batches for each group, and one in a buffer
-/// of the largest UDP payload, which no session sized.
+/// the session lent, which lays out that many batches for each group, and one in a buffer of the
+/// largest UDP payload, which no session lent.
 fn slots_of<L>(rx: &GroupBuffer<L>) -> usize {
     match rx {
         GroupBuffer::Unsized => 1,
-        GroupBuffer::Lent(_) | GroupBuffer::Sized(_) => crate::arena::GROUP_RX_SLOTS,
+        GroupBuffer::Lent(_) => crate::arena::GROUP_RX_SLOTS,
     }
 }
 
@@ -276,15 +276,15 @@ mod tests {
         .expect("a group endpoint")
     }
 
-    /// A buffer the session sized holds a burst of the group's batch, as the arena lays one out,
-    /// and one of the largest UDP payload, which no session sized, holds one datagram. Red when
-    /// the joiner cuts a buffer no session sized into slots (each shorter than a datagram it must
-    /// read whole) or reads a sized one a datagram a slot of the whole buffer.
+    /// A buffer the session lent holds a burst of the group's batch, as the arena lays one out, and
+    /// one of the largest UDP payload, which no session lent, holds one datagram. Red when the
+    /// joiner cuts a buffer no session lent into slots (each shorter than a datagram it must read
+    /// whole) or reads a lent one a datagram a slot of the whole buffer.
     #[test]
-    fn a_sized_buffer_holds_a_burst_and_an_unsized_one_a_datagram() {
+    fn a_lent_buffer_holds_a_burst_and_an_unsized_one_a_datagram() {
         assert_eq!(slots_of(&UNSIZED), 1);
         assert_eq!(
-            slots_of(&GroupBuffer::<wz_runtime_coop::group_transport::NoneLent>::Sized(2_048)),
+            slots_of(&GroupBuffer::Lent(std::vec![0_u8; 2_048])),
             crate::arena::GROUP_RX_SLOTS
         );
         assert_eq!(

@@ -14,7 +14,7 @@
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::sized::{Out, SizedOut};
-use wz_capi_port::SessionCounts;
+pub use wz_capi_port::SessionCounts;
 
 /// What a session counted since it opened (`zext_session_get_counts`), each count saturating.
 /// Sized by the program: a later build appends its fields at the end, and the door writes no
@@ -27,55 +27,18 @@ pub struct zext_session_counts_t {
     pub struct_size: usize,
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The bytes written on the links, as they went on the wire.
-    pub tx_bytes: u64,
-    /// The bytes read off the links, as they came off the wire.
-    pub rx_bytes: u64,
-    /// The network messages sent.
-    pub tx_n_msgs: u64,
-    /// The network messages received.
-    pub rx_n_msgs: u64,
-    /// The messages the transport did not put on the wire: those dropped for want of room, and
-    /// the writes a link refused.
-    pub tx_n_dropped: u64,
-    /// The messages received and dropped.
-    pub rx_n_dropped: u64,
-    /// The network messages the session accepted for a link and did not put on the wire, for any
-    /// cause on its own side, over every life of every link and every join of a group: the sum of
-    /// each life's `messages_lost_this_life`.
-    pub messages_lost: u64,
-    /// The frames the session handed a link that the link did not write, over every link.
-    pub frames_lost: u64,
-    /// The unicast links that came up and went, as `zext_session_links_t::links_lost` counts them.
-    pub links_lost: u64,
+    /// What the engine counted, written where the program reads it: the header's fields after
+    /// `struct_size`, in the header's order.
+    pub counts: SessionCounts,
 }
 
 impl zext_session_counts_t {
-    /// What `counts` say, in a struct of this build's size.
+    /// `counts` in a struct of this build's size.
     fn of(counts: SessionCounts) -> Self {
-        let SessionCounts {
-            tx_bytes,
-            rx_bytes,
-            tx_n_msgs,
-            rx_n_msgs,
-            tx_n_dropped,
-            rx_n_dropped,
-            messages_lost,
-            frames_lost,
-            links_lost,
-        } = counts;
         Self {
             struct_size: core::mem::size_of::<Self>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            tx_bytes,
-            rx_bytes,
-            tx_n_msgs,
-            rx_n_msgs,
-            tx_n_dropped,
-            rx_n_dropped,
-            messages_lost,
-            frames_lost,
-            links_lost,
+            counts,
         }
     }
 }
@@ -83,15 +46,15 @@ impl zext_session_counts_t {
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_session_counts_t, tx_bytes) == 8);
-    assert!(offset_of!(zext_session_counts_t, rx_bytes) == 16);
-    assert!(offset_of!(zext_session_counts_t, tx_n_msgs) == 24);
-    assert!(offset_of!(zext_session_counts_t, rx_n_msgs) == 32);
-    assert!(offset_of!(zext_session_counts_t, tx_n_dropped) == 40);
-    assert!(offset_of!(zext_session_counts_t, rx_n_dropped) == 48);
-    assert!(offset_of!(zext_session_counts_t, messages_lost) == 56);
-    assert!(offset_of!(zext_session_counts_t, frames_lost) == 64);
-    assert!(offset_of!(zext_session_counts_t, links_lost) == 72);
+    assert!(offset_of!(zext_session_counts_t, counts.tx_bytes) == 8);
+    assert!(offset_of!(zext_session_counts_t, counts.rx_bytes) == 16);
+    assert!(offset_of!(zext_session_counts_t, counts.tx_n_msgs) == 24);
+    assert!(offset_of!(zext_session_counts_t, counts.rx_n_msgs) == 32);
+    assert!(offset_of!(zext_session_counts_t, counts.tx_n_dropped) == 40);
+    assert!(offset_of!(zext_session_counts_t, counts.rx_n_dropped) == 48);
+    assert!(offset_of!(zext_session_counts_t, counts.messages_lost) == 56);
+    assert!(offset_of!(zext_session_counts_t, counts.frames_lost) == 64);
+    assert!(offset_of!(zext_session_counts_t, counts.links_lost) == 72);
     assert!(size_of::<zext_session_counts_t>() == 80);
 };
 
@@ -157,25 +120,12 @@ mod tests {
         }
     }
 
-    /// Each count is written to its own field, the struct's size and reserved bytes with them.
-    /// Turned red by a field written from another count.
+    /// The engine's counts reach the program as they are, the struct's size and reserved bytes
+    /// with them. Their places are the layout's above. Turned red by a count changed on its way.
     #[test]
-    fn each_count_is_written_to_its_own_field() {
+    fn the_engines_counts_reach_the_program_as_they_are() {
         let written = zext_session_counts_t::of(distinct());
-        assert_eq!(
-            [
-                written.tx_bytes,
-                written.rx_bytes,
-                written.tx_n_msgs,
-                written.rx_n_msgs,
-                written.tx_n_dropped,
-                written.rx_n_dropped,
-                written.messages_lost,
-                written.frames_lost,
-                written.links_lost,
-            ],
-            [1, 2, 3, 4, 5, 6, 7, 8, 9]
-        );
+        assert_eq!(written.counts, distinct());
         assert_eq!(
             written.struct_size,
             core::mem::size_of::<zext_session_counts_t>()
@@ -231,11 +181,11 @@ mod world_tests {
     use crate::sim_world::{Node, World};
     use crate::z_session_loan;
 
-    fn counts_of(node: &Node) -> (ZResult, zext_session_counts_t) {
+    fn counts_of(node: &Node) -> (ZResult, SessionCounts) {
         let mut out = zext_session_counts_t::of(SessionCounts::default());
         // SAFETY: a session of the world's and a local struct.
         let code = unsafe { zext_session_get_counts(z_session_loan(node.place()), &mut out) };
-        (code, out)
+        (code, out.counts)
     }
 
     fn accepted(node: &Node) -> usize {
@@ -243,7 +193,7 @@ mod world_tests {
         // SAFETY: a session of the world's and a local struct.
         let code = unsafe { zext_session_get_links(z_session_loan(node.place()), &mut links) };
         assert_eq!(code, Z_OK);
-        links.accepted
+        links.counts.accepted
     }
 
     /// Once the dialler's link came up, both sessions read what it carried counted; once the

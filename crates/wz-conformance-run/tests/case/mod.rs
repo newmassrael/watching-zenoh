@@ -3,9 +3,12 @@
 
 //! A test case written by hand, which the tests of this crate run live and from a record.
 
+use std::cell::RefCell;
 use std::net::SocketAddr;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use sce_rust_runtime::json::Value;
@@ -114,6 +117,7 @@ fn case(implementation: SocketAddr) -> Executable {
         let ids = ids.iter().map(ToString::to_string).collect();
         [("Lower".to_string(), ids)].into_iter().collect()
     };
+    let caller = thread::current().id();
     let map = |port: &str, system: &str| (Endpoint::new("mtc", port), system.to_string());
     Executable {
         suite: "suite".to_string(),
@@ -126,7 +130,10 @@ fn case(implementation: SocketAddr) -> Executable {
                 mappings: vec![map("ut", "ut"), map("wire", "link")],
                 ..Configuration::default()
             },
-            machines: Arc::new(|_| Some(Box::new(Lower::default()))),
+            machines: Arc::new(move |_| {
+                assert_eq!(thread::current().id(), caller, "a run stays on its thread");
+                Some(Box::new(Lower::default()))
+            }),
             module_parameters: Vec::new(),
             inputs,
             codecs: Codecs { decode, encode },
@@ -169,9 +176,12 @@ pub type Log = Vec<(String, Option<TapSpan>)>;
 
 /// The case run to its end `over` what is given, on a clock of its own.
 pub fn run(implementation: SocketAddr, over: Over<'_>, cancel: &Cancel) -> (Outcome, Log) {
-    let mut handed = Log::new();
-    let mut log = |record: LogRecord<'_>| {
-        handed.push((record.json.to_string(), record.octets));
+    // Shared by no other thread, so a log that had to go to one would not be taken.
+    let handed = Rc::new(RefCell::new(Log::new()));
+    let kept = Rc::clone(&handed);
+    let mut log = move |record: LogRecord<'_>| {
+        kept.borrow_mut()
+            .push((record.json.to_string(), record.octets));
     };
     let outcome = execute(
         case(implementation),
@@ -180,6 +190,7 @@ pub fn run(implementation: SocketAddr, over: Over<'_>, cancel: &Cancel) -> (Outc
         &mut log,
         cancel,
     );
+    let handed = handed.take();
     (outcome, handed)
 }
 

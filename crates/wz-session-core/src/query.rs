@@ -104,6 +104,7 @@ use alloc::vec::Vec;
 use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 use crate::caps;
 use crate::entity_ids::{EntityIdSource, OwnEntityIds};
+use crate::keyexpr_match::{keyexpr_intersects_asked, AskedKey};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::pubsub::HeardFrom;
 use crate::query_mode::QueryTarget;
@@ -326,7 +327,7 @@ impl RequestQueryView {
             qos: crate::declare_ext_qos::read_request_qos(request),
             parameters: query_parameters(query).map(<[u8]>::to_vec),
             attachment: extract_query_attachment(query).map(<[u8]>::to_vec),
-            source_info: extract_query_source_info(query),
+            source_info: extract_query_source_info(query).map(crate::sample::SourceRef::to_info),
             value: extract_query_value(query)
                 .map(|(encoding, bytes)| (encoding, crate::link::RxBytes::from(bytes.to_vec()))),
             value_is_lent: false,
@@ -374,7 +375,10 @@ impl RequestQueryView {
                 .as_ref()
                 .map(|(encoding, _)| (encoding.packed_id, encoding.schema.as_deref())),
             attachment: self.attachment.as_deref(),
-            source_info: self.source_info.as_ref(),
+            source_info: self
+                .source_info
+                .as_ref()
+                .map(crate::sample::SourceInfo::view),
             payload_shared: self
                 .value
                 .as_ref()
@@ -396,7 +400,7 @@ impl RequestQueryView {
 // short-circuits to None so a `codec-request` subset that does not
 // compose querier provenance carries no source-info decode path.
 #[cfg(all(feature = "request-query", feature = "alloc"))]
-fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::SourceInfo> {
+fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::SourceRef<'_>> {
     #[cfg(not(feature = "query-source-info"))]
     {
         let _ = query;
@@ -405,7 +409,7 @@ fn extract_query_source_info(query: &QueryOwned) -> Option<crate::sample::Source
     #[cfg(feature = "query-source-info")]
     {
         let exts = query.extensions.as_option().map(core::ops::Deref::deref)?;
-        crate::sample::extract_source_info(exts)
+        crate::sample::extract_source_info_in(exts.iter())
     }
 }
 
@@ -618,31 +622,19 @@ pub(crate) struct QueryableRef<'a> {
 }
 
 impl QueryableRef<'_> {
-    /// R311gb (Track 2) — the shared match SSOT for every fire of a queryable table (the wire
-    /// fan-out, the no-heap borrowed fire): does this queryable's pattern match `keyexpr` under
-    /// the locality predicate of `heard` (and, of a peer's query, the links of its face) AND the
-    /// query `target`? A pattern and a keyexpr with no
-    /// wildcard are compared as text; otherwise the bounded pattern is split into a stack chunk
-    /// view (no heap), and a pattern whose canonical form exceeds
-    /// [`MAX_KEYEXPR_CHUNKS`](crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) chunks (cannot happen for
-    /// a pattern admitted at register time) is treated as a non-match rather than a truncated
-    /// match.
+    /// Whether the row takes a query of `heard` under `target` by what the row alone decides, for
+    /// every fire of a queryable table: its locality and, of a peer's query, its links; and, of a
+    /// query for all the complete queryables, whether it declared itself complete.
     ///
-    /// The three conjuncts mirror zenoh's local `handle_query` filter
+    /// The conjuncts mirror zenoh's local `handle_query` filter
     /// (`zenoh/src/api/session.rs:2427-2431`): locality
-    /// (`origin == Any || local == (origin == SessionLocal)`), completeness /
-    /// target (`self.complete || target != AllComplete`), and keyexpr
-    /// intersection. `target` is `None` for the never-transmitted BestMatching
-    /// default (and for `All`); only a `Some(AllComplete)` query is filtered
-    /// down to the complete queryables — matching zenoh, where BestMatching /
-    /// All reach every locally-matching queryable regardless of completeness.
-    fn reaches(
-        &self,
-        keyexpr: &str,
-        keyexpr_facts: crate::keyexpr_match::KeyFacts,
-        heard: HeardFrom,
-        target: Option<QueryTarget>,
-    ) -> bool {
+    /// (`origin == Any || local == (origin == SessionLocal)`) and completeness / target
+    /// (`self.complete || target != AllComplete`). `target` is `None` for the never-transmitted
+    /// BestMatching default (and for `All`); only a `Some(AllComplete)` query is filtered down to
+    /// the complete queryables. The third, whether the keys intersect, is asked where the rows are
+    /// walked (`keyexpr_intersects_asked`): the query's selector may carry wildcards itself, so
+    /// it is no literal key.
+    pub(crate) fn hears(&self, heard: HeardFrom, target: Option<QueryTarget>) -> bool {
         let allowed = match heard {
             HeardFrom::Peer(face) => self.origin.allows_remote() && self.links.admits(face),
             HeardFrom::Session => self.origin.allows_local(),
@@ -651,17 +643,7 @@ impl QueryableRef<'_> {
             return false;
         }
         // zenoh session.rs:2430 — `queryable.complete || target != AllComplete`.
-        if !self.complete && target == Some(QueryTarget::AllComplete) {
-            return false;
-        }
-        // A query reaches a queryable iff their keyexprs INTERSECT (zenoh query routing): the
-        // query selector may carry wildcards itself, so it cannot be read as a literal key.
-        crate::keyexpr_match::keyexpr_intersects_text_with(
-            self.pattern,
-            self.facts,
-            keyexpr,
-            keyexpr_facts,
-        )
+        self.complete || target != Some(QueryTarget::AllComplete)
     }
 }
 
@@ -740,21 +722,21 @@ impl<C, P: Storage> QueryableRows for BoundedVec<Queryable<C, P>, { caps::MAX_QU
 }
 
 /// Hand `deliver` the id and the sink of each row of `rows` a query on `keyexpr` reaches
-/// ([`QueryableRef::reaches`]), in the table's order: how many.
+/// ([`QueryableRef::hears`], and their keys intersect), in the table's order: how many.
 pub(crate) fn fire_queryables<
     R: QueryableRows,
     D: FnMut(R::RowId, crate::sink::RowAccess<'_, R::Sink>),
 >(
     rows: &mut R,
     keyexpr: &str,
-    keyexpr_facts: crate::keyexpr_match::KeyFacts,
     heard: HeardFrom,
     target: Option<QueryTarget>,
     mut deliver: D,
 ) -> usize {
+    let mut key = AskedKey::new(keyexpr);
     let mut fired: usize = 0;
     rows.each_row_mut(|row, id, sink| {
-        if row.reaches(keyexpr, keyexpr_facts, heard, target) {
+        if row.hears(heard, target) && keyexpr_intersects_asked(row.pattern, row.facts, &mut key) {
             deliver(id, sink);
             fired = fired.saturating_add(1);
         }
@@ -959,15 +941,12 @@ pub trait LocalQueryables {
     where
         Self: Sized;
 
-    /// Hand `deliver` the id and the sink of each queryable a query on `keyexpr` (whose
-    /// [`KeyFacts`] are `keyexpr_facts`) reaches from `heard`, a peer through a face or the
-    /// session itself, under the query's `target`, in the table's order: how many.
-    ///
-    /// [`KeyFacts`]: crate::keyexpr_match::KeyFacts
+    /// Hand `deliver` the id and the sink of each queryable a query on `keyexpr` reaches
+    /// from `heard`, a peer through a face or the session itself, under the query's `target`, in the
+    /// table's order: how many.
     fn fire_matching_queryables<D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>)>(
         &mut self,
         keyexpr: &str,
-        keyexpr_facts: crate::keyexpr_match::KeyFacts,
         heard: HeardFrom,
         target: Option<QueryTarget>,
         deliver: D,
@@ -1009,19 +988,11 @@ impl<C, P: Storage, I> LocalQueryables for QueryableRegistry<C, P, I> {
     fn fire_matching_queryables<D: FnMut(QueryableId, crate::sink::RowAccess<'_, C>)>(
         &mut self,
         keyexpr: &str,
-        keyexpr_facts: crate::keyexpr_match::KeyFacts,
         heard: HeardFrom,
         target: Option<QueryTarget>,
         deliver: D,
     ) -> usize {
-        fire_queryables(
-            &mut self.queryables,
-            keyexpr,
-            keyexpr_facts,
-            heard,
-            target,
-            deliver,
-        )
+        fire_queryables(&mut self.queryables, keyexpr, heard, target, deliver)
     }
 }
 
@@ -1060,12 +1031,11 @@ impl<L: LocalQueryables> LocalQueryables for &mut L {
     fn fire_matching_queryables<D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>)>(
         &mut self,
         keyexpr: &str,
-        keyexpr_facts: crate::keyexpr_match::KeyFacts,
         heard: HeardFrom,
         target: Option<QueryTarget>,
         deliver: D,
     ) -> usize {
-        (**self).fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, deliver)
+        (**self).fire_matching_queryables(keyexpr, heard, target, deliver)
     }
 }
 
@@ -1266,7 +1236,7 @@ impl QueryReply {
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
                 attachment: attachment.map(|attachment| attachment.to_vec()),
-                source_info: source_info.cloned(),
+                source_info: source_info.map(crate::sample::SourceRef::to_info),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: parts.ts_stack.cloned(),
@@ -2795,11 +2765,9 @@ impl<C: QuerySink, P: Storage, I> QueryableRegistry<C, P, I> {
         target: Option<QueryTarget>,
     ) -> usize {
         let keyexpr = query.keyexpr;
-        let keyexpr_facts = crate::keyexpr_match::KeyFacts::of(keyexpr);
         fire_queryables(
             &mut self.queryables,
             keyexpr,
-            keyexpr_facts,
             HeardFrom::remote_through(is_remote, FaceLink::UNNAMED),
             target,
             |_, sink| {
@@ -3873,7 +3841,7 @@ where
         payload,
         encoding,
         attachment: asked.attachment,
-        source_info: asked.source_info.as_ref(),
+        source_info: asked.source_info,
         // R311li — loopback origin marker (pico _is_local parity); the deferred Session-tier
         // sink routes its replies by this.
         is_local: heard == HeardFrom::Session,
@@ -3913,9 +3881,7 @@ where
     // projections, because it is a property of the query rather than of any
     // matched queryable.
     let accept_mode = ReplyKeyExpr::from_parameter_bytes_in(reply_keys, query.parameters);
-    // The query's key is read once for every queryable it is matched against.
-    let keyexpr_facts = crate::keyexpr_match::KeyFacts::of(keyexpr);
-    queryables.fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, |id, row| {
+    queryables.fire_matching_queryables(keyexpr, heard, target, |id, row| {
         // R311y834 — the acceptance mode comes from the QUERY's own
         // selector parameters, the same token the requester's gate
         // reads (R311y833). `query.parameters` is already the
@@ -4970,7 +4936,7 @@ mod tests {
         let captured: Arc<Mutex<Option<crate::sample::SourceInfo>>> = Arc::new(Mutex::new(None));
         let cap_cb = captured.clone();
         reg.register("home/temp", move |event, _responder| {
-            *cap_cb.lock().unwrap() = event.source_info.cloned();
+            *cap_cb.lock().unwrap() = event.source_info.map(crate::sample::SourceRef::to_info);
         })
         .expect("no quota is stated on this table");
 
@@ -5944,7 +5910,7 @@ mod tests {
                     b"v",
                     None,
                     (&ts_cb).into(),
-                    Some(&si_cb),
+                    Some(si_cb.view()),
                 ))
                 .unwrap();
         })
@@ -5992,7 +5958,7 @@ mod tests {
         let si_cb = si.clone();
         let mut reg = QueryableRegistry::new();
         reg.register("demo/data", move |_q, responder| {
-            let _ = responder.send(AnswerParts::del_sourced(Some(&si_cb)));
+            let _ = responder.send(AnswerParts::del_sourced(Some(si_cb.view())));
         })
         .expect("no quota is stated on this table");
         let mut replies = KeptReplies::new();
@@ -6143,7 +6109,7 @@ mod tests {
                 .send(AnswerParts::keyed_del_sourced(
                     "demo/data",
                     (&ts_cb).into(),
-                    Some(&si_cb),
+                    Some(si_cb.view()),
                 ))
                 .unwrap();
         })
@@ -7104,7 +7070,7 @@ mod tests {
                 attachment: view.attachment.map(<[u8]>::to_vec),
                 source: view
                     .source_info
-                    .map(|info| (info.zid_prefix().to_vec(), info.eid, info.sn)),
+                    .map(|info| (info.zid.to_vec(), info.eid, info.sn)),
                 qos: view.qos,
                 is_local: view.is_local,
                 requester: view.requester,
@@ -7829,13 +7795,7 @@ mod tests {
         assert_eq!(ask(&mut peer), 1, "the link the set names");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert_eq!(peer.face_link(), FaceLink::of(LinkSlot::new(2)));
-        let own = reg.fire_matching_queryables(
-            "metrics/cpu",
-            crate::keyexpr_match::KeyFacts::of("metrics/cpu"),
-            HeardFrom::Session,
-            None,
-            |_, _| {},
-        );
+        let own = reg.fire_matching_queryables("metrics/cpu", HeardFrom::Session, None, |_, _| {});
         assert_eq!(own, 1, "the session's own query comes through no link");
     }
 
