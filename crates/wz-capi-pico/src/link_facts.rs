@@ -13,7 +13,7 @@
 //! Each is read as it stands when it is asked (`wz_capi_port::SessionApi::face_link_facts_at`); nothing is
 //! sent and nothing waits.
 
-use crate::connectivity::{each_link_facts, facts_of_link, z_loaned_link_t};
+use crate::connectivity::{facts_of_link, z_loaned_link_t};
 use crate::result::{
     ZResult, ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
@@ -239,64 +239,31 @@ impl Default for zext_session_links_t {
 }
 
 impl zext_session_links_t {
-    /// Count one link of `facts`.
-    fn count(&mut self, facts: LinkFacts) {
-        let (all, synced) = match facts.role {
-            LinkRole::Dialled => (&mut self.dialled, &mut self.dialled_synced),
-            LinkRole::Accepted => (&mut self.accepted, &mut self.accepted_synced),
-            LinkRole::Group | LinkRole::Unstated => return,
+    /// What the engine counted, as the program is told it: a count it does not keep is the unread
+    /// mark, and one that keeps no count of a loss's detail refuses both of them, whatever its
+    /// links lost.
+    fn of(counts: &SessionLinkCounts) -> Self {
+        let told = Self {
+            dialled: counts.dialled,
+            accepted: counts.accepted,
+            dialled_synced: counts.dialled_synced,
+            accepted_synced: counts.accepted_synced,
+            lost_frames: counts.lost_frames,
+            messages_lost_this_life: counts.messages_lost_this_life,
+            links_lost: counts.links_lost.unwrap_or(ZEXT_LINKS_LOST_UNREAD),
+            dispatch_lost: counts.dispatch_lost.unwrap_or(ZEXT_DISPATCH_LOST_UNREAD),
+            ..Self::default()
         };
-        *all = all.saturating_add(1);
-        if facts.declarations_synced {
-            *synced = synced.saturating_add(1);
-        }
-        if let Some(lost) = facts.lost_frames {
-            self.lost_frames = self.lost_frames.saturating_add(lost);
-        }
-        if let Some(lost) = facts.messages_lost_this_life {
-            self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(lost);
-        }
         #[cfg(feature = "link-loss-detail")]
-        self.add_framed_data(facts.framed_data_lost_this_life);
-    }
-
-    /// Add `lost` data messages lost after a frame took them, none for a count not kept.
-    #[cfg(feature = "link-loss-detail")]
-    fn add_framed_data(&mut self, lost: Option<u64>) {
-        self.framed_data_lost_this_life = self
-            .framed_data_lost_this_life
-            .saturating_add(lost.unwrap_or(0));
-    }
-
-    /// Add what the engine counts of its links as a whole, after the links: its groups' links,
-    /// which no member's facts are summed for, and the links the session lost. A session whose
-    /// engine keeps no count of a loss's detail leaves both of them 0, whatever a link said. A
-    /// build without `link-loss-detail` reads none, so both stay as `Default` wrote them.
-    fn add_session(&mut self, counts: SessionLinkCounts) {
-        if let Some(lost) = counts.groups_messages_lost_this_life {
-            self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(lost);
+        if let Some(declared_links_lost) = counts.declared_links_lost {
+            return Self {
+                framed_data_lost_this_life: counts.framed_data_lost_this_life,
+                declared_links_lost,
+                loss_detail_result: Z_OK,
+                ..told
+            };
         }
-        self.links_lost = counts.links_lost.unwrap_or(ZEXT_LINKS_LOST_UNREAD);
-        self.dispatch_lost = counts.dispatch_lost.unwrap_or(ZEXT_DISPATCH_LOST_UNREAD);
-        #[cfg(feature = "link-loss-detail")]
-        self.add_loss_detail(counts);
-    }
-
-    /// Add the engine's counts of a loss's detail, or refuse both where it keeps none.
-    #[cfg(feature = "link-loss-detail")]
-    fn add_loss_detail(&mut self, counts: SessionLinkCounts) {
-        self.add_framed_data(counts.groups_framed_data_lost_this_life);
-        match counts.declared_links_lost {
-            Some(lost) => {
-                self.declared_links_lost = lost;
-                self.loss_detail_result = Z_OK;
-            }
-            None => {
-                self.framed_data_lost_this_life = 0;
-                self.declared_links_lost = 0;
-                self.loss_detail_result = ZEXT_ERR_UNSUPPORTED;
-            }
-        }
+        told
     }
 }
 
@@ -370,7 +337,8 @@ pub unsafe extern "C" fn zext_link_get_facts(
 /// Write into `out` the session's unicast links that are up, counted by the end that opened
 /// each and by whether its declarations are synced, with the frames they did not write and the
 /// messages they lost in their current lives summed, its groups' links' messages added once each:
-/// one walk of the links, as `z_info_links` makes, and no callback.
+/// no row of a link read and no callback. The links counted are those up at one moment; a session
+/// that routes counts them one peer at a time.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
 /// `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
@@ -393,11 +361,8 @@ pub unsafe extern "C" fn zext_session_get_links(
             Ok(handle) => handle,
             Err(code) => return code,
         };
-        let engine = engine_ref(handle);
-        let mut counts = zext_session_links_t::default();
-        each_link_facts(engine, |facts| counts.count(facts));
-        counts.add_session(wz_capi_port::SessionApi::session_link_counts(engine));
-        out.put(&counts);
+        let counts = wz_capi_port::SessionApi::session_link_counts(engine_ref(handle));
+        out.put(&zext_session_links_t::of(&counts));
         Z_OK
     })
 }
@@ -522,35 +487,32 @@ mod tests {
         );
     }
 
-    /// Each unicast link is counted by its role, and among the synced of that role when it is,
-    /// and its lost frames summed; a group's member and a link of no stated role are counted in
-    /// none, their frames included. Turned red by a count that takes a member for a dialled link,
-    /// a synced count that ignores the role, or a sum over the links counted in none.
+    /// Each count of the engine is written in its own field. Turned red by one written in another's
+    /// place, or left out.
     #[test]
-    fn the_links_are_counted_by_role_and_by_sync() {
-        let mut counts = zext_session_links_t::default();
-        for (role, synced, lost) in [
-            (LinkRole::Dialled, true, Some(1)),
-            (LinkRole::Dialled, false, Some(2)),
-            (LinkRole::Accepted, false, None),
-            (LinkRole::Accepted, false, Some(4)),
-            (LinkRole::Accepted, true, Some(0)),
-            (LinkRole::Group, true, None),
-            (LinkRole::Unstated, true, Some(64)),
-        ] {
-            counts.count(LinkFacts {
-                lost_frames: lost,
-                ..facts(role, synced)
-            });
-        }
+    fn the_engines_counts_are_written_each_in_its_field() {
+        let counts = SessionLinkCounts {
+            dialled: 1,
+            accepted: 2,
+            dialled_synced: 3,
+            accepted_synced: 4,
+            lost_frames: 5,
+            messages_lost_this_life: 6,
+            links_lost: Some(7),
+            dispatch_lost: Some(8),
+            ..SessionLinkCounts::default()
+        };
         assert_eq!(
-            counts,
+            zext_session_links_t::of(&counts),
             zext_session_links_t {
-                dialled: 2,
-                accepted: 3,
-                dialled_synced: 1,
-                accepted_synced: 1,
-                lost_frames: 7,
+                dialled: 1,
+                accepted: 2,
+                dialled_synced: 3,
+                accepted_synced: 4,
+                lost_frames: 5,
+                messages_lost_this_life: 6,
+                links_lost: 7,
+                dispatch_lost: 8,
                 ..zext_session_links_t::default()
             }
         );
@@ -631,50 +593,9 @@ mod tests {
         );
     }
 
-    /// The messages lost are summed over the unicast links counted, and each group's link is added
-    /// once from what the engine counts as a whole, though each of its members reports it; an
-    /// engine that keeps no such count adds none, and the sum stays at its ceiling. The CONTROL is
-    /// the walk alone, which leaves the members' counts out. Turned red by a sum over the members
-    /// (a group counted once a member), or one that leaves out the groups.
-    #[test]
-    fn lost_messages_are_summed_over_the_links_and_each_group_once() {
-        let mut counts = zext_session_links_t::default();
-        for (role, lost) in [
-            (LinkRole::Dialled, Some(2)),
-            (LinkRole::Accepted, Some(3)),
-            (LinkRole::Accepted, None),
-            (LinkRole::Group, Some(9)),
-            (LinkRole::Group, Some(9)),
-            (LinkRole::Unstated, Some(64)),
-        ] {
-            counts.count(LinkFacts {
-                messages_lost_this_life: lost,
-                ..facts(role, false)
-            });
-        }
-        assert_eq!(counts.messages_lost_this_life, 5, "CONTROL: the walk alone");
-        counts.add_session(SessionLinkCounts {
-            groups_messages_lost_this_life: Some(9),
-            ..SessionLinkCounts::default()
-        });
-        assert_eq!(counts.messages_lost_this_life, 14, "the group once");
-        counts.add_session(SessionLinkCounts::default());
-        assert_eq!(
-            counts.messages_lost_this_life, 14,
-            "an unkept count adds none"
-        );
-        counts.add_session(SessionLinkCounts {
-            groups_messages_lost_this_life: Some(u64::MAX - 1),
-            ..SessionLinkCounts::default()
-        });
-        assert_eq!(counts.messages_lost_this_life, u64::MAX);
-    }
-
     /// The samples a link's path's dispatch lane lost are written as the engine read them, and a
     /// link of no such lane, or a session whose engine runs none, as the unread mark, never as
-    /// none lost; the session's count is the engine's, not a sum over its links, each of which
-    /// reports its path's lane. Turned red by an unread count written as 0, a link's count summed
-    /// into the session's, or the session's count summed over reads.
+    /// none lost. Turned red by an unread count written as 0.
     #[test]
     fn dispatch_losses_are_the_lanes_count_or_the_unread_mark() {
         let lost = LinkFacts {
@@ -688,80 +609,28 @@ mod tests {
         );
         assert_eq!(ZEXT_DISPATCH_LOST_UNREAD, u64::MAX);
 
-        let mut counts = zext_session_links_t::default();
-        counts.count(lost);
-        counts.count(lost);
-        assert_eq!(
-            counts.dispatch_lost, 0,
-            "CONTROL: no link's count is summed"
-        );
-        counts.add_session(SessionLinkCounts {
-            dispatch_lost: Some(3),
-            ..SessionLinkCounts::default()
-        });
-        assert_eq!(counts.dispatch_lost, 3);
-        counts.add_session(SessionLinkCounts::default());
-        assert_eq!(counts.dispatch_lost, ZEXT_DISPATCH_LOST_UNREAD);
-    }
-
-    /// The data messages lost after a frame took them are summed as the messages lost are, over
-    /// the unicast links counted and each group's link once, apart from that sum, and stay at their
-    /// ceiling, in a session whose engine keeps the detail of a loss. The CONTROL is the messages
-    /// lost, which another count moves. Turned red by one count written in the other's place, or a
-    /// sum over the members.
-    #[cfg(feature = "link-loss-detail")]
-    #[test]
-    fn framed_data_lost_is_summed_over_the_links_and_each_group_once() {
-        let mut counts = zext_session_links_t::default();
-        for (role, lost) in [
-            (LinkRole::Dialled, Some(2)),
-            (LinkRole::Accepted, None),
-            (LinkRole::Accepted, Some(3)),
-            (LinkRole::Group, Some(9)),
-            (LinkRole::Unstated, Some(64)),
-        ] {
-            counts.count(LinkFacts {
-                messages_lost_this_life: Some(1),
-                framed_data_lost_this_life: lost,
-                ..facts(role, false)
-            });
-        }
-        assert_eq!(counts.framed_data_lost_this_life, 5, "the walk alone");
-        assert_eq!(
-            counts.messages_lost_this_life, 3,
-            "CONTROL: their own count"
-        );
-        for (groups, sum) in [(Some(4), 9), (None, 9), (Some(u64::MAX - 1), u64::MAX)] {
-            counts.add_session(SessionLinkCounts {
-                groups_framed_data_lost_this_life: groups,
-                declared_links_lost: Some(0),
+        let counts = |dispatch_lost| {
+            zext_session_links_t::of(&SessionLinkCounts {
+                dispatch_lost,
                 ..SessionLinkCounts::default()
-            });
-            assert_eq!(counts.framed_data_lost_this_life, sum, "{groups:?}");
-        }
+            })
+        };
+        assert_eq!(counts(Some(3)).dispatch_lost, 3);
+        assert_eq!(counts(None).dispatch_lost, ZEXT_DISPATCH_LOST_UNREAD);
     }
 
     /// The links the session lost are written as its engine counts them, and a count it does not
-    /// keep as the unread mark, never as none lost. Turned red by an unkept count written as 0, or
-    /// a count summed into rather than written.
+    /// keep as the unread mark, never as none lost. Turned red by an unkept count written as 0.
     #[test]
     fn links_lost_are_the_engines_count_or_the_unread_mark() {
-        let mut counts = zext_session_links_t::default();
-        counts.add_session(SessionLinkCounts {
-            links_lost: Some(3),
-            ..SessionLinkCounts::default()
-        });
-        assert_eq!(counts.links_lost, 3);
-        counts.add_session(SessionLinkCounts {
-            links_lost: Some(4),
-            ..SessionLinkCounts::default()
-        });
-        assert_eq!(
-            counts.links_lost, 4,
-            "the engine's count, not a sum of reads"
-        );
-        counts.add_session(SessionLinkCounts::default());
-        assert_eq!(counts.links_lost, ZEXT_LINKS_LOST_UNREAD);
+        let counts = |links_lost| {
+            zext_session_links_t::of(&SessionLinkCounts {
+                links_lost,
+                ..SessionLinkCounts::default()
+            })
+        };
+        assert_eq!(counts(Some(3)).links_lost, 3);
+        assert_eq!(counts(None).links_lost, ZEXT_LINKS_LOST_UNREAD);
         assert_eq!(ZEXT_LINKS_LOST_UNREAD, u64::MAX);
     }
 
@@ -774,26 +643,28 @@ mod tests {
     #[cfg(feature = "link-loss-detail")]
     #[test]
     fn the_detail_of_a_loss_is_the_engines_count_or_a_refusal_of_both() {
-        let mut counts = zext_session_links_t::default();
-        assert_eq!(counts.loss_detail_result, ZEXT_ERR_UNSUPPORTED);
-        for lost in [2, u32::MAX] {
-            counts.add_session(SessionLinkCounts {
+        let read = |declared_links_lost| {
+            zext_session_links_t::of(&SessionLinkCounts {
                 links_lost: Some(3),
-                declared_links_lost: Some(lost),
+                framed_data_lost_this_life: 7,
+                declared_links_lost,
                 ..SessionLinkCounts::default()
-            });
+            })
+        };
+        for lost in [2, u32::MAX] {
+            let counts = read(Some(lost));
             assert_eq!(
-                (counts.loss_detail_result, counts.declared_links_lost),
-                (Z_OK, lost)
+                (
+                    counts.loss_detail_result,
+                    counts.declared_links_lost,
+                    counts.framed_data_lost_this_life
+                ),
+                (Z_OK, lost, 7)
             );
             assert_eq!(counts.links_lost, 3, "CONTROL: their own count");
         }
-        counts.count(LinkFacts {
-            framed_data_lost_this_life: Some(7),
-            ..facts(LinkRole::Dialled, false)
-        });
-        assert_eq!(counts.framed_data_lost_this_life, 7, "a link's own count");
-        counts.add_session(SessionLinkCounts::default());
+        let counts = read(None);
+        assert_eq!(counts.links_lost, 3, "CONTROL: their own count");
         assert_eq!(
             (
                 counts.loss_detail_result,
@@ -811,9 +682,7 @@ mod tests {
     #[cfg(not(feature = "link-loss-detail"))]
     #[test]
     fn a_build_without_the_detail_of_a_loss_refuses_both_counts() {
-        let mut counts = zext_session_links_t::default();
-        counts.count(facts(LinkRole::Dialled, true));
-        counts.add_session(SessionLinkCounts {
+        let counts = zext_session_links_t::of(&SessionLinkCounts {
             links_lost: Some(3),
             ..SessionLinkCounts::default()
         });
@@ -826,20 +695,6 @@ mod tests {
             ),
             (ZEXT_ERR_UNSUPPORTED, 0, 0)
         );
-    }
-
-    /// The sum of the lost frames stays at its ceiling rather than wrapping to a small count.
-    /// Turned red by a wrapping sum.
-    #[test]
-    fn the_lost_frames_summed_stay_at_their_ceiling() {
-        let mut counts = zext_session_links_t::default();
-        for lost in [u64::MAX - 1, 5] {
-            counts.count(LinkFacts {
-                lost_frames: Some(lost),
-                ..facts(LinkRole::Dialled, false)
-            });
-        }
-        assert_eq!(counts.lost_frames, u64::MAX);
     }
 
     /// A struct short of its base is refused before anything else is looked at, untouched; a NULL

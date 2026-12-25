@@ -11,6 +11,7 @@ use std::io::Write as _;
 use std::net::TcpStream;
 
 use wz_host_test_support::stall::until;
+use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, PostedRead, SessionWake, WaitOn};
 use wz_runtime_coop::stream_link::{StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
@@ -85,7 +86,7 @@ fn quiet_face(
     listener: &host::TcpListener,
     port: u16,
 ) -> (host::TcpSocket, TcpStream, LinkWait) {
-    let (face, far, on) = held_face(waits, listener, port);
+    let (mut face, far, on) = held_face(waits, listener, port);
     let mut buf = [0u8; 16];
     assert_eq!(
         face.try_read(&mut buf),
@@ -93,6 +94,21 @@ fn quiet_face(
         "CONTROL: nothing was sent"
     );
     (face, far, on)
+}
+
+/// The read of `face`, held alone here, posted into `buf`.
+///
+/// # Safety
+///
+/// `StreamSocket::read_posted_by`'s contract for `buf`.
+unsafe fn read_posted(
+    face: &mut host::TcpSocket,
+    buf: &mut [u8],
+) -> Result<Option<usize>, host::NetError> {
+    // SAFETY: the face is borrowed alone for the read, so no other right reads it.
+    let right = unsafe { ReadRight::of_one_socket() };
+    // SAFETY: the caller keeps the contract for `buf`.
+    unsafe { face.read_posted_by(right, buf) }
 }
 
 fn datagram_socket() -> host::UdpSocket {
@@ -113,7 +129,7 @@ fn held_entry(waits: &host::Waits, socket: &host::UdpSocket) -> LinkWait {
 
 /// [`held_entry`], read once in the call so a receive of no bytes stands for it: quiet until a
 /// datagram comes.
-fn quiet_entry(waits: &host::Waits, socket: &host::UdpSocket) -> LinkWait {
+fn quiet_entry(waits: &host::Waits, socket: &mut host::UdpSocket) -> LinkWait {
     let on = held_entry(waits, socket);
     let mut buf = [0u8; 16];
     assert_eq!(
@@ -184,7 +200,7 @@ fn a_connection_ends_the_wait_on_its_port_and_is_taken() {
 fn bytes_left_after_a_partial_read_keep_the_face_ready() {
     let waits = waits(8);
     let (listener, port, _port_on) = held_port(&waits);
-    let (face, mut far, face_on) = quiet_face(&waits, &listener, port);
+    let (mut face, mut far, face_on) = quiet_face(&waits, &listener, port);
     far.write_all(b"0123456789").expect("a write");
     assert_eq!(waits.wait_ready(&mut [face_on], LONG_US), 1);
     let mut part = [0u8; 4];
@@ -203,7 +219,7 @@ fn bytes_left_after_a_partial_read_keep_the_face_ready() {
 fn an_end_after_the_bytes_were_read_is_told_and_stays_told() {
     let waits = waits(8);
     let (listener, port, _port_on) = held_port(&waits);
-    let (face, mut far, face_on) = quiet_face(&waits, &listener, port);
+    let (mut face, mut far, face_on) = quiet_face(&waits, &listener, port);
     far.write_all(b"bytes").expect("a write");
     assert_eq!(waits.wait_ready(&mut [face_on], LONG_US), 1);
     let mut buf = [0u8; 16];
@@ -235,15 +251,19 @@ fn a_posted_read_completes_into_the_links_buffer_and_ends_the_wait() {
     let mut buf = [0u8; 64];
     let waits = waits(8);
     let (listener, port, _port_on) = held_port(&waits);
-    let (face, mut far, face_on) = held_face(&waits, &listener, port);
+    let (mut face, mut far, face_on) = held_face(&waits, &listener, port);
     // SAFETY: the same buffer is handed again, untouched, and outlives the face.
-    assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(None), "CONTROL");
+    assert_eq!(
+        unsafe { read_posted(&mut face, &mut buf) },
+        Ok(None),
+        "CONTROL"
+    );
     assert_eq!(face.posted_read(), PostedRead::Pending);
     far.write_all(b"posted").expect("a write");
     assert_eq!(waits.wait_ready(&mut [face_on], LONG_US), 1);
     assert_eq!(face.posted_read(), PostedRead::Done);
     // SAFETY: as above.
-    assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(Some(6)));
+    assert_eq!(unsafe { read_posted(&mut face, &mut buf) }, Ok(Some(6)));
     assert_eq!(buf.get(..6), Some(&b"posted"[..]));
 }
 
@@ -277,8 +297,8 @@ fn a_wait_over_more_than_sixty_four_faces_answers_the_one_with_input() {
 fn a_wait_over_a_hundred_sockets_answers_the_one_a_datagram_came_to() {
     let waits = waits(101);
     let sender = datagram_socket();
-    let sockets: Vec<host::UdpSocket> = (0..101).map(|_| datagram_socket()).collect();
-    let mut set: Vec<LinkWait> = sockets.iter().map(|s| quiet_entry(&waits, s)).collect();
+    let mut sockets: Vec<host::UdpSocket> = (0..101).map(|_| datagram_socket()).collect();
+    let mut set: Vec<LinkWait> = sockets.iter_mut().map(|s| quiet_entry(&waits, s)).collect();
     assert_eq!(waits.wait_ready(&mut set, 0), 0, "CONTROL: quiet");
     let last = sockets.last().expect("a socket");
     let last_on = LinkWait::input(last.input_wait().expect("a socket names itself"));
@@ -294,8 +314,8 @@ fn a_wait_over_a_hundred_sockets_answers_the_one_a_datagram_came_to() {
 #[test]
 fn a_read_in_the_call_leaves_a_receive_standing_that_peeks() {
     let waits = waits(8);
-    let (a, b) = (datagram_socket(), datagram_socket());
-    let on = quiet_entry(&waits, &b);
+    let (a, mut b) = (datagram_socket(), datagram_socket());
+    let on = quiet_entry(&waits, &mut b);
     assert_eq!(waits.wait_ready(&mut [on], 0), 0, "CONTROL: quiet");
     a.send_to(b.local(), b"one").expect("a send");
     a.send_to(b.local(), b"two").expect("a send");
@@ -331,7 +351,7 @@ fn a_posted_receive_completes_into_the_links_buffer_with_its_source() {
     let mut buf = [0u8; 64];
     let mut small = [0u8; 4];
     let waits = waits(8);
-    let (a, b) = (datagram_socket(), datagram_socket());
+    let (a, mut b) = (datagram_socket(), datagram_socket());
     let on = held_entry(&waits, &b);
     // SAFETY: the same buffer is handed again, untouched, and outlives the socket.
     assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
@@ -367,7 +387,7 @@ fn a_posted_receive_that_took_a_datagram_keeps_its_socket_ready() {
     // Declared before the socket, so it outlives a receive standing into it.
     let mut buf = [0u8; 64];
     let waits = waits(8);
-    let (a, b) = (datagram_socket(), datagram_socket());
+    let (a, mut b) = (datagram_socket(), datagram_socket());
     let on = held_entry(&waits, &b);
     // SAFETY: the same buffer is handed again, untouched, and outlives the socket.
     assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
@@ -400,11 +420,11 @@ fn a_posted_receive_that_took_a_datagram_keeps_its_socket_ready() {
 #[test]
 fn a_socket_dropped_with_a_receive_standing_returns() {
     let waits = waits(8);
-    let socket = datagram_socket();
-    quiet_entry(&waits, &socket);
+    let mut socket = datagram_socket();
+    quiet_entry(&waits, &mut socket);
     drop(socket);
-    let (a, next) = (datagram_socket(), datagram_socket());
-    let on = quiet_entry(&waits, &next);
+    let (a, mut next) = (datagram_socket(), datagram_socket());
+    let on = quiet_entry(&waits, &mut next);
     a.send_to(next.local(), b"next").expect("a send");
     assert_eq!(waits.wait_ready(&mut [on], LONG_US), 1);
 }
@@ -424,8 +444,8 @@ fn a_socket_the_port_cannot_hold_is_looked_at() {
 #[test]
 fn a_handle_of_another_stack_is_the_bounded_look_and_answered_alone() {
     let waits = waits(8);
-    let socket = datagram_socket();
-    let on = quiet_entry(&waits, &socket);
+    let mut socket = datagram_socket();
+    let on = quiet_entry(&waits, &mut socket);
     let elsewhere = LinkWait::input(WaitOn::AppLink(7));
     let mut set = [on, elsewhere];
     assert_eq!(waits.wait_ready(&mut set, LONG_US), 1);

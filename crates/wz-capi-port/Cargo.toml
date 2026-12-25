@@ -79,7 +79,7 @@ os-sys = ["wz-platform/os-sys"]
 # keeps the deadlines a program states gives (the C ABIs' capability `task-deadlines`).
 task-deadlines = []
 # The detail of a loss an engine tells beside its counts (`LinkFacts::framed_data_lost_this_life`,
-# `SessionLinkCounts::declared_links_lost` and `groups_framed_data_lost_this_life`): turned on by
+# `SessionLinkCounts::declared_links_lost` and `framed_data_lost_this_life`): turned on by
 # an engine that keeps it (the cooperative engine's `link-loss-detail`). Without it the facts and
 # the counts carry no room for it, as no engine there has any to tell.
 link-loss-detail = []

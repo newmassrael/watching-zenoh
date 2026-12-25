@@ -627,8 +627,14 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
             "no member's count over every life"
         );
         assert_eq!(
-            SessionApi::session_link_counts(&*first).groups_messages_lost_this_life,
-            Some(0),
+            SessionApi::session_link_counts(&*first),
+            wz_capi_port::SessionLinkCounts {
+                links_lost: Some(0),
+                #[cfg(feature = "link-loss-detail")]
+                declared_links_lost: Some(0),
+                dispatch_lost: cfg!(feature = "link-dispatch").then_some(0),
+                ..wz_capi_port::SessionLinkCounts::default()
+            },
             "the group's link counted by the session"
         );
         SessionDrive::close(&*second);
@@ -6167,6 +6173,12 @@ mod cut {
             crate::tests::group_congested::counted(1),
             "the chain found no room for a fragment"
         );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_link_counts(&*first.engine).messages_lost_this_life,
+            1,
+            "the session counts the message its group's link lost"
+        );
 
         // A JOIN asked while the socket is full waits for it, behind what the writer holds, and
         // leaves at the group's next step once the socket takes datagrams again: the put after it
@@ -9591,11 +9603,12 @@ mod tx_coalesce {
                 let ear = SimUdpSocket::bind(SocketAddr::new(at, GROUP_AT.port()))
                     .expect("a host of its own");
                 ear.receive_group(GROUP_AT);
+                let ear = RefCell::new(ear);
                 // The datagrams the group was sent since the last call.
                 let heard = Rc::new(move || {
                     let mut buf = vec![0; usize::from(u16::MAX)];
                     let mut heard = Vec::new();
-                    while let Ok(Some(got)) = ear.try_recv(&mut buf) {
+                    while let Ok(Some(got)) = ear.borrow_mut().try_recv(&mut buf) {
                         heard.push(buf[..got.len].to_vec());
                     }
                     heard

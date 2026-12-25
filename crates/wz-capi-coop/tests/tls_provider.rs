@@ -127,7 +127,7 @@ fn accept(listener: &Listener) -> Stream {
 }
 
 /// The next `len` bytes of `stream`, or `None` once its peer closed it before they came.
-fn read_exactly(stream: &Stream, len: usize) -> Option<Vec<u8>> {
+fn read_exactly(stream: &mut Stream, len: usize) -> Option<Vec<u8>> {
     let deadline = Instant::now() + STALL;
     let mut got = Vec::new();
     let mut buf = [0u8; 64];
@@ -178,9 +178,9 @@ fn first_taken_is_trusted(listener: &Listener, trusted: CapiTlsConfig, port: u16
 fn ping(config: CapiTlsConfig, port: u16) -> thread::JoinHandle<Result<Vec<u8>, Unanswered>> {
     thread::spawn(move || {
         let client = provider(&config);
-        let stream = client.dial(at(port)).map_err(Unanswered::Dial)?;
+        let mut stream = client.dial(at(port)).map_err(Unanswered::Dial)?;
         stream.write_all(b"ping").map_err(Unanswered::Write)?;
-        Ok(read_exactly(&stream, 4).unwrap_or_default())
+        Ok(read_exactly(&mut stream, 4).unwrap_or_default())
     })
 }
 
@@ -197,8 +197,8 @@ fn carried(pinged: Result<Vec<u8>, Unanswered>) -> Vec<u8> {
 /// The server's half of [`ping`]: take the next connection and answer. `None` when its peer
 /// closed it before it said anything.
 fn pong(listener: &Listener) -> Option<Vec<u8>> {
-    let stream = accept(listener);
-    let got = read_exactly(&stream, 4)?;
+    let mut stream = accept(listener);
+    let got = read_exactly(&mut stream, 4)?;
     stream.write_all(b"pong").expect("the stream takes bytes");
     Some(got)
 }
@@ -461,9 +461,9 @@ fn a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_refuse_it() {
         }
         thread::sleep(Duration::from_millis(1));
     }
-    let accepted = accepted.expect("the connection the listener took");
+    let mut accepted = accepted.expect("the connection the listener took");
     dialled.write_all(b"ping").expect("the stream takes bytes");
-    assert_eq!(read_exactly(&accepted, 4), Some(b"ping".to_vec()));
+    assert_eq!(read_exactly(&mut accepted, 4), Some(b"ping".to_vec()));
 
     let no_roots = provider(&listen_config(&server, None));
     assert!(matches!(

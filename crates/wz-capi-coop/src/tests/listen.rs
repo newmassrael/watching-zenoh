@@ -220,7 +220,7 @@ pub(super) fn raw_dial(endpoint: &str, last: u8) -> SimStream {
 pub(super) fn closed_by_peer(stream: &SimStream) -> bool {
     let mut buf = [0u8; 256];
     loop {
-        match stream.try_read(&mut buf) {
+        match stream.read_now(&mut buf) {
             Ok(Some(0)) | Err(_) => return true,
             Ok(Some(_)) => {}
             Ok(None) => return false,
@@ -559,7 +559,7 @@ pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
 pub(super) fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
     let mut buf = [0u8; 256];
     loop {
-        match stream.try_read(&mut buf) {
+        match stream.read_now(&mut buf) {
             Ok(Some(0)) | Err(_) => return true,
             Ok(Some(n)) => into.extend_from_slice(buf.get(..n).unwrap_or_default()),
             Ok(None) => return false,
@@ -645,7 +645,7 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
             let listener = sim.hand(listener);
             let _held = world_client(&sim, &endpoint, 3, 0xc1);
             sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
-            let second = raw_dial(&endpoint, 4);
+            let mut second = raw_dial(&endpoint, 4);
             assert!(
                 matches!(second.write(&INIT_SYN), Ok(9)),
                 "{value:?}: the InitSyn goes whole"

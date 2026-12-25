@@ -70,7 +70,7 @@ const SILENT_BUDGET: Duration = Duration::from_millis(800);
 const DELIVERY_BUDGET: Duration = Duration::from_secs(2);
 
 /// The next datagram to arrive at `rx` within `budget`, or `None`.
-fn arrives(rx: &UdpSocket, budget: Duration) -> Option<Vec<u8>> {
+fn arrives(rx: &mut UdpSocket, budget: Duration) -> Option<Vec<u8>> {
     let mut buf = [0u8; 256];
     let deadline = Instant::now() + budget;
     while Instant::now() < deadline {
@@ -102,7 +102,7 @@ fn in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not() {
     // The receiver joins the group ONLY through the veth host address, so it
     // hears a datagram only if that datagram left by the veth.
     let host_addr = HOST_ADDR.to_string();
-    let rx = bind_link::<UdpSocket>(
+    let mut rx = bind_link::<UdpSocket>(
         IpAddr::V4(GROUP),
         PORT,
         &SocketConfig {
@@ -122,7 +122,7 @@ fn in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not() {
         .send_to(CONTROL_BYTES, SocketAddr::from((GROUP, PORT)))
         .expect("the control sends");
     assert!(
-        arrives(&rx, SILENT_BUDGET).is_none(),
+        arrives(&mut rx, SILENT_BUDGET).is_none(),
         "a Scout on the default route must NOT reach a peer that only the veth \
          can hear — if it does, this host's default multicast route IS the veth \
          and the leg cannot discriminate"
@@ -151,7 +151,7 @@ fn in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not() {
     assert!(fan.send(FANOUT_BYTES), "the fan-out sends");
 
     assert_eq!(
-        arrives(&rx, DELIVERY_BUDGET).as_deref(),
+        arrives(&mut rx, DELIVERY_BUDGET).as_deref(),
         Some(FANOUT_BYTES),
         "the fan-out's Scout must reach the peer the default route cannot"
     );

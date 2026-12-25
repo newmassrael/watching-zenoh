@@ -796,7 +796,11 @@ impl Unheld {
     /// # Safety
     ///
     /// None here; the heap profile's form keeps `StreamSocket::read_posted`'s contract.
-    pub(crate) unsafe fn read(&self, _buf: &mut [u8]) -> Option<Result<Option<usize>, i32>> {
+    pub(crate) unsafe fn read(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Option<Result<Option<usize>, i32>> {
         None
     }
 
@@ -811,13 +815,14 @@ impl Unheld {
     }
 
     /// No receive stands to end before a poll.
-    pub(crate) fn settle_read(&self) -> bool {
+    pub(crate) fn settle_read(&self, _right: wz_runtime_coop::read_right::ReadRight<'_>) -> bool {
         false
     }
 
     /// The read in the call, and nothing armed.
     pub(crate) fn read_in_call<T, E>(
         &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
         mut read: impl FnMut() -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         read()
@@ -1265,7 +1270,7 @@ mod tests {
             let waits = WindowsWaits::holding(8);
             let listener = stream::WindowsTcpListener::bind(at).expect("a listener");
             let port_on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
-            let socket = net::WindowsUdpSocket::bind(at).expect("a socket");
+            let mut socket = net::WindowsUdpSocket::bind(at).expect("a socket");
             let socket_on = LinkWait::input(socket.input_wait().expect("a socket names itself"));
             for on in [port_on, socket_on] {
                 waits.attach(on.on);
