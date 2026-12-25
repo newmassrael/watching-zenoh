@@ -72,8 +72,9 @@ is in no run of it.
 
 A test `#[ignore]` marks runs only where a call asks for the ignored tests, and no leg of the table
 does. One a person reads (`measurement`, `for their figures`), one a job of another system runs (`the
-Platform .. job`) and one that is another test's child process (`the child run of <test>`) say so in the
-reason they are ignored for, and are owed no leg. Where a call's features or its program are
+Platform .. job`), one a command of `bx.toml` that names it runs (`run by bx <command>`) and one that
+is another test's child process (`the child run of <test>`) say so in the reason they are ignored for,
+and are owed no leg. Where a call's features or its program are
 the shell's to compute, a test is taken as run by it only if its reason names the call's layer.
 
 The census stays the judge of what this cannot read, and this never says more is run than it can
@@ -1070,14 +1071,24 @@ def _selects(leg: Leg, test: str) -> bool:
 _READ_BY_HAND = re.compile(r"\b(?:measurement|for their figures)\b")
 _ANOTHER_SYSTEMS = re.compile(r"\bthe Platform \w+ job\b")
 _CHILD_OF = re.compile(r"\bthe child run of (\w+)")
+#: The command of `bx.toml` an ignored test says runs it, on a machine that has what the legs' hosts lack.
+_BX_COMMAND = re.compile(r"\brun by bx ([\w.-]+)")
 #: The layer an ignored test says runs it.
 _SAID_LAYER = re.compile(r"\bLayer (\w+)")
 
 
-def _asks_no_leg(reason: str, functions: frozenset[str]) -> bool:
-    """Whether a test ignored for `reason` is owed no leg, `functions` the names of the package's tests."""
-    child = _CHILD_OF.search(reason)
-    return bool(_READ_BY_HAND.search(reason) or _ANOTHER_SYSTEMS.search(reason) or child and child.group(1) in functions)
+def _commands_of(tree) -> dict[str, str]:
+    """What each command of `bx.toml` runs."""
+    held = lane_graph.read_toml(tree.text(BX_TOML) or "").get("commands") or {}
+    return {name: str(command.get("run") or "") for name, command in held.items() if isinstance(command, dict)}
+
+
+def _asks_no_leg(test: str, reason: str, functions: frozenset[str], commands: dict[str, str]) -> bool:
+    """Whether `test`, ignored for `reason`, is owed no leg, `functions` the names of the package's tests
+    and `commands` those of `bx.toml`: the command a reason names has to name the test."""
+    child, command = _CHILD_OF.search(reason), _BX_COMMAND.search(reason)
+    return bool(_READ_BY_HAND.search(reason) or _ANOTHER_SYSTEMS.search(reason) or child and child.group(1) in functions
+                or command and test.rpartition("::")[2] in commands.get(command.group(1), "").split())
 
 
 def _said_to_run(leg: Leg, reason: str) -> bool:
@@ -1099,6 +1110,7 @@ def unclaimed(tree, dirs: dict[str, list[str]], table: list[Leg], calls: list[Le
     for leg, lane in (*((leg, False) for leg in table), *((leg, True) for leg in calls)):
         legs.setdefault(leg.package, []).append((leg, lane))
     excused = skipped(tree)
+    commands = _commands_of(tree)
     out: dict[tuple[str, str], str] = {}
     gated = 0
     for package in built.beside({leg.package for leg in table}):
@@ -1109,7 +1121,7 @@ def unclaimed(tree, dirs: dict[str, list[str]], table: list[Leg], calls: list[Le
         ignored = {test: "" for test, _ in of.ignored} | {test: why for test, why in of.ignored if why}
         functions = frozenset(t.rpartition("::")[2] for t, asks in of.tests if (t, asks) not in ignored)
         tests = {(t, asks) for t, asks in of.tests if _in_some_build(asks)
-                 and not _asks_no_leg(ignored.get((t, asks), ""), functions)}
+                 and not _asks_no_leg(t, ignored.get((t, asks), ""), functions, commands)}
         only_with = {test for test in tests if not _has(test[1], default)}
         gated += len({t for t, _ in only_with})
         listed = {(t, asks) for t, asks in only_with - ignored.keys() if package not in listless and _in_every_feature(asks)}
@@ -1182,7 +1194,7 @@ def moved_packages(base, tip) -> frozenset[str] | None:
     it moves a manifest or a lock: a leg's features are read through the packages its build reaches."""
     before, after = base.entries, tip.entries
     paths = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
-    if APART in paths or any(posixpath.basename(p) in ("Cargo.toml", "Cargo.lock") for p in paths):
+    if APART in paths or BX_TOML in paths and _commands_of(base) != _commands_of(tip) or any(posixpath.basename(p) in ("Cargo.toml", "Cargo.lock") for p in paths):
         return None
     at = package_dirs(tip)
     out = {package for package, dirs in at.items() for d in dirs
@@ -1281,7 +1293,7 @@ def unlaid(tree, seen: Verdict) -> list[str]:
     action = (lane_graph.read_toml(tree.text(BX_TOML) or "").get("actions") or {}).get(FILE_ACTION) or {}
     inputs = [glob_regex(pattern) for pattern in action.get("inputs") or ()]
     return [f"{path} is read for its tests and no input of [actions.{FILE_ACTION}] of {BX_TOML} names it"
-            for path in sorted(seen.sources | ({APART} & tree.entries.keys())) if not any(p.fullmatch(path) for p in inputs)]
+            for path in sorted(seen.sources | ({APART, BX_TOML} & tree.entries.keys())) if not any(p.fullmatch(path) for p in inputs)]
 
 
 def check(tree, run: Run = in_turn) -> int:
@@ -1620,11 +1632,14 @@ def selftest() -> int:
               '#[test]\n#[ignore = "a measurement printed for reading"]\nfn figures() {}\n'
               '#[test]\n#[ignore = "run by the Platform interop job"]\nfn far() {}\n#[test]\nfn parent() {}\n'
               '#[test]\n#[ignore = "the child run of parent"]\nfn child() {}\n'
-              '#[test]\n#[ignore = "the child run of nobody"]\nfn orphan() {}\n')
+              '#[test]\n#[ignore = "the child run of nobody"]\nfn orphan() {}\n'
+              '#[test]\n#[ignore = "run by bx far-off"]\nfn elsewhere() {}\n'
+              '#[test]\n#[ignore = "run by bx far-off"]\nfn elsewhere_not() {}\n')
 
     def ignored(calls: str, rows: tuple[str, ...] = ()) -> list[str]:
         return [test for _, test, _ in findings(MemoryTree({
             **built, "crates/gate/src/lib.rs": marked, LEGS_TABLE: row_table.legs_text(["base|hook||", *rows]),
+            BX_TOML: '[commands.far-off]\nrun = "cargo test -p gate elsewhere -- --ignored"\n',
             RUNCI: "layer_q() {\n" + every + calls + "}\n"})).unclaimed if "::" not in test and test != "a"]
 
     asks_for = '    _runci_guarded_test "Q one" cargo test -p gate {} -- {}\n'
@@ -1632,13 +1647,13 @@ def selftest() -> int:
                   ignored(asks_for.format("--lib", "--include-ignored silent")), ignored(asks_for.format("--lib", "silent")),
                   ignored(asks_for.format('--features "$f" --lib', "--ignored")),
                   ignored('    _runci_guarded_test "Q program" "${runner[@]}" "$bin" r --ignored\n')]
-    owes_leg = ["orphan", "route", "silent", "unix_only"]
+    owes_leg = ["elsewhere_not", "orphan", "route", "silent", "unix_only"]
     # Red if a leg that does not ask for the ignored tests is taken to run one, if one ignored on another host is
-    # asked for, if one that says who runs it (a person, another system's job, its parent) is, if a child of no
-    # test is not, or if a call whose features or program are not read is taken for more than the test that names its layer.
+    # asked for, if one that says who runs it (a person, another system's job, its parent, a command) is, if a
+    # child of no test or one its command does not name is not, or if a call whose features or program are not read is taken for more than the test that names its layer.
     expect("an ignored test is owed a call that asks for it, unless it says what else runs it",
-           of_ignored == [owes_leg, owes_leg, [], ["orphan", "route", "unix_only"], owes_leg,
-                          ["orphan", "silent", "unix_only"], ["orphan", "silent", "unix_only"]], of_ignored)
+           of_ignored == [owes_leg, owes_leg, [], ["elsewhere_not", "orphan", "route", "unix_only"], owes_leg,
+                          *[["elsewhere_not", "orphan", "silent", "unix_only"]] * 2], of_ignored)
     expect("an ignored test's row says so", ("gate", "silent", "no feature, --ignored") in findings(MemoryTree({
         **built, "crates/gate/src/lib.rs": marked, LEGS_TABLE: row_table.legs_text(["base|hook||"]), RUNCI: every})).unclaimed)
     # Red if a call of the ignored tests alone is taken to run the others.
@@ -1778,7 +1793,7 @@ def selftest() -> int:
     expect("a workspace that is not read is a finding of the check too, with why", all(
         "far has no manifest the workspace reaches" in said for said in (filings[1][1], lost.getvalue())), lost.getvalue())
     # Red if a source the landing's copy would not hold is not named, or if one it holds is.
-    laid = '[actions.test-legs-owed]\ninputs = ["crates/*/src/**", "crates/*/tests/*.rs"]\n'
+    laid = '[actions.test-legs-owed]\ninputs = ["bx.toml", "crates/*/src/**", "crates/*/tests/*.rs"]\n'
     expect("each source the filing reads is one of its inputs",
            (unlaid(beside({BX_TOML: laid}), findings(held)), len(unlaid(held, findings(held)))) == (
                [f"crates/gate/tests/it/{at} is read for its tests and no input of [actions.test-legs-owed] of bx.toml names it"
