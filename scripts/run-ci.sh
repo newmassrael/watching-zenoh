@@ -10247,7 +10247,7 @@ layer_c1ay_cargo_test_router_hat() {
     # late subscriber is given the cached history (`advanced`).
     _runci_leg sessions-driver-roles -- _runci_guarded_test "C1AY sessions_driver roles" \
         cargo test -p wz-ap-demo --features engine-coop,advanced,group,scouting-active \
-        --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --quiet -- sessions_driver coop_demo::
+        --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --no-fail-fast --quiet -- sessions_driver coop_demo::
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made
     # this binary responsible for. Run at the feature set where BOTH modes are
