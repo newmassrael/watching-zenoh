@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The check that holds a policy's name, values and unstated value now says what lets a change of one pass, and whose word that takes. Where a program states none, a policy leaves a value of zenoh-pico's own that a cell judges its defect by the owner's ruling of 2026-12-24 that no defect of zenoh-pico is followed, and the record cites it. The ruling covers nothing a program states: a value no longer taken, a name that goes and every other change are the owner's to approve by themselves, and a name that goes is said to be retired, so a record that only names it does not cover it. Four defaults had moved under that ruling before the check stood, and no revision told a reader: close-tells-peers, handshake-cookie, fragment-first-after-gap and reply-ext-chain. One pending record of a meaning tells of them.
+'''
+changes = '''
+- scripts/lib/abi_register.py: owes, left_defect and retired, the ruling named once as DEFECT_RULING
+- docs/abi/pending/pico-defect-defaults.toml: a meaning, approved by the owner, 2026-12-24
+- docs/design/abi-revision-at-landing.md: section 7 item 8 says whose word it takes
+'''
+verification = '''
+- abi_register.py --selftest 351 of 351 arms, --check rc 0 with the pending record
+- land_preflight.py --tip rc 0 on the tip
+- no crate is touched, so no clippy form was run; the filing of the record itself was not run
+'''
+carry = '''
+- a build without zenoh-session-rules no longer takes drop and refuse by name, which no revision tells yet: that word is asked of the owner with the retirement of reply-ext-chain
+'''
