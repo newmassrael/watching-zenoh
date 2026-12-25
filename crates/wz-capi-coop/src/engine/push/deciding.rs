@@ -162,14 +162,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 _ => false,
             };
-            // The way the row keeps, read once: what a bare put is sent from, read off the levels
-            // the row's facts word keeps, and the head any plain Put of the filter's entity is
-            // written from, one with options among them.
-            let head = row.and_then(|row| row.plain()).and_then(|way| way.head);
-            let way = row.and_then(|row| row.plain_params());
-            let bodied = row
-                .and_then(|row| row.plain())
-                .is_some_and(|way| way.bodied);
+            // The way the row keeps, looked up once: the head any plain Put of the filter's entity
+            // is written from, one with options among them.
+            let kept = row.and_then(|row| row.plain());
+            let head = kept.and_then(|way| way.head);
             // A group is no one node's link, and reaches none. A node whose link's gate is closed is
             // not reached now.
             #[cfg(feature = "publish-targets")]
@@ -201,8 +197,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 PutBy::Bare(_, brings) => {
                     // One of a payload alone is not all that an entity whose writes carry more
                     // sends.
-                    let whole = brings.body.is_some() || !bodied;
-                    let Some(mut rides) = way.filter(|_| whole) else {
+                    let whole = brings.body.is_some() || !kept.is_some_and(|way| way.bodied);
+                    let way = row.filter(|_| whole).and_then(|row| row.plain_params());
+                    let Some(mut rides) = way else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
                     if let Some(levels) = brings.levels.get() {
