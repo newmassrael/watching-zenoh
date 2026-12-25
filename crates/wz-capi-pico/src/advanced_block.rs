@@ -1585,7 +1585,7 @@ mod tests {
                 || Ok(1),
                 &mut PublishOptions::put(),
                 |options| {
-                    *number = options.source_info.as_ref().map(|source| source.sn);
+                    *number = options.source_info.as_ref().map(|source| source.sn());
                     Ok(1)
                 },
             );

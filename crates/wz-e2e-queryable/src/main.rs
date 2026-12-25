@@ -37,12 +37,12 @@ fn main() -> ExitCode {
                 let Some(engine) = answering.hold() else {
                     return;
                 };
-                let answer = AnswerParts::keyed(query.keyexpr, reply.as_bytes()).into();
+                let answer = AnswerParts::keyed(query.keyexpr, reply.as_bytes());
                 match SessionApi::reply_query(
                     &*engine,
                     row,
                     query.keyexpr,
-                    &answer,
+                    &(&answer).into(),
                     ReplyFrom::default(),
                 ) {
                     Ok(()) => log::info!(

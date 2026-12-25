@@ -22,7 +22,7 @@
 
 use alloc::vec::Vec;
 
-use crate::vle::encode_vle_u64_into;
+use crate::source_info::SourceInfo;
 use sce_forge_runtime::codec::{Bytes, CodecError};
 use wz_codecs::ext_entry::{ExtEntryFrom, ExtEntryOwned, ExtEntryOwnedVariant};
 use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
@@ -42,18 +42,9 @@ use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
 /// `None` when `zid.len()` is outside `1..=16`, which the leading nibble
 /// cannot carry (zenoh-pico's ZenohId wire constraint).
 pub fn encode_source_info_ext_body(zid: &[u8], eid: u32, sn: u32) -> Option<Vec<u8>> {
-    let nibble = zid
-        .len()
-        .checked_sub(1)
-        .filter(|n| *n < 16)
-        .and_then(|n| u8::try_from(n).ok())?;
-    // Capacity = 1 leading byte + zid + VLE(u32) worst-case (5 bytes) ×2.
-    let mut out = Vec::with_capacity(zid.len().saturating_add(11));
-    out.push(nibble << 4);
-    out.extend_from_slice(zid);
-    encode_vle_u64_into(&mut out, eid as u64);
-    encode_vle_u64_into(&mut out, sn as u64);
-    Some(out)
+    (1..=16)
+        .contains(&zid.len())
+        .then(|| SourceInfo::new(zid, eid, sn).view().bytes().to_vec())
 }
 
 /// ENC_ZBUF marker packed into the ext header high bits (`0b10 << 5 = 0x40`);
