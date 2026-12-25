@@ -677,6 +677,8 @@ runtime-coop-host = [
     "wz-capi-coop/std",
     "wz-capi-coop/threads",
     "wz-capi-coop/open-plan",
+    # The document may state a limit, so each session's arena is laid out as it opens.
+    "wz-capi-coop/runtime-plan",
 ]
 # The runtime tier alone: the cooperative runtime and the traits its links and MACs implement
 # (`wz::runtime_coop`, `wz::runtime_core`), with no link crate. What an image on Zephyr's own
@@ -898,7 +900,7 @@ session-reconnect = ["wz-runtime-tokio?/session-reconnect"]
 # Z_FEATURE_MATCHING parity; pico defaults it ON, so the AP presets
 # carry it. AP-only (alloc-gated watch keyexprs); an MCU no-heap watch
 # backing is a follow-up, same staging as the session-reconnect MCU seam.
-session-matching = ["wz-runtime-tokio?/session-matching"]
+session-matching = ["wz-runtime-tokio?/session-matching", "wz-capi-coop?/key-matching-listener"]
 # R2676/R2678 — session-close-ingress: a rail message closes a RUNNING session.
 # Built in R2678: the ingress stages a take-once request on the shared
 # `SessionCore` and the drive loop, which owns the FSM engine, drains it beside
@@ -924,6 +926,11 @@ session-unicast-accept = [
     "wz-runtime-coop?/accept-cookie",
     # A peer's handshake message longer than a link's buffer is read through, as zenoh reads it.
     "wz-runtime-coop?/handshake-sieve",
+    # The host's cooperative engine takes inbound links by its listening role, which it carries
+    # apart from the runtime's.
+    "wz-capi-coop?/listen",
+    "wz-capi-coop?/accept-cookie",
+    "wz-capi-coop?/handshake-sieve",
     # The zenoh-pico C library's engine accepts on the cooperative runtime, so it mints the cookie
     # where the runtime does.
     "wz-capi-pico?/accept-cookie",
@@ -935,6 +942,7 @@ session-unicast-open = [
     # reader passes over every extension it does not know; the zenoh-pico C library's images name
     # neither role here, so its preset keeps the link's refusal.
     "wz-runtime-coop?/handshake-sieve",
+    "wz-capi-coop?/handshake-sieve",
 ]
 
 # ----- domain: storage (4 active: storage-backend + storage-history +
@@ -1396,8 +1404,9 @@ zenoh-unstable = ["zenoh?/unstable"]
 zenoh-internal = ["zenoh?/internal"]
 # The zenoh crate's declaration watch (`wz::ext::declaration_watch`), wz's own door: what the peers
 # of a session's links declare and retract, a declaration at a time. It selects no crate of the
-# family by itself.
-zenoh-declaration-watch = ["zenoh?/declaration-watch"]
+# family by itself. The host's cooperative engine keeps the same watch for a program that opens its
+# sessions on the engine itself (`wz::capi_coop`).
+zenoh-declaration-watch = ["zenoh?/declaration-watch", "wz-capi-coop?/remote-declaration-watch"]
 # Upstream's `transport_tls` and `transport_quic` on that crate: its `tls/` and `quic/` links on
 # whichever engine it runs, their material read from the one `transport/link/tls` block. Each
 # selects no crate of the family by itself, so a program's TLS key turns them on beside the
