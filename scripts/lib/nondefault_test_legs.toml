@@ -3235,14 +3235,18 @@
 
 # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
 # the link whose settled band holds it, both ways, and each link's row says what it lost
-# (`link-facts`).
+# (`link-facts`), and a buffer of shared memory (`transport-shm`) is acknowledged to the peer of
+# the link it came in on, read off the links' handoffs (`router`, whose build lends a link's
+# session by its row).
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e gossip" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e link-facts" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e router" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e transport-shm" = ""
 
 # A face a blocking get past its wait takes out of the view while a link joined it, in the
 # forms that take a refused leg out under the session's lock (`Replays::exclude_refused_now`):
@@ -10487,6 +10491,19 @@
 "wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b transport-compression" = ""
 "wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b transport-qos" = ""
 "wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b tx-lend-only" = ""
+
+# A staged reply written from its parts, one that is a buffer of shared memory (`session-extshm`)
+# among them: counted on the link it leaves on, and answered with an Err (`query-reply-err`) where
+# it cannot be built. A build of lent sends alone (`tx-lend-only`), as one of every feature is,
+# holds none of these tests.
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91" = "wz-session-core|hook|session_actions::bundle_tests::staged_replies::|"
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 action-trace" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 pubsub-encoding" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 query-queryable" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 query-reply-err" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 session-extshm" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 storage-profile" = ""
 
 # A link that is the whole of an established session closes it link-scoped in the build of
 # zenoh's transport (`close-scope-link`); the bundle's tests compile with `codec-init-body` and the
