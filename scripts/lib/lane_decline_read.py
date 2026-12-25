@@ -161,6 +161,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import leg_words  # noqa: E402
 import test_legs  # noqa: E402  (a sibling: the block run_layer prints of the tests a lane ran)
 
 # `run_layer`'s own lines: `[2026-09-02T08:18:17+0900] INFO  ...`. Only the
@@ -175,6 +176,10 @@ TEST_SETS_BLOCK = re.compile(rf"^(?:{re.escape(test_legs.RAN)}|{re.escape(test_l
 #: that no `WZ_DECLINED_EXPECT` named: neither a pass nor a failure of code that
 #: ran. pytest gives a run that collected no test the same number.
 NOWORK_EXIT = 5
+
+# What a lane's leg ledger says of each leg as it begins and as it ends (`_runci_legs_say`). It says so
+# of a leg that declined too, so it is no evidence of work.
+LEG_LINE = re.compile(rf"^runci legs (?:{'|'.join(leg_words.LEG_WORDS)}): ")
 
 # The decline vocabulary. One token, because that is what run-ci.sh actually
 # writes -- and `--audit` is what keeps this sentence true rather than a
@@ -206,11 +211,11 @@ class ReadError(RuntimeError):
 
 
 def lane_lines(slice_text: str) -> list[str]:
-    """The lane's own lines: the runner's framing and test-sets block removed, blank lines
-    dropped."""
+    """The lane's own lines: the runner's framing and test-sets block and the ledger's word of each
+    leg removed, blank lines dropped."""
     out = []
     for line in slice_text.splitlines():
-        if FRAMING.match(line) or TEST_SETS_BLOCK.match(line):
+        if FRAMING.match(line) or TEST_SETS_BLOCK.match(line) or LEG_LINE.match(line):
             continue
         if not line.strip():
             continue
@@ -434,6 +439,7 @@ FIXTURE_REASON = {
     "framing_only": "the runner's own lines are not the lane's evidence",
     "declined_with_test_sets": "the runner's block of a lane's test rows is not the lane's work",
     "test_sets_only": "a lane with nothing but the runner's test-sets block printed nothing",
+    "declined_with_legs": "the ledger's word of a leg that declined is not the lane's work",
 }
 
 CASES = [
@@ -467,6 +473,11 @@ CASES = [
         "DECLINED",
     ),
     ("test_sets_only", test_legs.ran_lines("X", {"X a": {"p|src/lib.rs|m::t"}}), "SILENT"),
+    (
+        "declined_with_legs",
+        "runci legs began: Qz a\n  Qz SKIP (Zephyr venv absent: /nope)\nrunci legs declined: Qz a\n",
+        "DECLINED",
+    ),
 ]
 
 

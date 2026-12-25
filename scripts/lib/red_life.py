@@ -21,9 +21,14 @@ to the run that saw it go, read from the hosted runs, the rows of `deploy/red-la
 - **Parts.** A hosted job runs a lane parted by its legs (`runci_plan.LEG_PARTED`) whole, and the
   fleet judges it by part (`<lane>:<part>`). Its step is read as a verdict of each part: a pass
   of every part when green, and when red, from the legs its job's log names as failed
-  (`runci_plan.failed_legs`), a fail of their parts and a pass of the rest (`by_parts`). A part
+  (`leg_words.failed_legs`), a fail of their parts and a pass of the rest (`by_parts`). A part
   that turns red under a lane already red so opens a row of its own. A red step whose failed legs
   the log does not name whole stays the lane's.
+- **Legs.** Two steps have a conclusion that does not say what the lane judged: one a run cut while it
+  ran, and one the workflow lets fail (`continue-on-error`), which the API calls a success. Of a
+  lane with a leg ledger the verdict is then read from the words its legs left in the job's log
+  (`leg_words.legs_said`, `by_words`): a leg that failed is a red, whatever the step ended as, and a cut
+  step names the legs nothing is known of. A pass a plan reused of a step that may fail says nothing.
 - **Main's order.** The first-parent commits of `HEAD`, oldest first. A run that judged a commit
   off that line says nothing here.
 - **Claims.** Each commit of main whose trailer says `Repays: <unit>` (`red_lanes.repays_of`), placed
@@ -72,7 +77,9 @@ compares and ends with nothing measured is no pass either: run-ci.sh fails a lan
 where the run arms `WZ_DECLINED_EXPECT`, as every hosted workflow does, and a measuring lane's
 NOT-MEASURED ends its leg in a failure (Layers Irg, Irs and Ird). So the reading takes a cut step as a
 fail (`unjudged`), and the sheriff opens its row as it opens a red's. A cut step's fingerprint is
-no input it failed at: a later pass at the same inputs is the first verdict there, and clears it.
+no input it failed at: a later pass at the same inputs is the first verdict there, and clears it. A leg
+the cut step had already failed is a verdict: the red is the leg's, at the step's inputs, and the row of
+a step no leg of which failed names the leg it was cut in and those it never reached.
 
 ## Owners
 
@@ -111,6 +118,7 @@ from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import leg_words  # noqa: E402
 import red_lanes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -153,6 +161,10 @@ class Seen(NamedTuple):
     legs: tuple[str, ...] = ()
     #: a fail that is no verdict: the step was cut while it ran (`No verdict is red`)
     unjudged: bool = False
+    #: of a cut step, the legs its log has no verdict of (`leg_words.legs_unknown`)
+    unknown: tuple[str, ...] = ()
+    #: whether the workflow lets the step fail, so that its pass is the API's word alone
+    soft: bool = False
 
 
 class Life(NamedTuple):
@@ -323,6 +335,9 @@ def sheriff(text: str | None, order: list[str], seen: dict[str, list[Seen]], cla
             evidence["line"] = str(more["line"])[:LINE_MAX]
         elif first.unjudged:
             evidence["line"] = "no verdict: the step was cancelled while it ran"
+        if first.unknown:
+            # Before the job's own annotation, which says of a cut job that it was cancelled.
+            evidence["line"] = f"no verdict of {len(first.unknown)} leg(s): {' '.join(first.unknown)}"[:LINE_MAX]
         if more.get("tests"):
             evidence["tests"] = list(more["tests"])[:red_lanes.TESTS_MAX]
         if first.legs:
@@ -509,11 +524,15 @@ def file_history(root: Path, head: str, since: dt.date) -> list[tuple[str, list[
 def observations(read, unit_ids: dict[tuple[str, str], str] | None = None) -> list[Seen]:
     """What one run (a `commit_verdict.RunRead`) says of each unit at the commit it judged."""
     import commit_verdict
+    import lane_verdicts
 
     commit = commit_verdict.judged_commit(read.run)
     obs, ids = commit_verdict.observe(read._replace(head=None))
     unit_ids = unit_ids if unit_ids is not None else commit_verdict.unit_ids_of(read)
     job_ids = {str(j.get("name") or ""): j.get("id") for j in read.jobs}
+    soft = {(str(job), str(lane_verdicts.lane_of(step.get("run"))))
+            for job, body in (read.doc.get("jobs") or {}).items() for step in (body or {}).get("steps") or []
+            if step.get("continue-on-error") and lane_verdicts.lane_of(step.get("run"))}
     out: list[Seen] = []
     for row, got in obs.items():
         job_id, lane = ids[row]
@@ -522,11 +541,12 @@ def observations(read, unit_ids: dict[tuple[str, str], str] | None = None) -> li
             cut = bool(lane) and s.outcome == "cancelled"
             verdict = FAIL if s.outcome in commit_verdict.RED or cut else \
                 PASS if s.outcome in commit_verdict.JUDGED + (commit_verdict.REUSED,) else None
-            if verdict is None:
+            may_fail = (job_id, lane) in soft
+            if verdict is None or may_fail and s.outcome == commit_verdict.REUSED:
                 continue
             out.append(Seen(unit_name(lane, job_id), commit, verdict, s.digest, s.run, s.attempt, row[1], hosted,
                             s.when, job_ids.get(row[1]) if s.outcome != commit_verdict.REUSED else None,
-                            unjudged=cut))
+                            unjudged=cut, soft=may_fail))
     return out
 
 
@@ -535,7 +555,7 @@ def by_parts(s: Seen, parts: dict[str, list[str]] | None, failed: list[str] | No
     unit the fleet judges it by (`<lane>:<part>`, `runci_plan.leg_parts`): a hosted job runs the
     lane whole, and a red step kept as the lane's would hide a part that turns red under it. A
     green step is a pass of the lane and of each part. A red one is a fail of each part a failed
-    leg (`failed`, `runci_plan.failed_legs`) belongs to and a pass of every other, since a
+    leg (`failed`, `leg_words.failed_legs`) belongs to and a pass of every other, since a
     ledger runs each leg whatever its siblings did; one whose failed legs are not known whole, or
     name a leg no part holds, stays the lane's. Each keeps the step's fingerprint: the lane's
     digest moves whenever a part's does, so it never takes a fail for a pass at new inputs, though
@@ -551,32 +571,65 @@ def by_parts(s: Seen, parts: dict[str, list[str]] | None, failed: list[str] | No
                        legs=tuple(leg for leg in failed if owner[leg] == p)) for p in parts]
 
 
+def by_words(s: Seen, said: dict[str, str], legs: list[str], parts: dict[str, list[str]] | None) -> list[Seen]:
+    """What a step whose conclusion is no verdict of its lane says of it by its legs' own words (`said`,
+    `leg_words.legs_said`), `legs` those the lane declares: a red of the legs that failed. A step the
+    workflow lets fail is as it was where none did. A cut one has no verdict of the legs with no word and
+    says which; one of a parted lane (`parts`) is a verdict of each part, a pass where every leg of it ended
+    and none failed. A log with no word of the lane says nothing more than the step did."""
+    if not said:
+        return [s]
+
+    def of(unit: str, among: list[str], whole: bool) -> Seen:
+        failed = tuple(leg for leg in among if said.get(leg) == leg_words.FAILED)
+        if failed:
+            return s._replace(unit=unit, verdict=FAIL, legs=failed, unjudged=False)
+        if s.soft and not s.unjudged:
+            return s._replace(unit=unit)
+        unknown = tuple(leg for leg in among if said.get(leg, leg_words.BEGAN) == leg_words.BEGAN)
+        # Whether the lane does more after its last leg is not said, so a cut lane is never a pass whole.
+        if unknown or whole:
+            return s._replace(unit=unit, unknown=unknown)
+        return s._replace(unit=unit, verdict=PASS, unjudged=False)
+
+    if parts:
+        return [of(f"{s.unit}:{part}", among, False) for part, among in parts.items()]
+    return [of(s.unit, legs + [leg for leg in said if leg not in legs], True)]
+
+
 def part_reader(log_of: Callable[[int], str | None],
                 show: Callable[[str, str], str | None]) -> Callable[[Seen], list[Seen]]:
-    """`by_parts` over the runs read: each lane's parts read from the dispatch script at the
-    commit judged, and the failed legs from the log of the job that ran the red step (`log_of`,
-    by the job's id; None when it cannot be read), each read once."""
+    """`by_parts` and `by_words` over the runs read: each lane's legs and parts read from the dispatch
+    script at the commit judged, and what became of the legs from the log of the job that ran the step
+    (`log_of`, by the job's id; None when it cannot be read), each read once."""
     import runci_plan
 
-    parts_at: dict[str, dict[str, dict[str, list[str]]]] = {}
+    bodies_at: dict[str, dict[str, str]] = {}
     logs: dict[int, str | None] = {}
 
+    def log(s: Seen) -> str | None:
+        if s.job_id is None:
+            return None
+        if s.job_id not in logs:
+            logs[s.job_id] = log_of(s.job_id)
+        return logs[s.job_id]
+
     def split(s: Seen) -> list[Seen]:
-        if s.unit not in runci_plan.LEG_PARTED:
+        parted, mute = s.unit in runci_plan.LEG_PARTED, s.unjudged or s.soft
+        if not (parted or mute):
             return [s]
-        if s.commit not in parts_at:
+        if s.commit not in bodies_at:
             text = show(s.commit, str(runci_plan.RUNCI))
-            parts_at[s.commit] = {lane: runci_plan.leg_parts(body)
-                                  for lane, body in runci_plan.lane_bodies(text).items()
-                                  if lane in runci_plan.LEG_PARTED} if text else {}
-        parts = parts_at[s.commit].get(s.unit)
-        failed = None
-        if s.verdict == FAIL and parts and s.job_id is not None:
-            if s.job_id not in logs:
-                logs[s.job_id] = log_of(s.job_id)
-            log = logs[s.job_id]
-            failed = runci_plan.failed_legs(log, s.unit) if log is not None else None
-        return by_parts(s, parts, failed)
+            bodies_at[s.commit] = runci_plan.lane_bodies(text) if text else {}
+        body = bodies_at[s.commit].get(s.unit, "")
+        parts = runci_plan.leg_parts(body) if parted else None
+        if mute:
+            # A name the shell makes at run time is known by the leg's own word alone.
+            legs = [name for _, _, name, _ in runci_plan.leg_statements(body) if re.fullmatch(red_lanes.LEG_NAME, name)]
+            said = log(s) if legs else None
+            return by_words(s, leg_words.legs_said(said, s.unit), legs, parts) if said is not None else [s]
+        text = log(s) if s.verdict == FAIL and parts else None
+        return by_parts(s, parts, leg_words.failed_legs(text, s.unit) if text is not None else None)
 
     return split
 
@@ -1335,6 +1388,44 @@ def selftest() -> int:
            [(x.unit, x.verdict) for x in got]
            == [("C0:a", PASS), ("C0:b", FAIL), ("C0:c", PASS)] * 2 + [("Z8", FAIL)] and asked == [905],
            (got, asked))
+
+    # A cut step of the same lane, by the words its legs left. Red when a red the run had is lost with
+    # its close, when a part whose legs all ended is held red by the cut, or when the legs nothing is
+    # known of are not named.
+    words = ("T runci legs began: C0 a\nT runci legs passed: C0 a\nrunci legs failed: C0 a.check\n"
+             "runci legs passed: C0 b\nrunci legs began: C0 c\n")
+    c0_cut = s(c[1], FAIL, unit="C0", run=5)._replace(unjudged=True)
+    dispatch = f"{ledger_text}run_layer C0 layer_c0_x || overall=1\n" \
+        + f"{ledger_text}run_layer Z8 layer_z8_x || overall=1\n".replace("c0", "z8").replace("C0", "Z8")
+    cut_reader = part_reader(lambda _id: words, lambda rev, path: dispatch)
+    got = cut_reader(c0_cut)
+    expect("a cut step of a parted lane is a verdict of the parts that ended, and names the legs of the others",
+           [(x.unit, x.verdict, x.unjudged, x.legs, x.unknown) for x in got]
+           == [("C0:a", FAIL, False, ("a.check",), ()), ("C0:b", PASS, False, (), ()),
+               ("C0:c", FAIL, True, (), ("c",))], got)
+    z8_cut_seen = c0_cut._replace(unit="Z8")
+    expect("a cut step whose log says nothing of its legs, or is not read, is as it was",
+           cut_reader(z8_cut_seen) == [z8_cut_seen]
+           and part_reader(lambda _id: None, lambda rev, path: dispatch)(c0_cut) == [c0_cut])
+    z8_reader = part_reader(lambda _id: words.replace("C0", "Z8").replace("failed", "declined"), lambda rev, path: dispatch)
+    got = z8_reader(z8_cut_seen)
+    expect("a cut step of a lane judged whole has no verdict, and names the legs with none",
+           [(x.unit, x.verdict, x.unjudged, x.unknown) for x in got] == [("Z8", FAIL, True, ("c",))], got)
+    unknown_row = sheriff(None, c, {"Z8": got}, {}, dt.date(2026, 12, 10), lambda *_: False, {"Z8"}, None,
+                          lambda o: {"line": "The operation was canceled."})
+    expect("and the row the sheriff opens says which", unknown_row.opened
+           and unknown_row.opened[0]["evidence"]["line"] == "no verdict of 1 leg(s): c", unknown_row)
+    # A step the workflow lets fail, which the API calls a success. Red when its red leg is not counted.
+    soft_doc = {"jobs": {"san": {"name": "san", "steps": [
+        {"name": "Layer Z8", "run": "bash scripts/run-ci.sh --layer Z8", "continue-on-error": True}]}}}
+    soft_jobs = [{"id": 1004, "name": "san", "status": "completed", "conclusion": "success",
+                  "completed_at": "2026-12-10T02:00:00Z", "steps": [{"name": "Layer Z8", "conclusion": "success"}]}]
+    soft_seen = observations(commit_verdict.RunRead(run, "nightly.yml", commit_verdict.PUSH, soft_jobs, None, soft_doc))
+    soft_red = part_reader(lambda _id: words.replace("C0", "Z8"), lambda rev, path: dispatch)
+    expect("a step that may fail is red where its log says a leg failed, and a pass where none did",
+           [(x.verdict, x.soft) for x in soft_seen] == [(PASS, True)]
+           and [(x.verdict, x.legs) for x in soft_red(soft_seen[0])] == [(FAIL, ("a.check",))]
+           and [(x.verdict, x.unjudged) for x in z8_reader(soft_seen[0])] == [(PASS, False)], soft_seen)
 
     print(f"red-life selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0

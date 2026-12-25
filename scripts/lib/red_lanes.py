@@ -52,7 +52,7 @@ each closing and reopening.
             "run": 123, "job": "...", "unit": "<hosted unit id>", "line": "<first failing line>",
             "tests": ["<package>|<target>|<test path>", ...]   the tests its leg failed (test_legs FAILED)
             "legs": ["<leg>", ...]      the legs of a part of a lane parted by its legs that
-                                        its ledger failed (runci_plan.failed_legs)
+                                        its ledger failed (leg_words.failed_legs)
           }
         }
       ],
