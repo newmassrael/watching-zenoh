@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural step LC-9P3b. A write's body and its statements were answered by value and moved into their door's place, and the move read in wide loads what was just written in narrow stores, which the processor cannot forward. Each member is written once now, where the write reads it. A publisher's put whose upstream options leave every member null asks its plan at the door as one with NULL options does. Refusal codes are unchanged. Product lines +42; LC-9P3a's were -158.
+'''
+changes = '''
+- crates/wz-capi-pico/src/pubsub.rs: what a write brings is laid member by member in its door's place; a put whose options name nothing asks its plan at the door
+- crates/wz-capi-pico/src/publication.rs: the statements of a write are read into the place their door keeps them in
+- deploy/size-steps: LC-9P3b, pending and register
+'''
+verification = '''
+- publication, redial_world and put_options_tests of wz-capi-pico: 65 passed with the publication features over the defaults, 74 in host-peer-all
+- Images against 9438f8a119a: nostd 0, pdef -160, api -160, ship -164; RAM 0 in all four
+- Waiting loads of one write, read from its instructions and registers: delete 9 to 1, delete with a priority 12 to 0, attachment 12 to 4, priority 4 to 0, express 7 to 3
+- Instructions of the same: default options 1,114 to 890, delete with a priority 1,542 to 1,480, bare 811 to 810
+- Not run: the whole suite, the performance cells
+'''
+carry = '''
+- Three waiting loads of a put with an attachment read what take_moved_bytes answers, three of an express put are in RingLend::lend and PlaceState::write_message, and put_own still stands beside put_prepared
+'''
