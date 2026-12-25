@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's replay leaves as one frame. An open that returns before its link is up declares into a session with no link, and the link's replay tells the router those declarations once it comes up; it sent each in a frame of its own. The replay of one turn, with the final of the initial interest, is now gathered in the window a session already has for a burst and sent when the turn ends. What is told, its order and what a refusal does are as they were, and a frame the link lost is a refusal of what it held.
+'''
+changes = '''
+- crates/wz-session-core/src/session_actions.rs: the end of a burst is one body, close_burst, which answers whether the link failed a frame of it.
+- crates/wz-capi-coop/src/engine/replay.rs: a replay of one turn is gathered and sent at the turn's end; a lost frame is refused as a declaration's own refusal is. A paced replay is as before.
+- crates/wz-capi-coop/src/tests: both opens tell a router the same declarations, a replay leaves in one frame or in as many as its batches need, and a replay whose frame is lost ends its link. The simulated stack refuses a datagram by its length.
+- docs/size/steps/open-engine-driven.md, section 8.4, and the step's register row.
+'''
+verification = '''
+- cargo test --lib: wz-capi-coop in the features of its engine leg with a refusal that excludes, 123 passed; by default with queries, listeners and interest answers, 187 passed; wz-session-core, the burst and window tests, 30 passed.
+- Two mutations: a replay that gathers nothing fails the test of the one frame, and a lost frame taken as told fails the test of the lost frame.
+- cargo clippy --all-targets -D warnings: wz-capi-coop by default, in the features of its engine leg and with a refusal that excludes; wz-session-core and wz-capi-c by default; wz-capi-pico in its rich multi-threaded form: clean.
+- size-verdict.sh over the four images against the merge base 607d0a48d1: nostd, api, pdef and ship +0 of flash, static RAM +0 in each.
+- land_preflight.py --tip: rc 0.
+'''
+carry = '''
+- What the step takes off the declarations of an open that returned is not measured.
+- An answer of several declarations to an interest still sends a frame for each; it can use the same window.
+'''
