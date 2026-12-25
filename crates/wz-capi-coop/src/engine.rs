@@ -3859,7 +3859,8 @@ pub(crate) struct Takes {
     /// send place and takes the session's lock.
     #[cfg(feature = "group")]
     pub(crate) group_looks: core::sync::atomic::AtomicUsize,
-    /// The sends on a face of a plain put written from the head its publisher's plain way made.
+    /// The sends on a face of a put a take kept, written from the head its publisher's plain way
+    /// made (`send_kept_on`).
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.

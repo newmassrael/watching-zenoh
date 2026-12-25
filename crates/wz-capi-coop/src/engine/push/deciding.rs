@@ -125,9 +125,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What a plan stands on counts the session's own subscribers, the queryables none
         // (`PlanInputs`), so a filter that counts queryables plans nothing.
         // What the record is made from, read in one place, so it is written once whichever way the
-        // put goes: its facts, the head it is written from, its plan while that stands, and
-        // whether it plans its way.
-        let (facts, head, planned, plans) = 'found: {
+        // put goes: its facts, its plan while that stands, and whether it plans its way.
+        let (facts, planned, plans) = 'found: {
             let plans = match (put.by, row) {
                 (PutBy::Bare(..), Some(row))
                     if row.plane() == Plane::Subscribers
@@ -152,7 +151,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             };
                             break 'found (
                                 PutFacts::Plain(own.unwrap_or(planned.params())),
-                                Some(planned.head()),
                                 Some(planned),
                                 false,
                             );
@@ -163,9 +161,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ => false,
             };
             // The way the row keeps, read once: what a bare put is sent from, read off the levels
-            // the row's facts word keeps, and the head any plain Put of the filter's entity is
-            // written from, one with options among them.
-            let head = row.and_then(|row| row.plain()).and_then(|way| way.head);
+            // the row's facts word keeps.
             let way = row.and_then(|row| row.plain_params());
             let bodied = row
                 .and_then(|row| row.plain())
@@ -192,7 +188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             return PutGoes::Unsent(Answer::NodesUnreached);
                         }
                     }
-                    break 'found (PutFacts::Options(opts), head, None, false);
+                    break 'found (PutFacts::Options(opts), None, false);
                 }
                 PutBy::Plain(params) => params,
                 // The way is read off the levels the row's facts word keeps, which the put rides
@@ -224,11 +220,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !params.destination.allows_remote() {
                 return PutGoes::Unsent(Answer::Through(key.keyexpr));
             }
-            (PutFacts::Plain(params), head, None, plans)
+            (PutFacts::Plain(params), None, plans)
         };
         if to_links && crate::engine::refuses_unlinked(core) {
             return PutGoes::Unsent(Answer::Unlinked);
         }
-        PutGoes::Sent(put.decided(key, facts, head, planned, plans))
+        // The head the plan of a put that plans its way is made of.
+        #[cfg(wz_prepared_puts)]
+        let head = row
+            .filter(|_| plans)
+            .and_then(|row| row.plain())
+            .and_then(|way| way.head);
+        PutGoes::Sent(put.decided(
+            key,
+            facts,
+            #[cfg(wz_prepared_puts)]
+            head,
+            planned,
+            plans,
+        ))
     }
 }
