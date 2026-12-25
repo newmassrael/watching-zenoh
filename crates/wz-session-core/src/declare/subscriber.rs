@@ -863,6 +863,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         self.0.limit_observers_to(quota);
     }
 
+    /// The holder's own observer of the subscribers declared ([`DeclSink::Own`]), which takes no row
+    /// of the installed ones.
+    pub fn own_observer_mut(&mut self) -> &mut D::Own {
+        self.0.own_observer_mut()
+    }
+
     /// Install an explicit [`DeclSink`] observer (the seam-native entry point; works on every
     /// profile). The `alloc`-only
     /// `on_subscriber_declared` wrapper funnels
