@@ -178,7 +178,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-10 | the marked turn is a pass of the pump over the rows the marks name, in the one walk of the rows (section 8.2) | `turn_marked` as a body of its own; the second loop over the rows | not estimated; the frames of 8.2 are its measure | not made here: `one-read-5b` makes one loop of the pump and the marked turn, which is this step |
 | ST-RX3-11 | a declared token's key is composed in the room that hands it out (section 8.2) | the room of a key in the frame of `read_token_view` | 256 B of stack **E** | not made here: main has it, made by the step that reads a peer's declaration (`6eccb9562eb`) |
 | ST-RX3-12 | a tick that ended silent owes its KeepAlive, and the one send of a turn pays it (section 8.1) | the second send of a KeepAlive in `read_due`, and the second ask of a held link in one turn | the 80 of nostd | made |
-| ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 84 instructions a subscription the key does not reach **M** | made |
+| ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 1,396 instructions a message on two keys in turn with sixteen subscriptions **M** | made |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | dropped: no lost cell is shown to move by it |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -249,9 +249,10 @@ ask at the run's first turn and at its foot.
 What pays it is where the growth was, the timers' turn. `read_due` held two sends of a KeepAlive, each compiled into it: the
 tick's, and that of one owed since the link had no room. Now a silent tick owes its KeepAlive and the turn's one send pays what is
 owed. The debt is taken before the send, so of two threads that judge one tick one sends, and it is put back where the link has
-no room. A held link is asked for once a turn, where the tick's refusal was followed by the owed one's. At `39031ca2ecd` against main
-`24aba89a32a` **M**: nostd -112, 106 of it in `read_due`, api -128 and pdef -128, 132 of each there; RAM +0 in the three.
-The nostd figure is 32 past the debt. ST-RX3-13 stands in the same tip and moves none of the three: no image keeps plans.
+no room. A held link is asked for once a turn, where the tick's refusal was followed by the owed one's. With ST-RX3-13 in the same tip, at `fc954babfa7`
+against main `319120f0588` **M**: nostd -144, 106 of it in `read_due` and 41 in the pin, which reads a row's fence after its
+reach; api -128 and pdef -128, 132 of each in `read_due`; RAM +0 in the three. Without the step of the pin nostd was -112,
+32 past the debt.
 
 **The arms said cold owe 316.** At `fdb4c193ee4` against main `57d5640d7da` **M**: pdef +316, api +316, nostd +0, RAM +0. Three
 bodies left the ones that called them, and the callers did not shrink by as much (api image, bytes):
@@ -590,8 +591,19 @@ than the target's.
 **The rows the plan names, and no other (ST-RX3-13, made).** The key's plan already named the rows its message reaches, and the
 pin walked the whole table all the same, to ask of each row whether the plan names it: 84 instructions a row **M**, 1,260 of the
 6,104 with fifteen rows the key does not reach. The walk now goes to the next place the plan names. No plan, no change: a key
-named by its text is matched against every row. The tables' own delivery takes the same step. What the pin costs now is not
-measured, and by the sum above it does not win the case by itself: 4,844 against 4,315 **E**.
+named by its text is matched against every row. The tables' own delivery takes the same step. At `39031ca2ecd` against main
+`24aba89a32a` **M**:
+
+| case | before | after | target |
+|---|---:|---:|---:|
+| one thread, a read each, two keys | 6,052 | 4,656 | 4,315 |
+| the same, fourteen keys | 6,118 **E** | 4,722 | 4,360 |
+| one thread, gathered, two keys | 3,380 | 2,028 | 1,190 |
+| threads, a read each, five keys | 7,028 | 5,592 | 3,751 |
+| a new key, one wildcard subscription, threads or not | 5,827 | 5,846 | 5,830 |
+
+The last row was a loss made by this step: a walk with no plan asked at every row whether it had one. Since `34b35f5acf1` the step
+is taken where the plan is read and in the arm of a planned reach, so that walk asks nothing for it. It is not measured since.
 
 **What a new key pays**, a key no plan holds, both builds **M**: the match of the two keys 451 (`keyexpr_walk`), 218
 (`chunk_relate`) and 214 (`relate`), the key's facts 179, and the check of its text 98. That case loses by 48 in one thread and by
