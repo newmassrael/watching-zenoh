@@ -1180,7 +1180,13 @@ and lies on the lines the declaration writes its row in. The six columns, their 
 the unwritten debts' unsafe reads are deleted, and the state keeps the sets of the rows told and gone
 alone. A view of a table does not name the part: a lent slot's place is told by its metadata, and a
 table that keeps its rows itself hands its view the bytes of a cell. A build that tells its one face as
-it declares has no part, and its images do not move for it.
+it declares has no part.
+
+A column packs what a slot pads: a told set is 136 B at 1,000 faces, and the 4 B of an id beside it
+take 8. A key expression's slot keeps no such id, as the head the slot already has holds it past the
+row's going; a write filter's slot has no head and keeps it. At that bound a slot's step goes from 48
+to 184 B for a key, from 192 to 400 for an entity and from 168 to 312 for a filter, the state loses
+109,888 B, and the block's rows end 800 B lower than before.
 
 **The engine does not fit, by about 140 B.**
 
