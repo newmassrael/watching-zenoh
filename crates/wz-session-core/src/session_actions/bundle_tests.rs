@@ -335,6 +335,59 @@ impl TimeSource for StillClock {
     }
 }
 
+/// A clock, in microseconds, that only the test that made it moves.
+#[cfg(any(
+    all(
+        feature = "paced-window",
+        feature = "codec-push",
+        target_has_atomic = "ptr"
+    ),
+    all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    )
+))]
+struct HandClock(Arc<AtomicU64>);
+
+#[cfg(any(
+    all(
+        feature = "paced-window",
+        feature = "codec-push",
+        target_has_atomic = "ptr"
+    ),
+    all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    )
+))]
+impl TimeSource for HandClock {
+    fn now_monotonic_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst) / 1000
+    }
+
+    fn now_monotonic_us(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
+        core::future::ready(())
+    }
+
+    fn timeout<F>(
+        &self,
+        _ms: u64,
+        fut: F,
+    ) -> impl Future<Output = Result<F::Output, TimeoutElapsed>> + Send + '_
+    where
+        F: Future + Send + 'static,
+        F::Output: Send,
+    {
+        NeverExpires(Box::pin(fut))
+    }
+}
+
 /// A link that takes every write and counts what the session asked of it.
 #[derive(Default)]
 struct CountingLink {
@@ -813,9 +866,19 @@ fn bundle_with_handshake_cookie(value: crate::policy::HandshakeCookie) -> Option
 /// `None` where the build's domain leaves it out.
 #[cfg(feature = "codec-open-body")]
 fn bundle_with_link_lease(value: crate::policy::LinkLease) -> Option<Bundle> {
+    bundle_keeping_alive(value, params().keep_alive)
+}
+
+/// [`bundle_with_link_lease`] whose session divides its lease as `keep_alive` says.
+#[cfg(feature = "codec-open-body")]
+fn bundle_keeping_alive(
+    value: crate::policy::LinkLease,
+    keep_alive: KeepAliveConf,
+) -> Option<Bundle> {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let mut params = params();
+    params.keep_alive = keep_alive;
     params.policy.select_link_lease(value).ok()?;
     let actions =
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
@@ -6216,9 +6279,10 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A spent fragment budget refuses a chain on a queue that credits its fragments, before any
-    /// of it leaves, and binds nothing on one that does not, whose chain leaves whole. Turned red
-    /// by `admit_chain` or the walk drawing a credit whatever the queue says (the second chain
-    /// refused), or by neither drawing one (the first chain leaves).
+    /// of it leaves and with no sequence number taken, which its peer would read as a hole, and
+    /// binds nothing on one that does not, whose chain leaves whole. Turned red by `admit_chain` or
+    /// the walk drawing a credit whatever the queue says (the second chain refused), by neither
+    /// drawing one (the first chain leaves), or by a refused chain that keeps the number it drew.
     #[cfg(feature = "tx-fragment-credit")]
     #[test]
     fn a_spent_budget_binds_only_a_queue_that_credits_its_fragments() {
@@ -6231,6 +6295,14 @@ mod chain_cut_without_a_stop_fragment {
             Some(Err(SendWireError::FragmentTxBudgetExhausted))
         );
         assert_eq!(crediting.held(), 0, "nothing of the chain left");
+        actions.set_fragment_tx_budget(usize::MAX);
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        // The second byte of a frame is its SN while it is below 128.
+        assert_eq!(
+            crediting.sent.lock().expect("the sends")[0][1],
+            0,
+            "the refused chain took no sequence number"
+        );
 
         let plain = CuttingLink::new(usize::MAX, usize::MAX);
         let actions = session_crediting(&plain, false);
@@ -9439,19 +9511,25 @@ mod facts_lock {
     /// A dialled link whose keepalive divides the adopted lease paces it by the smaller of its own
     /// lease and the one its peer advertised under either `link-lease` rule, so a peer holding it
     /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
-    /// The CONTROL is the lease the link holds its peer for under `peers`: the longer one.
+    /// One that divides its own lease paces by that alone, whatever its peer advertised. The
+    /// CONTROL is the lease the link holds its peer for under `peers`: the longer one.
     /// Turned red by a keepalive that divides the lease held for the peer
-    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone).
+    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone), or by one that
+    /// divides the other lease than its session says.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {
         use crate::policy::LinkLease;
-        let session = super::params();
-        let own = session.lease_ms;
+        use crate::session_init_params::KeepAliveConf;
+        let own = super::params().lease_ms;
         let mut read = 0;
+        let rules = [LinkLease::Peers, LinkLease::DiallerAdopts];
         for advertised in [own / 2, own * 2] {
-            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
+            for (value, keep_alive) in rules
+                .into_iter()
+                .flat_map(|value| [KeepAliveConf::PICO, KeepAliveConf::ZENOH].map(|k| (value, k)))
+            {
+                let Some((actions, _link)) = super::bundle_keeping_alive(value, keep_alive) else {
                     continue;
                 };
                 read += 1;
@@ -9463,10 +9541,15 @@ mod facts_lock {
                         "CONTROL: the peer held for its own"
                     );
                 }
+                let divided = if keep_alive == KeepAliveConf::PICO {
+                    advertised.min(own)
+                } else {
+                    own
+                };
                 assert_eq!(
                     actions.keepalive_interval_ms(),
-                    session.keep_alive.interval_ms(own, advertised.min(own)),
-                    "{value:?}: {advertised}"
+                    divided / u64::from(keep_alive.per_lease),
+                    "{value:?}: {advertised}, {keep_alive:?}"
                 );
             }
         }
@@ -11759,8 +11842,8 @@ mod link_stamps {
         );
     }
 
-    /// A link with a writer queue that has written nothing yet, and a carriage of its own for
-    /// best-effort frames, handed each frame as bytes (`wz_emits_bytes`).
+    /// A link with a writer queue, and a carriage of its own for best-effort frames, handed each
+    /// frame as bytes (`wz_emits_bytes`).
     #[cfg(all(
         feature = "transport-keepalive",
         feature = "link-wire-reports",
@@ -11768,8 +11851,11 @@ mod link_stamps {
     ))]
     #[derive(Default)]
     struct QueuedLink {
-        /// How many writes the session handed the link.
-        written: core::sync::atomic::AtomicUsize,
+        /// The writes the session handed the link: reliable, then best-effort.
+        written: [core::sync::atomic::AtomicUsize; 2],
+        /// How long ago its writer last finished a write, in milliseconds: empty while it wrote
+        /// nothing.
+        wrote_ms_ago: std::sync::OnceLock<u64>,
     }
 
     #[cfg(all(
@@ -11781,10 +11867,10 @@ mod link_stamps {
         fn send_blocking(
             &self,
             _bytes: &[u8],
-            _reliability: crate::reliability::Reliability,
+            reliability: crate::reliability::Reliability,
         ) -> crate::link::LinkSendOutcome {
-            self.written
-                .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+            let class = matches!(reliability, crate::reliability::Reliability::BestEffort);
+            self.written[usize::from(class)].fetch_add(1, core::sync::atomic::Ordering::SeqCst);
             crate::link::LinkSendOutcome::Sent
         }
 
@@ -11797,7 +11883,7 @@ mod link_stamps {
         }
 
         fn ms_since_wire_write(&self) -> Option<u64> {
-            None
+            self.wrote_ms_ago.get().copied()
         }
 
         fn carries_apart(&self, class: crate::reliability::Reliability) -> bool {
@@ -11808,7 +11894,8 @@ mod link_stamps {
     /// With `link-wire-reports`, a link that queues its writes is marked by a control frame alone,
     /// a frame of the class it carries apart marks nothing, and each carriage's keepalive falls due
     /// by its own writes: one judge at the end of the first tick sends one keepalive on the link
-    /// and one on its companion. Turned red by a build with the feature that marks the line for a
+    /// and one on its companion, and one at the end of the next, in which the link spoke, one on
+    /// its companion alone. Turned red by a build with the feature that marks the line for a
     /// queued data frame or for a frame carried apart, or that sends no companion keepalive.
     #[cfg(all(
         feature = "transport-keepalive",
@@ -11870,7 +11957,8 @@ mod link_stamps {
             Some(interval),
             "both lines fall due together"
         );
-        let before = link.written.load(Ordering::SeqCst);
+        let written = || link.written.each_ref().map(|n| n.swap(0, Ordering::SeqCst));
+        written();
         assert_eq!(
             crate::drive::judge_keepalive(
                 &*actions,
@@ -11881,9 +11969,66 @@ mod link_stamps {
             K::Emitted
         );
         assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            before + 2,
+            written(),
+            [1, 1],
             "one keepalive on the link and one on its companion"
+        );
+        actions.link.tx.transmitted.mark();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 2 * interval),
+            K::Emitted
+        );
+        assert_eq!(
+            written(),
+            [0, 1],
+            "a control frame on the link in the tick stands in for its keepalive, not its companion's"
+        );
+    }
+
+    /// The silence of a link that queues its writes counts from the last write its writer
+    /// finished, an elapsed time put on the session's clock: the keepalive falls due an interval
+    /// after that write, whatever tick it came in. CONTROL: before any write the due counts from
+    /// the tick. Turned red by a due that reads the tick alone, or that takes the link's elapsed
+    /// time for a time of the session's clock.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
+    #[test]
+    fn a_queued_links_silence_counts_from_the_write_it_last_finished() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let now_us = Arc::new(AtomicU64::new(1_000_000));
+        let link = Arc::new(QueuedLink::default());
+        let sink: Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            super::SessionLinkActions::<super::PlainRuntime, super::HandClock>::new_generic(
+                sink,
+                super::params(),
+                super::HandClock(Arc::clone(&now_us)),
+            )
+            .expect("the heap has room");
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 1_000),
+            K::Emitted,
+            "the opening tick ends at the establishment"
+        );
+        let interval = actions.keepalive_interval_ms();
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(1_000 + interval),
+            "CONTROL: nothing written yet"
+        );
+        now_us.store(1_500_000, Ordering::SeqCst);
+        link.wrote_ms_ago.set(200).expect("the link wrote nothing");
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(1_300 + interval),
+            "an interval after the write that ended at 1300"
         );
     }
 }
@@ -13405,7 +13550,7 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_query_of_a_kept_datagram_is_left_and_the_walk_ends_there() {
-        use crate::driver_loop::{AskPlace, EventSink, InPlaceRecord};
+        use crate::driver_loop::{AskPlace, AskRoom, EventSink, InPlaceRecord};
         use alloc::vec::Vec;
 
         struct Later {
@@ -13478,10 +13623,11 @@ mod unicast_transport {
                     slot.write(())
                 })
                 .expect("built");
+            let mut room = AskRoom::new();
             let mut host = Later {
-                // SAFETY: `datagram` outlives the host and is written by nothing, and
-                // `hand_asked` hands what is left.
-                place: Some(unsafe { AskPlace::after_take() }),
+                // SAFETY: `datagram` outlives the host and is written by nothing, as `room` is by
+                // nothing but the place, and `hand_asked` hands what is left.
+                place: Some(unsafe { AskPlace::after_take(core::ptr::NonNull::from(&mut room)) }),
                 handed: Vec::new(),
                 events: 0,
                 lent: false,
@@ -15580,6 +15726,56 @@ mod room_ask {
         assert_eq!(actions.room_ask(), RoomAsk::Spent);
     }
 
+    /// A blocking sender's wait for its link's room, asked ahead of its send
+    /// (`SessionLinkActions::wait_for_wire_room`), settles nothing: a link with none answers that
+    /// the wait was spent, and the send then made as one whose wait was spent settles the expiry,
+    /// which closes the session. Once that close is ordered the wait asks the link nothing. Neither
+    /// writes a byte. CONTROL: a link with room is sent to, and closes nothing. Turned red by a wait
+    /// that answers room on a full link, or by an expiry the wait settles as well.
+    #[cfg(feature = "declare-keyexpr")]
+    #[test]
+    fn a_wait_for_room_ahead_of_a_send_leaves_its_expiry_to_the_spent_send() {
+        let roomy = session(&RoomLink::new(true));
+        assert!(
+            roomy.wait_for_wire_room(Priority::DEFAULT),
+            "CONTROL: a link with room is sent to"
+        );
+        assert!(!roomy.congestion_close_ordered(), "CONTROL");
+
+        let link = RoomLink::new(false);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.tx_queue.expiry_keeps_session = false;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert!(
+            !actions.wait_for_wire_room(Priority::DEFAULT),
+            "the wait was spent"
+        );
+        assert!(
+            !actions.congestion_close_ordered(),
+            "the wait settles nothing"
+        );
+        actions.set_room_ask(RoomAsk::Spent);
+        actions
+            .send_declare_keyexpr(1, "home/k")
+            .expect("a session that closes tells its sender nothing");
+        assert!(
+            actions.congestion_close_ordered(),
+            "the send whose wait was spent settles the expiry"
+        );
+        let asked = link.asked();
+        assert!(!asked.is_empty(), "CONTROL: the link was asked for room");
+        assert!(
+            actions.wait_for_wire_room(Priority::DEFAULT),
+            "a send behind an ordered close answers for itself"
+        );
+        assert_eq!(link.asked(), asked, "and its wait asks the link nothing");
+        assert!(link.sent().is_empty(), "nothing was written");
+    }
+
     /// A session whose sends end in their call asks as one that waits, whatever way its owner
     /// names: a put its link has no room for waits its whole wait there and is answered as that
     /// wait's drop, and none is handed back to a sender that never comes back. Turned red by
@@ -16031,11 +16227,48 @@ mod room_ask {
         );
         actions.set_room_ask(RoomAsk::Spent);
         assert_eq!(put(), Some(Err(SendWireError::Expired)), "its expiry");
+        let droppable = self::put(&actions, 1);
+        assert_eq!(droppable, Some(Ok(())), "a put that may be dropped is");
         assert!(link.sent().is_empty(), "nothing left");
+        assert!(!actions.congestion_close_ordered(), "nor closed anything");
         actions.set_room_ask(RoomAsk::Tries);
         actions.hold_sends(false);
         assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
         assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A block-first put on a session that holds its sends goes to the runtime's hand-off as on any
+    /// other, and what the hand-off pushes meets the hold itself: nothing leaves. Turned red by a
+    /// hold that answers a block-first put as one that may not wait, or that lets its push pass.
+    #[cfg(all(
+        feature = "codec-linkstate",
+        feature = "pubsub-qos",
+        feature = "transport-fragmentation",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_block_first_put_on_a_session_that_holds_its_sends_is_handed_off() {
+        use super::locks;
+        let first = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::BlockFirst,
+            false,
+        );
+        let link = RoomLink::new(true);
+        let actions = session_expiring(&link, true);
+        let jobs = Arc::new(locks::Mutex::new(Vec::new()));
+        let handed = Arc::clone(&jobs);
+        actions.install_block_first_handoff(alloc::boxed::Box::new(move |job| {
+            locks::take(&handed).push(job);
+        }));
+        for held in [true, false] {
+            actions.hold_sends(held);
+            let put = actions.send_plain_put_qos(key(), b"v", Some(first), SEND);
+            assert_eq!(put, Some(Ok(())), "held {held}");
+            let job = locks::take(&jobs).pop();
+            actions.run_block_first_job(job.expect("the put was handed off"));
+            assert_eq!(link.sent().len(), usize::from(!held), "held {held}");
+        }
     }
 
     /// A chain that left in part before the sends were held goes on to its end, as its peer reads
@@ -19038,35 +19271,6 @@ mod linkstate_list_send {
 mod paced_window {
     use super::*;
 
-    /// A clock, in microseconds, that only the test that made it moves.
-    struct HandClock(Arc<AtomicU64>);
-
-    impl TimeSource for HandClock {
-        fn now_monotonic_ms(&self) -> u64 {
-            self.0.load(Ordering::SeqCst) / 1000
-        }
-
-        fn now_monotonic_us(&self) -> u64 {
-            self.0.load(Ordering::SeqCst)
-        }
-
-        fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
-            core::future::ready(())
-        }
-
-        fn timeout<F>(
-            &self,
-            _ms: u64,
-            fut: F,
-        ) -> impl Future<Output = Result<F::Output, TimeoutElapsed>> + Send + '_
-        where
-            F: Future + Send + 'static,
-            F::Output: Send,
-        {
-            NeverExpires(Box::pin(fut))
-        }
-    }
-
     /// An established session of `link` whose window batches, over a clock of its own, which comes
     /// back beside it; `state` is asked of the session before it is established.
     fn paced(
@@ -20364,6 +20568,37 @@ mod retraction_naming {
             assert_eq!(lost_of(false, window, pair()), 0, "written");
             assert_eq!(lost_of(true, window, None), 1, "CONTROL: one message");
             assert_eq!(lost_of(true, window, pair()), 2, "in a window: {window}");
+        }
+    }
+
+    /// A pair sent on a session that holds its sends, whose wait closes the session, is two messages
+    /// lost, as one its link had no room for is. The CONTROL is the entity's message alone. Turned
+    /// red by a held pair counted as one message (`SessionLinkActions::answer_held_back`).
+    #[cfg(all(
+        wz_key_beside,
+        feature = "link-loss-count",
+        feature = "codec-linkstate"
+    ))]
+    #[test]
+    fn a_pair_a_session_holds_back_is_two_messages_lost() {
+        let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
+        for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
+            // An expiry that keeps the session tells the sender instead, and loses nothing.
+            let mut params = params();
+            params.tx_queue.expiry_keeps_session = false;
+            let link = Arc::new(KeptLink::default());
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = Actions::new_generic(sink, params, StillClock).expect("room");
+            actions.enter_established();
+            let before = actions.link_messages_lost_at(0).expect("one link");
+            let from = taken(&link);
+            actions.hold_sends(true);
+            let kind = DeclaredKind::Token;
+            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            assert_eq!(sent, Ok(()), "answered as sent");
+            assert_eq!(taken(&link), from, "and on no wire");
+            let now = actions.link_messages_lost_at(0).expect("one link");
+            assert_eq!(now - before, lost, "lost");
         }
     }
 

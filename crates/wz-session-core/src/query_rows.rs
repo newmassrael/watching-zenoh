@@ -364,9 +364,30 @@ impl<P: Storage> FinalHolds<P> {
     /// projection dispatched after its lent form was refused) holds the row it holds already, and
     /// nothing more.
     pub fn arrive(&mut self, generation: u64, rid: RequestId, at: usize) -> bool {
-        if self.at(generation, rid).is_some() {
+        self.arrive_answering(generation, rid, at, None, QosLevel::DEFAULT)
+    }
+
+    /// [`Self::arrive`] for a Request of `qos`, a query's with the replies its parameters accept
+    /// (`accept`, none for a publication): what each reply to it is built from is written as its
+    /// row is ([`Self::answering`]).
+    pub fn arrive_answering(
+        &mut self,
+        generation: u64,
+        rid: RequestId,
+        at: usize,
+        accept: Option<ReplyKeyExpr>,
+        qos: QosLevel,
+    ) -> bool {
+        let any_key = matches!(accept, Some(ReplyKeyExpr::Any));
+        if let Some(row) = self.row(generation, rid) {
+            if accept.is_some() {
+                row.qos = qos;
+                row.marks.set(Marks::ANY_KEY, any_key);
+            }
             return true;
         }
+        let mut marks = Marks::default();
+        marks.set(Marks::ANY_KEY, any_key);
         // Where the policy's tables hold no values (the region policy's, whose tables keep no
         // stage of a peer's) no row is taken, as where every row is.
         let taken = self
@@ -381,9 +402,9 @@ impl<P: Storage> FinalHolds<P> {
                         at: u16::try_from(at).unwrap_or(u16::MAX),
                         holds: 1,
                         keeps: 0,
-                        qos: QosLevel::DEFAULT,
+                        qos,
                         due: QosLevel::DEFAULT,
-                        marks: Marks::default(),
+                        marks,
                     },
                 }),
                 Ok(true)

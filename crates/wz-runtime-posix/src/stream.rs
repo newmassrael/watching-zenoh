@@ -662,7 +662,11 @@ impl StreamSocket for PosixTcpSocket {
         (room, crate::PosixClock.now_us().saturating_sub(started))
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, PosixNetError> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, PosixNetError> {
         // SAFETY: `buf` is live and writable for its length.
         let got = unsafe {
             libc::recv(
@@ -716,6 +720,39 @@ impl StreamSocket for PosixTcpSocket {
         // SAFETY: plain system call on this socket's own descriptor. A stream already shut is
         // not an error worth reporting here: the link is ending either way.
         unsafe { libc::shutdown(self.fd, libc::SHUT_WR) };
+    }
+
+    // The bytes the peer's stack has not acknowledged, which Linux counts with the end of the stream
+    // as one more: that one alone is no byte the peer could lose. A socket that tells no count is
+    // read as holding some, as one of a platform asked nothing here is.
+    fn holds_sent(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let mut held: c_int = 0;
+            // SAFETY: `held` is a live, writable `c_int`, which the request writes.
+            let rc = unsafe { libc::ioctl(self.fd, libc::TIOCOUTQ, &mut held as *mut c_int) };
+            rc != 0 || held > 1
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut held: c_int = 0;
+            let mut length = core::mem::size_of::<c_int>() as libc::socklen_t;
+            // SAFETY: `held` and `length` are live and writable, and `length` is `held`'s size.
+            let rc = unsafe {
+                libc::getsockopt(
+                    self.fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_NWRITE,
+                    (&mut held as *mut c_int).cast(),
+                    &mut length,
+                )
+            };
+            rc != 0 || held > 0
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        {
+            true
+        }
     }
 
     wz_runtime_coop::with_heap_link_seams! {

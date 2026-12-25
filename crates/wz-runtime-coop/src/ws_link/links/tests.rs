@@ -59,7 +59,11 @@ impl StreamSocket for Conn {
         (false, timeout_us)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, ()> {
         let mut inbox = self.0.inbox.borrow_mut();
         if inbox.is_empty() {
             return Ok(None);

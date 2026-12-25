@@ -42,10 +42,6 @@ rustls = { workspace = true, features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The panic hook the tests of `tests/system` read the end of a process by.
-[dev-dependencies]
-wz-test-panics = { path = "../wz-test-panics" }
-
 [features]
 # The certificate and rustls config fixtures of the TLS tests.
 tls-fixtures = ["dep:rcgen", "dep:rustls"]

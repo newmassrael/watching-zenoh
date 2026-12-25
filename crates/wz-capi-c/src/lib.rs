@@ -385,6 +385,20 @@ pub mod session_step;
     feature = "session-step"
 ))]
 mod sim_world;
+// What the sessions of the simulated world allocate after they open, by operation family.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "config-drive",
+    feature = "session-step",
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "liveliness-get",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+mod heap_after_open;
 // The program's own size of a struct it hands a door or has one fill.
 #[cfg(any(
     feature = "app-transport",
