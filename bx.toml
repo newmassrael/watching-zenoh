@@ -2125,11 +2125,11 @@ cache = true
 # outputs of `abi-file`, which reads `deploy/**` and so runs after this. Nor is one `deploy/*/...`: bx
 # reads it as going below the files other derives write in deploy/, so every round called this, and
 # `regen-codegen` with it (derive_outputs_gate.py, `below_file_findings`). The locks are read as well
-# as written, so a merge still resolves one both sides moved ([land.merge.derived]). `cache = true`:
-# `xtask/Cargo.lock` is an input of `regen-codegen`, and bx serves an action of a chain from its key
-# alone (derive_outputs_gate.py, `chain_findings`).
+# as written, so a merge still resolves one both sides moved ([land.merge.derived]).
+#
+# xtask's lock is `xtask-lock`'s, below.
 [actions.cargo-locks]
-run = "python3 -I scripts/lib/cargo_locks.py --write"
+run = "python3 -I scripts/lib/cargo_locks.py --write --but xtask/Cargo.lock"
 inputs = [
     ".cargo/config.toml",
     "Cargo.toml",
@@ -2155,7 +2155,6 @@ inputs = [
     "vendor/sce/*/Cargo.toml",
     "vendor/sce/backends/rust/*/Cargo.toml",
     "vendor/sce/rust-toolchain.toml",
-    "xtask/Cargo.toml",
     "conformance/differential-coop/Cargo.lock",
     "conformance/differential-shm/Cargo.lock",
     "conformance/differential/Cargo.lock",
@@ -2179,7 +2178,6 @@ inputs = [
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
-    "xtask/Cargo.lock",
     "scripts/lib/cargo_locks.py",
     "scripts/lib/derived_merge.py",
     "scripts/lib/git_tree.py",
@@ -2212,8 +2210,40 @@ outputs = [
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
-    "xtask/Cargo.lock",
 ]
+cache = true
+
+# THE LOCK OF XTASK, which builds the generated Rust, is an action of its own: `regen-codegen` reads it, so
+# it runs after whatever writes it and is called by all that calls that (bx RFC 0024, 4.5d). xtask reads
+# these manifests and no other crate's, so another crate's manifest generates no code again.
+# `cache = true`: bx serves an action of a chain from its key alone (derive_outputs_gate.py,
+# `chain_findings`).
+[actions.xtask-lock]
+run = "python3 -I scripts/lib/cargo_locks.py --write xtask/Cargo.lock"
+inputs = [
+    ".cargo/config.toml",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-switchboard-codegen/Cargo.toml",
+    "crates/wz-switchboard-schema/Cargo.toml",
+    "third-party/*/Cargo.toml",
+    "vendor/sce/.cargo/config.toml",
+    "vendor/sce/Cargo.toml",
+    "vendor/sce/*/Cargo.toml",
+    "vendor/sce/backends/rust/*/Cargo.toml",
+    "vendor/sce/rust-toolchain.toml",
+    "xtask/Cargo.toml",
+    "xtask/Cargo.lock",
+    "scripts/lib/cargo_locks.py",
+    "scripts/lib/derived_merge.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/pinning_layout.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/wz_config.py",
+]
+outputs = ["xtask/Cargo.lock"]
 cache = true
 
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
@@ -2362,7 +2392,8 @@ priority = "measurement"
 # `formal-transport-models`, whose document is one of those machines.
 #
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
-# `cargo-locks` writes locks, one of them (xtask's) an input of `regen-codegen`, which runs after it.
+# `xtask-lock` writes the lock `regen-codegen` builds by, so that one runs after it; `cargo-locks` writes
+# the others, which no other derive reads.
 #
 # `window_max` is 2 (owner, 2026-12-24): a round judges the whole batch and the half of it at once, so
 # a batch red past its half still lands the half. With 1, three batches in a row were red or withdrawn
@@ -2422,7 +2453,7 @@ remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
                   "opcount-file", "counts-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
-                  "cargo-locks"]
+                  "cargo-locks", "xtask-lock"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
