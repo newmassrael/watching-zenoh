@@ -8481,10 +8481,10 @@ pub(super) unsafe fn inline_face_places<
 enum FaceStep {
     /// Stepped with no look, its look not due.
     Quiet {
-        /// Until when the row rests on its link's input alone (`Session::rests_until`), read of a
-        /// row its marks named and 0 of any other.
+        /// The due of the row's life, as the step read it: what `Session::rests_until` is asked
+        /// by, with no second read of it.
         #[cfg(any(feature = "listen", feature = "group"))]
-        until_us: u64,
+        life_us: u64,
     },
     /// Looked at: what the turn's last look came to.
     Looked(Looked),
@@ -10126,9 +10126,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.face_passes.fetch_add(1, Ordering::Relaxed);
             match self.row_turn(face, &mut self.seat_slot(face).0, &mut walk, &pass) {
-                Some(FaceStep::Quiet { until_us }) => {
+                Some(FaceStep::Quiet { life_us }) => {
                     read_us = Some(pass.now_us);
-                    due_us = due_us.min(until_us);
+                    due_us = due_us.min(self.rests_until(face, life_us));
                 }
                 Some(FaceStep::Looked(Looked::At { now_us })) => {
                     cold_path();
@@ -14404,20 +14404,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
         Some(RowStepped::Turned(FaceStep::Quiet {
             #[cfg(any(feature = "listen", feature = "group"))]
-            until_us: if pass.marked {
-                self.rests_until(face, life_us)
-            } else {
-                0
-            },
+            life_us,
         }))
     }
 
-    /// Until when the row `face`, whose step owed its life no look and is made under its read slot,
-    /// rests on its link's input alone: the earliest of its life's due, `life_us`, its pump's and its
-    /// link's; 0, an instant that came, where it does not rest: its link owes a step or is waited on
-    /// for more, does not stand established, or is held back by the router, which lets it go from
-    /// any thread. A due to be read anew is an instant that came as well, since the reading of it
-    /// takes the slot this step holds (`DirectFace::read_word`).
+    /// Until when the row `face`, whose step owed its life no look, rests on its link's input alone:
+    /// the earliest of its life's due, `life_us`, its pump's and its link's; 0, an instant that came,
+    /// where it does not rest: its link owes a step or is waited on for more, does not stand
+    /// established, or is held back by the router, which lets it go from any thread. A due to be read
+    /// anew is an instant that came as well: reading it is a look, which the next step makes.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
     fn rests_until(&self, face: &DirectFace<L, C, Abi>, life_us: u64) -> u64 {
