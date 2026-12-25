@@ -15868,6 +15868,34 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7489": {
+      "decision_summary": "The eight wz-e2e binaries and their harness run on the host's cooperative engine, one session stepped by one thread, in place of the tokio session's acceptor and dialler loops. What a binary must see of its peer before it speaks is read off the session between steps, so no order of two tasks decides a leg. The facade's unicast accept, open, matching and declaration watch reach that engine, which they did not. Layer E2 builds each binary by a command of its own: built in one command the six shared one feature resolution, and each leg ran the union of their planes in place of the subset its binary pins.",
+      "changes_bullets": [
+        "crates/wz-e2e-harness/src/lib.rs: one run on wz::capi_coop; run_main, run_acceptor_e2e, run_initiator_e2e, run_silent_acceptor_e2e, AbortOnDrop, OpenedE2e, process_zid with its test, session_init_params and shutdown_signal are deleted",
+        "crates/wz-e2e-admin-probe/src/main.rs, crates/wz-e2e-declare-observer/src/main.rs, crates/wz-e2e-liveliness/src/main.rs, crates/wz-e2e-liveliness-token/src/main.rs, crates/wz-e2e-pubsub/src/main.rs, crates/wz-e2e-queryable/src/main.rs, crates/wz-e2e-silent-peer/src/main.rs, crates/wz-e2e-zget/src/main.rs: each states what it declares and what it does between steps",
+        "crates/wz/Cargo.toml: session-unicast-accept, session-unicast-open, session-matching and zenoh-declaration-watch reach wz-capi-coop, the answer to a peer's Interest among them; runtime-coop-host lays each session out from its document",
+        "crates/wz-capi-coop/src/engine/replay.rs: ExprId is imported where a row names it, so an engine that answers Interests with no put, get or group compiles",
+        "crates/wz-session-core: the express drain's condition is stated once (another lane's commit, picked with its Change-Id)",
+        "scripts/run-ci.sh: Layer E2 and the consolidation leg of Layer Z build each binary alone",
+        "deploy/mcu-session-acceptor/Cargo.lock, deploy/zephyr-app/rust/Cargo.lock: a line each for wz-capi-coop, which a lockfile lists for a weak dependency feature; cargo tree shows neither image compiles it",
+        "docs/design/tokio-engine-exit.md: the row tool-e2e-binaries is done, and waited on no other row"
+      ],
+      "verification_bullets": [
+        "Layer E2's six round trips against zenoh-pico pass; the silent peer's timeout test passes on both engines of a demo built with engine-coop, the admin probe's node registry test and the consolidation byte test against pico pass",
+        "red once each: the silent peer letting go of its query ends the get at 50 ms on both engines; a Put sent before the match reaches nobody; an accept that does not reach interest-answer leaves pico's liveliness get unanswered",
+        "clippy with warnings denied: the nine e2e crates, wz, wz-capi-coop in its default and all-features forms, wz-integration-tests",
+        "cargo check of the facade on the cooperative engine in the ten consumer-plane forms",
+        "the door's judgment of the tip alone (land_preflight --tip) answers 0",
+        "not run: whole suites, the lanes, the two timeout tests that read a config file, the other admin probe tests, wz-runtime-tokio (one comment)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tool-footprint-probe is next; the probe's codecs whose floors its commit must read again on the cooperative engine: 12 (frame, fragment, init-body, open-body, close, push, declare, request, response, response-final, scout, hello)",
+        "codec-declare, request and response become the engine's features in tips of their own"
+      ]
     }
   },
   "inventory_entries": {
