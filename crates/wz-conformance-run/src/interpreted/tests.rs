@@ -144,6 +144,8 @@ enum Fault {
     EndsUnsaid,
     /// It names an undeclared subscriber by no key expression, which it need not.
     UndeclaresById,
+    /// It names an undeclared subscriber by the key expression that names no key.
+    UndeclaresEmptyKey,
     /// It undeclares another subscriber than its user did.
     UndeclaresOther,
     /// It undeclares a subscriber with the key expression of another.
@@ -634,6 +636,10 @@ impl Implementation {
         match self.fault {
             Fault::UndeclaresUnsaid => {}
             Fault::UndeclaresById => self.frames(now, &[0x1e, 0x03, id]),
+            // The flag M, no scope and no text.
+            Fault::UndeclaresEmptyKey => {
+                self.frames(now, &[0x1e, 0x83, id, 0x5f, 0x02, 0x02, 0]);
+            }
             Fault::UndeclaresAll => {
                 for id in ids {
                     self.frames(now, &[0x1e, 0x03, id]);
@@ -1283,6 +1289,7 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::None, Verdict::Pass),
             (Fault::NamesWhole, Verdict::Pass),
             (Fault::UndeclaresById, Verdict::Pass),
+            (Fault::UndeclaresEmptyKey, Verdict::Pass),
             (Fault::UndeclaresOther, Verdict::Fail),
             (Fault::UndeclaresOtherKey, Verdict::Fail),
             (Fault::UndeclaresUnsaid, Verdict::Fail),

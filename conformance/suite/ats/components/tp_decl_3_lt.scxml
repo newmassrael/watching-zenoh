@@ -8,7 +8,8 @@
   tester declares a subscriber on a/b and one on c/d, whose ids the lower tester reads off their
   declarations, and undeclares the first. The client must send one undeclaration of a subscriber, of
   the id of the declaration on a/b; the wire expression it may carry must stand for a/b, whether
-  written whole or after an expression the client declared for either subscriber.
+  written whole or after an expression the client declared for either subscriber. One of the scope 0
+  with no suffix names no key, and is as good as none.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -331,7 +332,9 @@
                 <if cond="network.arm.declaration.arm.extensions !== null">
                   <foreach array="network.arm.declaration.arm.extensions.value" item="extension">
                     <if cond="extension.arm.arm === undecl_ext_entry_arm_tag.ext_wire_expr">
-                      <assign location="keyed" expr="true"/>
+                      <if cond="extension.arm.wire_expr.scope !== 0 || extension.arm.wire_expr.suffix !== null">
+                        <assign location="keyed" expr="true"/>
+                      </if>
                       <if cond="extension.arm.wire_expr.scope === 0 &amp;&amp; extension.arm.wire_expr.suffix !== null">
                         <assign location="undone_key" expr="extension.arm.wire_expr.suffix.value"/>
                       </if>
