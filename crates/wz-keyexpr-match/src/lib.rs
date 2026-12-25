@@ -249,8 +249,8 @@ impl KeyFacts {
 }
 
 /// A key asked against one pattern after another, its [`KeyFacts`] read the first time an answer
-/// needs them and kept for the rest: an arriving key is matched against the pattern of every
-/// subscriber or queryable, and most answers need nothing of the key but its text.
+/// needs them and kept for the rest: an arriving key is matched against every row's pattern, and
+/// most answers need nothing of the key but its text.
 #[derive(Debug, Clone)]
 pub struct AskedKey<'k> {
     text: &'k str,
