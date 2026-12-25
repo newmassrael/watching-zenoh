@@ -34,6 +34,8 @@ mod apart;
 mod base_tree;
 mod brings;
 mod change;
+#[cfg(test)]
+mod code;
 mod counts;
 mod decl;
 mod gate;
@@ -48,9 +50,12 @@ mod unmodeled_locks;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::sync::Arc;
 
 use gate::{default_args, traced_main, Context, Gate, Origin, Report};
 use kept::KeptReports;
+use wz_corpus::readings::Readings;
+use wz_corpus::records::Records;
 use wz_corpus::Read;
 
 const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
@@ -68,6 +73,18 @@ a gate is named by its Python module; `wz-verify list` names them all";
 /// The digest of the sources this was built from, which `scripts/wz-verify.sh` gives its build and
 /// asks of a binary before it keeps or runs it.
 const SOURCES: Option<&str> = option_env!("WZ_VERIFY_SOURCES");
+
+/// By what a gate's words are kept; None in a build `scripts/wz-verify.sh` did not make, which keeps
+/// nothing.
+fn code() -> Option<kept::Code> {
+    SOURCES.map(|_| gates::code_of as kept::Code)
+}
+
+/// The machine's readings of the grammar, by the reader this binary has; None where it keeps nothing.
+fn readings() -> Option<Arc<Readings>> {
+    let records = SOURCES.and_then(|_| Records::of_this_machine("rust-readings"))?;
+    Some(Arc::new(Readings::new(records, gates::READER)))
+}
 
 fn main() -> ExitCode {
     ExitCode::from(cli(std::env::args().skip(1).collect()))
@@ -120,33 +137,43 @@ fn cli(args: Vec<String>) -> u8 {
             &root,
             gates::ALL,
             &rest,
-            counts::Kept::of_this_machine(SOURCES),
+            code().and_then(|code| counts::Kept::of_this_machine(code, readings()?)),
         ));
     }
-    let cx = Context::new(root).keeping();
+    let readings = readings();
+    let cx = Context::new(root).keeping(readings.clone());
+    let code = answer(&cx, &command, &rest);
+    if let Some(readings) = readings {
+        readings.keep();
+    }
+    code
+}
+
+/// The exit code of the command, or the gate, `command` over the tree of `cx`.
+fn answer(cx: &Context, command: &str, rest: &[String]) -> u8 {
     if command == "run" {
-        return run(&cx, &rest);
+        return run(cx, rest);
     }
     if command == "brings" || command == "ask" {
-        let reports = KeptReports::of_this_machine(&cx, SOURCES);
+        let reports = KeptReports::of_this_machine(cx, code());
         let code = emit(if command == "ask" {
-            brings::ask(gates::ALL, &rest, &reports)
+            brings::ask(gates::ALL, rest, &reports)
         } else {
-            brings::command(&cx, gates::ALL, &rest, &reports)
+            brings::command(cx, gates::ALL, rest, &reports)
         });
         reports.keep();
         return code;
     }
     if command == "parity" {
-        return parity::command(&cx, gates::ALL, &rest);
+        return parity::command(cx, gates::ALL, rest);
     }
     if command == "trace" {
-        return trace(&cx, &rest);
+        return trace(cx, rest);
     }
-    match gate(&command) {
+    match gate(command) {
         Some(gate) => {
-            let reports = KeptReports::of_this_machine(&cx, SOURCES);
-            let code = emit(reports.main(gate, &rest));
+            let reports = KeptReports::of_this_machine(cx, code());
+            let code = emit(reports.main(gate, rest));
             reports.keep();
             code
         }
@@ -213,7 +240,7 @@ fn run(cx: &Context, names: &[String]) -> u8 {
             None => return usage_error("wz-verify run", &format!("no gate is called {name}")),
         }
     }
-    let reports = KeptReports::of_this_machine(cx, SOURCES);
+    let reports = KeptReports::of_this_machine(cx, code());
     let code = gates
         .into_iter()
         .map(|gate| emit(reports.main(gate, &default_args(gate))))

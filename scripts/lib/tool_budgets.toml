@@ -519,6 +519,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."derive_rehearsal.py"]
+mem_mb = 512
+where = "local"
+
+[tool."derive_rehearsal.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."derived_merge.py"]
 mem_mb = 512
 where = "local"

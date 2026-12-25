@@ -307,9 +307,9 @@ where
         }
     }
 
-    // The stack beside is handed the text its stream may be sized by; a `dtls/` endpoint's keys
+    // The stack beside is handed the text that states its socket's options; a `dtls/` endpoint's keys
     // are the host's, read where it binds the port.
-    #[cfg(feature = "stream-socket-buffers")]
+    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
     fn open_listener_for(
         &self,
         at: Locator,
