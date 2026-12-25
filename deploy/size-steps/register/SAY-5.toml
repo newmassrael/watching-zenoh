@@ -1,0 +1,13 @@
+title = "a key a declaration holds and a key made anew come of one call"
+design = "docs/size/steps/decl-say.md"
+section = "3"
+status = "branch"
+branch = "drx-say2-1225"
+change = "I2f95baa4ae96c3ffb215e30e7ad17bdf79556499"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SAY-4"]
+estimate = [-240, 0]
+deletes = ["the second call an entity's admission makes its key by"]
+# Measured with SAY-4: its row has the sum.
