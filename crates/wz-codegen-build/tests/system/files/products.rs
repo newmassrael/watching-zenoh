@@ -18,7 +18,7 @@ use wz_codegen_build::{checkout_root, sce_codegen_store_entry};
 
 use super::provenance::{git, init_sce_fixture};
 
-const SCRIPTS: [&str; 14] = [
+const SCRIPTS: [&str; 15] = [
     "scripts/build-sce.sh",
     "scripts/build-xtask.sh",
     "scripts/regen-codegen.sh",
@@ -32,6 +32,7 @@ const SCRIPTS: [&str; 14] = [
     "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
 ];
 

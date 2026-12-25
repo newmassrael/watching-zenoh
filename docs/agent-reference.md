@@ -465,7 +465,7 @@ gh api "repos/{owner}/{repo}/actions/artifacts/$id/zip" > owed.zip && unzip -p o
 for all of them: zenohd per version (`scripts/lib/oracle_store.py`) and
 `sce-codegen` per SCE source state, `build-sce.sh` digest and toolchain
 (`<store>/sce-codegen/<rev>-<dirty>-<recipe>-<toolchain>/`, "The store" in
-`scripts/lib/sce-codegen-oracle.sh`). A new worktree, or a build machine's copy
+`scripts/lib/sce-codegen-store.sh`). A new worktree, or a build machine's copy
 of the tree, at a pin another checkout built runs that binary instead of
 building it again; both doors still grade its stamp against the tree. A
 `vendor/sce` with local changes is built in its checkout only. Remove an

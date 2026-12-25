@@ -21,7 +21,7 @@
 # reach it on its command line. So `xtask` is compiled without the module and runs that program.
 #
 # THE STORE: <oracle store>/<program>/<entry>/<program>, beside the sce-codegen builds of
-# scripts/build-sce.sh and under its rules ("The store" in scripts/lib/sce-codegen-oracle.sh). The
+# scripts/build-sce.sh and under its rules ("The store" in scripts/lib/sce-codegen-store.sh). The
 # entry is named by the digest of this file and of every file of the tree the program is compiled from
 # (RECIPE below), the toolchain and, for the one that links SCE's library, vendor/sce's source state;
 # it is written by renames under a lock of its own, read only when its stamp names that same key, and
@@ -56,8 +56,8 @@ cd "$ROOT"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$ROOT/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$ROOT" || exit 2
-# shellcheck source=scripts/lib/sce-codegen-oracle.sh
-source "$ROOT/scripts/lib/sce-codegen-oracle.sh"
+# shellcheck source=scripts/lib/sce-codegen-store.sh
+source "$ROOT/scripts/lib/sce-codegen-store.sh"
 
 # What the program is compiled from, beside SCE's library.
 RECIPE=(scripts/build-xtask.sh xtask/Cargo.toml xtask/Cargo.lock xtask/src/lib.rs xtask/src/codec_set.rs)
@@ -76,7 +76,6 @@ fi
 TARGET="$(wz_artifact_dir "$ROOT/xtask")/target/$PROGRAM"
 # Cargo's output directory, which also holds the stamp of a build kept here.
 LOCAL="$TARGET/release"
-STAMP=".$PROGRAM.key"
 
 say() {
     echo "build-xtask: $*" >&2
@@ -114,68 +113,29 @@ if [[ -n "$PRODUCT" && -z "$ENTRY" ]]; then
     exit 1
 fi
 
-# The directory holds a build of KEY: the program, and the stamp written after it.
-holds() {
-    local have=""
-    [[ -x "$1/$PROGRAM" ]] || return 1
-    read -r have <"$1/$STAMP" 2>/dev/null || return 1
-    [[ "$have" == "$KEY" ]]
-}
-
-# Print the build of KEY, the store's before this checkout's; 1 when neither holds one. A product
-# is the store's alone, and a reader records no use in a laid one.
+# Print the build of KEY, the store's before this checkout's; 1 when neither holds one. A product is
+# the store's alone.
 built() {
-    if [[ -n "$ENTRY" ]] && holds "$ENTRY"; then
-        [[ "$ENTRY" == "$ROOT"/products/* ]] || touch -- "$ENTRY/.used" 2>/dev/null || true
+    if [[ -n "$ENTRY" ]] && sce_codegen_entry_holds "$ENTRY" "$KEY" "$PROGRAM"; then
+        sce_codegen_store_mark_used "$ENTRY/$PROGRAM"
         printf '%s\n' "$ENTRY/$PROGRAM"
-        return 0
-    fi
-    if [[ -z "$PRODUCT" ]] && holds "$LOCAL"; then
+    elif [[ -z "$PRODUCT" ]] && sce_codegen_entry_holds "$LOCAL" "$KEY" "$PROGRAM"; then
         printf '%s\n' "$LOCAL/$PROGRAM"
-        return 0
+    else
+        return 1
     fi
-    return 1
 }
 
-# Remove the store's other entries no run has used for as long as an sce-codegen entry is kept,
-# each under its own lock, taken without waiting: an entry a build holds is left.
-prune() {
-    local base="${ENTRY%/*}" entry mark
-    command -v flock >/dev/null 2>&1 || return 0
-    for entry in "$base"/*/; do
-        entry="${entry%/}"
-        [[ -d "$entry" && "$entry" != "$ENTRY" ]] || continue
-        mark="$entry/.used"
-        [[ -e "$mark" ]] || mark="$entry"
-        [[ -n "$(find "$mark" -maxdepth 0 -mtime +"$WZ_SCE_CODEGEN_STORE_DAYS" 2>/dev/null)" ]] || continue
-        (
-            exec 8>>"$entry.lock" || exit 0
-            flock -n 8 || exit 0
-            rm -rf -- "$entry" "$entry.lock"
-        ) 2>/dev/null || true
-    done
-}
-
-if FOUND="$(built)"; then
-    printf '%s\n' "$FOUND"
-    exit 0
-fi
+! built || exit 0
 if [[ "$WHERE" == 1 ]]; then
     say "$PROGRAM is not built for this tree (key $KEY); run: bash scripts/build-xtask.sh $PROGRAM"
     exit 1
 fi
-
 if [[ -n "$ENTRY" ]]; then
-    mkdir -p -- "${ENTRY%/*}"
-    exec 9>>"$ENTRY.lock"
-    if command -v flock >/dev/null 2>&1; then
-        flock 9
-    else
-        say "no flock here; building without the store's lock"
-    fi
-    if FOUND="$(built)"; then
+    if ! sce_codegen_store_lock build-xtask "$ENTRY"; then
+        say "no lock on $ENTRY here; building without it"
+    elif built; then
         say "another build put this build in the store; nothing built"
-        printf '%s\n' "$FOUND"
         exit 0
     fi
 fi
@@ -199,26 +159,20 @@ if [[ "$(made_from || true)-$CHANNEL" != "$KEY" ]]; then
     say "what $PROGRAM is compiled from changed during the build; it is not kept"
     exit 1
 fi
-printf '%s\n' "$KEY" >"$LOCAL/$STAMP"
+vendored_oracle_write_stamp "$LOCAL/.$PROGRAM.pin" "$KEY"
 
+USE="$LOCAL/$PROGRAM"
 if [[ -n "$ENTRY" ]]; then
-    mkdir -p -- "$ENTRY"
-    part="$ENTRY/.part.$$"
-    if cp -- "$LOCAL/$PROGRAM" "$part.bin" && chmod 0755 "$part.bin" \
-        && mv -f -- "$part.bin" "$ENTRY/$PROGRAM" \
-        && printf '%s\n' "$KEY" >"$part.key" && mv -f -- "$part.key" "$ENTRY/$STAMP"; then
-        touch -- "$ENTRY/.used" 2>/dev/null || true
+    if sce_codegen_store_publish "$USE" "$ENTRY" "$KEY"; then
         say "kept in the store for every checkout of this machine"
-        prune
-        [[ -z "$PRODUCT" ]] || rm -f -- "$ENTRY.lock"
-        printf '%s\n' "$ENTRY/$PROGRAM"
-        exit 0
-    fi
-    rm -f -- "$part.bin" "$part.key" 2>/dev/null || true
-    if [[ -n "$PRODUCT" ]]; then
+        sce_codegen_store_prune "$ENTRY"
+        USE="$ENTRY/$PROGRAM"
+    elif [[ -n "$PRODUCT" ]]; then
         say "the build was not put in $PRODUCT"
         exit 1
+    else
+        say "the store could not be written ($ENTRY); the build is this checkout's only"
     fi
-    say "the store could not be written ($ENTRY); the build is this checkout's only"
+    [[ -z "$PRODUCT" ]] || rm -f -- "$ENTRY.lock"
 fi
-printf '%s\n' "$LOCAL/$PROGRAM"
+printf '%s\n' "$USE"

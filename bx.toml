@@ -1473,6 +1473,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "scripts/regen-codegen.sh",
     "sources/**",
@@ -1510,8 +1511,7 @@ inputs = [
     "scripts/build-sce.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
-    "scripts/lib/build-evidence.sh",
-    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
 ]
@@ -1534,12 +1534,10 @@ inputs = [
     "crates/wz-switchboard-schema/**",
     "crates/wz-test-panics/**",
     "rust-toolchain.toml",
-    "scripts/build-sce.sh",
     "scripts/build-xtask.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
-    "scripts/lib/build-evidence.sh",
-    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
     "xtask/Cargo.lock",
@@ -1568,12 +1566,10 @@ inputs = [
     "crates/wz-switchboard-schema/**",
     "crates/wz-test-panics/**",
     "rust-toolchain.toml",
-    "scripts/build-sce.sh",
     "scripts/build-xtask.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
-    "scripts/lib/build-evidence.sh",
-    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
     "xtask/Cargo.lock",
@@ -1632,6 +1628,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "sources/features/wz-session-core.scxml",
     "sources/session/proposed/transport.scxml",
@@ -1674,6 +1671,7 @@ inputs = [
     "scripts/lib/formal_units.py",
     "scripts/lib/plan_store.py",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
     "scripts/lib/vendored-oracle.sh",
@@ -2610,7 +2608,7 @@ priority = "measurement"
 # - wz-kit-lane: scripts/kit-lane.sh's default KIT_LANE_HOME, built under KIT_LANE_LOCK.
 # - .cache/watching-zenoh/oracles/sce-codegen: the sce-codegen builds of scripts/build-sce.sh, an
 #   entry per SCE source state, recipe and toolchain, each written by renames under a lock of its
-#   own ("The store" in scripts/lib/sce-codegen-oracle.sh). Unshared, every slot built the pin
+#   own ("The store" in scripts/lib/sce-codegen-store.sh). Unshared, every slot built the pin
 #   again, one core for most of an hour. This is the store's default place; a run that sets
 #   WZ_ORACLE_STORE or XDG_CACHE_HOME keeps it where those name.
 # - .cache/watching-zenoh/oracles/{codec-gen,xtask}: the programs of scripts/build-xtask.sh, kept
