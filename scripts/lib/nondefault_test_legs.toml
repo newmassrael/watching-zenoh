@@ -5927,7 +5927,8 @@
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 time-base" = ""
 
 # Two segment senders at once in a build of one thread (`single-thread`): each piece of a split is
-# joined in a block of the pools, which both splits reach, so their lock is one of threads there. With the model checker (`model`), so the two run under every schedule of theirs.
+# joined in a block of the pools, which both splits reach under a lock of threads the splits share.
+# With the model checker (`model`), so the two run under every schedule of theirs.
 "wz-capi-pico:files::segment_senders_across_threads:::3d537e62" = "wz-capi-pico|lane|files::segment_senders_across_threads::|"
 "wz-capi-pico:files::segment_senders_across_threads:::3d537e62 -default" = ""
 "wz-capi-pico:files::segment_senders_across_threads:::3d537e62 model" = ""

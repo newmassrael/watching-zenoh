@@ -1924,7 +1924,7 @@ multi-thread = ["wz-capi-coop?/threads", "wz-node-time?/threads"]
 # written apart (`wz-own`'s). Two calls are any thread's there too, and wait on locks of threads: the
 # program's own into the transport it supplies (`app-transport`), and those of a handle whose
 # contract lets several threads call it (an end-to-end sender, a payload, a catalog and their like),
-# with the pools in a library with the segment sender, whose split joins a piece there. A
+# with the one two segment senders' splits join their pieces under. A
 # configuration that leaves `multi-thread` out turns this on (`deploy/wz-config.toml`,
 # `off_features`); a build that names neither is the single-threaded arm over the host's locks as
 # they are. It is refused beside `multi-thread` (`src/lib.rs`). In a Zephyr image the locks are the

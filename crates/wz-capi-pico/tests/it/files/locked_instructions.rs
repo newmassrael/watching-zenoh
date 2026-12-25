@@ -55,15 +55,9 @@ const MOST_IN_A_BATCH: usize = 0;
 const MOST_SENT_ALONE: usize = 8 * PUTS;
 
 /// The most `PUTS` puts of one open window may run whose bytes the library copies: the end of the one
-/// count of the block the copy lies in, and in a library with the segment sender, whose split takes a
-/// block on any thread, the pools' lock, a take and a let-go for the block taken and for it given
-/// back.
-const MOST_COPIED: usize = PUTS
-    * if cfg!(feature = "segment-sender") {
-        5
-    } else {
-        1
-    };
+/// count of the block the copy lies in. The pools the block comes from are the library's calls'
+/// alone, whatever handle several threads may call the library has.
+const MOST_COPIED: usize = PUTS;
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;
