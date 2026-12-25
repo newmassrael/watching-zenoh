@@ -122,8 +122,8 @@ pub(crate) struct CoopMesh {
     pub(crate) as_client: bool,
     /// `--zid`: the node's id; `None` leaves the engine's draw, as a zenoh node's is.
     pub(crate) zid: Option<Vec<u8>>,
-    /// `--peer-mode linkstate`: wz's link-state peer extension, which only the tokio forwarder
-    /// runs.
+    /// `--peer-mode linkstate`: wz's link-state peer extension, which the cooperative engine does
+    /// not have yet (`debt-coop-engine-has-no-linkstate-peer-mode`).
     pub(crate) linkstate: bool,
     /// `--publish`: the key the node puts its marker on each tick.
     pub(crate) publish: Option<String>,
@@ -157,8 +157,8 @@ impl CoopMesh {
         let mut refused: Vec<String> = self.uncarried.iter().map(|f| (*f).to_owned()).collect();
         if self.linkstate {
             refused.push(String::from(
-                "--peer-mode linkstate (wz's link-state peer extension runs on the tokio forwarder \
-                 alone)",
+                "--peer-mode linkstate (the cooperative engine has no link-state mode of a peer \
+                 yet: debt-coop-engine-has-no-linkstate-peer-mode)",
             ));
         }
         if !tuning_is_carried(&self.tuning) {

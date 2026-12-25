@@ -1609,7 +1609,7 @@ cells of 3.9 row 2, and it holds one deletion, `compare-tools` below. Every othe
 | core-crate | `wz-capi-core`, its clippy leg, its rows of `scripts/lib/lanes.toml` and of `deploy/tokio_exit_ratchet.json`; what names it in prose is rewritten or goes | 35,264 lines; 143 files outside name it, 70 of them under `docs/` | T7, core-twins |
 | demo-storage-run | `run_storage_host` (907 lines) and, in the runtime, the storage services and `plugins_config.rs` (4,574) | 10 integration files, 42 tests, name `--storage-host` | the flags the cooperative host refuses having a document key a leg can state (demo-storage-host) |
 | demo-single-run | `run_demo` (848), `install_session_handles` (649), the sessions mode's tokio half (`sessions_run.rs`, `sessions_driver/port.rs`) | the single run is the one without a mode flag; 5 files, 25 tests, name `--sessions` | demo-run-gateway-south, demo-run-group, demo-legs-coop |
-| demo-peer-run | `run_peer_until` (1,913) and, with the row below, the accept loop, the face pump, the peers' board of dials and the forwarder (12,510 in the runtime) | 60 integration files, 193 tests, name `--peer`; the 52 flags of `UNCARRIED_FLAGS` first, most of them a key of the document the single run already writes | demo-peer-modes, and the two questions below |
+| demo-peer-run | `run_peer_until` (1,913) and, with the row below, the accept loop, the face pump, the peers' board of dials and the forwarder (12,510 in the runtime) | 60 integration files, 193 tests, name `--peer`; the 52 flags of `UNCARRIED_FLAGS` first, most of them a key of the document the single run already writes | demo-peer-modes, and the lifecycle queries on the cooperative engine (below) |
 | demo-router-run | `run_router_hat_until` (1,921) and `--router`; `OTHER_RUN_MODES` empties, and `--coop-engine` has nothing left to choose | 40 files, 184 tests, name `--router-hat`; 11 files, 31 tests, name `--router` | demo-router-modes: a cooperative router run beside it first |
 | probe | the probe's calls onto `wz::capi_coop`, Layer F's baseline read again in the same commit | 319 lines, one baseline | nothing |
 | facade | `wz/runtime-tokio`, `wz/runtime-tokio-uring`, every `wz-runtime-tokio?/` forward of the facade, and the three refusals `deploy/crate_layers.toml` accepts as paid by this exit; `preset-ap-client`, `preset-ap-full`, `preset-ap-router`, `preset-zenoh-cpp` and `domain-runtime` name the cooperative engine | one manifest, one `lib.rs` | the four demo rows, probe |
@@ -1625,12 +1625,18 @@ cells of 3.9 row 2, and it holds one deletion, `compare-tools` below. Every othe
   the demo's runs can go with that run, and what is left goes at runtime-crate.
 - `crates/wz-driver-tokio` stays: it is the driver of 2.5 and depends on no crate of this table.
 
-**Two capabilities are wz's own and run on the tokio engine alone.** Neither may go before the owner says so:
+**Five capabilities are wz's own and ran on the tokio engine alone.** Upstream has none of them. The owner's
+answer (2026-12-26): the lifecycle queries move to the cooperative engine before the runs that ask for them go;
+the other four go with the tokio engine and are built on the cooperative one afterwards, each an entry of the
+open-debt register until then.
 
-| capability | where it is asked | upstream | on the cooperative engine |
-|---|---|---|---|
-| the link-state mode of a peer: peers that route for one another over links that do not join them all | `--peer-mode linkstate` | no effect: the key is read and ignored (`commons/zenoh-config/src/lib.rs` @ `please remove them from your configuration`) | refused by name (`crates/wz-ap-demo/src/coop_mesh.rs` @ `pub(crate) fn refused(&self) -> Vec<String> {`) |
-| the lifecycle queries: closing and opening a session of a node by a query, under grants | `--session-lifecycle`, `--node-declaration`; `session-close-ingress` | none | the router's face answers as a target (`crates/wz-capi-coop/src/engine/router_role.rs` @ `wz_session_core::lifecycle_query::SessionTarget for CoopFace<L, C, Abi>`), and no node of that engine hosts the queries |
+| capability | where it is asked | what becomes of it |
+|---|---|---|
+| the lifecycle queries: closing and opening a session of a node by a query, under grants | `--session-lifecycle`, `--node-declaration`; `session-close-ingress` | moves: the router's face answers as a target (`crates/wz-capi-coop/src/engine/router_role.rs` @ `wz_session_core::lifecycle_query::SessionTarget for CoopFace<L, C, Abi>`), and no node of that engine hosts the queries yet |
+| the link-state mode of a peer: peers that route for one another over links that do not join them all | `--peer-mode linkstate` | `debt-coop-engine-has-no-linkstate-peer-mode`; the cooperative peer refuses it by that name (`crates/wz-ap-demo/src/coop_mesh.rs` @ `pub(crate) fn refused(&self) -> Vec<String> {`). The routers' own graph (`LinkstateNetwork`) stays: the cooperative router uses it |
+| the bound on a router's load: sessions admitted by the CPU share it was told, and closed when its keepalives are late | `--cpu-share`, `--max-data-wait` | `debt-coop-engine-does-not-bound-its-load` |
+| the report of a loop that stands in one step | `crates/wz-runtime-tokio/src/liveness.rs` | `debt-coop-engine-reports-no-stalled-loop` |
+| a change of the access rules and the downsampling while a router runs | `config-mutate-runtime`, a write under the node's `config/` space | `debt-coop-engine-changes-no-rule-while-it-runs` |
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

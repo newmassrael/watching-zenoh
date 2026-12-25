@@ -97,7 +97,8 @@ impl EngineBuild for CoopBuild {
         // The weights a node's links carry in its graph of the routers (`NodeAsk::link_weights`),
         // which upstream reads where it makes such a graph and in no other role.
         link_weights: cfg!(feature = "router"),
-        // The engine's node routes a peer peer-to-peer.
+        // The engine's node routes a peer peer-to-peer; the other mode is not built on it yet
+        // (`debt-coop-engine-has-no-linkstate-peer-mode`).
         peer_linkstate: false,
         // A document's socket buffers of each stream kind (`OpenPlan::link_socket_buffers`), which
         // an ABI that opens from a plan makes its `tcp/` dial and the dial under its `tls/`
