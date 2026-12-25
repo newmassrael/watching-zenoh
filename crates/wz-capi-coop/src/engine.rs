@@ -25853,7 +25853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// finds the reader's seat taken does: the driven read is the session's only one, so no link
     /// goes between two of its turns while its driver waits on the link's handle
     /// (`wz_capi_port::DrivenSession::turn`).
-    pub fn read(&self, _single: bool) -> Result<(), SessionClosed> {
+    pub fn read(&self, single: bool) -> Result<(), SessionClosed> {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
             return if Session::is_closed(self) {
@@ -25862,8 +25862,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
+        direct::took_nothing(self.reads_one(single)).map(|_| ())
+    }
+
+    /// A read of the program's, `single` where it asks for one unit of input
+    /// (`OneThreadDeliveries::reading_one`): a session its own threads read as well takes what its
+    /// links hold, whatever is asked.
+    #[inline(always)]
+    fn reads_one(&self, single: bool) -> Result<direct::Took, StepRefused> {
         let mut at = direct::StepRead::default();
-        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at)).map(|_| ())
+        let read = || self.read_for_program(NO_STEP_BOUND_US, &mut at);
+        #[cfg(not(feature = "threads"))]
+        {
+            self.deliveries.reading_one(single, read)
+        }
+        #[cfg(feature = "threads")]
+        {
+            let _ = single;
+            let mut read = read;
+            read()
+        }
     }
 
     /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
@@ -25871,9 +25889,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// transport ([`Self::has_transport`]), or none of whose links is up, as the reads of its faces
     /// last told it, and that joined no group, reads nothing, as zenoh-pico's read reads nothing
     /// with no peer (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-    /// `if (curr_peer == NULL) {`). A read that found the reader's seat taken took none.
+    /// `if (curr_peer == NULL) {`). A read that found the reader's seat taken took none. A
+    /// `single` read takes one unit of input and leaves what came behind it to the next, and takes
+    /// the first such unit in the order of the face table's rows.
     #[cfg(not(feature = "threads"))]
-    pub fn read_took(&self) -> Result<ReadTook, SessionClosed> {
+    pub fn read_took(&self, single: bool) -> Result<ReadTook, SessionClosed> {
         // A session its steps open is read before it has either: the read is one of them.
         if !self.opens_by_steps() {
             if !self.has_transport() {
@@ -25883,8 +25903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(ReadTook::NoLink);
             }
         }
-        let mut at = direct::StepRead::default();
-        let took = direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at))?;
+        let took = direct::took_nothing(self.reads_one(single))?;
         // A link the read found nothing on is not stepped, so no step told the read its flow.
         #[cfg(any(feature = "listen", feature = "group"))]
         let took = self.with_unstepped_flows(took);
@@ -27471,8 +27490,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[inline(always)]
-    fn read(&self, _single: bool) -> Result<(), SessionClosed> {
-        Session::read(self, _single)
+    fn read(&self, single: bool) -> Result<(), SessionClosed> {
+        Session::read(self, single)
     }
 
     #[inline(always)]

@@ -2144,3 +2144,47 @@ mod two_stacks {
         transport.release_drive(this_thread());
     }
 }
+
+/// A read asked for one unit takes one batch of one link: a batch lying behind it in the link, and
+/// another link's, are left to the reads after it, each handed once, and a read of none left says
+/// so. CONTROL: a whole read takes every link's. Turned red by a link's row read after the read took
+/// its unit (`Took::full`), or by a look that stands past the input left (`Session::pump`).
+#[cfg(not(feature = "threads"))]
+#[test]
+fn a_read_of_one_unit_leaves_the_other_links_input_to_the_reads_after() {
+    use crate::ReadTook;
+    const PEERS: usize = 2;
+    const PUTS: usize = 2;
+    let world = World::new(
+        PEERS,
+        client_config().limits,
+        SessionPolicy::defaults(),
+        true,
+    );
+    let heard = world.subscribed();
+    let read = |single| world.subject.engine.read_took(single).expect("it reads");
+    for single in [true, false] {
+        heard.lock().unwrap().clear();
+        for put in 0..PUTS {
+            for (at, peer) in world.peers.iter().enumerate() {
+                peer.put(&[(PUTS * at + put) as u8]);
+            }
+        }
+        for at in 1..=PEERS * PUTS {
+            assert_eq!(read(single), ReadTook::Input, "single {single}: read {at}");
+            let handed = if single { at } else { PEERS * PUTS };
+            assert_eq!(heard.lock().unwrap().len(), handed, "single {single}");
+            if !single {
+                break;
+            }
+        }
+        assert_eq!(
+            read(single),
+            ReadTook::Nothing,
+            "single {single}: none left"
+        );
+        let mut samples = heard.lock().unwrap().clone();
+        samples.sort_unstable();
+        assert_eq!(samples, [0, 1, 2, 3], "single {single}: each sample once");
+    }
+}

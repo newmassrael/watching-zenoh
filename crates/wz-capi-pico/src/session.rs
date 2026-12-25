@@ -8749,6 +8749,13 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 ///   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_RX_FAILED;`;
 ///   [`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).
 ///
+/// A single read (`single_read`) takes one transport message, a link's batch or a datagram, and
+/// leaves what came behind it to the next read, as the header states it
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+/// `Read a single packet instead of the whole buffer`). Of several links that hold input it takes
+/// the first's in the order the links were given places, and zenoh-pico's reads its first peer
+/// alone (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_RETURN_IF_ERR(_z_unicast_recv_t_msg(ztu, &t_msg));`).
+///
 /// A null session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 ///
 /// A session has one reader at a time. A `zp_read` made while another reads it (a second
@@ -8768,7 +8775,7 @@ pub unsafe extern "C" fn zp_read(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        let read = match driven(handle, || engine_ref(handle).read_took()) {
+        let read = match driven(handle, || engine_ref(handle).read_took(single)) {
             Ok(read) => read,
             Err(code) => return code,
         };

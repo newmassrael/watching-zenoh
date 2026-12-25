@@ -2900,7 +2900,7 @@ fn a_read_that_found_nothing_answers_by_its_links_flow() {
             }));
             sim.rest(&engine);
             assert_eq!(
-                engine.read_took().ok(),
+                engine.read_took(false).ok(),
                 Some(ReadTook::NoDatagram),
                 "a link of datagrams, read for {idle_wait_ms} ms (seed {seed:#x})"
             );
@@ -2919,7 +2919,7 @@ fn a_read_that_found_nothing_answers_by_its_links_flow() {
             let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
             sim.rest(&engine);
             assert_eq!(
-                engine.read_took().ok(),
+                engine.read_took(false).ok(),
                 Some(ReadTook::Nothing),
                 "CONTROL: a link of a stream (seed {seed:#x})"
             );

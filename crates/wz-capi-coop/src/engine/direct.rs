@@ -2770,6 +2770,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::keep_request`). In a session that keeps no Request it does, for the datagram a
     /// Request was left in would be read again at once (`Self::leaves_request`).
     fn reads_on(&self) -> bool {
+        // A read of one unit goes no further (`OneThreadDeliveries::reading_one`).
+        #[cfg(not(feature = "threads"))]
+        if self.engine.deliveries.reads_one() {
+            return false;
+        }
         // The next unit's first record is asked nothing (`Self::takes_another`), and an Interest
         // there could not be kept owed where the rows of the peer's side are full.
         #[cfg(feature = "interest-answer")]
@@ -11639,7 +11644,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
             self.walk_over();
             self.settle_pass();
-            if walk.looked_us.is_some() {
+            // A row whose input a read of one unit left is owed a look, whatever it rests until.
+            if walk.looked_us.is_some() || self.took_one(walk.took) {
                 stands = 0;
             }
             let read = read.and_then(|()| {
@@ -11674,6 +11680,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.leaves_look(stands, at);
         }
         read
+    }
+
+    /// Whether the read under way took the one unit of input it was asked for
+    /// (`OneThreadDeliveries::reading_one`), `took` what its rows came to so far: each row after it
+    /// has its own time served and keeps its input.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn took_one(&self, took: Took) -> bool {
+        #[cfg(not(feature = "threads"))]
+        {
+            took.read() == super::ReadTook::Input && self.deliveries.reads_one()
+        }
+        #[cfg(feature = "threads")]
+        {
+            let _ = took;
+            false
+        }
     }
 
     /// What a step that turned rows leaves the steps after it: the look it turned them by, which
@@ -13537,8 +13560,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // run that waits reads one datagram after each wait: the next is waited for in the
         // receive, where the step's own receive would find none and cost a system call that
         // answers nothing.
+        let leaves = self.took_one(walk.took);
+        #[cfg(not(feature = "threads"))]
+        let single = self.deliveries.reads_one();
+        #[cfg(feature = "threads")]
+        let single = false;
         let (most, deadline_us) = match walk.awaited_us {
-            Some(timeout_us) if pump.awaits_input() => {
+            Some(timeout_us) if pump.awaits_input() && !leaves => {
                 walk.awaited_us = None;
                 // A receive that waits may take the group's input out of a wait over the
                 // session's links, which a read that makes such a wait puts back first.
@@ -13548,10 +13576,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     now_us.saturating_add(timeout_us),
                 )
             }
+            _ if single => (core::num::NonZeroUsize::MIN, now_us),
             _ => (pump.most(), now_us),
         };
         walk.took
-            .and(self.step_group(face, slot, most, now_us, deadline_us));
+            .and(self.step_group(face, slot, most, now_us, deadline_us, leaves));
         // The rest of an answer a member is owed is gone on with before the slot is let go of,
         // after the step, which sent any JOIN its refusal asked for; then each Final left in its
         // query's row, the group's among them.
@@ -13603,7 +13632,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.group_leave_waits.fetch_add(1, Ordering::Relaxed);
         let stopped = slot.rx().group().map(super::group::GroupPump::ask_stop);
         if let Some(now_us) = stopped {
-            let _ = self.step_group(face, slot, core::num::NonZeroUsize::MIN, now_us, now_us);
+            let _ = self.step_group(
+                face,
+                slot,
+                core::num::NonZeroUsize::MIN,
+                now_us,
+                now_us,
+                false,
+            );
         }
         let_group_go(slot);
     }
@@ -13725,6 +13761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most: core::num::NonZeroUsize,
         now_us: u64,
         deadline_us: u64,
+        leaves: bool,
     ) -> Took {
         let (rx, beside) = slot.parts_mut();
         #[cfg(feature = "reassembly-router")]
@@ -13788,6 +13825,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             pump.note_step(true);
             return Took::of_step(0, || false);
         };
+        #[cfg(feature = "threads")]
+        let _ = leaves;
+        #[cfg(not(feature = "threads"))]
+        if leaves {
+            pump.leaves_input();
+        }
         // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`), and
         // the row's read slot, held for the step, keeps its room from every other walk.
         #[cfg(feature = "queryable")]
@@ -15354,11 +15397,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ReadInput::Resume
         };
         // A face the router does not read now has its own time served and nothing of its input
-        // taken: what it holds waits for the router to let it go.
-        #[cfg(feature = "router")]
-        let gated = face.words.gated.load(Ordering::Acquire);
-        #[cfg(not(feature = "router"))]
+        // taken: what it holds waits for the router to let it go, or for the read after one that
+        // took the one unit it was asked for.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let gated = self.took_one(*took);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
         let gated = false;
+        #[cfg(feature = "router")]
+        let gated = gated || face.words.gated.load(Ordering::Acquire);
         // A served link reads nothing, so a stack that learns its room only as it is polled (lwIP's)
         // is polled by the link's own wait for room alone (`StreamFlow::service_within`).
         let input = match (gated, served.stopped, input) {
@@ -20700,6 +20746,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core::num::NonZeroUsize::MIN,
             now_us,
             now_us.saturating_add(5_000_000),
+            false,
         );
         super::group::GROUP_WAIT.set(None);
         Some(())
