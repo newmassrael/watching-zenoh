@@ -9841,6 +9841,30 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.named_on_link(key)
 }
 
+/// [`key_on_link`] with nothing sent: `None` where the link owes its peer a declaration first.
+#[cfg(all(feature = "push", feature = "key-wire-forms"))]
+#[inline(always)]
+fn key_known_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    key: NamedKey<'k>,
+) -> Option<NamedKey<'k>> {
+    actions.known_on_link(key)
+}
+
+/// Every link of a build without the key-wire forms knows every key as the session names it.
+#[cfg(all(
+    feature = "push",
+    feature = "static-key-ids",
+    not(feature = "key-wire-forms")
+))]
+#[inline(always)]
+fn key_known_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    _actions: &LinkActions<C, D>,
+    key: NamedKey<'k>,
+) -> Option<NamedKey<'k>> {
+    Some(key)
+}
+
 /// Tell the link of `actions` the session's declaration of `key` under `id`, in the envelope of the
 /// interest `push_id` names: whether the link took it. A link under `on-use` is told it only before
 /// the first message that names a key by it (`key_on_link`), so it takes the tell and sends
@@ -17886,29 +17910,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.0.engine.let_go_runs.get() - before
     }
 
-    /// What the row of write filter `filter` holds of its plain way: whether it keeps a head, and
+    /// What the row of write filter `filter` holds of its plain way: whether it keeps one, and
     /// whether a plan stands now, its put kept where the build keeps puts, for a test that tells
-    /// which is missing. Read under the lock,
-    /// uncounted as a take.
+    /// which is missing. Read under the lock, uncounted as a take.
     #[cfg(all(feature = "push", all(test, feature = "std")))]
-    pub(crate) fn plan_state(&self, filter: FilterId) -> (bool, bool, Option<bool>) {
+    pub(crate) fn plan_state(&self, filter: FilterId) -> (bool, bool) {
         let core = self.lock();
         let Some(row) = row_of(filter).and_then(|handle| tables(&core.0.app).write_filter(handle))
         else {
-            return (false, false, None);
+            return (false, false);
         };
-        let head = row.plain().and_then(|way| way.head);
-        // SAFETY: the row stands under the lock held here.
-        let key = unsafe { Self::row_key(&core.0, row) };
-        let names = tables(&core.0.app)
-            .named_at(key.keyexpr, key.wire.get().declared())
-            .zip(head)
-            .map(|(named, head)| head.names(named.wire()));
         #[cfg(wz_prepared_puts)]
         let stands = row_of(filter).is_some_and(|handle| self.prepared.marked(handle));
         #[cfg(not(wz_prepared_puts))]
         let stands = row.planned_put(row.key()).is_some();
-        (head.is_some(), stands, names)
+        (row.plain().is_some(), stands)
     }
 
     /// How many links a put's plan asked how they name its key since the open
@@ -24395,7 +24411,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         if let Some(handle) = row_of(filter) {
-            tables(&core.0.app).keep_write_filter_plain(handle, plain);
+            // Each link says how it names the key (`Self::keep_plan`), so the row keeps no name.
+            let levels = plain.map(|(levels, _)| levels);
+            tables(&core.0.app).keep_write_filter_plain(handle, levels);
             // The way is written where a dropped put reads it as this hold lets the session go.
             core.0.engine.republish();
         }
