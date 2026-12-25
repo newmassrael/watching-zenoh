@@ -94,7 +94,7 @@ generated the code again, 122 to 521 s each.
 
 And no action is keyed by the budgets of the tools (`budget_findings`). bx makes a product again when a
 file of its inputs moves, and what runs before it when one of theirs does: the table of every tool's memory
-was an input of twenty actions, so a row of one tool remade the locks, the generators after them, the
+was an input of most of them, so a row of one tool remade the locks, the generators after them, the
 generated code and the images of the size verdict. A tool in an action reads no budget (`tool_memory.hold`).
 
 And an action declares each manifest it is run by. The locks' actions resolve each lock by some
