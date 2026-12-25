@@ -33,12 +33,12 @@ const VALUES: &str = r#"{"origin": 258}"#;
 /// zenoh-pico's own positive codes (1 to 6), so outside every band `zext/errors.h` reserves.
 const STOPPED: ZResult = 100;
 
-fn message(len: usize) -> Vec<u8> {
+pub(super) fn message(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 7 + 3) as u8).collect()
 }
 
 /// The piece the profile describes for `msg` cut at `chunk`, piece `index`, under `transfer`.
-fn expected_piece(transfer: u8, msg: &[u8], chunk: usize, index: usize) -> Vec<u8> {
+pub(super) fn expected_piece(transfer: u8, msg: &[u8], chunk: usize, index: usize) -> Vec<u8> {
     let at = index * chunk;
     let end = (at + chunk).min(msg.len());
     synthetic::piece(ORIGIN, transfer, msg.len() as u32, at as u32, &msg[at..end])
@@ -109,11 +109,14 @@ unsafe fn make(
     make_raw(&profile, &values, first, rollover)
 }
 
-unsafe fn demo(first: u64, rollover: zext_segment_rollover_t) -> zext_owned_segment_sender_t {
+pub(super) unsafe fn demo(
+    first: u64,
+    rollover: zext_segment_rollover_t,
+) -> zext_owned_segment_sender_t {
     make(synthetic::PROFILE, VALUES, first, rollover).expect("the synthetic profile makes a sender")
 }
 
-unsafe fn release(sender: &mut zext_owned_segment_sender_t) {
+pub(super) unsafe fn release(sender: &mut zext_owned_segment_sender_t) {
     zext_segment_sender_drop(zext_segment_sender_move(sender));
 }
 
@@ -140,11 +143,11 @@ unsafe extern "C" fn stop_after(_piece: *const u8, _len: usize, context: *mut c_
 
 /// What one split through the door did: its code, its result, the pieces the callback was
 /// handed and the refusal text.
-struct Outcome {
-    rc: ZResult,
+pub(super) struct Outcome {
+    pub(super) rc: ZResult,
     result: zext_segment_result_t,
-    pieces: Vec<Vec<u8>>,
-    refusal: String,
+    pub(super) pieces: Vec<Vec<u8>>,
+    pub(super) refusal: String,
 }
 
 unsafe fn split_raw(
@@ -181,54 +184,17 @@ unsafe fn split_raw(
     }
 }
 
-unsafe fn split(sender: &zext_owned_segment_sender_t, msg: &[u8], chunk: usize) -> Outcome {
+pub(super) unsafe fn split(
+    sender: &zext_owned_segment_sender_t,
+    msg: &[u8],
+    chunk: usize,
+) -> Outcome {
     split_raw(
         zext_segment_sender_loan(sender),
         msg.as_ptr(),
         msg.len(),
         chunk,
     )
-}
-
-/// Two senders split a message each on a thread of its own, at once: every piece is joined whole
-/// under its sender's number, in every schedule of the two that switches at most twice from a thread
-/// that could go on. Each sender holds its own lock and joins its pieces in the process's pools, so
-/// there the two meet. Turned red, in a build of one thread, by the pools' lock being the build's
-/// own, a flag whose take fails while the other thread holds it.
-#[cfg(feature = "model")]
-#[test]
-fn two_senders_split_at_once_on_threads_of_their_own() {
-    use wz_host_sync::model::{check_with, scope, Search, STUCK};
-
-    let _program = crate::programs::admit();
-    let search = Search {
-        preemptions: 2,
-        runs: 100_000,
-        stuck: STUCK,
-        sampled: None,
-        bounded: true,
-    };
-    let runs = check_with(search, || {
-        // SAFETY: each thread's sender is its own, made before the threads and dropped after them.
-        unsafe {
-            let mut senders = [1, 2].map(|first| demo(first, ZEXT_SEGMENT_ROLLOVER_REFUSE));
-            scope(|threads| {
-                for (sender, first) in senders.iter().zip([1_u8, 2]) {
-                    let at = core::ptr::from_ref(sender) as usize;
-                    threads.spawn(move || {
-                        let msg = message(5);
-                        let outcome = split(&*(at as *const zext_owned_segment_sender_t), &msg, 8);
-                        assert_eq!(outcome.rc, Z_OK, "{}", outcome.refusal);
-                        assert_eq!(outcome.pieces, [expected_piece(first, &msg, 8, 0)]);
-                    });
-                }
-            });
-            for sender in &mut senders {
-                release(sender);
-            }
-        }
-    });
-    assert!(runs > 1, "CONTROL: more than one schedule was run");
 }
 
 /// A refusal before any piece: `Z_EINVAL`, a zeroed result, no piece and a reason.
