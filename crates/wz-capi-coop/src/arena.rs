@@ -365,7 +365,7 @@ impl ArenaRow {
     }
 
     /// The bytes the row takes in an arena, as one span: its bytes, and for a table's entries
-    /// ([`ArenaPart::is_table`]) their links ahead of them ([`Arena::cells_body_bytes`]), whose
+    /// (`ArenaPart::is_table`) their links ahead of them ([`Arena::cells_body_bytes`]), whose
     /// record lies in a row of records of the head. `None` past the address space, or for a
     /// table a record does not hold.
     pub const fn span(&self) -> Option<usize> {
@@ -557,10 +557,10 @@ pub enum ArenaPart {
     RuntimeState,
     LinkAdmissionState,
     /// The rows of the link admission, one for each link the session may hold at once
-    /// ([`ArenaPlan::lay_admission`]).
+    /// (`ArenaPlan::lay_admission`).
     LinkAdmissionRows,
     /// The place of the claim of each face a read that leads a pass claims
-    /// ([`ArenaPlan::lay_claims`]).
+    /// (`ArenaPlan::lay_claims`).
     FaceClaims,
     /// The rows of the engine's own tables, which no open writes ([`ArenaPlan::lay_engine_rows`]).
     #[cfg(wz_rows_apart)]
@@ -878,7 +878,7 @@ pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
 
 /// The most rows a plan holds: every row of the build, the cells' and the ABI's tables among them,
 /// the sum of the groups' counts. A table is one row, its links and its entries; its record lies
-/// in a row of records ([`ArenaPart::TableRecords`], [`ArenaPart::AbiPlaceRecords`]).
+/// in a row of records (`ArenaPart::TableRecords`, `ArenaPart::AbiPlaceRecords`).
 pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + LINK_ROWS
     + REASSEMBLY_ROWS
@@ -3396,7 +3396,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         &self.places
     }
 
-    /// The links the session may hold at once ([`PlanShape::links`]), whose buffers the plan holds: the
+    /// The links the session may hold at once (`PlanShape::links`), whose buffers the plan holds: the
     /// rows of the session's link admission too.
     pub fn links(&self) -> usize {
         self.transport.links
@@ -4114,7 +4114,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// The rows, in the order they lie in the arena: the head's in the order the plan laid them
-    /// out, the tables' records among them, then the body's ([`ListedRows::in_place`]).
+    /// out, the tables' records among them, then the body's (`ListedRows::in_place`).
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     pub fn rows(&self) -> impl Iterator<Item = ArenaRow> + '_ {
         self.rows.in_place(self.len)
@@ -4139,7 +4139,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// The bytes of the arena's head, where its body starts ([`Laid::over`]): `0` for a plan
+    /// The bytes of the arena's head, where its body starts (`Laid::over`): `0` for a plan
     /// past the address space, which no open reserves by.
     pub const fn head_bytes(&self) -> usize {
         match self.head {

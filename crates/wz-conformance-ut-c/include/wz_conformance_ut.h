@@ -76,11 +76,14 @@ typedef struct {
     int8_t reliability;
 } wzut_publisher_declare;
 
+/* A timestamp is there where timestamp_id has data: its NTP64 time, and the id of the node that
+ * stamped it, 1 to 16 bytes in the order of the wire, the last not 0. */
 typedef struct {
     wzut_bytes payload;
     const char *encoding;
     wzut_bytes attachment;
-    wzut_bytes sample_timestamp;
+    uint64_t timestamp_time;
+    wzut_bytes timestamp_id;
 } wzut_publisher_put;
 
 typedef struct {
@@ -177,14 +180,16 @@ typedef struct {
 } wzut_identity;
 
 /* sample_kind: 0 put, 1 delete; priority -1 when the implementation gives none. An absent
- * encoding, attachment or timestamp has a NULL data. */
+ * encoding or attachment has a NULL data, and so has the timestamp_id of a sample with no timestamp;
+ * the zeros an API fills an id's width with may stand at the end of one. */
 typedef struct {
     uint8_t sample_kind;
     wzut_bytes keyexpr;
     wzut_bytes payload;
     wzut_bytes encoding;
     wzut_bytes attachment;
-    wzut_bytes sample_timestamp;
+    uint64_t timestamp_time;
+    wzut_bytes timestamp_id;
     int32_t priority;
 } wzut_sample;
 

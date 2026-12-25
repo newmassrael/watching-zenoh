@@ -1,0 +1,28 @@
+title = "a put is written from its publisher's head only where a take kept it"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p1e-head-form-1225"
+change = "I8277818a3c36a65f4780e2b0099ad28fb548e524"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The fifth tip of LC-9's step after O-0, the first of the bodies LC-9P1d left to go. Two bodies wrote
+# a Push from its publisher's head: the kept put's (KeptPut) and the general way's (PushForm::Head and
+# HeadBody), which asked each put whether its head names its key and carries its QoS. Now the general
+# way writes by key, and the judgement is made once, as the take keeps the plan (PushParts::kept_head).
+# IMAGES of 80d465274cf over main 773d2106297, which has LC-9P1d, flash: pico-client-coop-nostd -1120,
+# pico-default -464, pico-api-coop-nostd -304; RAM +0 in each.
+# THE BODIES THAT WENT, by symbol in pico-default: PushWire::write_wire 287 of its own, PushParts::
+# kept_head 159, now laid in its one caller (+117 there), the general send 116, a leg's send 42. In
+# pico-client-coop-nostd, which keeps no put, PutHead::write_body 508 and Layout::passes 50 besides.
+# Source lines of the product: 43 in, 65 out, comments aside.
+# CELLS IT MOVES: none is expected to, as a kept put never took this form; it deletes an old body.
+# STILL TO GO, in this order: TxRoute::push 138 lines and PushOn 12 into the dispatch; send_kept_on 19,
+# send_kept 36 and the kept put's part of send_push_message 55; publish_kept 15, publish_kept_own 22,
+# put_own 17, put_own_asking 19 and put_from_plan 28 into put_prepared, which is compiled twice today
+# (put_own 2,467 bytes of the threaded library beside publish_kept 1,457: 0 of the second is to be
+# left); then publish_by_options 28, filled 32, put_pieces 10 and options 8 of the pico library.
+# GroupTx::send_within 64 has the tokio engine's group for its only caller and goes with that engine.
+deletes = ["PushForm::Head", "PushForm::HeadBody", "PushParts::head", "PushParts::takes_head", "PushParts::head_of", "PlannedPut::head"]
+after = ["LC-9P1d"]

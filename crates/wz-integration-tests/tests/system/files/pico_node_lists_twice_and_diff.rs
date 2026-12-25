@@ -95,6 +95,7 @@ pub(super) fn compiled(dir: &Path, libdir: &Path, name: &str, source: &str) -> P
 /// under the routers on zenoh-pico, whose body lists by the session's own role; a peer linked to a
 /// peer lists it under the peers on both. Turned red by either library naming the node in another
 /// list.
+// wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]

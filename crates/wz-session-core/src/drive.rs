@@ -4286,8 +4286,8 @@ mod walk_admission_tests {
         }};
     }
 
-    /// A Request, a kind every build of this module reads (`codec-request`), its Query body
-    /// crossed where the build reads none (`request-query` off).
+    /// A Request, a kind this build reads with `rx-request` and refuses by name without it, its Query
+    /// body crossed where the build has no codec of one (`request-query` off).
     fn request() -> Vec<u8> {
         crate::request_build::laid_out::literal(1, "demo/q")
     }
@@ -4295,8 +4295,8 @@ mod walk_admission_tests {
     /// One record of each kind a session reads, in the order a peer writes them one after another:
     /// a Push, a Request, a Response, a ResponseFinal, a Declare and an Interest, each with whether
     /// this build reads its kind off the wire (`network_message::pull`): a Push with `rx-push`, a
-    /// Response and a ResponseFinal with `rx-response`, a Declare and an Interest with
-    /// `rx-control`, a Request always.
+    /// Request with `rx-request`, a Response and a ResponseFinal with `rx-response`, a Declare and
+    /// an Interest with `rx-control`.
     fn records() -> [(bool, Vec<u8>); 6] {
         let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
         let done =
@@ -4306,7 +4306,7 @@ mod walk_admission_tests {
                 cfg!(feature = "rx-push"),
                 wire!(crate::push_build::build_push_literal("demo/a", b"x").expect("push")),
             ),
-            (true, request()),
+            (cfg!(feature = "rx-request"), request()),
             (
                 cfg!(feature = "rx-response"),
                 wire!(
@@ -4449,8 +4449,10 @@ mod walk_admission_tests {
     #[test]
     fn a_kind_this_build_does_not_read_ends_the_walk_unasked() {
         let (mut payload, kinds) = every_kind_read();
+        // A Request the build does not read is refused by name, which ends the walk otherwise: it is
+        // only the last here, past a kind with no decoder.
         for (read, record) in records() {
-            if !read {
+            if !read && record != request() {
                 payload.extend(record);
             }
         }

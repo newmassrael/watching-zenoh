@@ -1159,7 +1159,7 @@ impl<P: PlacedSockets, F: CellFlag> ErasedSocket<P, F, AnySide> {
 
 impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// `socket`, a stream, held in the place; `None`, the socket dropped, where the place holds
-    /// no stream of its type ([`Self::hold`]).
+    /// no stream of its type (`Self::hold`).
     pub fn stream<S: StreamSocket + 'static>(socket: S) -> Option<Self>
     where
         F: HoldsSocket<S>,
@@ -1169,7 +1169,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// `socket`, a datagram socket, held in the place; `None`, the socket dropped, where the place
-    /// holds no datagram socket of its type ([`Self::hold`]).
+    /// holds no datagram socket of its type (`Self::hold`).
     pub fn datagram<S: DatagramSocket + 'static>(socket: S) -> Option<Self>
     where
         F: HoldsSocket<S>,

@@ -1465,6 +1465,7 @@ pub(crate) mod laid_out {
                 assert_eq!(crossed.tag(), QUERY);
                 assert_eq!(crossed.body().as_slice(), &[QUERY][..]);
             }
+            #[cfg(feature = "request-put-del")]
             other => panic!("the Query is crossed; got {other:?}"),
         }
     }
