@@ -101,7 +101,8 @@ use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, Se
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 use crate::caps;
 #[cfg(any(
-    feature = "storage-profile",
+    feature = "alloc",
+    all(feature = "storage-profile", wz_lent_records),
     all(feature = "declare-subscriber", feature = "interest-answer")
 ))]
 use crate::declare_reply_sink::DeclareReplySink;

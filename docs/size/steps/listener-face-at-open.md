@@ -315,7 +315,8 @@ reference product's pico form has not (the e2e protection, the transfer endpoint
 groups, TLS): its block is 697,696 B (dial) and 735,744 B (listen) larger than the pico form's,
 under the same twelve `WZ_LIMIT_*` lines. The targets are read in the pico form alone (the
 coordinator, 2026-12-22): `wz-capi-pico` with the features of `configs/profiles/host-peer-admin.conf`
-and those twelve lines, by `tests/region_pages.rs` (`a_listening_sessions_resident_pages_measured`
+and those twelve lines, by `tests/system/files/region_pages.rs`
+(`a_listening_sessions_resident_pages_measured`
 with `object-pool,session-memory`, its rows as the library reports them). A listener, open, no
 face; the bytes written on each page are read by the same test on the branch `rss-c1-1221`
 (`docs/design/rss-parity.md` section 10.2 there):
@@ -714,7 +715,7 @@ the first row an estimate:
 | `AO-block-rows` (pages 629-631 and 864) | -8 | the open's lane |
 | `AO-link-page` (pages 642 and 643) | -4 | the open's lane |
 | `AO-rx-stack`, 3 pages to 2 | -4 | AO |
-| the written fields of the face's row gathered (`AO-face-front`) | -4 | the open's lane, built on its branch |
+| the written fields of the face's row gathered (`AO-face-front`) | 0, read: -4 was the estimate | the open's lane, built on its branch |
 | the state's written bytes and the engine's in one run (`AO-image-hot`, section 8.15) | -4 to -8 | AO |
 | left after them | 36 | |
 | zenoh-pico | 36 | |
@@ -1231,6 +1232,9 @@ open writes with zeros in it, 12,288 B, where a session's bytes that are not zer
 3,075. So a field the open writes with the zeros the block came with is either not written or stands
 outside the two pages, and the run's assertion becomes 8,192.
 
+**Section 8.18 replaces this sum.** The queues' pages are among the 6 counted here as not the
+engine's, the first declaration's page was left out, and one of the 42 was the measuring tool's own.
+
 **Completion:** 13 pages for the two sessions. Nothing is spare in it: one table whose first row an
 open writes on a page of its own takes the cell back. So the step that lands last brings a test that
 opens the two sessions in the library's form, holds the pages **of each place** and names the place
@@ -1239,3 +1243,175 @@ that grew. A test of the sum alone would let one place's gain hide another's gro
 The steps are the open's rows in one run (the open's lane), `AO-image-hot` once the report's copy has
 left the engine, and the pools' records together. None of them alone, nor any two, brings the cell to
 its end.
+
+### 8.18 The block in two parts: what the open writes, and what its first use writes
+
+A design; the print it is read from is built. The layout inside the block is the open's lane's
+(`docs/size/steps/tables-at-open.md`, section 6), so this is a proposal to it.
+
+**What was read.** `print_the_words_the_opens_of_two_sessions_leave_by_part` opens a peer that
+listens and one that dials it over fresh pages, and prints the pages each wrote and the words
+(8 B) each part of its block holds that are not zero. The figures are of the release profile. The
+form is the engine's with the listener, the group, the replay cache, the periodic jobs, the read
+team, the report's rows and 1,000 faces, over the host's tcp links: not the library's, whose faces
+are fewer. The test profile is no measure of it: a face's row is 7,992 B there and 6,344 in release,
+and copies carry a debug stack's bytes into rooms nothing wrote.
+
+| place | field bytes | words the dialler leaves, B | the listener's, B |
+|---|---:|---:|---:|
+| the image's count | 48 | 48 | 48 |
+| the state | 143,896 | 344 | 8,352 |
+| the engine: its config | 432 | 320 | 312 |
+| its limits | 600 | 552 | 552 |
+| the report's copy of the plan | 520 | 328 | 328 |
+| the owner of each face | 4,200 | 4,072 | 4,072 |
+| its other fields | 3,064 | 1,136 | about 1,260 |
+| the arena's small rows and the ports' | 1,296 and 25,488 | 624 | 728 |
+| the faces' rows | 6,344 each | 3,064 | 6,536 |
+| the fronts of the link's buffers | | 48 | 64 |
+
+**What the dialler's words are.** The print compares each word with the one at the same place of a
+second session that dials alike. Without the owners' table (a word a face, and one face in a
+library's dialler) and the fields a test alone has, 808 words are left, 6,464 B:
+
+| what a word is | words | B | where | why it is there, and what takes it |
+|---|---:|---:|---|---|
+| a small value or a mark | 312 | 2,496 | the face's session 51, its read half 26, the state 24, the peers' directory 18 | the same in both sessions as they stand at the open; some change later, so only those that never do can be shared |
+| the limits | 138 | 1,104 | the engine 69, the face's session 69 | two copies of one snapshot (`SessionInitParams::limits` is the second, one a face). 78 of the 138 say "no bound", all ones |
+| a place in the session's own block | 100 | 800 | the peers' directory 12, the read half 11, the state 9 | an address the block's start and a constant give again, where the reader holds the start |
+| the config | 64 | 512 | the engine 40, the face's session 24 | the session's parameters copied for each face |
+| what a frame left | 52 | 416 | the read half 31, the face's link and row 18 | no value: a record with rooms nothing wrote is moved by value, and the stack's bytes come with it |
+| the report's copy | 41 | 328 | the engine | `HeldMemory` |
+| the session's own | 35 | 280 | | the ids, the times, the sockets, the wakes |
+| an address of the program | 30 | 240 | the peers' directory 7, the runtime 5 | the same for every session of the build |
+| "no bound" elsewhere | 25 | 200 | the face's row 19 | all ones where zero could say it |
+| an empty list's pointer | 11 | 88 | | 8, the address of nothing |
+
+So 35 words of 808 are the session's own. The first 138, the report's 41 and the frames' 52 go
+with no change of meaning, 1,848 B; the faces' copy of the config and the peers' directory, which
+the build and the plan's offsets give again, are 61 words more, 488 B. That leaves 4,128 B of words.
+
+**Four writes the open owes nobody**, found by the same print in the listener:
+
+1. `RoomTable::over` writes an empty room for every face, 32 B apart: eight pages at 1,000 faces.
+2. The owners' table writes a word for every two faces: a page.
+3. The dial role's row is made in a session that dials nobody, ahead of the first face's: pages 13
+   and 14 of the listener in section 8.17's map, 444 B not zero. `AO-dial-place` makes none.
+4. A third row is written though one face was taken: a port's look asks for the place of its next
+   link, and the row is made with it (`Session::free_place`, `row_for`), before a connection waits.
+
+A walk of the rows for their marks also reads each of the 1,000 rows, 997 pages mapped to the
+system's page of zeros. That is no memory of the process, but a fault each. Its caller is not read.
+
+**The rules.**
+
+1. *A region says when it is first written.* `ArenaPart::in_body`, which answers where a part lies
+   and leaves what the open writes to a comment and to the order of the calls, becomes one answer a
+   part: written at the open, or written on use. The image's fields and what lies past the arena say
+   it in the same words. The plan sums the two apart, so the parts of the first kind are one run from
+   the block's first byte and no call's place in `lay_out_open` decides it.
+2. *A table is one or the other, and one table may be both.* A run has one end, so a single table may
+   start in it and go on past it. The tables of a row for each link (the claims, the admission's
+   rows, the faces' rows, the program's links) are therefore one table of one step, as the entity
+   tables are in section 6.6 of that note, and a step of it is as long in every session:
+   a link's queue, whose length the limits set, lies outside the step. The row of the session's first
+   link ends the run and the next starts what is written on use. Reaching a row costs what it costs now. The
+   run ends in the first face's row in every session: the dial role's where the session dials, and
+   where it dials nobody the first place is left to the first face it takes (`AO-dial-place`), so
+   no role's row lies ahead of it and the count of places is the faces' and the groups' alone
+   (`arena::places_of`). A build that takes no face beside its dial role's reaches that row with no
+   look (`PumpRows::dial`). One queue lies in the block, past the table: that of the session's first
+   link. Each other link's is mapped as
+   its link stands, for a listener's queues, all reserved, would take about 288 MB at the default
+   limits.
+3. *A fresh page's zero is the arena's promise.* A part is made by the bytes that are not zero. No
+   maker writes a zero or an empty mark; the empty value of a row is the zero one, and a place taken
+   again is cleared by the one who takes it. Memory not said zero is cleared once, by the arena.
+
+**The regions.** Bytes are the library's where section 8.16 states them, and otherwise this print's.
+
+| region | bytes | first written |
+|---|---:|---|
+| the state's heads, the image's count among them | 1,264 | at the open |
+| the engine's fields, less the limits, `ended_by` and the owners | 3,604 | at the open |
+| the session's own small rows: the records, the wait for room, the runtime, the texts, the peers' directory, the reads' waits, the entropy, the wake, the ABI's places the open writes, the admission | 2,976 with the claims and the admission's rows | at the open |
+| row 0 of the links' one table: the face's written fields | 3,800, the share of `AO-face-head` | at the open |
+| row 0 of the program's links | about 200 | at the open |
+| the first link's receive queue, its first bytes | what a handshake brings | as the link opens |
+| the face's late parts; rows 1 and on; the ports' and groups' rows past those the config names | | on use |
+| the state's tables: the rooms, the watches, the seats, the listeners' rows, the told columns | 35,528 | on use |
+| the engine's rows; the filters' verdicts, ways and prepared puts | 13,296; 9,020 | on use |
+| the first link's receive buffer and its first transmit slot, the handshake read into one and written in the other | 2,048 and 2,064 | as the link opens |
+| the other links' buffers and slots, the cells, the reassembly, the handed legs, the kept requests | | on use |
+| the peers' pools, the gossip, the lookup, the ABI's other places | | on use |
+| the limits, where a config chose others than the build's | 600 | at that open alone; else the build's own are read where they stand |
+| the application's rows and the keys | | on use, by the first declaration |
+
+**The sum.** 1,264 + 3,604 + 2,976 + 3,800 + 200 is 11,844 B of fields. The first link's receive
+buffer and transmit slot are written as it opens too: 109 B and 24 B not zero on two pages of the
+listener in section 8.17's map. Whole, as the run has one end, they bring it to 15,956 of four pages'
+16,384, which leaves 428 for the queue's first bytes. So a session's run is **four pages** with its
+queue's page among them, where today the queue is a page beside them. Two conditions are read before
+their step is built: that the face's written fields come to 3,800 B in the library's form (their words
+are 3,064 here, and 1,928 without the limits, the config and what a frame left), and that a
+handshake's bytes fit in what is left.
+
+The cell's scene declares each session's entities before it reads its pages, so the first
+declaration's page counts too: a row and its key, which meet on one page by `AfterArena`. It cannot
+join the run. The rows grow down from where they meet the keys, which grow up, and the run's end is
+taken by the links' table, so a session is **five pages**.
+
+The pages that are not the engine's were read since: of the 42, one was the measuring tool's, two
+are the queues counted above, and one is a row the process's table of engines grew by
+(`GrownPlaces::take` maps a page for it). The process's static data and the program's own session
+objects hold one each, which any library's do. So:
+
+| | pages now | after |
+|---|---:|---:|
+| the two sessions, their queues among them | 33 | 10 |
+| the pools | 3 | 1 |
+| the grown row of the table of engines | 1 | 0 |
+| the static data and the program's objects | 2 | 2 |
+| all | 39 | **13** |
+
+**Three pages for a run, and so 11,** is not shown and not ruled out. The fields would have to come
+from 11,844 B to under 8,176, less the queue's first bytes. The words left after the cuts above are
+4,128 B; what decides it is how many of a head's fields the open leaves zero: the state's 1,264 B hold
+344 of words and the engine's 3,604 about 1,450. Rule 3 sends such a field past the run with the late
+ones, and each is read for that as its head is made.
+
+**A question, not read:** whether a link's bytes can be read where the queue holds them, with no copy
+into the receive buffer. The buffer would leave the run, which then comes to 13,908 B: a page less only
+once 1,620 B of fields and the queue's first bytes go too.
+
+**A page each session can lose at once.** The first key starts on a page's last bytes:
+`3e2bf7d371b` left 86 and 172 bytes not zero on the page where the rows meet the keys, and 8 on the
+next. `AfterArena::MEET` parts that page as the rows' bytes and the keys' are to each other, which
+leaves the keys fewer bytes than the first ones take. A floor under the keys' share, of the keys of a
+declaration or two, takes that next page away in both sessions.
+
+**The steps.** None waits for a later one.
+
+| step | what goes | whose | pages |
+|---|---|---|---:|
+| the keys' share of the meeting page has a floor | the crossing | the open's lane | 2 |
+| the report lays the plan again | `HeldMemory` and its copy | the open's lane | with the next |
+| `AO-image-hot` | the state's tables past its heads; both copies of the limits; `ended_by` and the owners out of the engine; the first, second and fourth writes above; the rooms a frame's bytes come into, written in place | this lane | 7, and by the faces a listener holds |
+| `AO-session-tells` (built) | the marks of the whole session out of the dial role's row: the parts owed, the send lock's tell, the tell to sort | this lane | 0 by itself |
+| `AO-dial-place` (built): no dial role's row in a session that dials nobody, whose first place the first face takes | the third write above, the set of no rows and the count that told the two sessions' places apart | this lane | 2, the listener's |
+| the first rows of the process's table of engines in its static data | the page `GrownPlaces` maps for one row | this lane | 1 |
+| the parts say when they are written | `in_body`, the order by hand, `OPEN_ROWS_MOST` | the open's lane | 0 by itself |
+| the links' one table, and the first link's queue in the block | the rows of the claims, the faces and the program's links as tables of their own, and that queue's block | the open's lane | 11 |
+| the entities' list of free places beside their first rows | its page | the open's lane | 1 |
+| the pools' three records on one page | the log's and the clocks' records apart | this lane | 2 |
+
+The pages are section 8.17's map of `3e2bf7d371b` read against the regions, not measured of a build:
+26 of the 39.
+
+**The test.** One test opens the two sessions in the library's form and asserts that every page
+written before the first declaration lies in the run, and that the declaration writes one more,
+naming the part that a page outside them belongs to; `region_pages` has the
+sessions and this print has the parts and the count of pages written. It holds all three rules: a
+part that lies about when it is written, a table that parts the run, and a maker that writes a zero
+each show as a page outside. It lands with the step that brings the last page in, and until then the
+print states what is still outside.

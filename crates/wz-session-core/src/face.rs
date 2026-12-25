@@ -628,6 +628,11 @@ struct EndTexts {
     texts: [RowText; 2],
 }
 
+crate::zero_empty!(EndTexts {
+    #[cfg(feature = "link-end-names")]
+    texts,
+});
+
 impl EndTexts {
     /// The text in entry `at`, the empty text for none.
     fn text(&self, at: usize) -> &str {
@@ -661,6 +666,8 @@ impl EndTexts {
 pub struct EndNames {
     names: EndTexts,
 }
+
+crate::zero_empty!(EndNames { names });
 
 impl EndNames {
     /// The ends `link` lends, their names kept here in place of what was kept before, as a row

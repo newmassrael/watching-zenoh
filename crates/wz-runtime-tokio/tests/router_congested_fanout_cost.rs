@@ -377,13 +377,13 @@ fn measure(case: &str, subscribers: usize, n: usize) -> Option<Cycle> {
 const BUDGET: [(&str, usize, usize, usize, usize, usize); 2] = if cfg!(feature = "pubsub-ts-stack")
 {
     [
-        ("block_k1", 1, 767, 65_120, 64, 2_048),
-        ("block_k16", 16, 5_567, 505_088, 64, 8_192),
+        ("block_k1", 1, 704, 63_104, 0, 0),
+        ("block_k16", 16, 5_504, 497_024, 0, 0),
     ]
 } else {
     [
-        ("block_k1", 1, 255, 11_296, 64, 2_048),
-        ("block_k16", 16, 255, 17_344, 64, 8_192),
+        ("block_k1", 1, 192, 9_280, 0, 0),
+        ("block_k16", 16, 192, 9_280, 0, 0),
     ]
 };
 

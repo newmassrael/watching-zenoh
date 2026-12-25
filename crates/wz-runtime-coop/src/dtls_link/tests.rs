@@ -90,11 +90,19 @@ impl DatagramSocket for Session {
     #[cfg(feature = "fragment-pacing")]
     const HOLDS: bool = true;
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         let Some((from, datagram)) = self.inbound.borrow_mut().pop_front() else {
             return Ok(None);
         };

@@ -74,7 +74,7 @@ fn dial_config(roots: &Authority) -> CapiTlsConfig {
 }
 
 /// The next `len` bytes of `stream`, or what came before its peer closed it.
-fn read_exactly<S: StreamSocket>(stream: &S, len: usize) -> Vec<u8> {
+fn read_exactly<S: StreamSocket>(stream: &mut S, len: usize) -> Vec<u8> {
     let deadline = Instant::now() + STALL;
     let mut buf = vec![0u8; len];
     let mut got = 0;
@@ -117,9 +117,9 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
             thread::spawn(move || {
                 let stream = provider(&config).dial(at(port));
                 let _ = dialled.send(stream.is_ok());
-                let stream = stream?;
+                let mut stream = stream?;
                 stream.write_all(b"ping").expect("the stream takes bytes");
-                let answered = read_exactly(&stream, 4);
+                let answered = read_exactly(&mut stream, 4);
                 all_live.wait();
                 Ok::<_, wz_session_core::transport_refusal::LinkOpenError>(answered)
             })
@@ -146,8 +146,8 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
             }
         }
         match listener.accepted() {
-            Ok(Some(stream)) => {
-                assert_eq!(read_exactly(&stream, 4), b"ping".to_vec());
+            Ok(Some(mut stream)) => {
+                assert_eq!(read_exactly(&mut stream, 4), b"ping".to_vec());
                 stream.write_all(b"pong").expect("the stream takes bytes");
                 held.push(stream);
             }

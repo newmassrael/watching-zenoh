@@ -806,6 +806,217 @@ mod resident {
         );
     }
 
+    /// What the opens of a peer that listens and of one that dials it leave of their two blocks that
+    /// is not zero, by part: the words of the parts of the image and of the arena's rows, and where
+    /// in the block they lie. A part an open writes with the zeros its page came with is not among
+    /// them, though its page is among the resident ones, printed first: what one run of the block
+    /// would have to hold is the words, what the block holds today is the pages
+    /// (`docs/size/steps/listener-face-at-open.md`, section 8.18). Run with
+    /// `--ignored --nocapture` under the features of the build to read.
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[test]
+    #[ignore = "a measurement: prints the words two opens leave of their blocks, by part"]
+    fn print_the_words_the_opens_of_two_sessions_leave_by_part() {
+        static LISTENS: Recorded = Recorded::new(true);
+        static DIALS: Recorded = Recorded::new(true);
+        static DIALS_AGAIN: Recorded = Recorded::new(true);
+        let opened = |memory: &'static Recorded, config: crate::tests::Stated| {
+            let policy = crate::engine::resolve_policy(&config);
+            Engine::open_made_in(
+                host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                host::Clock,
+                host::Entropy,
+                config,
+                policy,
+                OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory,
+                    plan: crate::arena::PlanFrom::config(),
+                },
+            )
+            .expect("the session opens")
+        };
+        let listens = listening();
+        let batch_size = listens.batch_size;
+        let listens_plan = host_plan(&listens).expect("the limits lay an arena out");
+        let listener = opened(&LISTENS, listens);
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
+        wz_capi_port::SessionDrive::start_read_task(&*listener).expect("the read task starts");
+        let dialling = |zid: u8| {
+            super::super::client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(zid),
+                    max_faces: 0,
+                    batch_size,
+                    ..config
+                })
+                .dial(std::vec![endpoint.clone()])
+        };
+        let (dials, again) = (dialling(0xd1), dialling(0xd2));
+        let dials_plan = host_plan(&dials).expect("the limits lay an arena out");
+        let dialler = opened(&DIALS, dials);
+        let second = opened(&DIALS_AGAIN, again);
+        for (role, memory, plan) in [
+            ("listens", &LISTENS, &listens_plan),
+            ("dials", &DIALS, &dials_plan),
+        ] {
+            print_words(role, memory, plan);
+        }
+        print_kinds(&DIALS, &DIALS_AGAIN);
+        wz_capi_port::SessionDrive::close(&*second);
+        wz_capi_port::SessionDrive::close(&*dialler);
+        wz_capi_port::SessionDrive::close(&*listener);
+    }
+
+    /// Print the resident pages of the last block `memory` gave, laid out by `plan`, and the words of
+    /// each of its parts that are not zero.
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    fn print_words(role: &str, memory: &Recorded, plan: &ArenaPlan) {
+        use crate::engine::image_layout::{block_parts, parts_of_the_image};
+
+        const WORD: usize = core::mem::size_of::<u64>();
+        let words = words_of(memory);
+        let resident = resident_pages(memory).iter().filter(|held| **held).count();
+        let pages = written_pages(memory);
+        std::println!(
+            "open-pages: {role} {} pages written {pages:?}, {} read alone",
+            pages.len(),
+            resident.saturating_sub(pages.len()),
+        );
+        let image = parts_of_the_image();
+        // A field whose own fields are listed is left to them.
+        let whole = |level: &str| image.iter().any(|part| part.level == level);
+        let mut parts: Vec<(std::string::String, usize, usize)> = image
+            .iter()
+            .map(|part| {
+                let name = match part.level {
+                    "image" => std::string::String::from(part.name),
+                    level => std::format!("{level}.{}", part.name),
+                };
+                (name, part.from, part.to)
+            })
+            .filter(|(name, ..)| !whole(name))
+            .collect();
+        let reserved = plan.reserved_bytes().expect("within the address space");
+        let [_, mut at, rows_at, block] = block_parts(reserved);
+        for row in plan.rows() {
+            let span = row.span().expect("within the address space");
+            parts.push((std::format!("arena: {}", row.part()), at, at + span));
+            at += span;
+        }
+        parts.push(("past the arena: rows and keys".into(), rows_at, block));
+        let mut all = 0_usize;
+        for (name, from, to) in parts {
+            let held: Vec<usize> = (from / WORD..to.div_ceil(WORD))
+                .filter(|at| words.get(*at).is_some_and(|word| *word != 0))
+                .collect();
+            let (Some(first), Some(last)) = (held.first(), held.last()) else {
+                continue;
+            };
+            all += held.len();
+            // Words beside one another are one run.
+            let mut runs = std::vec![(*first, *first)];
+            for at in &held {
+                match runs.last_mut() {
+                    Some(run) if at - run.1 <= 1 => run.1 = *at,
+                    _ => runs.push((*at, *at)),
+                }
+            }
+            let shown: Vec<std::string::String> = runs
+                .iter()
+                .map(|(start, end)| std::format!("{}+{}", start * WORD, (end + 1 - start) * WORD))
+                .collect();
+            std::println!(
+                "open-words: {role} {name} at {from} bytes {} words {} pages {}-{} runs {}",
+                to - from,
+                held.len(),
+                first * WORD / pages::page_bytes(),
+                last * WORD / pages::page_bytes(),
+                shown.join(","),
+            );
+        }
+        std::println!("open-words: {role} all {all} words, {} B", all * WORD);
+    }
+
+    /// Print each word the last block `one` gave holds that is not zero, by what it is against the word
+    /// at the same place of `other`'s, the block of a session opened alike: a place in its own block,
+    /// which where the block starts gives again; the same value in both, which one place of the
+    /// process could hold; or the session's own.
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    fn print_kinds(one: &Recorded, other: &Recorded) {
+        let bounds = |memory: &Recorded| {
+            let base = memory.block[0].load(Ordering::SeqCst) as u64;
+            base..base + memory.block[1].load(Ordering::SeqCst) as u64
+        };
+        let (here, there) = (bounds(one), bounds(other));
+        for (at, (word, twin)) in words_of(one).into_iter().zip(words_of(other)).enumerate() {
+            let kind = match word {
+                0 => continue,
+                word if here.contains(&word) => {
+                    std::format!("place {}", word - here.start)
+                }
+                word if word == twin => std::format!("same {word:#x}"),
+                word => std::format!("own {word:#x} {twin:#x}"),
+            };
+            let apart = here.contains(&word) && twin.wrapping_sub(there.start) != word - here.start;
+            std::println!(
+                "open-word: {} {kind}{}",
+                at * core::mem::size_of::<u64>(),
+                if apart { " apart" } else { "" },
+            );
+        }
+    }
+
+    /// The pages of the last block `memory` gave that the process wrote, by index: present and its own
+    /// (bits 63 and 56 of a page's entry of `/proc/self/pagemap`), where a page only read is the
+    /// system's shared page of zeros, which `resident_pages` counts too.
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    fn written_pages(memory: &Recorded) -> Vec<usize> {
+        use std::os::unix::fs::FileExt;
+
+        let (first, page) = (memory.block[0].load(Ordering::SeqCst), pages::page_bytes());
+        let map = std::fs::File::open("/proc/self/pagemap").expect("the process's page map");
+        let mut entry = [0_u8; 8];
+        (0..memory.block[1].load(Ordering::SeqCst).div_ceil(page))
+            .filter(|index| {
+                map.read_exact_at(&mut entry, ((first / page + index) * 8) as u64)
+                    .expect("the page's entry");
+                let word = u64::from_ne_bytes(entry);
+                word >> 63 == 1 && (word >> 56) & 1 == 1
+            })
+            .collect()
+    }
+
+    /// The words of the last block `memory` gave, a page never written read as zeros. They are the
+    /// system's copy (`/proc/self/mem`), so a session at work is read with no reference to its bytes.
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    fn words_of(memory: &Recorded) -> Vec<u64> {
+        use std::os::unix::fs::FileExt;
+
+        let (base, page) = (memory.block[0].load(Ordering::SeqCst), pages::page_bytes());
+        let copy = std::fs::File::open("/proc/self/mem").expect("the process's memory");
+        let mut bytes = std::vec![0_u8; page];
+        let mut words = Vec::new();
+        for (index, held) in resident_pages(memory).into_iter().enumerate() {
+            bytes.fill(0);
+            if held {
+                copy.read_exact_at(&mut bytes, (base + index * page) as u64)
+                    .expect("the page is read");
+            }
+            words.extend(
+                bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|word| u64::from_ne_bytes(*word)),
+            );
+        }
+        words
+    }
+
     /// An open makes no page of the rows of the engine's own tables resident, whole pages of which
     /// lie in the arena: the operations' plans and the lists of the subscribers published among them.
     /// The CONTROL is the same open over pages said not zero, which writes the arena zero. Turned

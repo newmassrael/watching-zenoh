@@ -126,7 +126,11 @@ impl StreamSocket for TestConnection {
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, ()> {
         let mut queue = self.inbound.borrow_mut();
         if queue.is_empty() {
             return Ok(self.ended.get().then_some(0));
