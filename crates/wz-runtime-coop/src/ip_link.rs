@@ -634,8 +634,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.leave_lent()
     }
 
-    fn let_go_lent(&self) {
-        self.0.let_go_lent();
+    fn let_go_lent(&self, reads_on: bool) {
+        self.0.let_go_lent(reads_on);
     }
 
     #[cfg(feature = "transport-lowlatency")]

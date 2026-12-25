@@ -517,10 +517,13 @@ pub fn decode_responder_ext_body(body: &[u8]) -> Option<(&[u8], u32)> {
 
 /// The responder a `Response` names in its own extension chain, as a range of that chain: the
 /// zid with its own length and the entity id, or `None` when the chain holds no responder
-/// extension, or one that cannot be read. One reader for the owned chain and for the chain of
-/// a record read where its frame lies, so the two receive paths cannot disagree about which
-/// extension is the responder.
-#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+/// extension, or one that cannot be read. The reader of the owned projection, which holds a
+/// chain; a Response read where its frame lies has the entry its view kept.
+#[cfg(all(
+    feature = "codec-response",
+    feature = "storage-profile",
+    feature = "alloc"
+))]
 pub(crate) fn response_responder<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     extensions: impl IntoIterator<Item = T>,
 ) -> Option<(&'c [u8], u32)> {

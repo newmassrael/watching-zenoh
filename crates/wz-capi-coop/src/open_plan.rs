@@ -1486,9 +1486,11 @@ mod tests {
     /// An IP endpoint's `#` config is read by the open and the engine is handed the text before
     /// it with the stream buffers its own reader reads, the keys the open acts on taken; the
     /// CONTROL is the same endpoint without a config. A key upstream's link acts on and this
-    /// engine's links do not refuses the open by its name, whichever endpoint states it. Turned red
-    /// by a key the open reads handed to the engine, whose reader refuses it, a buffer kept from
-    /// it, or a key the links would drop let through.
+    /// engine's links do not refuses the open by its name, whichever endpoint states it: the close
+    /// of a link at its peer's expiry in a build that closes none there, and how a QUIC link sizes
+    /// its datagrams in one without the link. Turned red by a key the open reads handed to the
+    /// engine, whose reader refuses it, a buffer kept from it, a key the links would drop let
+    /// through, or one they act on refused.
     #[test]
     fn an_endpoints_config_is_read_by_the_open_and_a_key_its_links_drop_refuses_it() {
         let client = r#"{ mode: "client" }"#;
@@ -1506,21 +1508,39 @@ mod tests {
         };
         assert_eq!(
             refused(&["quic/127.0.0.1:7447#initial_mtu=1300"]),
-            Some(PlanNotOpened::EndpointKey("initial_mtu"))
+            dropped_unless(cfg!(feature = "quic"), "initial_mtu")
         );
-        assert_eq!(
-            refused(&[
+        for connect in [
+            &["quic/127.0.0.1:7447#close_link_on_expiration=true"][..],
+            &[
                 "tcp/127.0.0.1:7447",
-                "quic/127.0.0.1:7448#segmentation_offload=false"
-            ]),
-            Some(PlanNotOpened::EndpointKey("segmentation_offload"))
-        );
+                "quic/127.0.0.1:7448#close_link_on_expiration=true",
+            ],
+        ] {
+            assert_eq!(
+                refused(connect),
+                dropped_unless(QUIC_CLOSES_AT_EXPIRY, "close_link_on_expiration")
+            );
+        }
+    }
+
+    /// Whether the build's QUIC links close at their peer's expiry (`crate::endpoint_tails`).
+    const QUIC_CLOSES_AT_EXPIRY: bool = cfg!(all(
+        feature = "quic",
+        feature = "link-expiry",
+        not(feature = "tls-mbedtls")
+    ));
+
+    /// The refusal of an endpoint's `key` by a build whose links drop it: none where `acted_on`.
+    fn dropped_unless(acted_on: bool, key: &'static str) -> Option<PlanNotOpened> {
+        (!acted_on).then_some(PlanNotOpened::EndpointKey(key))
     }
 
     /// A listen endpoint's `#` config is read as a dialled one's: the engine listens on the text
     /// before it with the buffers its reader reads (the CONTROL is a config of keys the engine acts
-    /// on), and a key its links drop refuses the open. Turned red by a key the open reads handed to
-    /// the engine, or a listen endpoint's keys left unread.
+    /// on), and a key its links drop refuses the open, where one its links read is handed to them.
+    /// Turned red by a key the open reads handed to the engine, or a listen endpoint's keys left
+    /// unread.
     #[cfg(feature = "listen")]
     #[test]
     fn a_listen_endpoints_config_is_read_as_a_dialled_ones() {
@@ -1543,9 +1563,16 @@ mod tests {
             Ok(vec![String::from("tcp/127.0.0.1:0#so_sndbuf=4096")]),
             "CONTROL"
         );
+        let sized = "quic/127.0.0.1:0#initial_mtu=1300";
         assert_eq!(
-            listened("quic/127.0.0.1:0#initial_mtu=1300"),
-            Err(PlanNotOpened::EndpointKey("initial_mtu"))
+            listened(sized),
+            dropped_unless(cfg!(feature = "quic"), "initial_mtu")
+                .map_or_else(|| Ok(vec![String::from(sized)]), Err)
+        );
+        assert_eq!(
+            listened("quic/127.0.0.1:0#close_link_on_expiration=true"),
+            dropped_unless(QUIC_CLOSES_AT_EXPIRY, "close_link_on_expiration")
+                .map_or_else(|| Ok(vec![String::from("quic/127.0.0.1:0")]), Err)
         );
     }
 
