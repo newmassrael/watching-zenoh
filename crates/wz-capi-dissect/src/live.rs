@@ -894,7 +894,7 @@ impl LiveDissection {
             next_id: 0,
             next_seq: 1,
             selection_said: wz_capture::selection_json::SelectionMemories::default(),
-            census_memory: std::sync::Mutex::new(wz_capture::CensusMemory::over_history()),
+            census_memory: std::sync::Mutex::new(wz_capture::CensusMemory::new()),
             fields_memory: wz_capture::fields_json::FieldsMemory::new(),
             facts_memory: wz_capture::fields_json::FieldsMemory::with_trees(
                 wz_capture::fields_json::Trees::Left,
@@ -1348,9 +1348,8 @@ impl LiveDissection {
     ///
     /// # What it counts: everything the planes folded, trimmed or not
     ///
-    /// The census goes on across a front trim
-    /// ([`wz_capture::CensusMemory::over_history`]): it counts every message its
-    /// planes have folded since they began, including the ones a ceiling has
+    /// The census goes on across a front trim ([`wz_capture::CensusMemory`]): it
+    /// counts every message its planes have folded since they began, including the ones a ceiling has
     /// since taken, as the field documents and the end-to-end judge of this
     /// handle read them. A record whose declaration was trimmed keeps its key.
     /// The document is the one the whole-capture door writes over a capture that
@@ -2483,6 +2482,23 @@ impl wz_capture::fields_json::RowCoordinates for HandleIds {
                 .map(|run| run.len)
                 .sum(),
         )
+    }
+
+    /// The rows still held among the numbers of a window, summed over the runs in
+    /// place for [`Self::held_row_count`]'s reasons.
+    fn held_rows_between(&self, after: u64, through: u64) -> Option<u64> {
+        let within = |runs: &[SeqRun]| -> u64 {
+            runs.iter()
+                .filter(|run| run.len > 0)
+                .map(|run| {
+                    let last = run.first_seq + run.len - 1;
+                    wz_capture::fields_json::numbers_between(run.first_seq, last, after, through)
+                })
+                .sum()
+        };
+        let messages: u64 = self.lists.iter().flatten().map(|n| within(&n.runs)).sum();
+        let scouting: u64 = self.scouting.values().map(|n| within(&n.runs)).sum();
+        Some(messages + scouting)
     }
 
     /// The numbers of the rows this handle still holds: the runs of every list,

@@ -2274,6 +2274,78 @@ impl core::fmt::Display for Locator {
     }
 }
 
+/// Where a port of the session is reached, as another node is told it: the end the port is bound
+/// to and the `?metadata` its endpoint states, as upstream names a listener to the nodes it
+/// gossips to and answers (`io/zenoh-link-commons/src/listener.rs` @ `value.endpoint.metadata(),`):
+/// a node that dials a port of a band offers the band. A build that reads no metadata
+/// (`endpoint-metadata`) listens on no endpoint that states any, and this holds the end alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortLocator<'a> {
+    at: Locator,
+    #[cfg(feature = "endpoint-metadata")]
+    metadata: &'a str,
+    #[cfg(not(feature = "endpoint-metadata"))]
+    metadata: core::marker::PhantomData<&'a str>,
+}
+
+impl PortLocator<'_> {
+    /// The port bound to `at`, whose endpoint was written as `endpoint`.
+    pub fn of(at: Locator, endpoint: &str) -> PortLocator<'_> {
+        #[cfg(not(feature = "endpoint-metadata"))]
+        let _ = endpoint;
+        PortLocator {
+            at,
+            #[cfg(feature = "endpoint-metadata")]
+            metadata: wz_session_core::endpoint::read_endpoint(endpoint).metadata,
+            #[cfg(not(feature = "endpoint-metadata"))]
+            metadata: core::marker::PhantomData,
+        }
+    }
+
+    /// The end the port is bound to.
+    pub fn at(&self) -> Locator {
+        self.at
+    }
+
+    /// The same port reached at `at`: an end its unspecified address stands for.
+    pub fn reached_at(self, at: Locator) -> Self {
+        Self { at, ..self }
+    }
+}
+
+impl core::fmt::Display for PortLocator<'_> {
+    #[cfg(not(feature = "endpoint-metadata"))]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.at.fmt(f)
+    }
+
+    /// The end's text with each pair the endpoint states that the end's own text does not: a kind
+    /// of link its locator names by a key (`quic/...?rel=0`) states that key itself.
+    #[cfg(feature = "endpoint-metadata")]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use wz_session_core::locator_grammar::pairs;
+        let text = self.at.text();
+        let text = text.finish().map_err(|_| core::fmt::Error)?;
+        let own = wz_session_core::endpoint::read_endpoint(text);
+        f.write_str(own.locator)?;
+        let mut opens = '?';
+        if !own.metadata.is_empty() {
+            write!(f, "{opens}{}", own.metadata)?;
+            opens = ';';
+        }
+        for (key, value) in pairs(self.metadata).flatten() {
+            if !pairs(own.metadata).flatten().any(|(named, _)| named == key) {
+                write!(f, "{opens}{key}={value}")?;
+                opens = ';';
+            }
+        }
+        if !own.config.is_empty() {
+            write!(f, "#{}", own.config)?;
+        }
+        Ok(())
+    }
+}
+
 /// The two halves of one session link, as a stack opens them: the outbound half
 /// the session's action bundle sends through and the inbound half the drive loop
 /// pumps. One object often is both (Zephyr's socket driver); lwIP's are two
@@ -8435,6 +8507,39 @@ mod locator_kind_tests {
         assert_eq!(Locator::udp(at).kind(), LocatorKind::Ip(LinkProto::Udp));
         assert_eq!(Locator::tcp(at).kind(), LocatorKind::Ip(LinkProto::Tcp));
         assert_eq!(Locator::tls(at).kind(), LocatorKind::Ip(LinkProto::Tls));
+    }
+
+    /// A port is told as the end it is bound to with the pairs its endpoint states, its config left
+    /// out, and as that end alone where the endpoint states none. A key the end's own text states
+    /// stands as that text has it, once, and a serial line's config follows the pairs. Turned red by
+    /// a pair lost, a key written twice, or metadata written after the config.
+    #[cfg(feature = "endpoint-metadata")]
+    #[test]
+    fn a_port_is_told_with_what_its_endpoint_states() {
+        use super::PortLocator;
+        use alloc::string::ToString;
+        let at = SocketAddr::from(([192, 0, 2, 1], 7447));
+        let told = |at: Locator, endpoint: &str| PortLocator::of(at, endpoint).to_string();
+        let plain = Locator::tcp(at);
+        assert_eq!(told(plain, "tcp/192.0.2.1:0"), "tcp/192.0.2.1:7447");
+        assert_eq!(
+            told(plain, "tcp/192.0.2.1:0?prio=0-3;rel=1#iface=eth0"),
+            "tcp/192.0.2.1:7447?prio=0-3;rel=1"
+        );
+        #[cfg(feature = "quic")]
+        assert_eq!(
+            told(
+                Locator::quic_carrying(at, wz_session_core::locator::QuicCarriage::Datagrams),
+                "quic/192.0.2.1:0?prio=2;rel=0"
+            ),
+            "quic/192.0.2.1:7447?rel=0;prio=2"
+        );
+        #[cfg(feature = "serial")]
+        {
+            let endpoint = "serial/7.8?prio=1#baudrate=115200";
+            let line = crate::locator_text::parse_locator(endpoint).expect("a pin pair");
+            assert_eq!(told(line, endpoint), endpoint);
+        }
     }
 
     /// A DTLS locator is its own kind and no IP locator, written under its own scheme, and its
