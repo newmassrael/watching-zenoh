@@ -156,6 +156,11 @@ impl RowPlane {
         self.rows.memory()
     }
 
+    /// [`crate::verdict_column::VerdictColumn::settle`].
+    pub(crate) fn settle(&mut self) {
+        self.rows.settle();
+    }
+
     /// Name every row by where `moves` says its list stands now.
     pub(crate) fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
         let Self { rows } = self;

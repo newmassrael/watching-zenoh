@@ -2360,6 +2360,14 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
         }
     }
 
+    fn settle(&mut self) {
+        self.census.row_verdicts.settle();
+        #[cfg(feature = "dissect")]
+        if let Some(judging) = &mut self.e2e {
+            judging.settle();
+        }
+    }
+
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.filter.moving_facts()
     }
