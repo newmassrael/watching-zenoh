@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The node's instruments imported MaybeUninit, which the event log's place alone uses, in a build of the program's clocks with no event log, and their tests imported AtomicBool, which a test clock alone uses, in a build with no clock. Each import is compiled with what uses it, so either feature alone builds with warnings denied.
+'''
+changes = '''
+- crates/wz-node-time/src/instruments.rs: MaybeUninit is imported with event-ring, the tests' AtomicBool with clock-source
+'''
+verification = '''
+- clippy with warnings denied: wz-node-time with event-ring and with clock-source, wz-capi-pico with clock-source
+- the door's judgment of the tip alone (land_preflight --tip) answers 0
+- no image can move: two imports
+- not run: whole suites
+'''
+carry = '''
+- none
+'''
