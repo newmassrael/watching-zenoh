@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What the conformance suite's upper tester of the pico API (`crates/wz-conformance-ut-c/c/ut_pico.c`)
-//! answers to every service primitive on a build of zenoh-pico's own library, by the rows of
+//! answers to every service primitive on zenoh-pico's own library and on wz's, by the rows of
 //! [`super::upper_tester`].
 
 use std::path::{Path, PathBuf};
@@ -127,6 +127,20 @@ fn expected(unstable: bool, local: bool) -> Vec<(&'static str, &'static str)> {
         ("SESSION-OPEN peer listen-on", "Ok"),
         ("reset", "Ok"),
     ]
+}
+
+/// wz's library of the arm the reference build of zenoh-pico is, whose rows it has.
+// wz-proves: none -- grades the suite's upper tester on wz's library: the node beside it is wz's too
+#[test]
+#[ignore = "links the pico upper tester against wz's pico C library and runs it; run by run-ci Layer E"]
+fn each_primitive_on_the_pico_library_of_wz() {
+    let arm = PicoHeaderArm::MultiThreaded;
+    let library = arm.wz_cdylib();
+    let libdir = library.parent().expect("the library has a directory");
+    let scratch = wz_codegen_build::ScratchDir::new("wz-conformance-ut-pico-on-wz");
+    let program = program(arm, libdir, "wz_capi_pico", scratch.path());
+    let implementation = ("wz", Some("zenoh-pico"));
+    holds("wz", &program, implementation, &expected(true, false));
 }
 
 /// Holds the upper tester of zenoh-pico's library in `libdir`, the build `arm`, to `rows`.

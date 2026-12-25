@@ -16,7 +16,6 @@ mod apfull_storage_plane_pico_interop;
 mod bsd_af_tcpdump_adjudicator;
 mod close_answer_twice_and_diff;
 mod close_scope_zenohd_witness;
-mod conformance_upper_tester_on_wz_pico_library;
 mod coop_group_to_pico;
 mod coop_peer_to_pico;
 mod coop_sample_reliability;
