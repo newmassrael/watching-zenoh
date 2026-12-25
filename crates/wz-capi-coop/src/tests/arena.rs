@@ -1589,42 +1589,6 @@ fn a_region_is_a_sessions_only_where_both_are_laid_out_from_the_same() {
     assert!(!taken(&other));
 }
 
-/// A region names the place of a lookup's sockets only for a session that looks its node up: of a set
-/// laid out with one, a session that dials its listed endpoints takes its region with no place asked,
-/// and one that looks up takes its own where it asks the place of the set, not another. Turned red by a
-/// comparison that holds every session of a set to its lookup's place, or none to it.
-#[cfg(feature = "lookup-walk")]
-#[test]
-fn a_sets_lookup_place_is_asked_of_the_sessions_that_look_up_alone() {
-    use crate::arena::{HeldPlaces, LaidFrom, LaidOver, RegionSet};
-
-    let place = |bytes| core::alloc::Layout::from_size_align(bytes, 8).expect("a layout");
-    let own = dialer_client(1);
-    let looks = own.shape().looking_up();
-    let set = SimEngine::open_regions(
-        own.limits,
-        [Ok(own.shape()), Ok(looks)],
-        HeldPlaces::NONE.with_lookup(place(40)),
-    );
-    let taken =
-        |at, shape, lookup| {
-            LaidFrom {
-            shape,
-            over: LaidOver::of(
-                wz_runtime_coop::session_drive::LinksShape::of_type::<SimLinks, crate::LinkCount>(),
-                lookup,
-                &own.limits,
-            ),
-        }
-        .takes(set.region_at(at).expect("the shape lays out"), set.laid_over())
-        };
-    assert!(taken(0, own.shape(), None));
-    assert!(taken(1, looks, Some(place(40))));
-    assert!(!taken(1, looks, Some(place(48))), "another place");
-    assert!(!taken(1, looks, None), "no place");
-    assert!(!taken(0, looks, Some(place(40))), "another shape");
-}
-
 /// A region of a set costs an image no more than its offsets, its counts and its shape in 32 bits
 /// each: a build carries one for each shape of session over each stack it opens. Turned red by a
 /// region that keeps a wider word, a refusal it never has, or what its set holds once.

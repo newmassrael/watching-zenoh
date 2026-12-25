@@ -1172,93 +1172,7 @@ pub struct ShapeRegion {
     handles: Count,
     /// The shape it was laid out for, which an open that may be of another is held to.
     #[cfg(any(feature = "runtime-plan", test))]
-    pub(crate) shape: ShapeCounts,
-}
-
-/// [`PlanShape`] as a region keeps it.
-#[cfg(any(feature = "runtime-plan", test))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ShapeCounts {
-    dials: Count,
-    listens: Count,
-    #[cfg(feature = "udp-listen")]
-    udp_listens: Count,
-    groups: Count,
-    #[cfg(feature = "multicast-declarations")]
-    member_keyexprs: Count,
-    max_faces: Count,
-    accept_pending: Count,
-    #[cfg(feature = "group")]
-    group_batch: Count,
-    #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-    handshake: Count,
-    batch: u16,
-    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-    keeps_handed: bool,
-    #[cfg(wz_gossip_rows)]
-    gossips: bool,
-    #[cfg(feature = "lookup-walk")]
-    looks_up: bool,
-    streams: bool,
-}
-
-#[cfg(any(feature = "runtime-plan", test))]
-impl ShapeCounts {
-    /// `shape`, refused as past the address space where a number of it is past the bits a region
-    /// holds.
-    const fn of(shape: &PlanShape) -> Result<Self, ArenaRefused> {
-        Ok(Self {
-            dials: tried!(Count::of(shape.dials)),
-            listens: tried!(Count::of(shape.listens)),
-            #[cfg(feature = "udp-listen")]
-            udp_listens: tried!(Count::of(shape.udp_listens)),
-            groups: tried!(Count::of(shape.groups)),
-            #[cfg(feature = "multicast-declarations")]
-            member_keyexprs: tried!(Count::of(shape.member_keyexprs)),
-            max_faces: tried!(Count::of(shape.max_faces)),
-            accept_pending: tried!(Count::of(shape.accept_pending)),
-            #[cfg(feature = "group")]
-            group_batch: tried!(Count::of(shape.group_batch)),
-            #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-            handshake: tried!(Count::of(shape.handshake)),
-            batch: shape.batch,
-            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            keeps_handed: shape.keeps_handed,
-            #[cfg(wz_gossip_rows)]
-            gossips: shape.gossips,
-            #[cfg(feature = "lookup-walk")]
-            looks_up: shape.looks_up,
-            streams: shape.streams,
-        })
-    }
-
-    /// The shape itself.
-    #[inline(always)]
-    const fn shape(&self) -> PlanShape {
-        PlanShape {
-            dials: self.dials.get(),
-            listens: self.listens.get(),
-            #[cfg(feature = "udp-listen")]
-            udp_listens: self.udp_listens.get(),
-            groups: self.groups.get(),
-            #[cfg(feature = "multicast-declarations")]
-            member_keyexprs: self.member_keyexprs.get(),
-            max_faces: self.max_faces.get(),
-            accept_pending: self.accept_pending.get(),
-            #[cfg(feature = "group")]
-            group_batch: self.group_batch.get(),
-            #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-            handshake: self.handshake.get(),
-            batch: self.batch,
-            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            keeps_handed: self.keeps_handed,
-            #[cfg(wz_gossip_rows)]
-            gossips: self.gossips,
-            #[cfg(feature = "lookup-walk")]
-            looks_up: self.looks_up,
-            streams: self.streams,
-        }
-    }
+    pub(crate) shape: PlanShape<Count>,
 }
 
 /// What a plan is laid out under beside its session's shape and the constants of its engine, one for
@@ -1330,7 +1244,7 @@ impl LaidFrom {
         self.over.of_build
             && over.of_build
             && self.over.links == over.links
-            && self.shape == region.shape.shape()
+            && self.shape == region.shape.whole()
     }
 }
 
@@ -1370,7 +1284,7 @@ impl ShapeRegion {
             plan: plan.laid,
             handles: tried!(Count::of(handles)),
             #[cfg(any(feature = "runtime-plan", test))]
-            shape: tried!(ShapeCounts::of(&shape)),
+            shape: tried!(shape.counted()),
         })
     }
 
@@ -1837,7 +1751,7 @@ const REASSEMBLY_BASIS: &CStr = LINK_BASIS;
 /// than its arena has a use for. A count past those bits is refused as the plan is laid out
 /// ([`ArenaPlan::held`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Count(u32);
+pub(crate) struct Count(u32);
 
 impl Count {
     /// None.
@@ -1865,65 +1779,12 @@ impl Count {
     }
 }
 
-/// [`FacePeers`] as a plan keeps it: what a face's peer is owed holds no row of its own in any plan
-/// ([`NO_PEER_ROWS`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PeerCounts {
-    tables: Count,
-    aliases: Count,
-    remote_decls: Count,
-    interests: Count,
-    dial: bool,
-}
-
-impl PeerCounts {
-    /// The tables of a session of one face, whose peer writes no row: a vacant plan's.
-    const NONE: Self = Self {
-        tables: Count(1),
-        aliases: Count::NONE,
-        remote_decls: Count::NONE,
-        interests: Count::NONE,
-        dial: false,
-    };
-
-    const fn rows(&self) -> FacePeers {
-        FacePeers {
-            rows: NO_PEER_ROWS,
-            tables: self.tables.get(),
-            dial: self.dial,
-            pools: PeerPoolRows {
-                aliases: self.aliases.get(),
-                remote_decls: self.remote_decls.get(),
-                interests: self.interests.get(),
-            },
-        }
-    }
-}
-
-/// [`GossipRowCounts`] as a plan keeps it.
-#[cfg(wz_gossip_rows)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct GossipCounts {
-    nodes: Count,
-    faces: Count,
-    owed_bytes: Count,
-}
-
-#[cfg(wz_gossip_rows)]
-impl GossipCounts {
-    /// The rows of a session that does not gossip.
-    const NONE: Self = Self {
-        nodes: Count::NONE,
-        faces: Count::NONE,
-        owed_bytes: Count::NONE,
-    };
-
-    const fn rows(&self) -> GossipRowCounts {
-        GossipRowCounts {
-            nodes: self.nodes.get(),
-            faces: self.faces.get(),
-            owed_bytes: self.owed_bytes.get(),
-        }
+/// The pools' rows, counted as a session's limits count them.
+const fn pools_of(pools: &PeerPoolRows<Count>) -> PeerPoolRows {
+    PeerPoolRows {
+        aliases: pools.aliases.get(),
+        remote_decls: pools.remote_decls.get(),
+        interests: pools.interests.get(),
     }
 }
 
@@ -2374,8 +2235,12 @@ impl TransportRows {
 /// are owed, and the key arena every keyed row keeps its key in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRows {
-    /// The tables of what each face's peer writes and is owed, and the rows of each.
-    peers: PeerCounts,
+    /// How many faces' tables of what a peer writes ([`FacePeers::tables`]).
+    face_sets: Count,
+    /// Whether the first of them is the dial role's face's ([`FacePeers::dial`]).
+    dial_set: bool,
+    /// The rows of the pools those tables share ([`FacePeers::pools`]).
+    peer_pools: PeerPoolRows<Count>,
     /// The bytes of the Requests the session's reader keeps while links owe answers, none for a
     /// session of datagram links alone, which keeps none.
     #[cfg(wz_owes_answers)]
@@ -2383,7 +2248,7 @@ pub struct SessionRows {
     /// The rows of the session's gossip (`wz_gossip_rows`), none for a session that does not
     /// gossip.
     #[cfg(wz_gossip_rows)]
-    gossip: GossipCounts,
+    gossip: GossipRowCounts<Count>,
     /// Where the plan laid the kept Requests' place out.
     #[cfg(wz_owes_answers)]
     kept_at: At,
@@ -2403,13 +2268,23 @@ pub struct SessionRows {
 }
 
 impl SessionRows {
-    /// The rows of no session: a vacant plan's.
+    /// The rows of no session, whose tables are those of one face: a vacant plan's.
     const NONE: Self = Self {
-        peers: PeerCounts::NONE,
+        face_sets: Count(1),
+        dial_set: false,
+        peer_pools: PeerPoolRows {
+            aliases: Count::NONE,
+            remote_decls: Count::NONE,
+            interests: Count::NONE,
+        },
         #[cfg(wz_owes_answers)]
         kept_bytes: Count::NONE,
         #[cfg(wz_gossip_rows)]
-        gossip: GossipCounts::NONE,
+        gossip: GossipRowCounts {
+            nodes: Count::NONE,
+            faces: Count::NONE,
+            owed_bytes: Count::NONE,
+        },
         #[cfg(wz_owes_answers)]
         kept_at: At::START,
         #[cfg(wz_gossip_rows)]
@@ -2466,7 +2341,11 @@ impl SessionRows {
     /// session that does not gossip.
     #[cfg(wz_gossip_rows)]
     pub fn gossip(&self) -> GossipRowCounts {
-        self.gossip.rows()
+        GossipRowCounts {
+            nodes: self.gossip.nodes.get(),
+            faces: self.gossip.faces.get(),
+            owed_bytes: self.gossip.owed_bytes.get(),
+        }
     }
 }
 
@@ -2848,12 +2727,17 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     /// The tables of what each face's peer writes and is owed the arena lends, and the rows of
     /// each.
     pub fn peers(&self) -> FacePeers {
-        self.session.peers.rows()
+        FacePeers {
+            rows: NO_PEER_ROWS,
+            tables: self.face_sets(),
+            dial: self.session.dial_set,
+            pools: pools_of(&self.session.peer_pools),
+        }
     }
 
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
     pub fn face_sets(&self) -> usize {
-        self.session.peers.tables.get()
+        self.session.face_sets.get()
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
@@ -3301,9 +3185,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 NO_POOL_ROWS
             }
         };
-        self.laid.session.peers = PeerCounts {
-            tables: self.held(places_of(faces, shape.groups)),
-            dial: shape.dial_role(),
+        self.laid.session.face_sets = self.held(places_of(faces, shape.groups));
+        self.laid.session.dial_set = shape.dial_role();
+        self.laid.session.peer_pools = PeerPoolRows {
             aliases: self.held(pools.aliases),
             remote_decls: self.held(pools.remote_decls),
             interests: self.held(pools.interests),
@@ -3364,7 +3248,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 (shape.dial_role() as usize)
                     .checked_add(faces_beside(shape.max_faces, shape.groups)),
             );
-            self.laid.session.gossip = GossipCounts {
+            self.laid.session.gossip = GossipRowCounts {
                 nodes: self.held(gossip_rows::NODE_ROWS),
                 faces: self.held(faces),
                 owed_bytes: self.held(gossip_rows::OWED_BYTES),
@@ -3882,7 +3766,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// the two. Buffers too long for two fronts to share a page stay where they are.
     #[cfg(wz_links_lent)]
     pub(crate) const fn place_link_buffers(&mut self, arena_at: usize) {
-        if !ROWS_BESIDE || self.laid.session.peers.tables.get() > 1 || self.refused.is_some() {
+        if !ROWS_BESIDE || self.laid.session.face_sets.get() > 1 || self.refused.is_some() {
             return;
         }
         let (rx, tx) = (self.laid.transport.rx_at, self.laid.transport.tx_at);
@@ -5003,13 +4887,13 @@ pub fn ports_of(config: &CoopConfig) -> usize {
 /// gossip.
 #[cfg(wz_gossip_rows)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GossipRowCounts {
+pub struct GossipRowCounts<N = usize> {
     /// The node rows, the session's own among them.
-    pub nodes: usize,
+    pub nodes: N,
     /// The face rows.
-    pub faces: usize,
+    pub faces: N,
     /// The bytes of the span it owes in.
-    pub owed_bytes: usize,
+    pub owed_bytes: N,
 }
 
 #[cfg(wz_gossip_rows)]
@@ -5030,35 +4914,36 @@ impl GossipRowCounts {
 /// The numbers of a session's config its arena is laid out by ([`ArenaPlan::lay_out`]): read
 /// from the config at an open ([`Self::of`]), or stated as constants by a build that knows them
 /// ([`Self::dial_only`]), whose plan is then laid out when the build is compiled
-/// ([`ArenaPlan::planned`]).
+/// ([`ArenaPlan::planned`]). `N` is what a number of it is counted in: a region keeps its shape in
+/// the plan's own counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlanShape {
+pub struct PlanShape<N = usize> {
     /// The endpoints the session dials (at most `MAX_STATIC_CONNECT`).
-    pub dials: usize,
+    pub dials: N,
     /// The endpoints it listens on (at most `MAX_ADMIN_LOCATORS`).
-    pub listens: usize,
+    pub listens: N,
     /// How many of those are `udp/` ones, each a udp port the stack binds, which read into the
     /// datagram slots the arena lends (`UDP_PORT_SLOTS`): a session that listens on `tcp/` alone
     /// binds no port and is lent none. Only a build with the udp listener (`udp-listen`) binds
     /// one.
     #[cfg(feature = "udp-listen")]
-    pub udp_listens: usize,
+    pub udp_listens: N,
     /// The multicast groups it joins.
-    pub groups: usize,
+    pub groups: N,
     /// How many of those keep the keyexprs their members declare
     /// (`GroupDeclarations::keeps_members_keyexprs`), whose faces each take `GROUP_FACE_ALIASES`
     /// rows of the session's alias pool; the face of any other takes one peer's.
     #[cfg(feature = "multicast-declarations")]
-    pub member_keyexprs: usize,
+    pub member_keyexprs: N,
     /// The faces it admits besides the dial role's ([`CoopConfig::max_faces`]).
-    pub max_faces: usize,
+    pub max_faces: N,
     /// The inbound links in their handshake at once ([`CoopConfig::accept_pending`]).
-    pub accept_pending: usize,
+    pub accept_pending: N,
     /// The batch it advertises ([`CoopConfig::batch_size`]).
     pub batch: u16,
     /// The largest batch a group it joins sends, `0` for none.
     #[cfg(feature = "group")]
-    pub group_batch: usize,
+    pub group_batch: N,
     /// Whether its policy keeps a publish that found the session held for the faces it was not
     /// dropped on (`held-faces`), which a place of the arena then holds.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -5085,7 +4970,70 @@ pub struct PlanShape {
     /// (`AuthChains::widest_message`), which its links' buffers hold before any batch is
     /// negotiated. A build without an authentication method counts the build's alone.
     #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-    pub handshake: usize,
+    pub handshake: N,
+}
+
+/// The shape as a region keeps it, its numbers in the width a plan counts in.
+#[cfg(any(feature = "runtime-plan", test))]
+impl PlanShape {
+    /// The shape in counts, refused as past the address space where a number of it is past the bits a
+    /// region holds.
+    const fn counted(&self) -> Result<PlanShape<Count>, ArenaRefused> {
+        Ok(PlanShape {
+            dials: tried!(Count::of(self.dials)),
+            listens: tried!(Count::of(self.listens)),
+            #[cfg(feature = "udp-listen")]
+            udp_listens: tried!(Count::of(self.udp_listens)),
+            groups: tried!(Count::of(self.groups)),
+            #[cfg(feature = "multicast-declarations")]
+            member_keyexprs: tried!(Count::of(self.member_keyexprs)),
+            max_faces: tried!(Count::of(self.max_faces)),
+            accept_pending: tried!(Count::of(self.accept_pending)),
+            #[cfg(feature = "group")]
+            group_batch: tried!(Count::of(self.group_batch)),
+            #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+            handshake: tried!(Count::of(self.handshake)),
+            batch: self.batch,
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            keeps_handed: self.keeps_handed,
+            #[cfg(wz_gossip_rows)]
+            gossips: self.gossips,
+            #[cfg(feature = "lookup-walk")]
+            looks_up: self.looks_up,
+            streams: self.streams,
+        })
+    }
+}
+
+#[cfg(any(feature = "runtime-plan", test))]
+impl PlanShape<Count> {
+    /// The shape a config states.
+    #[inline(always)]
+    const fn whole(&self) -> PlanShape {
+        PlanShape {
+            dials: self.dials.get(),
+            listens: self.listens.get(),
+            #[cfg(feature = "udp-listen")]
+            udp_listens: self.udp_listens.get(),
+            groups: self.groups.get(),
+            #[cfg(feature = "multicast-declarations")]
+            member_keyexprs: self.member_keyexprs.get(),
+            max_faces: self.max_faces.get(),
+            accept_pending: self.accept_pending.get(),
+            #[cfg(feature = "group")]
+            group_batch: self.group_batch.get(),
+            #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+            handshake: self.handshake.get(),
+            batch: self.batch,
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            keeps_handed: self.keeps_handed,
+            #[cfg(wz_gossip_rows)]
+            gossips: self.gossips,
+            #[cfg(feature = "lookup-walk")]
+            looks_up: self.looks_up,
+            streams: self.streams,
+        }
+    }
 }
 
 impl PlanShape {
@@ -6495,13 +6443,14 @@ mod tests {
             accept_pending: 5,
             ..PlanShape::dial_only(1, 1024, &policy)
         };
-        assert_eq!(ShapeCounts::of(&shape).map(|kept| kept.shape()), Ok(shape));
+        assert_eq!(shape.counted().map(|kept| kept.whole()), Ok(shape));
         #[cfg(target_pointer_width = "64")]
         assert_eq!(
-            ShapeCounts::of(&PlanShape {
+            PlanShape {
                 listens: most + 2,
                 ..shape
-            }),
+            }
+            .counted(),
             Err(ArenaRefused::TooLarge)
         );
     }
