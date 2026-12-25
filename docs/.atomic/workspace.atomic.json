@@ -16086,6 +16086,53 @@
       "carry_forward_bullets": [
         "The deletion of the tokio engine of wz-zenoh itself follows once its blocking items land."
       ]
+    },
+    "Round 7498": {
+      "decision_summary": "A derive of the landing that refuses the candidate ends the turn of every item judged beside it. Most of them build nothing, so what they say of a candidate is known the moment the candidate is. On 2026-12-25 a batch ended after twenty minutes in one that takes three seconds: a new module of the integration tests was no shape the corpus reader follows.\n\nThe door now runs them. Each is run as bx runs it, its own command in a copy of the tree that holds its declared inputs and nothing else, so it needs no dry mode of its own and an input the declaration misses is missing here too. Only one whose inputs the item moves runs, which is when the landing calls it.\n\nA derive is asked unless it is named with the reason it is left out: the two that build a generator, and the three another gate of the door or land.sh already asks. So one that joins the landing later is asked with no word written for it.",
+      "changes_bullets": [
+        "scripts/lib/derive_rehearsal.py runs the build-free derives an item calls, side by side, and tells a refusal in the derive's words",
+        "land_preflight.py asks it as gate derives, beside the other gates",
+        "derived_merge.py lists the files of an input pattern without walking directories the pattern cannot reach",
+        "Layer C0 runs derive_rehearsal.py --selftest"
+      ],
+      "verification_bullets": [
+        "On the tree before the reader was repaired, crossimpl-links is refused in 2.8 s with the words the landing ended in",
+        "Alone and warm: crossimpl-links 7.2 s, cargo-locks 5.0 s, wz-config-write 3.4 s, size-view 0.9 s, census-shards 0.3 s",
+        "In the door on a loaded machine, on an item that calls all five, gate derives took 21.0 s beside gate arms at 151.1 s",
+        "Of the last 60 landings 19 call none; the changed walk lists the same files for all 81 input patterns with a wildcard",
+        "derive_rehearsal.py, derived_merge.py and land_preflight.py --selftest exit 0; land_preflight --tip exits 0 with every gate judged",
+        "Not run: Layer C0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The derives that wait on a pending file (test-sets, size-file, opcount-file, counts-file, hosted-read) are asked where one is there; none was timed"
+      ]
+    },
+    "Round 7499": {
+      "decision_summary": "A turn that tells a link the declarations already standing holds one whole change on its stack in place of two. The key expression's message sent beside a change is an id and a text, and the end of a transfer is the send given no change, so Change::Final is gone. This is step S2R-1, for the open of a second session with one thread.",
+      "changes_bullets": [
+        "crates/wz-session-control: write_owed hands a KeyMessage beside a change, an id and a text; Change::Final is deleted",
+        "crates/wz-session-core: SessionTables::key_retraction_after answers the row and the id it was declared as",
+        "crates/wz-capi-coop: a made row told straight to a face names its key by a KeyMessage; Replay::take_end answers whether the end is owed, and send_change given no change sends the DeclareFinal",
+        "docs/size/steps/session2-stack.md section 9.12 and the size-step row S2R-1"
+      ],
+      "verification_bullets": [
+        "the tip is 30eff23f9d0, merged with main 50cb40bbcc9; the code was tested and measured at 1688835ef4d, and what follows it is documents",
+        "images over 50cb40bbcc9: nostd -4, pdef -32, api -48, static RAM 0; none of the three has the frames the step is for",
+        "wz-session-control 16 passed in a build that sends a key beside its change; wz-session-core told 118 passed in the lend-only form",
+        "wz-capi-coop narrow form 297 passed; full form 824 passed, 1 failed: a_group_join_under_way_with_no_open_timeout_is_waited_on, red at main 50cb40bbcc9 alone too",
+        "two lines changed on a branch since deleted: a KeyMessage that holds a Change turned a_keys_message_takes_no_room_of_a_change red (128 B against 24), and a retraction handed as a declaration turned a_retraction_and_that_of_its_key_are_handed_as_one red",
+        "clippy rc 0 for wz-session-control and wz-capi-coop in two forms; the one-thread library form was checked by the compiler, and its stack is not read",
+        "land_preflight.py --tip rc 0; the static gates rc 0 but logic_census_coverage_gate, rc 1 for zext_headers.rs, which is red at main 50cb40bbcc9 alone and has its row on main since"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The frames of write_owed and Replays::tell_owing in the one-thread library, and the peak of its second session's open, are to be read by the measuring lane."
+      ]
     }
   },
   "inventory_entries": {
