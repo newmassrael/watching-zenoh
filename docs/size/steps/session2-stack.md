@@ -1246,7 +1246,8 @@ were read: `take_held`, the link's `receive`, the call of a unit, `walk_behind_f
 
 A Query has been left in the row's room and handed after the take since S2Q-9 and S2Q-14. A Response and a ResponseFinal
 are now left there too, as what they say (`ReplyAsk`, and the end's own view, which borrows the frame alone), the view they
-were read by let go of. Three are still handed under their read, for what they say does not outlive it: a Put sent as slices,
+were read by let go of. What the body of a reply says is the one value a Push's delivery reads too (`LentBody`), which
+borrowed the view for three of its fields and borrows the frame alone now; the frames of a Push do not move by it. Three are still handed under their read, for what they say does not outlive it: a Put sent as slices,
 a Response that carries a timestamp stack, and a reply a group's member keys by its literal text.
 
 The room does not grow: a build refuses one where `ReplyAsk` is larger than `RequestAsk`. An open writes no page more.
@@ -1256,7 +1257,7 @@ The room does not grow: a build refuses one where `ReplyAsk` is larger than `Req
 | `lend_view` of a Response | 712 | 664 |
 | `lend_view` of a Request | 744 | 728 |
 | `lend_view` of a ResponseFinal | 152 | 200 |
-| `AskPlace::leave`, returned before any callback | none | 88 |
+| `AskPlace::leave` and `ReplyAsk::read_said` under it, returned before any callback | none | 88, 208 |
 | `hand_asked`, over a reply's callback now too | 584 | 472 |
 | `hand_reply` | 696 | 872 |
 
@@ -1269,18 +1270,19 @@ lane's to read. A reply that names its source peaks in its read, not under its c
 What it costs: a datagram whose reply and end arrive in one batch is taken once more, for the walk ends at the record it
 left. That is about 260 instructions **E**, and is not measured.
 
-**The images** over main `1ad0159f047` **M**: nostd -64, pdef +1,072, api +1,008, RAM 0. The api image by symbol:
+**The images** over main `1ad0159f047` **M**: nostd -32, pdef +1,328, api +1,216, RAM 0. The api image by symbol:
 
 | | bytes |
 | --- | ---: |
-| `AskPlace::leave`, each kind written where it lies | +1,067 |
-| `ReplyAsk::lent`, the reply under its key | +767 |
-| `ReplyAsk::read_said`, the body and the chains | +576 |
+| `AskPlace::leave`, each kind written where it lies | +1,076 |
+| `ReplyAsk::lent`, the reply under its key | +833 |
+| `ReplyAsk::read_said`, the body and the chains | +540 |
 | `hand_asked`, the hand of a reply and of an end | +478 |
 | `hand_query` and `walk_lent` | +217 |
+| `PublicationBody::lent`, a body's parts off its view | +122 |
 | `hand_reply` | -933 |
-| `lend_view` of a Request, a Response and a ResponseFinal | -999 |
-| `decode_responder_ext_body` and `PublicationBody::lent` | -181 |
+| `lend_view` of a Request, a Response, a ResponseFinal and a Push | -1,001 |
+| `decode_responder_ext_body` and `hand_lent_push_held` | -157 |
 
 No old body stands beside these: the one reader of a reply (`ReplyAsk`) serves the registry's lent path, the hand past the
 read and the reply whose key is too long for the room. What is left over is the record written to its place and read back
@@ -1290,5 +1292,5 @@ its bytes are not worked out.
 
 | | lines added, comments among them | deleted |
 | --- | ---: | ---: |
-| S2Q-16, product | 606 | 355 |
+| S2Q-16, product | 703 | 399 |
 | S2Q-16, tests | 336 | 37 |

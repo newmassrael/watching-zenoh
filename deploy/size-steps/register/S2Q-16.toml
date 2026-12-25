@@ -14,11 +14,12 @@ owner = "s2stack-1222"
 # library's frames and peaks after the step are the measuring lane's to read.
 # The images are read over 1ad0159f047, static RAM 0 in each. The growth is the record written to
 # its place and read back; S2R-8, a Response read straight into its ask, is to pay it.
-# Lines of product code: 606 added, 355 deleted.
-measured = ["nostd=-64", "pdef=+1072", "api=+1008"]
+# Lines of product code: 703 added, 399 deleted.
+measured = ["nostd=-32", "pdef=+1328", "api=+1216"]
 deletes = [
     "the hand of a reply and of an end under the walk that read them, in a build that answers queries",
     "the reply's own lent reading in hand_reply, the registry's and the owned projection's, now one",
+    "a reply's own copy of its body's fields, a Push's LentBody now",
 ]
 adds = ["ReplyAsk", "Asked::Reply and Asked::End", "EachRecord::asked_read in place of request_read"]
 after = ["S2Q-14", "S2R-2"]
