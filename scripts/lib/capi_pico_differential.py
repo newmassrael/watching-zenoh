@@ -1096,8 +1096,12 @@ _LIVE = {
     "reply": ('{p}_reply(&{v}, "demo/example/a", "live", 0)', '{p}_reply(&{v}, "demo/example/a", "", 0)',
               '{p}_reply(&{v}, "a", "a", 0)'),
     "reply_err": ('{p}_reply_err(&{v}, "live")', '{p}_reply_err(&{v}, "")', '{p}_reply_err(&{v}, "a")'),
-    # A node, a link and what tells of one have no length and no empty state; a Hello may name no locator.
-    **{stem: (f"{{p}}_{stem}(&{{v}})", None, None) for stem in ("transport", "link", "transport_event", "link_event")},
+    # A node and a link have a handle's states, and no key to be of one byte; what tells of one tells
+    # typically of its coming, and at its boundary of its going. A Hello may name no locator.
+    **{stem: (made, f"({made}, z_close(z_session_loan_mut(&{{p}}_shared), NULL))", going) for stem, made, going in (
+        ("transport", "{p}_transport(&{v})", None), ("link", "{p}_link(&{v})", None),
+        ("transport_event", "{p}_transport_event(&{v}, 0)", "{p}_transport_event(&{v}, 1)"),
+        ("link_event", "{p}_link_event(&{v}, 0)", "{p}_link_event(&{v}, 1)"))},
     "hello": ("{p}_hello(&{v}, 2)", "{p}_hello(&{v}, 0)", "{p}_hello(&{v}, 1)"),
     "string": ('z_string_copy_from_str(&{v}, "live")', "z_string_empty(&{v})", 'z_string_copy_from_str(&{v}, "a")'),
     "slice": ('z_slice_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_slice_empty(&{v})",
@@ -1117,6 +1121,13 @@ _READERS = {
               '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
     "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));',),
     "reply_err": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_reply_err_payload({l})));',),
+    "sample": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_sample_payload({l})));',),
+    "transport": ('{p}_int({k}, "{f}.whatami", z_transport_whatami({l}));',
+                  '{p}_int({k}, "{f}.multicast", z_transport_is_multicast({l}));'),
+    "link": ('{p}_int({k}, "{f}.streamed", z_link_is_streamed({l}));',
+             '{p}_int({k}, "{f}.reliable", z_link_is_reliable({l}));'),
+    "transport_event": ('{p}_int({k}, "{f}.kind", z_transport_event_kind({l}));',),
+    "link_event": ('{p}_int({k}, "{f}.kind", z_link_event_kind({l}));',),
     # A closure is read by a call: what its context counts says which function it held.
     **{stem: (f"{'ze' if stem == 'closure_miss' else 'z'}_{stem}_call({{l}}, NULL);",) for stem in _CLOSURES},
     "config": ('{p}_config({k}, "{f}", {l});',),
@@ -1578,6 +1589,8 @@ static void @_peer(int listener) {
     alarm(@SECONDS);
     int s = accept(listener, NULL, NULL);
     if (s < 0) _exit(0);
+    // One dial is answered: a session that dials again once its peer closed is refused, not left waiting.
+    close(listener);
     @_heard(s, "");
     @_send(s, init, sizeof init);
     @_heard(s, "");
@@ -1717,20 +1730,30 @@ static void @_link(z_owned_link_t *v) {
     @_told(z_info_links(@_session(), taking, NULL), "no-link");
     memcpy(v, &@_taken_link, sizeof *v);
 }
-static void @_transport_event(z_owned_transport_event_t *v) {
+// A listener of a going hears nothing until the peer closes, which it does once asked.
+static void @_closes(int going) {
+    static const uint8_t close[] = {0x23, 0x00};
+    if (going) @_say_of(close, sizeof close);
+}
+static z_result_t @_asks_going(z_result_t rc, int going) {
+    return rc == 0 && going ? @_puts(@_session(), @ASK) : rc;
+}
+static void @_transport_event(z_owned_transport_event_t *v, int going) {
     z_transport_events_listener_options_t o;
+    @_closes(going);
     z_transport_events_listener_options_default(&o);
-    o.history = true;
+    o.history = !going;
     z_moved_closure_transport_event_t *taking = @_taking_transport_event();
-    @_told(z_declare_background_transport_events_listener(@_session(), taking, &o), "no-transport-event");
+    @_told(@_asks_going(z_declare_background_transport_events_listener(@_session(), taking, &o), going), "no-transport-event");
     memcpy(v, &@_taken_transport_event, sizeof *v);
 }
-static void @_link_event(z_owned_link_event_t *v) {
+static void @_link_event(z_owned_link_event_t *v, int going) {
     z_link_events_listener_options_t o;
+    @_closes(going);
     z_link_events_listener_options_default(&o);
-    o.history = true;
+    o.history = !going;
     z_moved_closure_link_event_t *taking = @_taking_link_event();
-    @_told(z_declare_background_link_events_listener(@_session(), taking, &o), "no-link-event");
+    @_told(@_asks_going(z_declare_background_link_events_listener(@_session(), taking, &o), going), "no-link-event");
     memcpy(v, &@_taken_link_event, sizeof *v);
 }
 // A node that answers each Scout with one Hello of the first 'locators' of its two.
