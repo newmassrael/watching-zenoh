@@ -434,7 +434,7 @@ path            = "~/.local/jdk/{version}/bin/java"
 prefix_link     = "~/.local/jdk/{version}"
 install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh java {prefix} {scratch}"
 install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
-needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
+needed_by       = ["api_trace_check.py", "--layer C0det", "reads_only_what_it_declares::python_selftest_determinism"]
 
 [platform.linux.tools.tlc]
 version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
@@ -445,7 +445,7 @@ prefix_link     = "~/.local/tlc/{version}"
 install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh tlc {prefix} {scratch}"
 install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
 packages        = ["git"]
-needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
+needed_by       = ["api_trace_check.py", "--layer C0det", "reads_only_what_it_declares::python_selftest_determinism"]
 
 # TLAPS, the prover of the TLAPS proofs of docs/formal/app-transport/proof, which no gate runs yet.
 # SCE's own `[platform.linux.tools.tlaps]` declares it, at the same place, so a machine holds one
