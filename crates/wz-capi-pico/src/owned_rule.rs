@@ -261,9 +261,9 @@ unsafe fn retire_block(
     retire_with(obj, vacant, size, live, |obj| release.run(obj))
 }
 
-/// Drop the owned block at `obj` as [`obj_drop`] does, with the rule's body in line: for the type
-/// whose drop is the one export that lets its value go (bytes), whose release is then compiled
-/// into it instead of called through a pointer.
+/// Drop the owned block at `obj` as [`obj_drop`] does, with the rule's body in line: for a type
+/// all of whose values are let go of at one place (bytes, an encoding), whose release is then
+/// compiled into it instead of called through a pointer.
 ///
 /// # Safety
 /// As [`obj_drop`]'s.
