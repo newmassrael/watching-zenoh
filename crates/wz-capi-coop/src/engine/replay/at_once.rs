@@ -115,10 +115,11 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 /// does. An operation waited for it before its take (`Session::wait_links_room`), so this one waits
 /// for a frame past the operation's first, and for a replay's, and sends nothing to a link that
 /// wait was spent on. A link that took no change stands, as zenoh-pico's declaration whose send
-/// fails leaves its link (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t
-/// _z_send_declare(`): ending it would end a link that carries every other send of the session for
-/// one change. What the change given up on costs is the session's expiry policy's, settled where
-/// the wait was spent (`room_waited`), as for every message that may not be dropped.
+/// fails leaves its link
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(`): ending it would
+/// end a link that carries every other send of the session for one change. What the change given
+/// up on costs is the session's expiry policy's, settled where the wait was spent
+/// (`room_waited`), as for every message that may not be dropped.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(wz_in_place)]
 #[inline(never)]
