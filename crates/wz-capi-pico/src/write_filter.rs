@@ -241,7 +241,7 @@ pub(crate) unsafe fn with_filter<R>(
 
 impl FilterHandle {
     /// The loan `z_publisher_keyexpr` and `z_querier_keyexpr` hand back ([`WriteFilter::lend`]);
-    /// null once the entity's session is gone.
+    /// null once the last holder of the entity's session let go of it.
     pub(crate) fn loaned_keyexpr(&self) -> *const z_loaned_keyexpr_t {
         self.engine()
             .map_or(core::ptr::null(), |engine| self.entity().lend(&engine))
@@ -296,12 +296,10 @@ impl WriteFilter {
     }
 
     /// The loan of the entity's key, in the words of the filter's row, written as it was
-    /// declared; null once its session on `engine` is closed. Read where the entity keeps
-    /// it, with no lock of the session taken.
-    pub(crate) fn lend(&self, engine: &EngineHold) -> *const z_loaned_keyexpr_t {
-        if engine.is_closed() {
-            return core::ptr::null();
-        }
+    /// declared: a closed session's too, whose close leaves the filter its row, as zenoh-pico's
+    /// publisher and querier keep their key past it. Read where the entity keeps it, with no lock
+    /// of the session taken; the engine held is what the row stands by.
+    pub(crate) fn lend(&self, _held: &EngineHold) -> *const z_loaned_keyexpr_t {
         self.loan.as_ptr().cast_const().cast()
     }
 
@@ -504,7 +502,7 @@ impl FilterOn<'_> {
     /// pico's matching status of the filter's entity: whether what the filter counts has a match
     /// (`!_z_write_filter_active`).
     pub(crate) fn matches(self) -> bool {
-        !self.filter.active(self.engine)
+        !self.engine.is_closed() && !self.filter.active(self.engine)
     }
 
     /// What the filter answers link by link (`wz_capi_port::SessionApi::write_filter_links`): `None` from an

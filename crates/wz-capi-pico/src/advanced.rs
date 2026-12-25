@@ -2632,7 +2632,8 @@ pub(crate) unsafe fn advanced_subscriber_identity(
     Some((engine, eid))
 }
 
-/// The cached keyexpr borrow behind a loaned advanced subscriber.
+/// The cached keyexpr borrow behind a loaned advanced subscriber; null once its session closed, as
+/// a subscriber's.
 ///
 /// # Safety
 /// As [`advanced_subscriber_identity`].
@@ -2643,8 +2644,10 @@ pub(crate) unsafe fn advanced_subscriber_keyexpr(
     match unsafe { reach_block::<AdvSubState>(sub.cast()) } {
         // SAFETY: the engine held keeps the state's place standing for the call; the borrow lies
         // in the place, which stands while the subscriber does.
-        Reached::Live(state, _engine) => unsafe { core::ptr::addr_of!((*state).loaned_keyexpr) },
-        Reached::Vacant | Reached::Gone => core::ptr::null(),
+        Reached::Live(state, engine) if !engine.is_closed() => unsafe {
+            core::ptr::addr_of!((*state).loaned_keyexpr)
+        },
+        _ => core::ptr::null(),
     }
 }
 
@@ -4875,8 +4878,9 @@ mod tests {
             z_owned_closure_matching_status_t,
         };
         use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move, ze_advanced_publisher_id, ze_advanced_publisher_keyexpr, EngineHold,
+            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move, ze_advanced_publisher_id,
+            ze_advanced_publisher_keyexpr, EngineHold,
         };
 
         unsafe extern "C" fn ignore(_status: *const z_matching_status_t, _context: *mut c_void) {}
@@ -4906,6 +4910,17 @@ mod tests {
                 "the session's zid"
             );
             assert_ne!(id.eid, 0, "the publisher's own eid");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(ze_advanced_publisher_keyexpr(loaned_pub)),
+                Some("demo/adv/past"),
+                "a closed session's publisher keeps its key"
+            );
+            let id = ze_advanced_publisher_id(loaned_pub);
+            assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "and has the null id");
             z_session_drop(z_session_move(&mut session));
             assert!(
                 engine.hold().is_none(),
@@ -4981,8 +4996,9 @@ mod tests {
     #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_kept_past_its_session_answers_what_pico_does() {
         use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move, ze_advanced_subscriber_id, ze_advanced_subscriber_keyexpr, EngineHold,
+            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move, ze_advanced_subscriber_id,
+            ze_advanced_subscriber_keyexpr, EngineHold,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5046,6 +5062,16 @@ mod tests {
                 "the session's zid"
             );
             assert_ne!(id.eid, 0, "the subscriber's own eid");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            assert!(
+                ze_advanced_subscriber_keyexpr(loaned_sub).is_null(),
+                "a closed session's subscriber lends no key"
+            );
+            let id = ze_advanced_subscriber_id(loaned_sub);
+            assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "and has the null id");
             z_session_drop(z_session_move(&mut session));
             assert!(
                 engine.hold().is_none(),
