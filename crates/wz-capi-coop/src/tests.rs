@@ -705,6 +705,10 @@ enum Command {
     /// a zenoh router tells a peer.
     #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
     TellList(&'static [u8]),
+    /// End the initial declarations, of which it made none: the Final of the initial interest, as
+    /// a zenoh peer that holds nothing tells a peer it meets.
+    #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+    EndDeclarations,
     /// Push `.1` on the key as the advanced publisher of identity `(zid 2, eid 7)` would, with
     /// sequence number `.2`.
     #[cfg(all(
@@ -2277,6 +2281,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
             Command::TellList(list) => {
                 let _ = self.actions.send_linkstate_list(list, true);
+            }
+            #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+            Command::EndDeclarations => {
+                use wz_session_core::extbound::INITIAL_INTEREST_ID;
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
             }
             #[cfg(feature = "liveliness")]
             Command::HoldToken(id, key) => {

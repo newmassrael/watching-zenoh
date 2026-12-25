@@ -275,13 +275,12 @@ fn a_list_of_no_entry_meets_the_start_conditions() {
 /// whatever the open waits for (`zenoh/src/net/routing/hat/peer/interests.rs` @
 /// `.terminate_peer_connector_zid(ctx.src_face.zid)`). CONTROL: a peer's list meets those alone.
 /// Turned red by conditions that wait for a list of a peer that ended its declarations.
-#[cfg(feature = "liveliness-get")]
 #[test]
 fn the_end_of_a_peers_declarations_meets_the_conditions_without_a_list() {
     each_seed(|seed| {
         for (whose, asked) in sessions() {
             for (telling, met) in [
-                (Command::InitialTokens(&[]), [true, true]),
+                (Command::EndDeclarations, [true, true]),
                 (Command::TellList(&[0]), [false, true]),
             ] {
                 assert_eq!(
