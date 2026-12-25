@@ -6999,6 +6999,22 @@
       "carry_forward_bullets": [
         "A landing that changes a Rust source still takes 60 to 83 s of CPU and 3.0 to 3.4 GB over the gates it asks: eager_drop_gate, nostd_workspace_members and silent_skip_gate are the longest"
       ]
+    },
+    "Round 7609": {
+      "decision_summary": "The first turn of the gates' set held row_table red for a leg main has carried under its own name. The check compared the table with the merge base of HEAD and origin/main, and the landing queue's clone has moved no origin/main since fetches stopped writing remote-tracking refs on 2026-12-10, so it asked which legs were new since then. Which legs an item adds is a question of the item: the check before a submission now asks it over main's tip and the merge the landing would make, and the lane's check reads its own tree alone.",
+      "changes_bullets": [
+        "row_table.py: --new-legs BASE..HEAD judges the legs a range adds, and says NOT JUDGED (2) where either table is not to be had; --check reads no commit.",
+        "land_preflight.py: gate rows asks it of an item that moves the table of the feature legs."
+      ],
+      "verification_bullets": [
+        "row_table.py --selftest passes 106 cases and --check finds nothing; land_preflight.py --selftest is OK, with an item whose new leg is named by hand refused and one that adds none passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Four more checks of Layer C0 read origin/main of the clone they run in: abi_register.py, capi_manual.py, publish_selector_paths and size_register_gate.py. None is red for it now."
+      ]
     }
   },
   "inventory_entries": {
