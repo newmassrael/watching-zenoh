@@ -6625,6 +6625,30 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7592": {
+      "decision_summary": "- The three steps that made a message's source one thing for the receive had left the api image 816 bytes and the ship image 452 bytes larger, because each place that held, copied or wrote a source still took it apart and put it together again. A source is now the bytes the wire says it by, everywhere: a holder copies one run and a writer lays it, and its two numbers are read by one walk when somebody asks. The step gives back 784 of the 816 and more than the 452, and the nostd and pdef images end smaller than before the first step.",
+      "changes_bullets": [
+        "wz-session-core: SourceInfo and SourceRef are a wire body; one body writes it (laid) and one walk reads it (said); a query's answer is lent to the engine",
+        "wz-ext-pubsub, wz-capi-pico: a record of a cache, a kept sample and a kept query copy the run behind one length",
+        "gone: sample::read_source_info, the sequence number Layout::identity wrote, a source's three words in a record, the copies of its parts in QueryMarshal::write_at and SampleParts::write_kept, the filters for an empty zid",
+        "wz-capi-pico: one test more, a_reply_states_the_source_of_its_options"
+      ],
+      "verification_bullets": [
+        "images on the landed merge against main, RAM 0 in each: nostd -208, pdef -1064, api -784, ship -644; added to what the three steps before cost, each read on its own base: nostd -320, pdef -1064, api +32, ship -192",
+        "the same on the branch before it took that main: nostd -208, pdef -984, api -848, ship -668",
+        "by name, ran and passed: wz-session-core source 104 and repeated_push 24, wz-ext-pubsub advanced 280, wz-capi-pico query 28 and pubsub 78, wz-capi-coop advanced 15",
+        "six mutants turned red: a zid's length laid as it is, a source of the whole run, a zid that ends in a zero taken, a number past a u32 cut, a record's number read as its entity, an answer without its source",
+        "clippy with warnings denied: the nine crates touched, core, ext-pubsub, coop and pico in two forms each",
+        "the static gates and the landing preflight pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Of the 57 and 62 instructions the second step added to read_body, 32 are two tests where one was; the other 25 and 30 are not explained, and a receive's instructions were not counted on this step.",
+        "A source's two numbers are read by vle::read_vle_u64, which cost the api image 64 to 80 bytes over a cursor of their own; to be won back when that function is next changed."
+      ]
     }
   },
   "inventory_entries": {
