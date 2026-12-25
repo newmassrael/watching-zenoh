@@ -23,24 +23,41 @@ pub trait SampleCallback: Send + Sync {
     fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool);
 
     /// Hand the callback a stretch of samples of one key: `sample` first, then each sample `next`
-    /// writes over it, for as long as `next` answers that it wrote one, which may differ from the one
-    /// before in any part but the key. What a callback does once a sample beside the program's own
-    /// call, a sink that can does once a stretch.
+    /// writes over it, until `next` answers that it wrote none. Each may differ from the one before in
+    /// any part but the key. What a callback does once a sample beside the program's own call, a sink
+    /// that can does once a stretch.
     #[inline]
     fn hand_each<'s>(
         &self,
         sample: &mut SampleRef<'s>,
         shows_timestamp: bool,
-        mut next: impl FnMut(&mut SampleRef<'s>) -> bool,
+        mut next: impl SampleStretch<'s>,
     ) where
         Self: Sized,
     {
         loop {
             self.hand(sample, shows_timestamp);
-            if !next(sample) {
+            if !next.next(sample) {
                 break;
             }
         }
+    }
+}
+
+/// The samples of a stretch behind its first ([`SampleCallback::hand_each`]), each written over the
+/// one before it.
+// A trait, and no closure: a closure is laid in a loop or called from it as the compiler weighs it,
+// and one more thing it did once put the step of every sample behind a call.
+pub trait SampleStretch<'s> {
+    /// Write the next sample over `sample`, the one handed last: whether there was one. Answered no,
+    /// it is not asked again. One that is asked of every sample of a run is `#[inline(always)]`.
+    fn next(&mut self, sample: &mut SampleRef<'s>) -> bool;
+
+    /// [`Self::next`] by a call: one body for every callback whose loop is not the one a stretch is
+    /// made for.
+    #[inline(never)]
+    fn next_apart(&mut self, sample: &mut SampleRef<'s>) -> bool {
+        self.next(sample)
     }
 }
 
@@ -176,6 +193,20 @@ mod tests {
         }
     }
 
+    /// A stretch of these payloads.
+    struct Rest<'p>(&'p [&'p [u8]]);
+
+    impl<'s, 'p: 's> SampleStretch<'s> for Rest<'p> {
+        fn next(&mut self, sample: &mut SampleRef<'s>) -> bool {
+            let Some((payload, rest)) = self.0.split_first() else {
+                return false;
+            };
+            sample.payload = payload;
+            self.0 = rest;
+            true
+        }
+    }
+
     /// A callback that hands each sample alone is handed every sample of a stretch by the provided
     /// body, in order, and the first though the step writes no other. Turned red by a stretch
     /// whose first sample is not handed, or that stops after it.
@@ -189,18 +220,10 @@ mod tests {
             SampleKind::Put,
             crate::reliability::Reliability::Reliable,
         );
-        let mut at = 1;
-        heard.hand_each(&mut sample, true, |sample| {
-            let Some(payload) = payloads.get(at) else {
-                return false;
-            };
-            at += 1;
-            sample.payload = payload;
-            true
-        });
+        heard.hand_each(&mut sample, true, Rest(&payloads[1..]));
         assert_eq!(*heard.0.lock().unwrap(), payloads);
         heard.0.lock().unwrap().clear();
-        heard.hand_each(&mut sample, true, |_| false);
+        heard.hand_each(&mut sample, true, Rest(&[]));
         assert_eq!(*heard.0.lock().unwrap(), [b"ccc"], "the first alone");
     }
 }

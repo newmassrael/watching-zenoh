@@ -42,8 +42,9 @@ use core::sync::atomic::Ordering;
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
+use wz_session_core::callbacks::SampleStretch;
 use wz_session_core::driver_loop::InPlaceRecord;
-use wz_session_core::pubsub::RepeatedPush;
+use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 
@@ -58,10 +59,54 @@ pub(in crate::engine) const KEPT_A_FRAME: usize = KEPT;
 /// A call begun on a subscriber's row.
 type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
 
-/// `step`, as the step a stretch's samples are written by: the sample it writes over is the
-/// stretch's own, of the one lifetime its payloads share.
-fn stretch_step<'s, F: FnMut(&mut SampleRef<'s>) -> bool>(step: F) -> F {
-    step
+/// The Pushes of a frame behind the first of a stretch ([`Session::hand_stretch`]), each written over
+/// the sample of the one before it.
+struct FrameStretch<
+    'a,
+    'f,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    engine: &'a Session<L, C, Abi>,
+    /// The row handed them, while each is handed by its callback's own loop: a machine it takes up
+    /// ends the stretch.
+    #[cfg(feature = "advanced")]
+    looped: Option<&'a SubscriberRow<Abi>>,
+    /// The count of [`Session::runs_cut`] the stretch stands on.
+    cut_at: usize,
+    frame: FrameRepeat<'f>,
+    /// The records behind the one handed last, and where they are told as the stretch ends.
+    after: &'f [u8],
+    left: &'a mut &'f [u8],
+}
+
+impl<
+        's,
+        'f: 's,
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    > SampleStretch<'s> for FrameStretch<'_, 'f, L, C, Abi>
+{
+    #[inline(always)]
+    fn next(&mut self, sample: &mut SampleRef<'s>) -> bool {
+        let stands = self.engine.runs_cut() == self.cut_at;
+        // A machine taken up by the row since hands the rest by its walk.
+        #[cfg(feature = "advanced")]
+        let stands = stands && self.looped.is_none_or(|row| row.column().is_none());
+        if stands {
+            if let Some(behind) = self.frame.next(self.after, sample) {
+                self.after = behind;
+                #[cfg(test)]
+                self.engine.count_repeat();
+                return true;
+            }
+        }
+        cold_path();
+        *self.left = self.after;
+        false
+    }
 }
 
 /// The Pushes a link's read keeps, each with the one subscriber's row it reached.
@@ -388,11 +433,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Between two Pushes one count is asked, which whatever changes those moves
     /// ([`Self::runs_cut`]).
     #[inline(always)]
-    fn hand_stretch(
+    fn hand_stretch<'f>(
         &self,
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
-        left: &mut &[u8],
+        left: &mut &'f [u8],
         (reliable, priority): (bool, Priority),
         stops: &impl Fn() -> bool,
     ) -> Option<()> {
@@ -419,7 +464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         };
         let mut sample = kept.push.sample();
-        let Some((mut frame, mut after)) = kept.push.first(front, &mut sample) else {
+        let Some((frame, after)) = kept.push.first(front, &mut sample) else {
             cold_path();
             return None;
         };
@@ -453,52 +498,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // by its own walk; any other row's callback is handed the stretch in one call of its own.
         #[cfg(feature = "advanced")]
         let each_alone = row.sink.column_route().is_some() || row.column().is_some();
-        #[cfg(test)]
-        let counted = || {
-            let takes = &self.takes;
-            let push = wz_session_core::driver_loop::RecordKind::Push as usize;
-            for count in [
-                &takes.repeats,
-                &takes.record_hands[push],
-                &takes.pinned_samples,
-                &takes.pinned_lent,
-            ] {
-                count.fetch_add(1, Ordering::Relaxed);
-            }
+        let next = FrameStretch {
+            engine: self,
+            #[cfg(feature = "advanced")]
+            looped: (!each_alone).then_some(row),
+            cut_at,
+            frame,
+            after,
+            left,
         };
         // A read a callback makes reads nothing, as in the hand-out of every other record.
         self.deliveries.hand(|| {
             #[cfg(test)]
             {
                 self.takes.repeat_deliveries.fetch_add(1, Ordering::Relaxed);
-                counted();
+                self.count_repeat();
             }
-            let next = stretch_step(|sample| {
-                if self.runs_cut() != cut_at {
-                    cold_path();
-                    return false;
-                }
-                // A machine taken up by the row since hands the rest by its walk.
-                #[cfg(feature = "advanced")]
-                if !each_alone && row.column().is_some() {
-                    cold_path();
-                    return false;
-                }
-                let Some(behind) = frame.next(after, sample) else {
-                    return false;
-                };
-                after = behind;
-                #[cfg(test)]
-                counted();
-                true
-            });
             #[cfg(feature = "advanced")]
             if each_alone {
                 cold_path();
                 let mut next = next;
                 loop {
                     self.hand_subscriber(entity, row, &sample);
-                    if !next(&mut sample) {
+                    if !next.next_apart(&mut sample) {
                         break;
                     }
                 }
@@ -506,8 +528,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             row.hand_each(&mut sample, next);
         });
-        *left = after;
         Some(())
+    }
+
+    /// Count one Push handed as a repeat.
+    #[cfg(test)]
+    fn count_repeat(&self) {
+        let takes = &self.takes;
+        let push = wz_session_core::driver_loop::RecordKind::Push as usize;
+        for count in [
+            &takes.repeats,
+            &takes.record_hands[push],
+            &takes.pinned_samples,
+            &takes.pinned_lent,
+        ] {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Begin a call on the subscriber's row at `row`, reached when the rows had moved

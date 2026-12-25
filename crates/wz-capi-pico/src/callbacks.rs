@@ -11,7 +11,7 @@
 use core::ffi::c_void;
 
 use wz_capi_port::{CCall, CDrop, LetGo};
-use wz_session_core::callbacks::{AbiCallbacks, MatchingCallback, SampleCallback};
+use wz_session_core::callbacks::{AbiCallbacks, MatchingCallback, SampleCallback, SampleStretch};
 use wz_session_core::sink::SampleRef;
 #[cfg(any(feature = "query", feature = "advanced"))]
 use {wz_capi_port::GetOutcome, wz_session_core::reply_sink::ReplyRef};
@@ -168,7 +168,7 @@ impl SampleCallback for PicoSample {
         &self,
         sample: &mut SampleRef<'s>,
         shows_timestamp: bool,
-        mut next: impl FnMut(&mut SampleRef<'s>) -> bool,
+        mut next: impl SampleStretch<'s>,
     ) {
         match self {
             Self::C(closure) => match closure.call {
@@ -182,17 +182,17 @@ impl SampleCallback for PicoSample {
                         next,
                     )
                 },
-                None => while next(sample) {},
+                None => while next.next_apart(sample) {},
             },
             #[cfg(feature = "advanced")]
             Self::Raw(raw) => loop {
                 raw.hand(sample, shows_timestamp);
-                if !next(sample) {
+                if !next.next_apart(sample) {
                     break;
                 }
             },
             #[cfg(feature = "advanced")]
-            Self::Column(_) => while next(sample) {},
+            Self::Column(_) => while next.next_apart(sample) {},
         }
     }
 }

@@ -331,19 +331,26 @@ impl<'f> FrameRepeat<'f> {
             if rest.is_empty() {
                 return None;
             }
-            *self = self.turned(rest, sample)?;
+            // By its value: a frame named by its address lies in memory, read again for each record.
+            *self = Self::turned(self.known, self.front_len, rest, sample)?;
         }
         self.behind(rest, sample)
     }
 
     /// The record at the front of `rest`, where it repeats the Push kept but says another header or
-    /// another encoding than the one before it, `sample` left saying nothing else of a body.
+    /// another encoding than the one before it, which began with `known`, `front_len` bytes of them
+    /// the front: `sample` is left saying nothing else of a body.
     #[inline(never)]
-    fn turned<'s>(&self, rest: &'f [u8], sample: &mut SampleRef<'s>) -> Option<Self>
+    fn turned<'s>(
+        known: &'f [u8],
+        front_len: u8,
+        rest: &'f [u8],
+        sample: &mut SampleRef<'s>,
+    ) -> Option<Self>
     where
         'f: 's,
     {
-        if !rest.starts_with(self.known.get(..usize::from(self.front_len))?) {
+        if !rest.starts_with(known.get(..usize::from(front_len))?) {
             return None;
         }
         sample.kind = SampleKind::Put;
@@ -352,7 +359,7 @@ impl<'f> FrameRepeat<'f> {
         sample.encoding = None;
         sample.source_info = None;
         sample.attachment = None;
-        Self::of(self.front_len, rest, sample)
+        Self::of(front_len, rest, sample)
     }
 }
 

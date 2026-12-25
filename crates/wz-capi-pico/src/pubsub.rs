@@ -1217,7 +1217,7 @@ pub(crate) unsafe fn marshal_samples<'s>(
     ctx: *mut c_void,
     sample: &mut SampleRef<'s>,
     shows_timestamp: bool,
-    mut next: impl FnMut(&mut SampleRef<'s>) -> bool,
+    mut next: impl wz_session_core::callbacks::SampleStretch<'s>,
 ) {
     // The marshal and `next` both reach the sample through `at`, so neither's access ends the
     // other's.
@@ -1232,7 +1232,7 @@ pub(crate) unsafe fn marshal_samples<'s>(
         unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
         // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
         // through the marshal returned.
-        if !next(unsafe { &mut *at }) {
+        if !next.next(unsafe { &mut *at }) {
             break;
         }
         marshal.forget_views();
@@ -6801,6 +6801,26 @@ mod tests {
         read.push((payload.as_slice().to_vec(), marshal));
     }
 
+    /// A stretch whose samples a function writes.
+    struct By<F>(F);
+
+    impl<F> By<F> {
+        fn step<'s>(step: F) -> Self
+        where
+            F: FnMut(&mut SampleRef<'s>) -> bool,
+        {
+            Self(step)
+        }
+    }
+
+    impl<'s, F: FnMut(&mut SampleRef<'s>) -> bool> wz_session_core::callbacks::SampleStretch<'s>
+        for By<F>
+    {
+        fn next(&mut self, sample: &mut SampleRef<'s>) -> bool {
+            (self.0)(sample)
+        }
+    }
+
     /// A subscriber's row hands a stretch of samples that differ in their payload to its C
     /// callback through one marshal, its payload read anew for each, the thread marked inside a
     /// callback once for the stretch; a stretch whose step writes no sample hands its first alone.
@@ -6821,7 +6841,7 @@ mod tests {
         );
         let mut at = 1;
         let marks = crate::ffi::InCallback::marks();
-        sink.hand_each(&mut sample, true, |sample| {
+        let rest = By::step(|sample| {
             let Some(payload) = payloads.get(at) else {
                 return false;
             };
@@ -6829,6 +6849,7 @@ mod tests {
             sample.payload = payload;
             true
         });
+        sink.hand_each(&mut sample, true, rest);
         assert_eq!(
             crate::ffi::InCallback::marks(),
             marks + 1,
@@ -6845,7 +6866,7 @@ mod tests {
         unsafe { (*context.cast::<Vec<(Vec<u8>, usize)>>()).clear() };
         let mut alone =
             SampleRef::new("demo/run", b"alone", SampleKind::Put, Reliability::Reliable);
-        sink.hand_each(&mut alone, true, |_| false);
+        sink.hand_each(&mut alone, true, By::step(|_| false));
         assert_eq!(read.len(), 1, "the first sample is handed alone");
         assert_eq!(read[0].0, b"alone");
         drop(sink);
@@ -6890,7 +6911,7 @@ mod tests {
         let mut sample = SampleRef::new("demo/run", b"v", SampleKind::Put, Reliability::Reliable);
         (sample.timestamp, sample.encoding, sample.attachment) = each[0];
         let mut at = 1;
-        sink.hand_each(&mut sample, true, |sample| {
+        let rest = By::step(|sample| {
             let Some(parts) = each.get(at) else {
                 return false;
             };
@@ -6898,6 +6919,7 @@ mod tests {
             (sample.timestamp, sample.encoding, sample.attachment) = *parts;
             true
         });
+        sink.hand_each(&mut sample, true, rest);
         drop(sink);
         assert_eq!(read.len(), each.len());
         for (read, (timestamp, encoding, attachment)) in read.iter().zip(each) {

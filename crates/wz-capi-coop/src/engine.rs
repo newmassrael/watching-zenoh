@@ -9515,7 +9515,7 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
     pub(crate) fn hand_each<'s>(
         &self,
         sample: &mut SampleRef<'s>,
-        next: impl FnMut(&mut SampleRef<'s>) -> bool,
+        next: impl wz_session_core::callbacks::SampleStretch<'s>,
     ) {
         self.sink.hand_each(sample, self.exposes(), next);
     }
