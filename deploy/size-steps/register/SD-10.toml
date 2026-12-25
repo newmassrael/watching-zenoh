@@ -1,0 +1,13 @@
+title = "a key equal to a watched one is known by its text"
+design = "docs/size/steps/session-declares.md"
+section = "3"
+status = "branch"
+branch = "drx-filter-once-1226"
+change = "If71aad8c3620e7262a8aa16a56fbddb5c669ca01"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-15-listeners"]
+# A step for instructions: a build without declaration watches and without filters holds none of it but the compare.
+estimate = [-64, 96]
+deletes = ["the walk of a filter's key, a watch's and an entity's against the key equal to it"]
