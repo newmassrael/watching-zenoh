@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An upper tester was compiled inside the test that asks it, so a test system that wants to start one had to build it itself and guess where it was. Each of the eight upper testers now has a test fixture that builds its program, and conformance/suite/upper-testers.toml names it. One call, the example build_upper_testers of wz-conformance-suite, builds them all and prints a line for each: its id, a tab, and the absolute path of its program. One that was not built has its line too, with the reason in the place of the path, and the call then ends with 1, so nothing is left out of what a reader sees. The tests that hold the programs to their answers ask the same fixtures and compile none of their own. The package that is above wz's crate of zenoh's Rust API moved under the root of its workspace. Layer E19 did build it, and the reader of the lanes' cargo calls, which finds a package's workspace by the root above its directory, read that call as one of no package.
+'''
+changes = '''
+- wz-conformance-suite: programs (Program, build) and the example build_upper_testers; check_upper_testers holds each written tester to a fixture of its own.
+- fixtures.toml, wz-builds.sh, build-wz-fixture.sh: the fixtures upper-tester-<id>, and the recipe word upper-tester. The C program is compiled with -Wall -Werror.
+- Deleted: upper_tester_in_c.rs and the linking code of the pico and zenoh-c tests; holds takes a tester's id alone.
+- conformance/ut-zenoh-wz is conformance/ut-zenoh/ut-zenoh-wz.
+- conformance/ut-zenoh/Cargo.toml: upstream's crate is without debug assertions in every dev build, as it was in the tests.
+- run-ci.sh: Layer C1cc runs the call and holds each line of it to a program.
+'''
+verification = '''
+- cargo test -p wz-integration-tests, upper_tester, with --ignored: 5 passed, the one that builds all eight programs among them.
+- cargo test -p wz-conformance-suite, upper, programs and the answers: 40 passed.
+- cargo test of wz-conformance-ut-zenoh and of wz-conformance-ut-zenoh-wz, each_primitive: 1 passed in each.
+- cargo clippy --all-targets of wz-conformance-suite, wz-integration-tests and the two Rust testers: clean.
+'''
+carry = '''
+- No upper tester is asked to open a session on a multicast group, and the one above wz's Rust API is built without the datagram transport.
+- A line says where the program is and not how it is started: the name it gives in its hello is the implementation of upper-testers.toml, passed as an argument.
+- The fixture of a Rust tester and the test of its package each compile upstream's crates where their features differ.
+'''
