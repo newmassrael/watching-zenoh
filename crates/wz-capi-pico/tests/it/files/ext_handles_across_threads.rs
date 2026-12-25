@@ -9,7 +9,10 @@
 //! Each thread's results are its own and so are asserted exactly; what the interleaving adds is
 //! what the race detector of Layer Vtsan reads (`docs/verification.md`): every one of these
 //! handles holds its state behind its own lock, and a handle whose lock let two threads at its
-//! state would be a report there, and a wrong count here. The profile, the schemas, the
+//! state would be a report there, and a wrong count here. A library of the single-threaded arm
+//! (`single-thread`) keeps the same promise, whose own locks are flags that keep no thread out: a
+//! debug build of it panics on a flag two threads take at once, a handle's or that of the pools the
+//! refusals' texts lie in. The profile, the schemas, the
 //! description and the catalog are the synthetic ones of the doors' own tests.
 
 #![cfg(all(
@@ -21,7 +24,6 @@
 ))]
 
 use std::ffi::{CStr, CString};
-use std::sync::Barrier;
 
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
@@ -29,15 +31,24 @@ use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::instance_key::*;
 use wz_capi_pico::message_catalog::*;
 use wz_capi_pico::message_payload::*;
+#[cfg(feature = "model")]
+use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::result::{Z_ERR_OVERFLOW, Z_OK};
+#[cfg(feature = "model")]
+use wz_capi_pico::{
+    z_owned_string_t, z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move,
+};
 
 /// How many threads share each handle, and how many calls each makes.
 const THREADS: usize = 4;
-const ROUNDS: usize = 64;
+/// Many times what starting a thread takes, so the threads' rounds overlap with no wait for one
+/// another: a lock of the host's is one the model checker, which searches a test of this file, does
+/// not see.
+const ROUNDS: usize = 1024;
 
 /// The profile of the end-to-end doors' own tests: a 16-bit counter, a 16-bit CRC, an identifier
 /// split in two and judged, and a message cell whose sender is derived from the address. Synthetic.
-const PROFILE: &str = r#"{
+pub(super) const PROFILE: &str = r#"{
   "name": "door-demo",
   "fields": [
     {"name": "length", "bytes": 2},
@@ -58,7 +69,7 @@ const PROFILE: &str = r#"{
   "judge": {"ident": "ident", "length": true},
   "cell": {"field": "cell", "kind": "kind", "sender": "sender"}
 }"#;
-const VALUES: &str =
+pub(super) const VALUES: &str =
     r#"{"ident": {"app": 801, "msg": 99}, "cell": {"kind": 5}, "@address": 201986612}"#;
 
 /// The keyed message's schema, `thread.proto`, as `protoc --include_imports -o` compiles it:
@@ -187,15 +198,12 @@ fn a_sender_and_a_receiver_shared_by_threads_keep_each_streams_counter() {
         assert_eq!(rc, Z_OK, "the receiver is made");
 
         let (tx_at, rx_at) = (Shared::of(&tx), Shared::of(&rx));
-        let start = Barrier::new(THREADS);
         std::thread::scope(|scope| {
             for stream in 0..THREADS {
-                let start = &start;
                 scope.spawn(move || {
                     let tx = zext_e2e_sender_loan(tx_at.get());
                     let rx = zext_e2e_receiver_loan(rx_at.get());
                     let payload = [stream as u8; 5];
-                    start.wait();
                     for round in 0..ROUNDS {
                         let mut frame = [0u8; 64];
                         let (mut written, mut counter) = (0usize, 0u64);
@@ -254,6 +262,104 @@ fn a_sender_and_a_receiver_shared_by_threads_keep_each_streams_counter() {
     }
 }
 
+/// Two threads refused by one sender at once each read the reason of their own call and drop it, and
+/// each one's next frame carries its own stream's counter, in every schedule of the two that switches
+/// at most twice from a thread that could go on. The reason lies in a block of the process's pools,
+/// taken by the call and given back by the thread's own drop, so the pools are reached by both at
+/// once. Turned red, in a build of one thread, by a handle's lock or the pools' that is the build's
+/// own, a flag whose take fails while the other thread holds it.
+#[cfg(feature = "model")]
+#[test]
+fn a_refusal_is_read_and_dropped_by_the_thread_it_was_told() {
+    use wz_host_sync::model::{check_with, scope, Search, STUCK};
+
+    let _program = crate::programs::admit();
+    let runs = check_with(
+        Search {
+            preemptions: 2,
+            runs: 100_000,
+            stuck: STUCK,
+            sampled: None,
+            bounded: true,
+        },
+        || {
+            let profile = CString::new(PROFILE).unwrap();
+            let values = CString::new(VALUES).unwrap();
+            // SAFETY: the sender and its options are this run's, and the threads end before its drop.
+            unsafe {
+                let mut options: zext_e2e_sender_options_t = std::mem::zeroed();
+                options.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
+                zext_e2e_sender_options_default(&mut options);
+                options.streams = 2;
+                let mut tx: zext_owned_e2e_sender_t = std::mem::zeroed();
+                let rc = zext_e2e_sender_new(
+                    &mut tx,
+                    profile.as_ptr(),
+                    values.as_ptr(),
+                    &options,
+                    std::ptr::null_mut(),
+                );
+                assert_eq!(rc, Z_OK, "the sender is made");
+                let at = Shared::of(&tx);
+                scope(|threads| {
+                    for stream in 0..2 {
+                        threads.spawn(move || refused_then_sent(at, stream));
+                    }
+                });
+                zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+            }
+        },
+    );
+    assert!(runs > 1, "CONTROL: more than one schedule was run");
+}
+
+/// One thread's calls of the sender at `at`: a frame of a stream it has not, refused with a reason
+/// that is read and dropped, then the first frame of `stream`.
+///
+/// # Safety
+/// `at` is a live sender of more than `stream` streams.
+#[cfg(feature = "model")]
+unsafe fn refused_then_sent(at: Shared, stream: usize) {
+    let tx = zext_e2e_sender_loan(at.get());
+    let payload = [stream as u8; 5];
+    let mut frame = [0u8; 64];
+    let (mut written, mut counter) = (0usize, u64::MAX);
+    let absent = 70 + stream;
+    let mut reason: z_owned_string_t = std::mem::zeroed();
+    let rc = zext_e2e_sender_protect(
+        tx,
+        absent,
+        payload.as_ptr(),
+        payload.len(),
+        frame.as_mut_ptr(),
+        frame.len(),
+        &mut written,
+        &mut counter,
+        &mut reason,
+    );
+    assert_eq!(rc, Z_EINVAL, "a stream the sender has not");
+    let text = z_string_loan(&reason);
+    let read = String::from_utf8_lossy(std::slice::from_raw_parts(
+        z_string_data(text).cast::<u8>(),
+        z_string_len(text),
+    ))
+    .into_owned();
+    assert!(read.contains(&absent.to_string()), "its own reason: {read}");
+    z_string_drop(z_string_move(&mut reason));
+    let rc = zext_e2e_sender_protect(
+        tx,
+        stream,
+        payload.as_ptr(),
+        payload.len(),
+        frame.as_mut_ptr(),
+        frame.len(),
+        &mut written,
+        &mut counter,
+        std::ptr::null_mut(),
+    );
+    assert_eq!((rc, counter), (Z_OK, 0), "stream {stream}'s first frame");
+}
+
 #[test]
 fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
     let _program = crate::programs::admit();
@@ -279,15 +385,12 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
         assert_eq!(rc, Z_OK, "the keyer is made");
 
         let at = Shared::of(&keyer);
-        let start = Barrier::new(THREADS);
         std::thread::scope(|scope| {
             for instance in 0..THREADS {
-                let start = &start;
                 scope.spawn(move || {
                     let keyer = zext_instance_keyer_loan(at.get());
                     let bay = [12u64, 30][instance / 2];
                     let tilt = [-3i32, 5][instance % 2];
-                    start.wait();
                     for round in 0..ROUNDS {
                         // An undecodable payload between each two, which every thread counts.
                         let mut key = zext_instance_key_t::default();
@@ -369,10 +472,8 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
         assert_eq!(rc, Z_OK, "the schema is read");
 
         let (catalog_at, schema_at) = (Shared::of(&catalog), Shared::of(&schema));
-        let start = Barrier::new(THREADS);
         std::thread::scope(|scope| {
             for thread in 0..THREADS {
-                let start = &start;
                 scope.spawn(move || {
                     let catalog = zext_message_catalog_loan(catalog_at.get());
                     let schema = zext_payload_schema_loan(schema_at.get());
@@ -405,7 +506,6 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                     );
                     assert_eq!(rc, Z_OK, "thread {thread}'s payload");
                     let mine = zext_message_payload_loan_mut(&mut payload);
-                    start.wait();
                     for round in 0..ROUNDS {
                         let mut entry = zext_message_entry_t::default();
                         let index = round % 2;

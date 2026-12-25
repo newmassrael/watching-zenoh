@@ -9,7 +9,9 @@
 //! `static inline z_result_t _z_transport_tx_mutex_lock(`).
 //!
 //! The puts are made in an open batch window, so what is counted is what every message pays: the
-//! write of a batch, which reaches the program's transport and its lock, is outside them.
+//! write of a batch, which reaches the program's transport and its lock, is outside them. A put of
+//! bytes the library copies pays for their block too, and a call of a handle several threads may
+//! share for the handle's lock: both are counted beside them.
 //!
 //! A library of one thread is entered by one thread at a time, so one test of this file enters it.
 
@@ -35,9 +37,12 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::Once;
 
-use wz_capi_pico::{z_session_loan, zp_batch_start, zp_batch_stop, Z_OK};
+use wz_capi_pico::{
+    z_bytes_copy_from_buf, z_bytes_move, z_owned_bytes_t, z_owned_publisher_t, z_publisher_loan,
+    z_publisher_put, z_session_loan, zp_batch_start, zp_batch_stop, Z_OK,
+};
 
-use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, Heard, PUTS};
+use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, Heard, PAYLOAD, PUTS};
 use crate::streams::delivering;
 
 /// The most locked instructions `PUTS` puts of one open window may run, as zenoh-pico built for one
@@ -48,6 +53,22 @@ const MOST_IN_A_BATCH: usize = 0;
 /// the program's own threads reach beside the library's calls, which are its transport's table (two
 /// takes and two let-goes), its links' wakes (two) and its time base (two).
 const MOST_SENT_ALONE: usize = 8 * PUTS;
+
+/// The most `PUTS` puts of one open window may run whose bytes the library copies: the end of the one
+/// count of the block the copy lies in, and in a library with a handle several of the program's
+/// threads may call the pools' lock, a take and a let-go for the block taken and for it given back.
+const MOST_COPIED: usize = PUTS * if SHARES_A_HANDLE { 5 } else { 1 };
+
+/// Whether the library has a handle several threads may call whose refusal lies in the pools.
+const SHARES_A_HANDLE: bool = cfg!(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "message-payload",
+    feature = "segment-sender",
+    feature = "transfer-endpoint"
+));
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;
@@ -162,24 +183,37 @@ fn stepped(f: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
     (STEPS.with(Cell::get), locked)
 }
 
+/// One function the thread was in, and the source file its line lies in.
+struct Frame {
+    name: String,
+    file: String,
+}
+
 /// The functions the thread was in at `trace`'s trap, the innermost first, without the atomic
 /// operations themselves.
-fn frames(trace: &Backtrace) -> Vec<String> {
-    let text = trace.to_string();
-    let names: Vec<String> = text
-        .lines()
-        .filter_map(|line| line.trim().split_once(": "))
-        .map(|(_, name)| without_arguments(name))
-        .collect();
+fn frames(trace: &Backtrace) -> Vec<Frame> {
+    let mut frames: Vec<Frame> = Vec::new();
+    for line in trace.to_string().lines().map(str::trim) {
+        if let Some(file) = line.strip_prefix("at ") {
+            if let Some(frame) = frames.last_mut() {
+                frame.file = file.to_owned();
+            }
+        } else if let Some((_, name)) = line.split_once(": ") {
+            frames.push(Frame {
+                name: without_arguments(name),
+                file: String::new(),
+            });
+        }
+    }
     // The handler's own frames, and the kernel's return from it, come before the thread's.
-    let past = names
+    let past = frames
         .iter()
-        .position(|name| name.rsplit("::").next() == Some("trapped"))
+        .position(|frame| frame.name.rsplit("::").next() == Some("trapped"))
         .map_or(0, |handler| handler + 2);
-    names
+    frames
         .into_iter()
         .skip(past)
-        .filter(|name| !name.contains("atomic_") && !name.contains("sync::atomic::"))
+        .filter(|frame| !frame.name.contains("atomic_") && !frame.name.contains("sync::atomic::"))
         .collect()
 }
 
@@ -189,8 +223,11 @@ fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
     trace.as_ref().map_or_else(
         || format!("{at:#x}, outside this executable"),
         |trace| {
-            let mut names = frames(trace);
-            names.truncate(5);
+            let names: Vec<String> = frames(trace)
+                .into_iter()
+                .take(5)
+                .map(|frame| frame.name)
+                .collect();
             names.join(" <- ")
         },
     )
@@ -199,18 +236,25 @@ fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
 /// Whether the library ran the instruction for its own work: not the program, its transport and
 /// its time base among it, and not a debug build's check, which takes a flag with an exchange to
 /// refuse a second thread where a build without its checks takes it with a store
-/// (`wz_host_sync::Flag`).
+/// (`wz_host_sync::Flag`). Told by the innermost source file of this workspace, not by a name: a
+/// function the compiler inlined may be named without its crate, and the first name with one is then
+/// a caller's.
 fn is_the_librarys((_, trace): &(usize, Option<Backtrace>)) -> bool {
     let Some(trace) = trace else {
         return true;
     };
-    let names = frames(trace);
-    let ours = names.iter().find(|name| name.contains("wz_"));
-    !(ours.is_some_and(|name| name.contains("wz_capi_pico_it::"))
-        || (cfg!(debug_assertions)
-            && names
-                .iter()
-                .any(|name| name.starts_with("<wz_host_sync::raw::Flag>::"))))
+    let frames = frames(trace);
+    // A file of this crate is named from its own directory, which the test runs in, and one of
+    // another crate of the workspace by its whole path.
+    let ours = frames
+        .iter()
+        .map(|frame| frame.file.as_str())
+        .find(|file| file.starts_with("./") || file.contains("crates/wz-"));
+    !ours.is_some_and(|file| {
+        file.starts_with("./tests/")
+            || file.contains("crates/wz-capi-pico/tests/")
+            || (cfg!(debug_assertions) && file.contains("crates/wz-host-sync/src/raw.rs"))
+    })
 }
 
 /// Each place locked instructions ran at, with how many a message, the most first.
@@ -255,18 +299,20 @@ fn a_window_counts_its_locked_instructions_alone() {
     assert_eq!(locked.len(), 0, "{}", places(&locked));
 }
 
-/// The library's locked instructions in `run`, a window of the pair's sender.
+/// The library's locked instructions in `run`, a window of this thread's. The places of the ones left
+/// out as the program's are written out, so that one of the library's among them is seen.
 fn sender_locks(run: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
-    let (steps, mut locked) = stepped(run);
-    locked.retain(is_the_librarys);
+    let (steps, locked) = stepped(run);
+    let (locked, left_out): (Vec<_>, Vec<_>) = locked.into_iter().partition(is_the_librarys);
+    println!("left out as the program's:\n{}", places(&left_out));
     (steps, locked)
 }
 
-/// Fail, naming each place, when `puts` puts ran more than `most` locked instructions in all.
+/// Fail, naming each place, when `PUTS` calls ran more than `most` locked instructions in all.
 fn at_most(what: &str, most: usize, (steps, locked): &(usize, Vec<(usize, Option<Backtrace>)>)) {
-    let per_put = places(locked);
+    let per_call = places(locked);
     println!(
-        "{what}: {:.2} locked instructions a put, of {}\n{per_put}",
+        "{what}: {:.2} locked instructions a call, of {}\n{per_call}",
         locked.len() as f64 / PUTS as f64,
         steps / PUTS
     );
@@ -276,34 +322,60 @@ fn at_most(what: &str, most: usize, (steps, locked): &(usize, Vec<(usize, Option
     );
     assert!(
         locked.len() <= most,
-        "{what}: {} locked instructions in {PUTS} puts, past {most}:\n{per_put}",
+        "{what}: {} locked instructions in {PUTS} calls, past {most}:\n{per_call}",
         locked.len()
     );
 }
 
+/// A put of the publisher's whose bytes the library copies into a block of its own.
+///
+/// # Safety
+/// `publisher` is live.
+unsafe fn put_copied(publisher: &z_owned_publisher_t) {
+    let mut payload: z_owned_bytes_t = std::mem::zeroed();
+    assert_eq!(
+        z_bytes_copy_from_buf(&mut payload, PAYLOAD.as_ptr(), PAYLOAD.len()),
+        Z_OK
+    );
+    assert_eq!(
+        z_publisher_put(
+            z_publisher_loan(publisher),
+            z_bytes_move(&mut payload),
+            std::ptr::null()
+        ),
+        Z_OK,
+        "the put is taken"
+    );
+}
+
 /// What a put costs the thread that makes it in locked instructions, in an open batch window
-/// ([`MOST_IN_A_BATCH`]) and alone, sent to its transport with the pass that follows it
-/// ([`MOST_SENT_ALONE`]). CONTROL: every put is heard once, and the windows' instructions are
+/// ([`MOST_IN_A_BATCH`], and [`MOST_COPIED`] when the library copies its bytes) and alone, sent to
+/// its transport with the pass that follows it ([`MOST_SENT_ALONE`]). CONTROL: every put is heard once, and the windows' instructions are
 /// counted. Turned red by a lock of threads, a read-modify-write or a full fence on the path of a
 /// put; the message names each place.
 #[test]
 fn a_put_locks_no_word_but_those_the_programs_threads_reach() {
     let _program = crate::programs::admit();
-    let (batched, alone) = on_a_heard_publisher(|pair| {
-        let mut batched = (0, Vec::new());
-        let puts = || {
-            // SAFETY: the pair's session and publisher are live, on this thread.
-            unsafe {
-                assert_eq!(zp_batch_start(z_session_loan(&**pair.sender)), Z_OK);
-                batched = sender_locks(|| {
-                    for _ in 0..PUTS {
-                        put(pair.publisher);
-                    }
-                });
-                assert_eq!(zp_batch_stop(z_session_loan(&**pair.sender)), Z_OK);
-            }
+    let (batched, copied, alone) = on_a_heard_publisher(|pair| {
+        let in_a_window = |put: unsafe fn(&z_owned_publisher_t)| {
+            let mut locks = (0, Vec::new());
+            let puts = || {
+                // SAFETY: the pair's session and publisher are live, on this thread.
+                unsafe {
+                    assert_eq!(zp_batch_start(z_session_loan(&**pair.sender)), Z_OK);
+                    locks = sender_locks(|| {
+                        for _ in 0..PUTS {
+                            put(pair.publisher);
+                        }
+                    });
+                    assert_eq!(zp_batch_stop(z_session_loan(&**pair.sender)), Z_OK);
+                }
+            };
+            pair.until_heard(PUTS, puts, Heard::sender_pass);
+            locks
         };
-        pair.until_heard(PUTS, puts, Heard::sender_pass);
+        let batched = in_a_window(put);
+        let copied = in_a_window(put_copied);
         let alone = sender_locks(|| {
             for _ in 0..PUTS {
                 // SAFETY: as above.
@@ -312,8 +384,79 @@ fn a_put_locks_no_word_but_those_the_programs_threads_reach() {
             }
         });
         pair.until_heard(PUTS, || (), Heard::sender_pass);
-        (batched, alone)
+        (batched, copied, alone)
     });
     at_most("in an open window", MOST_IN_A_BATCH, &batched);
+    at_most("in an open window, its bytes copied", MOST_COPIED, &copied);
     at_most("sent alone", MOST_SENT_ALONE, &alone);
+}
+
+/// What a call of a handle several threads may share costs in locked instructions: its own lock's
+/// take and let-go, and for a call refused with a reason the program then drops, those of the pools'
+/// lock for the reason's block, taken and given back, and the end of the block's one count. The C
+/// library's own, which its allocator runs for the reason's text in a process of several threads,
+/// are not counted. Turned red by one lock more on the path.
+#[cfg(all(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "message-payload"
+))]
+#[test]
+fn a_call_of_a_shared_handle_locks_its_own_lock_alone() {
+    use std::ffi::CString;
+
+    use wz_capi_pico::e2e_sender::*;
+    use wz_capi_pico::result::Z_EINVAL;
+    use wz_capi_pico::{z_owned_string_t, z_string_drop, z_string_move};
+
+    use super::ext_handles_across_threads::{PROFILE, VALUES};
+
+    let _program = crate::programs::admit();
+    let profile = CString::new(PROFILE).expect("no NUL");
+    let values = CString::new(VALUES).expect("no NUL");
+    // SAFETY: the sender, its frame and its refusal are this test's own, on this thread.
+    unsafe {
+        let mut tx: zext_owned_e2e_sender_t = std::mem::zeroed();
+        let rc = zext_e2e_sender_new(
+            &mut tx,
+            profile.as_ptr(),
+            values.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(rc, Z_OK, "the sender is made");
+        let mut frame = [0_u8; 64];
+        let mut protect = |stream: usize, reason: *mut z_owned_string_t| {
+            zext_e2e_sender_protect(
+                zext_e2e_sender_loan(&tx),
+                stream,
+                PAYLOAD.as_ptr(),
+                PAYLOAD.len(),
+                frame.as_mut_ptr(),
+                frame.len(),
+                &mut 0,
+                &mut 0,
+                reason,
+            )
+        };
+        let sent = sender_locks(|| {
+            for _ in 0..PUTS {
+                assert_eq!(protect(0, std::ptr::null_mut()), Z_OK);
+            }
+        });
+        let (steps, mut locked) = sender_locks(|| {
+            for _ in 0..PUTS {
+                let mut reason: z_owned_string_t = std::mem::zeroed();
+                assert_eq!(protect(usize::MAX, &mut reason), Z_EINVAL);
+                z_string_drop(z_string_move(&mut reason));
+            }
+        });
+        locked.retain(|(_, trace)| trace.is_some());
+        let refused = (steps, locked);
+        at_most("a frame of a shared sender", 2 * PUTS, &sent);
+        at_most("a frame refused with a reason", 7 * PUTS, &refused);
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+    }
 }

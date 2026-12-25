@@ -4924,6 +4924,17 @@ version = "0.1.0"
 dependencies = [
  "sce-rust-runtime",
  "socket2",
+ "wz-host-test-support",
+]
+
+[[package]]
+name = "wz-conformance-run"
+version = "0.1.0"
+dependencies = [
+ "sce-rust-runtime",
+ "wz-conformance-lt",
+ "wz-conformance-suite",
+ "wz-host-test-support",
 ]
 
 [[package]]
@@ -5190,7 +5201,6 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-command-seal",
- "wz-conformance-lt",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
  "wz-host-net",

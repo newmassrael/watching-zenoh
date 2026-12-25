@@ -1446,6 +1446,7 @@ pub struct FacePlace<K: LockKind, X: Send + 'static> {
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
+#[must_use = "a lend that found the face held ran nothing, and its caller waits for the holder"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lend<U> {
     /// The face's transport was lent, and the call answered this.
@@ -1769,6 +1770,23 @@ impl RankHeld {
             let _ = lock;
             self
         }
+    }
+
+    /// Fail a debug build where the calling thread takes a face's place holding neither the
+    /// session's send lock nor the session's lock, in a form whose faces share the send lock. An
+    /// operation there holds both as it tries a face's place, and what it finds held it cannot
+    /// write: a hold apart from both locks, however short, is one it may meet.
+    #[inline]
+    pub fn check_place_under_send_lock() {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        ranks_held::HELD.with(|held| {
+            let held = held.get();
+            let holds = |rank: HoldRank| held.get(rank as usize).is_some_and(|&count| count != 0);
+            assert!(
+                holds(HoldRank::SendLock) || holds(HoldRank::Session),
+                "a face's place is taken under neither the session's send lock nor its lock"
+            );
+        });
     }
 
     /// Whether the calling thread holds a lock of a rank later than `rank`, as far as the marks

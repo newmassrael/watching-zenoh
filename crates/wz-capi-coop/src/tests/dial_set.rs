@@ -644,16 +644,16 @@ impl Lists {
         to: Vec<String>,
         dials: &Dials,
     ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
-        self.open_within(sim, to, dials, sim.config().max_faces)
+        self.open_as(sim, to, dials, |config| config)
     }
 
-    /// [`Self::open`] by a session that admits `max_faces` faces beside its dial role's.
-    fn open_within(
+    /// [`Self::open`] by the session `stated` makes of its config.
+    fn open_as(
         self,
         sim: &Sim,
         to: Vec<String>,
         dials: &Dials,
-        max_faces: usize,
+        stated: impl FnOnce(CoopConfig) -> CoopConfig,
     ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
         let (dial_set, whatami) = match self {
             Self::Peer => (DialSet::Every, WhatAmI::Peer),
@@ -664,7 +664,6 @@ impl Lists {
             .with(|config| CoopConfig {
                 dial_set,
                 whatami,
-                max_faces,
                 open_timeout_ms: 50,
                 persistence: OpenPersistence {
                     connect: OpenRetry::Behind,
@@ -672,6 +671,7 @@ impl Lists {
                 },
                 ..config
             })
+            .with(stated)
             .dial(to);
         #[cfg_attr(not(feature = "connect-holds-endpoint"), allow(unused_mut))]
         let mut policy = crate::engine::resolve_policy(&config);
@@ -832,6 +832,123 @@ fn a_list_of_endpoints_that_state_no_first_wait_is_dialled_once_and_its_open_fai
     }
 }
 
+/// An open of an endpoint whose connection comes late and whose peer never answers the handshake
+/// is given up at the open's one timeout from the dial, as zenoh's is, by a peer and by a client.
+/// The CONTROLs are an endpoint that never connects, given up then too, and a session of
+/// zenoh-pico's, whose handshake has the whole timeout from the link. Turned red by a session of
+/// zenoh's dialect whose handshake is timed from the link, or by one of zenoh-pico's whose is not
+/// (`link_times`).
+#[cfg(feature = "link-times")]
+#[test]
+fn an_open_whose_link_comes_late_is_given_up_at_its_one_timeout() {
+    use wz_session_core::wire_dialect::WireDialect;
+
+    for lists in Lists::EACH.iter().copied() {
+        for (wire_dialect, met, over_ms) in [
+            (WireDialect::Zenoh, DialPlan::MadeAfter(30), 50),
+            (WireDialect::Zenoh, DialPlan::Unanswered, 50),
+            (WireDialect::Pico, DialPlan::MadeAfter(30), 80),
+        ] {
+            let sim = Sim::new(0x5eed_d1ae);
+            let dials = Dials::new();
+            dials.plan(met);
+            let began = sim.clock().now_us();
+            let to = vec![format!("udp/{SECOND_AT}{NO_WAIT}")];
+            let opened = lists.open_as(&sim, to, &dials, |config| CoopConfig {
+                wire_dialect,
+                persistence: OpenPersistence {
+                    connect: OpenRetry::Endless,
+                    ..config.persistence
+                },
+                ..config
+            });
+            assert!(opened.is_err(), "{lists:?}, {wire_dialect:?}, {met:?}");
+            let ms = (sim.clock().now_us() - began) / 1_000;
+            assert_eq!(ms, over_ms, "{lists:?}, {wire_dialect:?}, {met:?}");
+            assert_eq!(dials.count(), 1, "{lists:?}, {met:?}");
+        }
+    }
+}
+
+/// An open of a name of two addresses is given up at the open's one timeout in zenoh's dialect,
+/// each address having its share of it: with the first silent the second is reached at half of
+/// it, and with both silent the open ends at the whole. The CONTROL is a session of zenoh-pico's,
+/// which gives each address the whole. Turned red by an address given the whole time in zenoh's
+/// dialect, which either keeps the open from the second or takes twice its time
+/// (`LinkSupervisor::answer_dial` not telling the life its addresses).
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn an_open_of_a_name_shares_its_one_timeout_among_the_addresses() {
+    use wz_session_core::wire_dialect::WireDialect;
+
+    const NAME: &str = "router.example";
+    let silent = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), SECOND_AT.port());
+    let open = |sim: &Sim, dials: &Dials, wire_dialect| {
+        sim.name_host(NAME, &[silent.ip(), SECOND_AT.ip()]);
+        let to = vec![format!("udp/{NAME}:{}{NO_WAIT}", SECOND_AT.port())];
+        let began = sim.clock().now_us();
+        let opened = Lists::Client.open_as(sim, to, dials, |config| CoopConfig {
+            wire_dialect,
+            persistence: OpenPersistence {
+                connect: OpenRetry::Endless,
+                ..config.persistence
+            },
+            ..config
+        });
+        (opened, (sim.clock().now_us() - began) / 1_000)
+    };
+    for (wire_dialect, second_ms, over_ms) in
+        [(WireDialect::Zenoh, 25, 50), (WireDialect::Pico, 50, 100)]
+    {
+        let sim = Sim::new(0x5eed_d1af);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(silent), DialPlan::Unanswered);
+        let (opened, ms) = open(&sim, &dials, wire_dialect);
+        assert!(opened.is_ok(), "{wire_dialect:?}: the second is reached");
+        assert_eq!(ms, second_ms, "{wire_dialect:?}: as the first is passed");
+        assert_eq!(dials.count(), 1, "{wire_dialect:?}: the first tried once");
+
+        let sim = Sim::new(0x5eed_d1b0);
+        let dials = Dials::new();
+        dials.plan(DialPlan::Unanswered);
+        let (opened, ms) = open(&sim, &dials, wire_dialect);
+        assert!(opened.is_err(), "{wire_dialect:?}: neither answers");
+        assert_eq!(ms, over_ms, "{wire_dialect:?}: the whole open");
+        assert_eq!(dials.count(), 2, "{wire_dialect:?}: each tried once");
+    }
+}
+
+/// A face dialled beside the session's own shares its time among the addresses of its host as the
+/// open's dial does, though its dial is begun before it is placed: with the first silent the second
+/// is reached at half the open timeout. The CONTROL is a name whose first address answers. Turned
+/// red by a dial placed with its addresses untold (`LinkSupervisor::put_dial`).
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn a_face_dialled_beside_shares_its_time_among_the_addresses() {
+    let silent = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), SECOND_AT.port());
+    for (first, up_ms) in [(silent, 25..30), (SECOND_AT, 0..5)] {
+        let sim = Sim::new(0x5eed_d1b1);
+        let _own = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        sim.name_host("router.example", &[first.ip(), SECOND_AT.ip()]);
+        let dials = Dials::new();
+        let engine = Lists::Client
+            .open(&sim, vec![format!("udp/{STAND_IN_AT}")], &dials)
+            .expect("the session's own stand-in answers");
+        dials.plan_to(Locator::udp(silent), DialPlan::Unanswered);
+        let began = sim.clock().now_us();
+        engine
+            .attach_face(&format!("udp/router.example:{}", SECOND_AT.port()))
+            .expect("the face is dialled");
+        sim.steps_with_time(&engine, 1, "the face beside to be up", || {
+            engine.faces_up() == 2
+        });
+        let ms = (sim.clock().now_us() - began) / 1_000;
+        assert!(up_ms.contains(&ms), "{first}: up after {ms} ms");
+    }
+}
+
 /// A port that states no first wait is listened on once whatever the ports beside it wait, as
 /// zenoh binds it: refused, it has no next try under a retry without end. The CONTROL waits. Turned
 /// red by a retry the ports of a list share (`OpenPersistence::listen_next`).
@@ -941,7 +1058,10 @@ fn an_endpoint_beside_the_dial_role_is_tried_once_its_face_is_settled() {
         format!("udp/{SECOND_AT}{NO_WAIT}"),
     ];
     let engine = Lists::Peer
-        .open_within(&sim, to, &dials, 0)
+        .open_as(&sim, to, &dials, |config| CoopConfig {
+            max_faces: 0,
+            ..config
+        })
         .expect("an open that waits for no link");
     sim.steps_with_time(&engine, 1, "the first link to be up", || {
         engine.endpoint_up(0)

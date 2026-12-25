@@ -166,6 +166,23 @@ impl<R, B> FaceRead<R, B> {
         }
     }
 
+    /// [`Self::new`] written at `at` part by part, `rx` writing the receive and `beside` what the
+    /// hands are made of where each lies: a value of them would lie in the frame of its making, and
+    /// what neither writes of its room would come with it.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. Each maker writes a whole valid value at the pointer it is given.
+    pub unsafe fn write_at(at: *mut Self, rx: impl FnOnce(*mut R), beside: impl FnOnce(*mut B)) {
+        write_fields!(
+            at,
+            FaceRead { taken: 0 } in_place {
+                rx => rx,
+                beside => beside,
+            }
+        );
+    }
+
     /// The face's receive.
     pub fn rx(&self) -> &R {
         &self.rx
@@ -406,35 +423,6 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         walk: &mut crate::driver_loop::LentWalk<'_>,
     ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
         self.0.walk_lent(walk)
-    }
-
-    #[cfg(all(
-        any(
-            all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile",
-                any(
-                    all(feature = "session-slot", not(feature = "alloc")),
-                    feature = "alloc"
-                )
-            ),
-            all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile"
-            )
-        ),
-        feature = "codec-request",
-        feature = "rx-request"
-    ))]
-    fn lend_request(
-        &mut self,
-        walk: &mut crate::driver_loop::LentWalk<'_>,
-    ) -> Result<bool, crate::parse_error::InboundParseError> {
-        self.0.lend_request(walk)
     }
 }
 
