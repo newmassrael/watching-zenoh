@@ -8,12 +8,12 @@
 
 use super::tests::{node_of, plan_of, refusal_of, Everything};
 use super::*;
+use wz_session_core::policy_binding::PolicyValue;
 
 /// A value of `subscriber-overload` other than the build default that the build's domain
 /// allows, by its id; the build default itself where the build allows one value.
 fn a_chosen_overload() -> &'static str {
     use wz_session_core::policy::SubscriberOverload;
-    use wz_session_core::policy_binding::PolicyValue;
 
     <SubscriberOverload as PolicyValue>::ALL
         .iter()
@@ -662,9 +662,17 @@ fn the_width_a_document_states_is_the_one_its_sessions_offer() {
         plan_of::<Everything>(WhatAmI::Client, &["tcp/127.0.0.1:7447"], &[], document)
             .expect("a client with an endpoint opens")
     };
-    let stated =
-        plan(r#"{ transport: { link: { tx: { sequence_number_resolution: "16bit" } } } }"#);
-    assert_eq!(stated.sn_resolution, SnResolution::Bits16);
+    const NARROW: &str =
+        r#"{ transport: { link: { tx: { sequence_number_resolution: "16bit" } } } }"#;
+    if <SnResolution as PolicyValue>::DOMAIN.contains(SnResolution::Bits16) {
+        assert_eq!(plan(NARROW).sn_resolution, SnResolution::Bits16);
+    } else {
+        assert_eq!(
+            refusal_of::<Everything>(WhatAmI::Client, &["tcp/127.0.0.1:7447"], &[], NARROW),
+            OpenRefusal::DocumentUnreadable,
+            "a width the build leaves out"
+        );
+    }
     // Control: silence is the build's policy, so the width above is the document's; and so
     // is upstream's own width, which a rendered configuration states for every open.
     let build = SessionPolicy::from_build().sn_resolution();
@@ -1156,7 +1164,7 @@ fn the_plan_compiles_the_defaults_its_session_applies() {
         &["tcp/127.0.0.1:1"],
         &[],
         r#"{ scouting: { multicast: { enabled: false } },
-             qos: { publication: [ { key_exprs: ["demo/**"],
+             qos: { publication: [ { key_exprs: ["demo/a"],
                                      config: { priority: "background", express: true } } ] },
              transport: { shared_memory: { mode: "init", transport_optimization: {
                  message_size_threshold: 128, messages: ["query", "delete"] } } } }"#,
@@ -1203,10 +1211,15 @@ fn the_plan_compiles_the_defaults_its_session_applies() {
 }
 
 /// Every case the surfaces of `qos/publication` are held to is what the plan compiles: the
-/// one reading the C ABI and the Rust API preset both take their defaults from.
+/// one reading the C ABI and the Rust API preset both take their defaults from. A build whose
+/// matcher reads no wildcard takes a pattern for a literal, so it is asked the literal cases.
 #[test]
 fn the_plan_gives_each_shared_publication_case_its_settings() {
-    for case in crate::session_defaults::PUBLICATION_QOS_CASES {
+    let cases = crate::session_defaults::PUBLICATION_QOS_CASES
+        .iter()
+        .filter(|case| crate::session_defaults::reads_wildcards() || !case.rules.contains('*'));
+    assert!(cases.clone().count() > 0, "CONTROL: a case is asked");
+    for case in cases {
         let document = format!(
             "{{ scouting: {{ multicast: {{ enabled: false }} }}, qos: {{ publication: {} }} }}",
             case.rules
