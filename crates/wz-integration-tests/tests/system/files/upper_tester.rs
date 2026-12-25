@@ -426,8 +426,8 @@ fn kept_address() -> (socket2::Socket, String) {
     (keeper, format!("tcp/{address}"))
 }
 
-/// A peer dials `at`, and has the session whose identifier is `zid` for a peer.
-fn a_peer_reaches(at: &str, zid: &[u8]) {
+/// A peer that dialled `at` and has the session whose identifier is `zid` for a peer.
+fn a_peer_of(at: &str, zid: &[u8]) -> Session {
     let config = Config::from_json5(&format!(
         r#"{{ mode: "peer",
               listen: {{ endpoints: [] }},
@@ -440,7 +440,7 @@ fn a_peer_reaches(at: &str, zid: &[u8]) {
         let mut peers = dialling.info().peers_zid().wait();
         peers.any(|peer| peer.to_le_bytes() == zid)
     });
-    dialling.close().wait().expect("the dialling peer closes");
+    dialling
 }
 
 /// What a sample carried apart from its quality of service.
@@ -609,13 +609,16 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
         .handle
         .expect("the session that listens");
     let zid = upper.ask(zid_of(listening)).answer.expect("its identifier");
-    a_peer_reaches(&address, zid.as_slice());
+    // It stays until the last request: a declaration that meets a peer on its way out fails on
+    // zenoh-pico, which writes to it before it has read that the peer is gone.
+    let dialling = a_peer_of(&address, zid.as_slice());
     upper.made(keyexpr(listening));
     upper.made(subscriber_of(listening, "node/left", None));
     let reset = upper.confirmed(|sequence_number| {
         TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number })
     });
     rows.keep("reset", &reset);
+    dialling.close().wait().expect("the dialling peer closes");
     upper.end();
     rows.made
 }
