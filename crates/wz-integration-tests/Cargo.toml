@@ -322,8 +322,8 @@ wz-mesh-client = { path = "../wz-mesh-client" }
 # production wz crates reach SCE only via sce_forge_runtime + the
 # generated Policy code; this dep is test-surface only.
 sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime" }
-# The conformance suite's upper tester of the pico API, on zenoh-pico's own library and on wz's
-# (tests/system/files/conformance_upper_tester_on_pico.rs). Test-only crates.
+# The conformance suite's upper tester of zenoh's C API, on upstream's own libraries and on wz's
+# (tests/system/files/conformance_upper_tester_on_{pico,zenoh_c}.rs). Test-only crates.
 wz-conformance-suite = { path = "../wz-conformance-suite" }
 wz-conformance-ut = { path = "../wz-conformance-ut" }
 wz-conformance-ut-c = { path = "../wz-conformance-ut-c" }
