@@ -166,7 +166,7 @@ the pinned OpenMetrics text describes a build without transport-stats' four coun
     "wz-capi-c|files::links::a_client_reaches_a_peer_over_vsock|\
 needs the vsock_loopback kernel module, run by the bx command vsock-loopback"
     # The `tls/` link of the COOPERATIVE engine through the pico ABI
-    # (`tests/it/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the merged target `it`,
+    # (`tests/system/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the target `system`,
     # so a row names its test by the path `-- --list` reports there). `run-ci.sh` runs the file
     # whole in the lane `C1co tls os-host`, with 13 passed guarded; a row for each.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
@@ -195,7 +195,7 @@ an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
 an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_mutual_tls_keys_present_its_client_certificate|\
 an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
-    # The listener's event for a dropped handshake (`tests/tls_handshake_drop_event.rs`, needs
+    # The listener's event for a dropped handshake (`tests/system/tls_handshake_drop_event.rs`, needs
     # `tls-mbedtls` and `event-ring`): the same cooperative engine, run by lane C1co tls handshake
     # drop event, with 2 passed guarded.
     "wz-capi-pico|a_client_that_is_not_speaking_tls_is_dropped_and_the_event_log_is_told|\
