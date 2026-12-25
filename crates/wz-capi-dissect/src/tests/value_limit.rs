@@ -134,16 +134,20 @@ fn the_value_question_layout_is_pinned() {
 #[test]
 fn questions_with_no_key_and_no_limit_are_the_path_door() {
     let handle = replayed(&capture());
+    // A handle of its own: asked second on one, the same question goes on from the
+    // first and its window says so.
+    let other = replayed(&capture());
     assert_eq!(
         asked(handle, &[("$.temp", None), ("$.name", None)], 0),
         Ok(call_field_values(
-            handle,
+            other,
             DECLARATIONS,
             "",
             "$.temp\n$.name",
             0
         ))
     );
+    unsafe { wz_dissect_live_close(other) };
     let cut = asked(
         handle,
         &[("$.temp", Some("demo/other")), ("$.name", Some("demo/*"))],

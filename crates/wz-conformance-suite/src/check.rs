@@ -652,11 +652,6 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
             }
         }
         if let Some(policy) = &row.policy {
-            if item.answer != AnswerKind::Value {
-                out.push(format!(
-                    "{at}: a policy answers with a value, and the item takes yes or no"
-                ));
-            }
             match catalogue.policies.get(policy) {
                 None => out.push(format!("{at}: {policy} is no policy of the declaration")),
                 Some(declared) => {
@@ -669,7 +664,7 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
                         ));
                     }
                     for (value, mapped) in &row.map {
-                        if !item.admits(mapped) {
+                        if !item.takes(mapped) {
                             out.push(format!(
                                 "{at}: maps {value} to {mapped:?}, which the item does not admit"
                             ));
@@ -1575,6 +1570,9 @@ why = "The fixture says so."
 
         let text = edit(wz, "\"bits-8\" = \"8\"", "\"bits-8\" = \"12\"");
         refused(&answer_violations(&text), "maps bits-8 to \"12\"");
+
+        let text = edit(wz, "\"on\" = \"yes\"", "\"on\" = \"1\"");
+        refused(&answer_violations(&text), "maps on to \"1\"");
     }
 
     #[test]

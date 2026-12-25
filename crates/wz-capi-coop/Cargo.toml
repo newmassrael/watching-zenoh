@@ -623,7 +623,6 @@ router = [
     # A node's south partition, which the open plan reads from `gateway/south` and this router
     # places its remotes by.
     "wz-open-plan?/routing-router-hat",
-    "keeps-client-interests",
 ]
 # `tracing-spans`: the spans of upstream's routing (`demux`, `register_subscriber`,
 # `register_queryable`), which upstream's own test of its regions counts. A node's router opens them
@@ -722,14 +721,14 @@ entity-change = ["wz-session-core/entity-change", "wz-capi-port/entity-change"]
 # stated retry by name.
 admission-retry = ["wz-session-core/publish-statements", "wz-capi-port/admission-retry"]
 # `atomic-tx`: a publish that states the all-or-none form (policy `multi-route-atomic-tx`), as the
-# tokio engine carries it out: every face the publish reaches is asked to promise room for the
-# whole of its frame chain without waiting, under the hold its sends are made under (the face's
+# tokio engine carries it out: every face and group the publish reaches is asked to promise room for
+# the whole of its frame chain without waiting, under the hold its sends are made under (the face's
 # own send place, or the session's lock where the faces share it), and only when none
 # had too little is each sent its chain under its promise; otherwise every promise is given back,
 # nothing is sent to a face or to a subscriber of the session, and a stated retry asks again after
 # its delay. Each face's link's egress gate (`interceptors`) is asked of its Push before its room,
 # and a face it refuses takes no part. Carried out on a build that listens; every other build, and
-# a session whose policy is off or that joins a group, refuses the form by name. A stream link's
+# a session whose policy is off, refuses the form by name. A stream link's
 # promise is room its ring holds back from every other sender until the face's send under it
 # (`wz-runtime-coop`'s `room-promises`).
 atomic-tx = [
@@ -844,9 +843,8 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # peer that did not ask for it. A link answers only while the session's policy of the same name is
 # on, which keeps what it is asked whatever `interest-future`'s policy says; off, the default, it
 # drops its peer's Interest unread, as a build without the feature does, which is the choice of a
-# build that does not route: one that routes keeps a client's FUTURE Interest with the policy off
-# too (`keeps-client-interests`). The feature puts `on` in the policy's domain
-# (`wz-session-core`'s `carries-interest-answer`).
+# session that does not route: a peer that answers none becomes no node with its first client. The
+# feature puts `on` in the policy's domain (`wz-session-core`'s `carries-interest-answer`).
 interest-answer = [
     "interest-future",
     "reader-never-waits",
@@ -865,15 +863,6 @@ interest-answer = [
 # keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as `wz_interest_answer`
 # is).
 interest-future = ["wz-session-core/interest-future", "wz-session-core/carries-interest-future"]
-# A session that routes keeps each FUTURE subscriber Interest a client asks it, whatever its
-# `interest-answer` policy says, unanswered where that policy is off: the router it makes holds
-# the client's face from then on, and answers it by what the client asked, as upstream's dispatcher
-# registers every FUTURE Interest a face sends whatever the node's configuration
-# (`zenoh/src/net/routing/dispatcher/interests.rs` @
-# `hats[region].register_interest(ctx.reborrow(), msg, res);`), so the session hands what it
-# kept to the router with the face. Turned on by `router`, never asked for by itself; the row is
-# the session core's, which keeps it under its `interest-answer` and `interest-future`.
-keeps-client-interests = ["wz-session-core/interest-future", "wz-session-core/interest-answer"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the
 # same names (deploy/wz-config.toml), which the zenoh-pico preset leaves off, so the engine of that

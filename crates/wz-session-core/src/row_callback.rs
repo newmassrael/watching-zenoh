@@ -751,6 +751,24 @@ impl<S, L, T, Q, M, C: OutlivedKind> Listener<S, L, T, Q, M, C> {
         }
     }
 
+    /// The row of a token of the session's own just declared, nothing kept in it yet.
+    #[inline]
+    pub fn new_token() -> Self
+    where
+        T: Default,
+    {
+        Self::Token(T::default())
+    }
+
+    /// What the row of the session's own token keeps in place of a callback; `None` for a row of
+    /// another kind.
+    pub fn token(&self) -> Option<&T> {
+        match self {
+            Self::Token(kept) => Some(kept),
+            _ => None,
+        }
+    }
+
     /// The subscriber's callback; `None` for a row of another kind.
     pub fn samples(&self) -> Option<&S> {
         match self {

@@ -521,10 +521,6 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
         self.plane.key_ids_mut()
     }
 
-    fn key_ids(&self) -> Option<&crate::agg::KeyexprSpaces> {
-        self.plane.key_ids()
-    }
-
     fn let_go(&mut self, list: usize) {
         self.trimmed.insert(list);
         self.plane.let_go(list);
@@ -1076,8 +1072,13 @@ impl ValuesMemory {
         use crate::ordered_fold::OrderedFold as _;
         self.walks
             .values()
-            .filter_map(|walk| walk.fold.fold()?.plane.key_ids())
-            .map(crate::agg::KeyexprSpaces::superseded)
+            .filter_map(|walk| walk.fold.fold().cloned())
+            .map(|mut fold| {
+                fold.key_ids_mut()
+                    .iter()
+                    .map(|ids| ids.superseded())
+                    .sum::<usize>()
+            })
             .sum()
     }
 }
@@ -1212,15 +1213,11 @@ pub fn field_values_since(
                 && walk.asked_from <= ask.after_seq
         },
         Walk::clone,
-        |held| {
-            // The walk last asked has read the furthest.
-            let newest = held.last().map(|(_, walk)| &walk.fold);
-            Walk {
-                fold: newest.map_or_else(Default::default, Resumable::following),
-                read: read.clone(),
-                keying: keying.clone(),
-                asked_from: ask.after_seq,
-            }
+        || Walk {
+            fold: Resumable::default(),
+            read: read.clone(),
+            keying: keying.clone(),
+            asked_from: ask.after_seq,
         },
     );
     for copy in walk.fold.copies_mut() {
