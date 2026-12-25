@@ -401,12 +401,12 @@ advanced-host = [
 # The gate of each link an advanced publisher hosted through `advanced-host` puts on, stated on the
 # session's engine (`SessionApi::gate_write_filter_links`): the cooperative engine keeps it, and the
 # tokio engine's port refuses one by name. The ecosystem crate's `link-history-gate` turns it on.
-# The gate is of the hosted publisher's links, so it selects `advanced-host`; the rules it brings
+# The gate is of the engine's `advanced` plane, and the rules the ecosystem crate brings with it
 # (`wz-ext-pubsub/link-history-gate`) keep the node of each message's link, which the engine then
 # names (`link-peer`).
 link-history-gate = [
-    "advanced-host",
     "wz-capi-port?/link-history-gate",
+    "wz-capi-coop?/advanced",
     "wz-capi-coop?/link-history-gate",
     "wz-capi-coop?/link-peer",
 ]
