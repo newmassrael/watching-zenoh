@@ -1257,15 +1257,18 @@ mod tests {
     /// nothing answers one.
     #[test]
     fn a_host_to_listen_on_is_read_only_where_a_resolver_answers_it() {
-        let name = "tcp/localhost:7447";
-        std::assert_eq!(
-            read_listen_target(name, false),
-            Err(DialRefused::BadAddress)
-        );
-        std::assert_eq!(
-            read_listen_target(name, true).is_ok(),
-            cfg!(feature = "listen-host-names")
-        );
+        for name in ["tcp/localhost:7447", "udp/localhost:7447"] {
+            std::assert_eq!(
+                read_listen_target(name, false),
+                Err(DialRefused::BadAddress),
+                "{name}"
+            );
+            std::assert_eq!(
+                read_listen_target(name, true).is_ok(),
+                cfg!(feature = "listen-host-names"),
+                "{name}"
+            );
+        }
         std::assert_eq!(
             read_listen_target("tcp/127.0.0.1:0", false),
             parse_listen_locator("tcp/127.0.0.1:0").map(DialTarget::At)

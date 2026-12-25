@@ -1596,6 +1596,44 @@ mod tests {
         assert_eq!(open.opens.get(), 1, "the line kept, not opened again");
     }
 
+    /// On a line it kept, a listener answers the `INIT` that lies among whole frames the peer before
+    /// left, one behind it included, and the link it makes reads none of them. Turned red by a
+    /// listener that takes the first or the last frame alone for the peer's, or by one that leaves
+    /// what lay behind the `INIT` to its link.
+    #[test]
+    fn a_listener_answers_the_init_among_the_frames_a_kept_line_still_holds() {
+        let open = TestOpen::new();
+        let listener = links(&open)
+            .open_listener(serial(50_000, false))
+            .expect("a listener");
+        open.peer_sends(SERIAL_FLAG_INIT, &[]);
+        let gone = listener
+            .accepted()
+            .expect("an open line")
+            .expect("the INIT answered");
+        drop(gone);
+        open.written();
+        open.peer_sends(DATA_HEADER, b"left behind");
+        open.inbox
+            .borrow_mut()
+            .extend([0x11, 0x22, 0x33, SERIAL_EOP]);
+        open.peer_sends(SERIAL_FLAG_INIT, &[]);
+        open.peer_sends(DATA_HEADER, b"after");
+        let link = listener
+            .accepted()
+            .expect("an open line")
+            .expect("the INIT among them answered");
+        assert_eq!(open.opens.get(), 1, "on the line it kept");
+        assert_eq!(
+            open.written(),
+            frame(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK, &[])
+        );
+        open.peer_sends(DATA_HEADER, b"its own");
+        let mut got = Vec::new();
+        while link.pump().recv_with(&mut |batch| got.push(batch.to_vec())) {}
+        assert_eq!(got, [b"its own"]);
+    }
+
     /// A line that counts its closes.
     struct Closes(Rc<Cell<usize>>);
 

@@ -14,7 +14,7 @@
 use std::ffi::CStr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -203,14 +203,17 @@ fn write_all(fd: RawFd, mut bytes: &[u8], stop: &AtomicBool) {
     }
 }
 
-/// A session that dials the listener's tty over the wire reaches it, and a put it makes arrives
-/// whole at the listener's subscriber. Turned red by links that are not placed beside a line (the
+/// A session that dials the listener's tty over the wire reaches it, and a put it makes, several
+/// serial frames long, arrives whole at the listener's subscriber. Turned red by links that are not placed beside a line (the
 /// serial links' `SessionLinks` does not hold, and this does not compile), by a stack without the
-/// serial links (the `serial/` listener is refused and the listener's open fails), or by a link
-/// that loses or alters what it carries.
+/// serial links (the `serial/` listener is refused and the listener's open fails), by a link that
+/// loses or alters what it carries, or by one that tells its session no bound of its frame, whose
+/// put is cut into no parts and is dropped.
 #[test]
 fn a_put_crosses_a_serial_wire_between_two_sessions() {
     const KEY: &str = "demo/serial/x";
+    let payload: Arc<[u8]> = (0..=250u8).cycle().take(3_200).collect();
+    assert!(payload.len() > 2 * wz_session_core::serial_link::SERIAL_MTU);
     let (_wire, listened, dialled) = Wire::join(Pty::open(), Pty::open());
     let listener = Driven::open(move || {
         open_on(
@@ -224,9 +227,8 @@ fn a_put_crosses_a_serial_wire_between_two_sessions() {
         )
         .expect("the listener opens on its tty")
     });
-    let heard = Arc::new(AtomicUsize::new(0));
-    let bytes = Arc::new(AtomicUsize::new(0));
-    let (count, size) = (heard.clone(), bytes.clone());
+    let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let into = heard.clone();
     listener.call(move |engine| {
         engine
             .declare_entity_on_wire(
@@ -236,8 +238,7 @@ fn a_put_crosses_a_serial_wire_between_two_sessions() {
                 wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        size.store(sample.payload.len(), Ordering::SeqCst);
-                        count.fetch_add(1, Ordering::SeqCst);
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     }),
                 ),
             )
@@ -255,20 +256,24 @@ fn a_put_crosses_a_serial_wire_between_two_sessions() {
         .expect("the dialler reaches the listener over the wire")
     });
     let stalled = Instant::now() + STALL;
-    while heard.load(Ordering::SeqCst) == 0 {
+    while heard.lock().unwrap().is_empty() {
         assert!(
             Instant::now() < stalled,
             "STALL: no put reached the listener"
         );
-        dialler.call(|engine| {
+        let payload = payload.clone();
+        dialler.call(move |engine| {
             let remote = PublishOptions::put().with_locality(Locality::Remote);
             engine
-                .publish_on_wire_all(KEY, &WireKey::literal(), b"serial", &remote)
+                .publish_on_wire_all(KEY, &WireKey::literal(), &payload, &remote)
                 .expect("a put the link carries");
         });
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(bytes.load(Ordering::SeqCst), 6, "the payload arrived whole");
+    assert!(
+        heard.lock().unwrap()[0][..] == payload[..],
+        "the payload arrived whole"
+    );
 }
 
 /// A pin pair names the UART pins of a board, which no tty of a host is: the host's line refuses

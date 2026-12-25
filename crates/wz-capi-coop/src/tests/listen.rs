@@ -1674,10 +1674,11 @@ fn a_udp_listener_takes_each_client_as_a_face_of_its_own() {
     });
 }
 
-/// A datagram that opens no session, sent to a `udp/` port, takes no face, and the port takes a
-/// client that dials after it. The CONTROL is that client. Run under each seed of `SEEDS`, the
-/// absence read once the world rests.
-#[cfg(feature = "udp-listen")]
+/// A datagram that opens no session, sent to a `udp/` port, takes no face and ends none: the client
+/// the port holds is heard after it, and the port takes a client that dials after it. The CONTROL
+/// is that client. Turned red by a port that lets go of its links at a source it does not take.
+/// Run under each seed of `SEEDS`, the absence read once the world rests.
+#[cfg(all(feature = "push", feature = "udp-listen"))]
 #[test]
 fn a_stray_datagram_on_a_udp_port_takes_no_face() {
     use wz_runtime_coop::udp_link::DatagramSocket;
@@ -1693,16 +1694,25 @@ fn a_stray_datagram_on_a_udp_port_takes_no_face() {
             .trim_start_matches("udp/")
             .parse()
             .expect("a udp endpoint names an address");
+        let heard = hearing(&listener, "demo/u/**");
+        let held = world_client(&sim, &endpoint, 5, 0xc2);
+        sim.turns_until("the listener to hold its client", || {
+            listener.faces_up() == 1
+        });
         let stray =
             SimUdpSocket::bind(SocketAddr::new(host(3), 0)).expect("a socket of the test's");
         stray
             .send_to(at, &[0x05, 0x00])
             .expect("the datagram is sent");
         sim.turns_to_rest();
-        assert_eq!(listener.faces_up(), 0, "a stray opens no face");
+        assert_eq!(listener.faces_up(), 1, "a stray opens no face");
+        put(&held, "demo/u/x", b"still held");
+        sim.turns_until("the client held before it to be heard", || {
+            *heard.lock().unwrap() == [b"still held".to_vec()]
+        });
         let _client = world_client(&sim, &endpoint, 4, 0xc1);
         sim.turns_until("CONTROL: a client to be taken after it", || {
-            listener.faces_up() == 1
+            listener.faces_up() == 2
         });
     });
 }
