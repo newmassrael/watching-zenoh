@@ -25,7 +25,13 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
-use core::sync::atomic::{fence, Ordering};
+#[cfg(not(feature = "model"))]
+use core::sync::atomic::fence;
+use core::sync::atomic::Ordering;
+
+// The fence the model checker orders its accesses by.
+#[cfg(feature = "model")]
+use crate::atomic::fence;
 
 use crate::runtime_cell::WordCell;
 
@@ -1194,63 +1200,79 @@ mod tests {
         assert!(place.resolve().is_none());
     }
 
-    /// The order a face's link is let go of when a sender on another thread holds its send place:
-    /// the gate retired while the sender's resolve is in use, the sender's next resolve finding
-    /// nothing, and the bytes let go of only once the sender let go of the place, after which a
-    /// resolve of the stale handle still reads the gate alone. Turned red by a resolve that reads
-    /// the link before it compares the generation (a read of the freed box, which a run under
-    /// Miri reports), or by a retire that leaves the generation where it was.
-    #[cfg(target_has_atomic = "64")]
+    /// A stale handle resolved once its link's bytes are gone reads the gate alone. Turned red by a
+    /// resolve that reads the link before it compares the generation (a read of the freed box,
+    /// which a run under Miri reports), or by a retire that leaves the generation where it was.
     #[test]
-    fn a_sender_that_holds_the_place_across_the_retire_finds_the_link_gone() {
+    fn a_handle_of_a_link_whose_bytes_are_gone_reads_the_gate_alone() {
+        let gate: RowGate<Cell<u64>> = RowGate::empty();
+        let bytes = std::boxed::Box::new(41u32);
+        // SAFETY: the gate lies here for the whole test; the box is let go of below, after the
+        // retire, from when no resolve of the handle reaches it.
+        let link = unsafe { gate.place(NonNull::from(&*bytes)) };
+        assert_eq!(link.resolve().copied(), Some(41));
+        assert!(gate.retire());
+        assert!(link.resolve().is_none(), "retired, its bytes still there");
+        drop(bytes);
+        assert!(link.resolve().is_none(), "retired, its bytes gone");
+    }
+
+    /// The order a face's link is let go of beside a sender that holds its send place, in every
+    /// schedule and every store each step may read that the model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
         use std::boxed::Box;
-        use std::sync::{mpsc, Mutex};
+        use std::sync::atomic::AtomicUsize as Seen;
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicU64;
+        use wz_host_sync::model::{check, scope, switch_point};
+        use wz_host_sync::Mutex;
 
-        /// The face's send place, and in it the parts that keep the link's bytes.
-        struct Parts(Option<Box<u32>>);
+        /// What a link's bytes hold once they are let go of, which no resolve may answer.
+        const GONE: u32 = 0;
 
-        let gate: RowGate<AtomicU64> = RowGate::empty();
-        let place_lock = Mutex::new(Parts(Some(Box::new(41))));
-        let link = {
-            let parts = place_lock.lock().expect("the place is free");
-            let bytes: &u32 = parts.0.as_deref().expect("the parts hold the link");
-            // SAFETY: the gate lies here for the whole test; the bytes lie in the box the parts
-            // hold, let go of below only after the retire and with the place held.
-            unsafe { gate.place(NonNull::from(bytes)) }
-        };
-
-        let (held_tx, held_rx) = mpsc::channel();
-        let (retired_tx, retired_rx) = mpsc::channel::<()>();
-        let shared_place = &place_lock;
-        std::thread::scope(|scope| {
-            let sender = scope.spawn(move || {
-                let _place = shared_place.lock().expect("the place is free");
-                let before = link.resolve().copied();
-                held_tx.send(before).expect("the reader waits");
-                retired_rx.recv().expect("the retire is told");
-                link.resolve().copied()
+        /// The gate is retired, then the place tried: free, the bytes are let go of at once; held,
+        /// they are owed until the sender lets go of the place. A sender inside its place finds the
+        /// link whole or gone at each resolve, never its bytes let go of, and gone for good once it
+        /// found it so. The CONTROLs are that a search paid at once, owed the pay, and retired the
+        /// gate between a sender's two resolves. Turned red by a pay that does not take the place,
+        /// a retire with no order before it, or a resolve that answers the link of a retired gate.
+        #[test]
+        fn a_sender_that_holds_the_place_across_the_retire_finds_the_link_gone() {
+            let seen = Arc::new([Seen::new(0), Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&seen);
+            check(move || {
+                let gate: RowGate<AtomicU64> = RowGate::empty();
+                let place = Mutex::new(Box::new(41u32));
+                // SAFETY: the gate lies here for the whole run; the bytes lie in the box the place
+                // holds, written below only after the retire and with the place held.
+                let link = unsafe { gate.place(NonNull::from(&**place.lock())) };
+                scope(|threads| {
+                    let sender = threads.spawn(|| {
+                        let _held = place.lock();
+                        let before = link.resolve().copied();
+                        switch_point();
+                        (before, link.resolve().copied())
+                    });
+                    assert!(gate.retire());
+                    let paid = place.try_lock().map(|mut bytes| **bytes = GONE).is_some();
+                    counted[usize::from(paid)].fetch_add(1, Ordering::Relaxed);
+                    match sender.join() {
+                        (Some(41), None) => {
+                            counted[2].fetch_add(1, Ordering::Relaxed);
+                        }
+                        (Some(41), Some(41)) | (None, None) => {}
+                        found => panic!("a sender found {found:?}"),
+                    }
+                });
+                **place.lock() = GONE;
+                assert!(link.resolve().is_none(), "a stale handle finds nothing");
             });
-            assert_eq!(held_rx.recv().expect("the sender resolved"), Some(41));
-            // The read slot's drop of the link: the gate retired, then the place tried and found
-            // held, so the parts are owed to the pay.
-            assert!(gate.retire());
             assert!(
-                shared_place.try_lock().is_err(),
-                "the sender holds the place"
+                seen.iter().all(|runs| runs.load(Ordering::Relaxed) > 0),
+                "CONTROL: {seen:?}"
             );
-            retired_tx.send(()).expect("the sender waits");
-            assert_eq!(
-                sender.join().expect("the sender ran"),
-                None,
-                "a send after the retire answers that its writer went"
-            );
-        });
-
-        // The pay: the place taken, the parts and the bytes in them let go of.
-        place_lock.lock().expect("the place is free").0 = None;
-        assert!(
-            link.resolve().is_none(),
-            "a stale handle reads the gate alone"
-        );
+        }
     }
 }
