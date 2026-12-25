@@ -13448,7 +13448,7 @@ mod opening_policy_tests {
     /// declared default rather than zenoh's, or by a table that lost zenoh's own value of one.
     #[test]
     fn a_node_opens_at_zenohs_own_values_not_the_declared_defaults() {
-        const MOVED: [(&str, &str); 29] = [
+        const MOVED: [(&str, &str); 28] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),

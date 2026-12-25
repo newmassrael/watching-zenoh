@@ -1211,7 +1211,11 @@
 
 # The first locator takes the connection and answers nothing, and the second answers. With a connect
 # timeout of 1000 ms the reference opens over the second at 10.1 s, once the silent handshake's own
-# time is over, and wz answers -120 at 1.0 s. Unstated, each tries both once and opens at 10 s.
+# time is over, and wz answers -120 at 1.0 s, as zenoh does, whose timeout is over the whole walk of
+# its endpoints (zenoh/src/net/runtime/orchestrator.rs @
+# `let e = zerror!("Unable to connect to any of {:?}. Timeout!", peers);`). So a timeout shorter than
+# one handshake's time leaves the second endpoint undialled in wz and in zenoh. Unstated, wz and the
+# reference try both once and open at 10 s.
 "z_open 0 scene-silent-endpoint-first" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `if (!_z_backoff_sleep(&now, timeout_ms, &sleep_ms)) {` against `vendor/zenoh-pico/docs/config.rst` @ `Zenoh-Pico tries them until one succeeds or the configured timeout expires.` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_silent_endpoint_holds_an_open_to_its_timeout"
 
 # A number is kept: with `tout=400` an idle read the program makes waits 404 to 407 ms on zenoh-pico
