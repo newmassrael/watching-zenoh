@@ -1580,7 +1580,7 @@ config WZ_CAP_CLOSE_TELLS_PEERS
 	bool "close-tells-peers"
 	default n
 	help
-	  The code of a close that tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset), which a session runs where its policy of the same name is on. Off, that policy is off alone: the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does.
+	  The Close a session's close tells the peer of a link with, kept where the link's stream took part of a frame and the link holds one record, and written behind that frame (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off.
 	  Exported by: pico.
 
 config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
