@@ -1415,6 +1415,49 @@ fn a_key_expression_ids_rows_are_searched_only_once_ids_are_minted_again() {
     assert_eq!(declares("e"), (first + 1, 4), "every id from here on");
 }
 
+/// A rule that refuses the ids up to `held` and those from `end` on, and counts how often it is
+/// asked.
+struct HeldIds<'a> {
+    held: ExprId,
+    end: ExprId,
+    asked: &'a core::cell::Cell<usize>,
+}
+
+impl KeyIdRule for HeldIds<'_> {
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+        self.asked.set(self.asked.get() + 1);
+        Some(from.max(self.held + 1)).filter(|id| *id < self.end)
+    }
+}
+
+/// Ids a rule refuses in a row are passed by one question to it, and a rule that refuses every id
+/// up to the last sends the count round as the last id does: from there on the rows are searched,
+/// so an id still declared is not minted twice. Turned red by a mint that asks for each id, or one
+/// that leaves `exprs_reused` unset where the rule and not the count passed the last id.
+#[test]
+fn ids_refused_in_a_row_are_passed_at_once_and_past_the_last_the_rows_are_searched() {
+    let asked = core::cell::Cell::new(0);
+    let mut tables = of_build::<Calls>();
+    let declare = |tables: &mut SessionTables<Calls, _>, key: &str| {
+        asked.set(0);
+        let rule = HeldIds {
+            held: 24,
+            end: 60_000,
+            asked: &asked,
+        };
+        let id = tables
+            .declare_keyexpr_where(key, false, rule)
+            .map(|declared| declared.id);
+        (asked.get(), id)
+    };
+    assert_eq!(declare(&mut tables, "a"), (1, Ok(25)));
+    assert_eq!(declare(&mut tables, "b"), (1, Ok(26)));
+    tables.expr_ids_from(60_000);
+    // None is left from the count on, then 25 and 26 are declared.
+    assert_eq!(declare(&mut tables, "c"), (4, Ok(27)));
+    assert_eq!(declare(&mut tables, "d"), (1, Ok(28)));
+}
+
 #[test]
 fn a_key_expression_id_skips_one_still_declared() {
     let mut tables = of_build::<Calls>();

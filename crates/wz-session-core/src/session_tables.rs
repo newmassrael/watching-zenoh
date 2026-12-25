@@ -4760,13 +4760,15 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 /// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
 /// own, one type for every caller of the engine so the key step is one body whichever asks it.
 pub trait KeyIdRule {
-    /// Whether a declaration may take `id`.
-    fn admits(&self, id: ExprId) -> bool;
+    /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
+    /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
+    /// do from 1 on.
+    fn next_from(&self, from: ExprId) -> Option<ExprId>;
 }
 
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
-    fn admits(&self, id: ExprId) -> bool {
-        self(id)
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+        (from..=ExprId::MAX).find(|id| self(*id))
     }
 }
 
@@ -6112,20 +6114,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// of those. The rows are searched for the id only once ids are minted again: two keys share
     /// none before then.
     fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
-        for _ in 0..=usize::from(ExprId::MAX) {
-            let id = self.next_expr.max(1);
-            self.next_expr = id.wrapping_add(1);
-            // The last id is none the count went past yet: no row holds it but where one below was
-            // minted again.
-            let reused = self.exprs_reused;
-            self.exprs_reused = reused || self.next_expr == 0;
-            #[cfg(feature = "static-key-ids")]
-            if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
-                continue;
+        let first = self.next_expr.max(1);
+        // From the count to the last id, then the ids below it.
+        for (from, last) in [(first, ExprId::MAX), (1, first.saturating_sub(1))] {
+            let mut from = from;
+            while let Some(id) = usable.next_from(from).filter(|id| *id <= last) {
+                self.next_expr = id.wrapping_add(1);
+                // The last id is none the count went past yet: no row holds it but where one below
+                // was minted again.
+                let reused = self.exprs_reused;
+                self.exprs_reused = reused || self.next_expr == 0;
+                #[cfg(feature = "static-key-ids")]
+                let listed = crate::static_key_ids::BUILT.slot_of_id(id).is_some();
+                #[cfg(not(feature = "static-key-ids"))]
+                let listed = false;
+                if !listed && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
+                    return Some(id);
+                }
+                if id == last {
+                    break;
+                }
+                from = self.next_expr;
             }
-            if usable.admits(id) && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
-                return Some(id);
-            }
+            // Past the last id, whether the count took it or `usable` refused all up to it.
+            self.exprs_reused = true;
         }
         None
     }
