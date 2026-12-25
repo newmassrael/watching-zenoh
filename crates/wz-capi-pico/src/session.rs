@@ -5014,6 +5014,11 @@ impl wz_capi_coop::arena::RegionSet for PresetOpen {
     ) -> Result<&wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused> {
         PRESET_REGIONS.region_at(at)
     }
+
+    #[inline]
+    fn laid_over(&self) -> &wz_capi_coop::arena::LaidOver {
+        PRESET_REGIONS.laid_over()
+    }
 }
 
 /// The build's open, read by every session's (`place_session`).
@@ -5340,13 +5345,14 @@ mod preset_region_tests {
         opening_limits, opening_policy, preset_layouts, preset_shapes, RegionKind, PRESET,
         PRESET_LAYOUTS,
     };
-    use wz_capi_coop::arena::{ArenaRefused, ArenaRegion, PlanShape, ShapeRegion};
+    use wz_capi_coop::arena::{ArenaRefused, PlanShape, ShapeRegion};
 
     /// The region of `shape` laid out by itself over the host's links under the opening limits,
     /// which the build's region of that shape is.
     pub(super) fn region_of(shape: PlanShape) -> Result<ShapeRegion, ArenaRefused> {
         super::Engine::open_region_over::<super::HostLinks>(
-            ArenaRegion::of(shape, opening_limits())?,
+            shape,
+            &opening_limits(),
             crate::session_places::engine_places(),
         )
     }

@@ -7,7 +7,7 @@
 //! (`region`).
 
 use super::*;
-use crate::arena::RegionPlan;
+use crate::arena::OpenRows;
 
 mod region;
 pub(in crate::engine) use region::image_block_layout;

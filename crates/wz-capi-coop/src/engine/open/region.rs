@@ -81,7 +81,7 @@ pub(super) const fn rows_wait<
 /// with nothing to give back. What lets the lend make the table over the span with no refusal
 /// (`registry::Sets::laid`).
 #[cfg(wz_face_spans)]
-fn admit_face_rows(plan: &RegionPlan, place: usize) -> Result<(), ArenaRefused> {
+fn admit_face_rows(plan: &OpenRows, place: usize) -> Result<(), ArenaRefused> {
     let left = plan.session().face_rows_at().1;
     match wz_session_core::bounded::Arena::span(place)
         .and_then(|stride| stride.checked_mul(plan.face_sets()))
@@ -126,7 +126,7 @@ pub(in crate::engine) fn lend_session<
     M: LinksAt<L, C>,
 >(
     links: M,
-    plan: &RegionPlan,
+    plan: &OpenRows,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
     #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,

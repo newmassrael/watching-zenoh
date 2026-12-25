@@ -46,14 +46,14 @@ use crate::arena::DroppedOn;
 use crate::arena::HandedTable;
 #[cfg(any(feature = "runtime-plan", test))]
 use crate::arena::LaidFrom;
-#[cfg(feature = "runtime-plan")]
+#[cfg(any(feature = "runtime-plan", test))]
 use crate::arena::OpenPlan;
 #[cfg(not(feature = "runtime-plan"))]
 use crate::arena::PlanFrom;
 use crate::arena::SessionArena;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, CountedRows, HeldPlaces, LaidLimits,
-    LaidOpen, OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
+    ArenaMemory, ArenaPlan, ArenaRefused, CountedRows, HeldPlaces, LaidLimits, LaidOpen,
+    OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
 };
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
@@ -11429,13 +11429,13 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     }
     #[cfg(feature = "app-transport")]
     let program_links = if holds.links.program_queues {
-        shape.program_links(limits.app_link_queue_bytes())
+        shape.program_links()
     } else {
         None
     };
     #[cfg(wz_queues_parted)]
     if let Some(links) = program_links {
-        plan.lay_program_rows(links);
+        plan.lay_program_rows(links, limits.app_link_queue_bytes());
     }
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(sets, holds.face_row);
@@ -11473,7 +11473,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_program_queues();
     #[cfg(all(feature = "app-transport", not(wz_queues_parted)))]
     if let Some(links) = program_links {
-        plan.lay_program_rows(links);
+        plan.lay_program_rows(links, limits.app_link_queue_bytes());
     }
     // The head is whole, so what lies past it is placed by its length.
     #[cfg(wz_links_lent)]
@@ -14858,24 +14858,17 @@ wz_session_core::thin_fn! {
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// The region an open of this engine by `rows` lays out no row for ([`ShapeRegion`]): the rows
-    /// of the session's tables, and after them the places this engine keeps beside its tables and
-    /// those `held` names for the ABI, every one a size of a type of the engine or a constant of
-    /// the ABI. A `const fn`, so a build that states its region as a constant has it laid out when
-    /// it is compiled; refused as an open over a config refuses those places
+    /// The region an open of a session of `shape` under `limits` over the links of `S` lays out no
+    /// row for ([`ShapeRegion`]): the rows of the session's tables, and after them the places this
+    /// engine keeps beside its tables and those `held` names for the ABI, every one a size of a type
+    /// of the engine or a constant of the ABI. For an engine over a choice of two stacks
+    /// (`either_links::EitherLinks`), `S` is the stack the open's config chose, whose cells hold its
+    /// links and no larger. A `const fn`, so a build that states its region as a constant has it laid
+    /// out when it is compiled; refused as an open over a config refuses those places
     /// ([`ArenaPlan::holding_places`]).
-    pub const fn open_region(
-        rows: ArenaRegion,
-        held: HeldPlaces,
-    ) -> Result<ShapeRegion, ArenaRefused> {
-        Self::open_region_over::<L>(rows, held)
-    }
-
-    /// [`Self::open_region`], the links' cells laid out for the links of `S`: for an engine over a
-    /// choice of two stacks (`either_links::EitherLinks`), the region of an open whose config
-    /// chose the stack `S`, whose cells hold its links and no larger.
     pub const fn open_region_over<S: CoopLinks>(
-        rows: ArenaRegion,
+        shape: PlanShape,
+        limits: &SessionLimits,
         held: HeldPlaces,
     ) -> Result<ShapeRegion, ArenaRefused> {
         let tables = RuntimeTables;
@@ -14891,10 +14884,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds {
-            lookup: held.lookup_of(rows.shape()),
+            lookup: held.lookup_of(&shape),
             ..holds
         };
-        ShapeRegion::laid(rows, &holds)
+        ShapeRegion::laid(shape, limits, &holds)
     }
 
     /// The layout of the block an open of this engine by `region` takes for its session's image: the
@@ -14915,8 +14908,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The regions an open of this engine by them lays out no row for ([`OpenRegions`]): one for
-    /// each of `shapes`, in their order, laid out under `limits` as [`Self::open_region`] lays one
-    /// out with the ABI's places `held`. A shape refused before it came, or
+    /// each of `shapes`, in their order, laid out under `limits` as [`Self::open_region_over`] lays
+    /// one out with the ABI's places `held`. A shape refused before it came, or
     /// one the limits or the places refuse, keeps its refusal in its place. A `const fn`, so a
     /// build that states its regions as a constant has them laid out when it is compiled.
     pub const fn open_regions<const N: usize>(
@@ -14941,15 +14934,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             regions.split_at_mut_checked(at),
         ) {
             *place = match *stated {
-                Ok(shape) => match ArenaRegion::of(shape, limits) {
-                    Ok(rows) => Self::open_region_over::<S>(rows, held),
-                    Err(refused) => Err(refused),
-                },
+                Ok(shape) => Self::open_region_over::<S>(shape, &limits, held),
                 Err(refused) => Err(refused),
             };
             at = at.saturating_add(1);
         }
-        OpenRegions::laid(regions)
+        let over = crate::arena::LaidOver::of(
+            wz_runtime_coop::session_drive::LinksShape::of_type::<S, LinkCount>(),
+            #[cfg(feature = "lookup-walk")]
+            held.lookup,
+            &limits,
+        );
+        OpenRegions::laid(over, regions)
     }
 
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]): an ABI that states more than a
@@ -15002,6 +14998,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut plan = ArenaPlan::vacant();
         if lay_out_open(&mut plan, &holds, shape, limits, &CountedRows::BUILD).is_ok() {
             let rows = plan
+                .laid()
                 .bytes_before_faces()
                 .saturating_sub(Self::RUNTIME_BYTES);
             #[cfg(wz_queues_parted)]
@@ -15062,18 +15059,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links: wz_runtime_coop::session_drive::LinksShape,
         policy: &SessionPolicy,
     ) -> LaidFrom {
-        LaidFrom::of(
-            crate::arena::PlanShape::of(&input.config, input.endpoints.groups)
+        LaidFrom {
+            shape: crate::arena::PlanShape::of(&input.config, input.endpoints.groups)
                 .under_held_publish_drop(policy.held_publish_drop())
                 .over::<L>(),
-            links,
-            #[cfg(feature = "lookup-walk")]
-            input
-                .config
-                .look_ask()
-                .map(|ask| crate::look_up::lookup_place(ask.port)),
-            input.limits,
-        )
+            over: crate::arena::LaidOver::of(
+                links,
+                #[cfg(feature = "lookup-walk")]
+                input
+                    .config
+                    .look_ask()
+                    .map(|ask| crate::look_up::lookup_place(ask.port)),
+                input.limits,
+            ),
+        }
     }
 
     /// The rows of an open laid out from its config, in `laid_out`, under `limits`, which count
@@ -15082,14 +15081,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// plan is laid out where it lies, so no frame of the open moves it.
     #[cfg(any(feature = "runtime-plan", test))]
     fn from_config<'p>(
-        laid_out: &'p mut core::mem::MaybeUninit<crate::arena::RegionPlan>,
+        laid_out: &'p mut core::mem::MaybeUninit<OpenPlan>,
         asked: &LaidFrom,
         limits: &SessionLimits,
         counts: &'p Result<CountedRows, ArenaRefused>,
     ) -> Result<LaidOpen<'p>, ArenaRefused> {
         let handles = asked.shape.handles().ok_or(ArenaRefused::TooLarge)?;
         let holds = Self::open_holds(
-            asked.links,
+            asked.over.links,
             RuntimeTables
                 .placed_bytes::<C>()
                 .ok_or(ArenaRefused::TooLarge)?,
@@ -15098,7 +15097,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // states it.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds {
-            lookup: asked.lookup,
+            lookup: asked.over.lookup,
             ..holds
         };
         #[cfg(feature = "runtime-plan")]

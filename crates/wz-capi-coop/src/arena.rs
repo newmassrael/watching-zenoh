@@ -1022,7 +1022,7 @@ pub struct HeldPlaces {
     /// The place of the sockets a dial walk that looks its node up asks by
     /// ([`Self::with_lookup`]).
     #[cfg(feature = "lookup-walk")]
-    lookup: Option<Layout>,
+    pub(crate) lookup: Option<Layout>,
 }
 
 impl Default for HeldPlaces {
@@ -1049,8 +1049,8 @@ pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
 /// ([`ArenaPlan::holding_cells`], [`ArenaPlan::holding_places`]).
 ///
 /// `S` is the type of the regions the build laid out ([`RegionSet`]): a set of them
-/// ([`OpenRegions`]), or one region alone ([`ShapeRegion`]); or none ([`NoRegions`]), where every
-/// open lays its rows out from its config and the open's image reads no region.
+/// ([`OpenRegions`]), or none ([`NoRegions`]), where every open lays its rows out from its config
+/// and the open's image reads no region.
 #[derive(Debug)]
 pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
     /// The regions the build laid out when it was compiled, one for each shape of session it
@@ -1113,7 +1113,7 @@ impl<S: RegionSet + ?Sized + 'static> PlanFrom<S> {
             Self::Regions { regions, at } => regions
                 .region_at(at)
                 .ok()
-                .filter(|region| region.from.is(asked)),
+                .filter(|region| asked.takes(region, regions.laid_over())),
             Self::Config => None,
         }
     }
@@ -1129,116 +1129,208 @@ impl PlanFrom<NoRegions> {
     }
 }
 
-/// The rows of a session's tables a build knows when it is compiled: those of a session of
-/// `shape` under `limits`, which lay out ([`ArenaPlan::planned`]), judged where the region is a
-/// constant, so an open by it runs none of the walk.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ArenaRegion {
-    shape: PlanShape,
-    limits: SessionLimits,
-}
+/// How many of its rows the plan an open lays out lists (`lend_session`). Where the build lays plans
+/// out at the open (`runtime-plan`) an open and a region read every sum and every layer's rows and no
+/// list of the rows, which only a report reads, so the open's frame holds no table of them and its
+/// walk writes none. A build without `runtime-plan` has no second kind of plan to make, and one whose
+/// sessions report their memory (`memory-rows`) lists them all: its report is of the plan the open
+/// reserved by.
+const OPEN_ROWS: usize = if cfg!(all(feature = "runtime-plan", not(wz_rows_held))) {
+    0
+} else {
+    ARENA_ROWS
+};
 
-/// The plan a region keeps. Where the open lays its plans out (`runtime-plan`) the one reader of a
-/// region's plan is the open, which takes it on into a plan that lists no row ([`OpenPlan`]), so
-/// the region lists none either and a build's constant holds its sums and its layers' rows alone.
-#[cfg(feature = "runtime-plan")]
-pub(crate) type RegionPlan = OpenPlan;
-#[cfg(not(feature = "runtime-plan"))]
-pub(crate) type RegionPlan = ArenaPlan;
+/// The plan an open lays out and a region is laid out in.
+pub(crate) type OpenPlan = ArenaPlan<OPEN_ROWS>;
 
-/// A plan of no rows of the form a region keeps ([`RegionPlan`]).
+/// The rows an open reserves and lends by, a region's or those of an [`OpenPlan`].
+pub(crate) type OpenRows = LaidPlan<OPEN_ROWS>;
+
+/// An [`OpenPlan`] of no rows.
 #[cfg(feature = "runtime-plan")]
-const fn region_plan() -> RegionPlan {
+const fn region_plan() -> OpenPlan {
     OpenPlan::blank()
 }
 #[cfg(not(feature = "runtime-plan"))]
-const fn region_plan() -> RegionPlan {
+const fn region_plan() -> OpenPlan {
     ArenaPlan::vacant()
-}
-
-impl ArenaRegion {
-    /// The region of a session of `shape` under `limits`, refused as [`ArenaPlan::planned`]
-    /// refuses it: the rows of its tables, which an open by it takes once they are laid out among
-    /// the engine's places ([`ShapeRegion`]).
-    pub const fn of(shape: PlanShape, limits: SessionLimits) -> Result<Self, ArenaRefused> {
-        match region_plan().lay_out(shape, &limits) {
-            Ok(()) => Ok(Self { shape, limits }),
-            Err(refused) => Err(refused),
-        }
-    }
-
-    /// The limits a session of the region opens under, and no other.
-    pub const fn limits(&self) -> &SessionLimits {
-        &self.limits
-    }
-
-    /// The numbers of the config the region was laid out for.
-    pub const fn shape(&self) -> &PlanShape {
-        &self.shape
-    }
 }
 
 /// The region of one shape of session an open by it lays out nothing for: the rows of the
 /// session's tables and after them every place the session's engine keeps beside those tables
 /// (its links' cells, its faces' rooms, the ABI's places, its runtime's span and its planes'; its
-/// own place lies in the session's image), laid out as an open over a config lays them out ([`ArenaPlan::holding_cells`],
-/// `ArenaPlan::holding`), and the handles its links hold at once. Made by the engine that opens by
-/// it ([`Session::open_region`](crate::Session::open_region)) from the rows of its tables
-/// ([`ArenaRegion`]): each place is the size of a type of the engine or a constant of the ABI, so a
-/// build that states its region as a constant has every row laid out when it is compiled, and an
-/// open by it takes the plan whole.
+/// own place lies in the session's image), laid out as an open over a config lays them out
+/// ([`ArenaPlan::holding_cells`], `ArenaPlan::holding`), and the handles its links hold at once.
+/// Made by the engine that opens by it ([`Session::open_regions`](crate::Session::open_regions)):
+/// each place is the size of a type of the engine or a constant of the ABI, so a build that states
+/// its region as a constant has every row laid out when it is compiled, and an open by it takes the
+/// plan whole. What every region of a set was laid out under lies with the set ([`LaidOver`]).
 #[derive(Debug, PartialEq, Eq)]
 pub struct ShapeRegion {
-    plan: RegionPlan,
-    handles: usize,
-    /// What it was laid out from, which an open that may be of another is held to.
+    plan: OpenRows,
+    handles: Count,
+    /// The shape it was laid out for, which an open that may be of another is held to.
     #[cfg(any(feature = "runtime-plan", test))]
-    pub(crate) from: LaidFrom,
+    pub(crate) shape: ShapeCounts,
+}
+
+/// [`PlanShape`] as a region keeps it.
+#[cfg(any(feature = "runtime-plan", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShapeCounts {
+    dials: Count,
+    listens: Count,
+    #[cfg(feature = "udp-listen")]
+    udp_listens: Count,
+    groups: Count,
+    #[cfg(feature = "multicast-declarations")]
+    member_keyexprs: Count,
+    max_faces: Count,
+    accept_pending: Count,
+    #[cfg(feature = "group")]
+    group_batch: Count,
+    #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+    handshake: Count,
+    batch: u16,
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    keeps_handed: bool,
+    #[cfg(wz_gossip_rows)]
+    gossips: bool,
+    #[cfg(feature = "lookup-walk")]
+    looks_up: bool,
+    streams: bool,
+}
+
+#[cfg(any(feature = "runtime-plan", test))]
+impl ShapeCounts {
+    /// `shape`, refused as past the address space where a number of it is past the bits a region
+    /// holds.
+    const fn of(shape: &PlanShape) -> Result<Self, ArenaRefused> {
+        Ok(Self {
+            dials: tried!(Count::of(shape.dials)),
+            listens: tried!(Count::of(shape.listens)),
+            #[cfg(feature = "udp-listen")]
+            udp_listens: tried!(Count::of(shape.udp_listens)),
+            groups: tried!(Count::of(shape.groups)),
+            #[cfg(feature = "multicast-declarations")]
+            member_keyexprs: tried!(Count::of(shape.member_keyexprs)),
+            max_faces: tried!(Count::of(shape.max_faces)),
+            accept_pending: tried!(Count::of(shape.accept_pending)),
+            #[cfg(feature = "group")]
+            group_batch: tried!(Count::of(shape.group_batch)),
+            #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+            handshake: tried!(Count::of(shape.handshake)),
+            batch: shape.batch,
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            keeps_handed: shape.keeps_handed,
+            #[cfg(wz_gossip_rows)]
+            gossips: shape.gossips,
+            #[cfg(feature = "lookup-walk")]
+            looks_up: shape.looks_up,
+            streams: shape.streams,
+        })
+    }
+
+    /// The shape itself.
+    #[inline(always)]
+    const fn shape(&self) -> PlanShape {
+        PlanShape {
+            dials: self.dials.get(),
+            listens: self.listens.get(),
+            #[cfg(feature = "udp-listen")]
+            udp_listens: self.udp_listens.get(),
+            groups: self.groups.get(),
+            #[cfg(feature = "multicast-declarations")]
+            member_keyexprs: self.member_keyexprs.get(),
+            max_faces: self.max_faces.get(),
+            accept_pending: self.accept_pending.get(),
+            #[cfg(feature = "group")]
+            group_batch: self.group_batch.get(),
+            #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+            handshake: self.handshake.get(),
+            batch: self.batch,
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            keeps_handed: self.keeps_handed,
+            #[cfg(wz_gossip_rows)]
+            gossips: self.gossips,
+            #[cfg(feature = "lookup-walk")]
+            looks_up: self.looks_up,
+            streams: self.streams,
+        }
+    }
+}
+
+/// What a plan is laid out under beside its session's shape and the constants of its engine, one for
+/// every region of a set: what it reads of the links, the place of the sockets a dial walk that looks
+/// its node up asks by, and whether every limit it reads holds the build's value
+/// ([`LaidLimits::are_the_builds`]). Nothing in a build whose every open is by a region, which holds
+/// no open to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaidOver {
+    #[cfg(any(feature = "runtime-plan", test))]
+    pub(crate) links: wz_runtime_coop::session_drive::LinksShape,
+    #[cfg(all(any(feature = "runtime-plan", test), feature = "lookup-walk"))]
+    pub(crate) lookup: Option<Layout>,
+    #[cfg(any(feature = "runtime-plan", test))]
+    of_build: bool,
+}
+
+impl LaidOver {
+    /// Links of the shape `links`, the place `lookup` where a dial walk that looks its node up has one,
+    /// and `limits`.
+    pub(crate) const fn of(
+        links: wz_runtime_coop::session_drive::LinksShape,
+        #[cfg(feature = "lookup-walk")] lookup: Option<Layout>,
+        limits: &SessionLimits,
+    ) -> Self {
+        #[cfg(not(any(feature = "runtime-plan", test)))]
+        {
+            let _ = (links, limits);
+            #[cfg(feature = "lookup-walk")]
+            let _ = lookup;
+            Self {}
+        }
+        #[cfg(any(feature = "runtime-plan", test))]
+        {
+            Self {
+                links,
+                #[cfg(feature = "lookup-walk")]
+                lookup,
+                of_build: LaidLimits::of(limits).are_the_builds(),
+            }
+        }
+    }
 }
 
 /// All a session's plan is laid out from that is no constant of its engine's: two sessions of one
-/// engine laid out from the same have one plan. The limits are the build's or not
-/// ([`LaidLimits::are_the_builds`]), so a value of a session that states a limit of its own is no
-/// other's ([`Self::is`]).
+/// engine laid out from the same have one plan.
 #[cfg(any(feature = "runtime-plan", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LaidFrom {
     /// The numbers of the session's config.
     pub(crate) shape: PlanShape,
-    /// What the plan reads of the links.
-    pub(crate) links: wz_runtime_coop::session_drive::LinksShape,
-    /// The place of the sockets the dial walk looks its node up by.
-    #[cfg(feature = "lookup-walk")]
-    pub(crate) lookup: Option<Layout>,
-    /// Whether every limit the plan reads holds the build's value.
-    of_build: bool,
+    /// What it is laid out under.
+    pub(crate) over: LaidOver,
 }
 
 #[cfg(any(feature = "runtime-plan", test))]
 impl LaidFrom {
-    /// What a session of `shape` under `limits` is laid out from, over links of the shape `links`
-    /// and with the place `lookup` for a dial walk that looks its node up.
-    pub(crate) const fn of(
-        shape: PlanShape,
-        links: wz_runtime_coop::session_drive::LinksShape,
-        #[cfg(feature = "lookup-walk")] lookup: Option<Layout>,
-        limits: &SessionLimits,
-    ) -> Self {
-        Self {
-            shape,
-            links,
-            #[cfg(feature = "lookup-walk")]
-            lookup,
-            of_build: LaidLimits::of(limits).are_the_builds(),
-        }
-    }
-
-    /// Whether a session laid out from `asked` has the plan laid out from `self`: they are of one
-    /// shape, over links of one, with one place to look up in, both under the build's limits. Asked
-    /// where an open names its region, and by the tests, which are a host's.
+    /// Whether a session laid out from this has the plan of `region`, one of a set laid out under
+    /// `over`: they are of one shape, over links of one, with one place to look up in where they look
+    /// up, both under the build's limits, so a value of a session that states a limit of its own is no
+    /// region's. Asked where an open names its region, and by the tests, which are a host's.
     #[cfg(any(feature = "runtime-plan", all(test, feature = "std")))]
-    pub(crate) fn is(&self, asked: &Self) -> bool {
-        asked.of_build && self == asked
+    #[inline(always)]
+    pub(crate) fn takes(&self, region: &ShapeRegion, over: &LaidOver) -> bool {
+        #[cfg(feature = "lookup-walk")]
+        if self.over.lookup != over.lookup.filter(|_| self.shape.looks_up) {
+            return false;
+        }
+        self.over.of_build
+            && over.of_build
+            && self.over.links == over.links
+            && self.shape == region.shape.shape()
     }
 }
 
@@ -1246,7 +1338,7 @@ impl LaidFrom {
 /// frame is entered.
 pub(crate) struct LaidOpen<'p> {
     /// The rows of the arena.
-    pub(crate) plan: &'p RegionPlan,
+    pub(crate) plan: &'p OpenRows,
     /// The handles the session's links hold at once ([`PlanShape::handles`]).
     pub(crate) handles: usize,
     /// What the session's limits count of its own declarations.
@@ -1254,33 +1346,32 @@ pub(crate) struct LaidOpen<'p> {
 }
 
 impl ShapeRegion {
-    /// `rows` with the places `holds` names laid out before and after its tables, as an open over
-    /// a config lays them out (`crate::engine::lay_out_open`), and refused as that refuses them.
+    /// The region of a session of `shape` under `limits`, the places `holds` names laid out before and
+    /// after its tables, as an open over a config lays them out (`crate::engine::lay_out_open`), and
+    /// refused as that refuses them.
     pub(crate) const fn laid(
-        rows: ArenaRegion,
+        shape: PlanShape,
+        limits: &SessionLimits,
         holds: &crate::engine::OpenHolds,
     ) -> Result<Self, ArenaRefused> {
-        let ArenaRegion { shape, limits } = rows;
         let Some(handles) = shape.handles() else {
             return Err(ArenaRefused::TooLarge);
         };
         let mut plan = region_plan();
-        let asked = LaidLimits::of(&limits);
-        match crate::engine::lay_out_open(&mut plan, holds, shape, asked, &CountedRows::of(asked)) {
-            Ok(()) => Ok(Self {
-                plan,
-                handles,
-                #[cfg(any(feature = "runtime-plan", test))]
-                from: LaidFrom::of(
-                    shape,
-                    holds.links,
-                    #[cfg(feature = "lookup-walk")]
-                    holds.lookup,
-                    &limits,
-                ),
-            }),
-            Err(refused) => Err(refused),
-        }
+        let asked = LaidLimits::of(limits);
+        tried!(crate::engine::lay_out_open(
+            &mut plan,
+            holds,
+            shape,
+            asked,
+            &CountedRows::of(asked)
+        ));
+        Ok(Self {
+            plan: plan.laid,
+            handles: tried!(Count::of(handles)),
+            #[cfg(any(feature = "runtime-plan", test))]
+            shape: tried!(ShapeCounts::of(&shape)),
+        })
     }
 
     /// The bytes the arena of an open by the region reserves: its tables' rows and its places'.
@@ -1290,7 +1381,7 @@ impl ShapeRegion {
     }
 
     /// What an open that takes the region reserves and lends by: the session's limits are the
-    /// build's ([`LaidFrom::is`]), and so is what they count.
+    /// build's ([`LaidFrom::takes`]), and so is what they count.
     #[cfg(feature = "runtime-plan")]
     pub(crate) fn rows(&'static self) -> LaidOpen<'static> {
         LaidOpen {
@@ -1302,13 +1393,13 @@ impl ShapeRegion {
 
     /// The region's plan, its places among its rows, which an open by the region reads where the
     /// region keeps it and copies nothing of.
-    pub(crate) const fn plan(&self) -> &RegionPlan {
+    pub(crate) const fn plan(&self) -> &OpenRows {
         &self.plan
     }
 
     /// The handles the links of a session of the region hold at once ([`PlanShape::handles`]).
     pub(crate) const fn handles(&self) -> usize {
-        self.handles
+        self.handles.get()
     }
 
     /// Whether a transmit slot of the region's links holds the widest handshake message the
@@ -1333,7 +1424,7 @@ impl ShapeRegion {
     /// The bytes of each link's driver's cell the region laid out, `0` where it holds none.
     #[cfg(not(feature = "runtime-plan"))]
     pub(crate) const fn cell_bytes(&self) -> usize {
-        self.plan.transport.cell_bytes
+        self.plan.transport.cell_bytes.get()
     }
 
     /// The bytes of each cell the region would lay out for links of `bytes` a cell, each written
@@ -1359,13 +1450,17 @@ impl ShapeRegion {
 /// the place the build names for its kind of session ([`RegionSet::region_at`]).
 #[derive(Debug)]
 pub struct OpenRegions<R: ?Sized = [Result<ShapeRegion, ArenaRefused>]> {
+    over: LaidOver,
     regions: R,
 }
 
 impl<const N: usize> OpenRegions<[Result<ShapeRegion, ArenaRefused>; N]> {
-    /// `regions`, each laid out under the build's limits.
-    pub(crate) const fn laid(regions: [Result<ShapeRegion, ArenaRefused>; N]) -> Self {
-        Self { regions }
+    /// `regions`, each laid out under `over`.
+    pub(crate) const fn laid(
+        over: LaidOver,
+        regions: [Result<ShapeRegion, ArenaRefused>; N],
+    ) -> Self {
+        Self { over, regions }
     }
 
     /// What the first region the build's limits or the engine's places refused was refused under,
@@ -1390,13 +1485,15 @@ impl OpenRegions {
     }
 }
 
-/// The regions an open by them takes its region from ([`PlanFrom::Regions`]): a set of them
-/// ([`OpenRegions`]), or one region alone ([`ShapeRegion`]).
+/// The regions an open by them takes its region from ([`PlanFrom::Regions`]).
 pub trait RegionSet {
     /// The region at `at`, or the refusal the build kept in its place; a place past the set, and
     /// any place of a set of no region, refuses the session as of a shape the build laid out none
     /// for.
     fn region_at(&self, at: usize) -> Result<&ShapeRegion, ArenaRefused>;
+
+    /// What each of the regions was laid out under.
+    fn laid_over(&self) -> &LaidOver;
 }
 
 /// The refusal of a session at a place that holds no region: one of a shape the build laid out
@@ -1416,15 +1513,10 @@ impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenR
             None => Err(NO_REGION_AT),
         }
     }
-}
 
-/// A set of its one region, at the first place.
-impl RegionSet for ShapeRegion {
-    fn region_at(&self, at: usize) -> Result<&ShapeRegion, ArenaRefused> {
-        if at != 0 {
-            return Err(NO_REGION_AT);
-        }
-        Ok(self)
+    #[inline]
+    fn laid_over(&self) -> &LaidOver {
+        &self.over
     }
 }
 
@@ -1436,6 +1528,10 @@ pub enum NoRegions {}
 
 impl RegionSet for NoRegions {
     fn region_at(&self, _at: usize) -> Result<&ShapeRegion, ArenaRefused> {
+        match *self {}
+    }
+
+    fn laid_over(&self) -> &LaidOver {
         match *self {}
     }
 }
@@ -1736,40 +1832,135 @@ const REASSEMBLY_BASIS: &CStr = c"MAX_FACES + MAX_ACCEPT_PENDING, MAX_GROUP_MEMB
 #[cfg(not(feature = "group"))]
 const REASSEMBLY_BASIS: &CStr = LINK_BASIS;
 
+/// A count or a length a plan keeps, in the 32 bits every offset of the arena is counted in
+/// ([`At`]): a build carries a plan for each shape of session it opens, so a plan holds no wider word
+/// than its arena has a use for. A count past those bits is refused as the plan is laid out
+/// ([`ArenaPlan::held`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Count(u32);
+
+impl Count {
+    /// None.
+    const NONE: Self = Self(0);
+
+    /// `count`, refused as past the address space past the bits a plan holds.
+    const fn of(count: usize) -> Result<Self, ArenaRefused> {
+        if count > u32::MAX as usize {
+            return Err(ArenaRefused::TooLarge);
+        }
+        Ok(Self(count as u32))
+    }
+
+    const fn get(self) -> usize {
+        self.0 as usize
+    }
+
+    const fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Two counts a plan holds together.
+    const fn both(counts: (Self, Self)) -> (usize, usize) {
+        (counts.0.get(), counts.1.get())
+    }
+}
+
+/// [`FacePeers`] as a plan keeps it: what a face's peer is owed holds no row of its own in any plan
+/// ([`NO_PEER_ROWS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PeerCounts {
+    tables: Count,
+    aliases: Count,
+    remote_decls: Count,
+    interests: Count,
+    dial: bool,
+}
+
+impl PeerCounts {
+    /// The tables of a session of one face, whose peer writes no row: a vacant plan's.
+    const NONE: Self = Self {
+        tables: Count(1),
+        aliases: Count::NONE,
+        remote_decls: Count::NONE,
+        interests: Count::NONE,
+        dial: false,
+    };
+
+    const fn rows(&self) -> FacePeers {
+        FacePeers {
+            rows: NO_PEER_ROWS,
+            tables: self.tables.get(),
+            dial: self.dial,
+            pools: PeerPoolRows {
+                aliases: self.aliases.get(),
+                remote_decls: self.remote_decls.get(),
+                interests: self.interests.get(),
+            },
+        }
+    }
+}
+
+/// [`GossipRowCounts`] as a plan keeps it.
+#[cfg(wz_gossip_rows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GossipCounts {
+    nodes: Count,
+    faces: Count,
+    owed_bytes: Count,
+}
+
+#[cfg(wz_gossip_rows)]
+impl GossipCounts {
+    /// The rows of a session that does not gossip.
+    const NONE: Self = Self {
+        nodes: Count::NONE,
+        faces: Count::NONE,
+        owed_bytes: Count::NONE,
+    };
+
+    const fn rows(&self) -> GossipRowCounts {
+        GossipRowCounts {
+            nodes: self.nodes.get(),
+            faces: self.faces.get(),
+            owed_bytes: self.owed_bytes.get(),
+        }
+    }
+}
+
 /// The rows of a session's transport ([`ArenaPlan::transport`]): its links' buffers and the
 /// cells of their drivers, the reassembly buffers its links share, and the
 /// texts of its endpoints. The transport lends its tables from them, each by its own maker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransportRows {
     /// The links whose buffers the arena holds.
-    links: usize,
+    links: Count,
     /// The receive buffers of the pool those links share (`RX_POOL_BUFFERS`, at most one for each
     /// link). None where the links take their buffers of the heap (their pipeline's), whose links
     /// hold their own.
     #[cfg(wz_links_lent)]
-    rx_buffers: usize,
+    rx_buffers: Count,
     /// The room of one batch of a link: the batch the session advertises, or the handshake's room
     /// where that is wider ([`link_capacity`]). A receive buffer holds [`LINK_RX_BATCHES`] of it
     /// ([`Self::rx_bytes`]).
-    link_bytes: usize,
+    link_bytes: Count,
     /// The length of each of a link's transmit slots: `link_bytes` where a link may be a stream,
     /// within UDP's link MTU where all are datagrams ([`slot_capacity`]).
-    slot_bytes: usize,
+    slot_bytes: Count,
     /// The length of each buffer a link stages a fragmented message's chain in.
-    reassembly_bytes: usize,
+    reassembly_bytes: Count,
     /// How many such buffers, the table the session's open lays out: every chain its links and
     /// groups claim at once ([`chains_claimed`]), so a link that rejoins in its own buffers finds
     /// one for each reliability at every message's first fragment.
-    reassembly_chains: usize,
+    reassembly_chains: Count,
     /// How many of them a session whose faces rejoin in Routers lends: its `REASSEMBLY_CHAINS`,
     /// up to the table ([`Self::lent_chains`]).
     #[cfg(feature = "reassembly-router")]
-    routed_chains: usize,
+    routed_chains: Count,
     /// The rows of the texts of the endpoints the session dials, and of those it listens on.
-    endpoint_rows: (usize, usize),
+    endpoint_rows: (Count, Count),
     /// The bytes of the cell each link's driver is placed in, `0` where the plan holds no table
     /// of them ([`ArenaPlan::holding_cells`]).
-    cell_bytes: usize,
+    cell_bytes: Count,
     /// Whether each link is written whole in its holder's place and takes no cell of the table,
     /// which then holds the ports' cells alone (`SessionLinks::LINKS_TAKE_CELLS`,
     /// [`ArenaPlan::lay_cells`]).
@@ -1777,28 +1968,28 @@ pub struct TransportRows {
     /// How many publishes the session keeps for its other faces at once, each in a place of a
     /// link's batch (`HANDED_LEG_BYTES`).
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-    handed_legs: usize,
+    handed_legs: Count,
     /// The bytes of each such place: the batch the session advertises, the most a publish sent
     /// after the handshake takes.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-    handed_bytes: usize,
+    handed_bytes: Count,
     /// The receive buffers of the groups the session may join: how many, and the bytes of each.
     #[cfg(feature = "group")]
-    group_rx: (usize, usize),
+    group_rx: (Count, Count),
     /// The length of each transmit slot of the link a group sends through ([`group_slot`]),
     /// [`LINK_TX_SLOTS`] of them for each receive buffer.
     #[cfg(feature = "group")]
-    group_slot_bytes: usize,
+    group_slot_bytes: Count,
     /// The slots of the datagrams the session's udp ports hold: how many, and the bytes of each.
     #[cfg(feature = "udp-listen")]
-    port_rx: (usize, usize),
+    port_rx: (Count, Count),
     /// The rows of the peers the session's udp ports take, one for each link it may hold.
     #[cfg(feature = "udp-listen")]
-    port_peers: usize,
+    port_peers: Count,
     /// The `udp/` ports the session listens on, each of which takes a cell of the links' table
     /// as a link does (`Self::cell_count`).
     #[cfg(feature = "udp-listen")]
-    udp_ports: usize,
+    udp_ports: Count,
     /// Where the plan laid each table out in the arena: the endpoints' texts, the dial table's
     /// then the listen table's.
     texts_at: At,
@@ -1863,32 +2054,32 @@ pub(crate) struct LinkSource {
 impl TransportRows {
     /// The rows of no transport: a vacant plan's.
     const NONE: Self = Self {
-        links: 0,
+        links: Count::NONE,
         #[cfg(wz_links_lent)]
-        rx_buffers: 0,
-        link_bytes: 0,
-        slot_bytes: 0,
-        reassembly_bytes: 0,
-        reassembly_chains: 0,
+        rx_buffers: Count::NONE,
+        link_bytes: Count::NONE,
+        slot_bytes: Count::NONE,
+        reassembly_bytes: Count::NONE,
+        reassembly_chains: Count::NONE,
         #[cfg(feature = "reassembly-router")]
-        routed_chains: 0,
-        endpoint_rows: (0, 0),
-        cell_bytes: 0,
+        routed_chains: Count::NONE,
+        endpoint_rows: (Count::NONE, Count::NONE),
+        cell_bytes: Count::NONE,
         links_in_place: false,
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        handed_legs: 0,
+        handed_legs: Count::NONE,
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        handed_bytes: 0,
+        handed_bytes: Count::NONE,
         #[cfg(feature = "group")]
-        group_rx: (0, 0),
+        group_rx: (Count::NONE, Count::NONE),
         #[cfg(feature = "group")]
-        group_slot_bytes: 0,
+        group_slot_bytes: Count::NONE,
         #[cfg(feature = "udp-listen")]
-        port_rx: (0, 0),
+        port_rx: (Count::NONE, Count::NONE),
         #[cfg(feature = "udp-listen")]
-        port_peers: 0,
+        port_peers: Count::NONE,
         #[cfg(feature = "udp-listen")]
-        udp_ports: 0,
+        udp_ports: Count::NONE,
         texts_at: At::START,
         #[cfg(wz_links_lent)]
         rx_at: At::START,
@@ -1932,7 +2123,7 @@ impl TransportRows {
         LentChainTable::over(
             laid.byte_cells_of::<LinkCellFlag>(
                 TableRecord::Reassembly.of(self.reassembly_at),
-                self.reassembly_bytes,
+                self.reassembly_bytes.get(),
                 chains,
             ),
             face_chains(chains),
@@ -1941,7 +2132,7 @@ impl TransportRows {
 
     /// The rows of the endpoints' texts, none written, made in `laid`.
     pub(crate) fn endpoints_from(&self, laid: &Laid) -> EndpointTexts<crate::StatePolicy> {
-        let (dials, listens) = self.endpoint_rows;
+        let (dials, listens) = Count::both(self.endpoint_rows);
         EndpointTexts::over(
             laid.table(self.texts_at, dials),
             laid.table(
@@ -1958,10 +2149,10 @@ impl TransportRows {
         HandedTable::over(
             laid.byte_cells_of::<LinkCellFlag>(
                 TableRecord::Handed.of(self.handed_at),
-                self.handed_bytes,
-                self.handed_legs,
+                self.handed_bytes.get(),
+                self.handed_legs.get(),
             ),
-            laid.table(self.handed_rows_at, self.handed_legs),
+            laid.table(self.handed_rows_at, self.handed_legs.get()),
         )
     }
 
@@ -1972,9 +2163,9 @@ impl TransportRows {
     const fn lent_chains(&self, #[cfg(feature = "reassembly-router")] routers: bool) -> usize {
         #[cfg(feature = "reassembly-router")]
         if routers {
-            return self.routed_chains;
+            return self.routed_chains.get();
         }
-        self.reassembly_chains
+        self.reassembly_chains.get()
     }
 
     /// The session's chain table where chains grow (`grow-with-peers`): buffers each taken empty of
@@ -1996,7 +2187,7 @@ impl TransportRows {
     ) -> Result<HeapChains<LinkCellFlag>, ArenaRefused> {
         #[cfg(feature = "reassembly-router")]
         let each = if routers {
-            face_chains(self.reassembly_chains)
+            face_chains(self.reassembly_chains.get())
         } else {
             LENT_CHAINS
         };
@@ -2010,20 +2201,20 @@ impl TransportRows {
     /// The length of each receive buffer of the links: [`LINK_RX_BATCHES`] batches' room.
     #[cfg(wz_links_lent)]
     const fn rx_bytes(&self) -> usize {
-        self.link_bytes.saturating_mul(LINK_RX_BATCHES)
+        self.link_bytes.get().saturating_mul(LINK_RX_BATCHES)
     }
 
     /// The length of each link's transmit ring: [`LINK_TX_SLOTS`] slots.
     #[cfg(wz_links_lent)]
     const fn ring_bytes(&self) -> usize {
-        self.slot_bytes.saturating_mul(LINK_TX_SLOTS)
+        self.slot_bytes.get().saturating_mul(LINK_TX_SLOTS)
     }
 
     /// The length of the transmit ring of the link a group sends through: [`LINK_TX_SLOTS`]
     /// slots.
     #[cfg(all(feature = "group", wz_links_lent))]
     const fn group_ring_bytes(&self) -> usize {
-        self.group_slot_bytes.saturating_mul(LINK_TX_SLOTS)
+        self.group_slot_bytes.get().saturating_mul(LINK_TX_SLOTS)
     }
 
     /// The cells of the links' table: one for each link the session may hold, where its links
@@ -2031,10 +2222,14 @@ impl TransportRows {
     /// port it listens on, whose port is placed in a cell of the table, so a port listened on
     /// again after the open takes nothing of the heap.
     const fn cell_count(&self) -> usize {
-        let links = if self.links_in_place { 0 } else { self.links };
+        let links = if self.links_in_place {
+            0
+        } else {
+            self.links.get()
+        };
         #[cfg(feature = "udp-listen")]
         {
-            links.saturating_add(self.udp_ports)
+            links.saturating_add(self.udp_ports.get())
         }
         #[cfg(not(feature = "udp-listen"))]
         {
@@ -2049,13 +2244,13 @@ impl TransportRows {
     #[cfg(wz_links_lent)]
     pub(crate) const fn link_rows(&self) -> LinkRows {
         LinkRows {
-            links: self.links,
-            rx_buffers: self.rx_buffers,
+            links: self.links.get(),
+            rx_buffers: self.rx_buffers.get(),
             rx_len: self.rx_bytes(),
-            slot_len: self.slot_bytes,
+            slot_len: self.slot_bytes.get(),
             ring_len: self.ring_bytes(),
             cells: self.cell_count(),
-            cell_bytes: self.cell_bytes,
+            cell_bytes: self.cell_bytes.get(),
             rx_at: self.rx_at,
             tx_at: TableRecord::Transmit.of(self.tx_at),
             cells_at: TableRecord::Cells.of(self.cells_at),
@@ -2073,12 +2268,12 @@ impl TransportRows {
     #[cfg(wz_link_pipeline)]
     pub(crate) fn links_from(&self, laid: &Laid) -> LinkSource {
         LinkSource {
-            buffers: PipelineBuffers::sized(self.link_bytes),
-            cells: (self.cell_bytes != 0)
+            buffers: PipelineBuffers::sized(self.link_bytes.get()),
+            cells: (self.cell_bytes.get() != 0)
                 .then(|| {
                     laid.byte_cells_of::<LinkCellFlag>(
                         TableRecord::Cells.of(self.cells_at),
-                        self.cell_bytes,
+                        self.cell_bytes.get(),
                         self.cell_count(),
                     )
                 })
@@ -2095,7 +2290,7 @@ impl TransportRows {
     /// group, which laid no table of them out.
     #[cfg(feature = "group")]
     pub(crate) fn groups_from(&self, laid: &Laid) -> <crate::LinkCount as CountKind>::Groups {
-        let (buffers, bytes) = self.group_rx;
+        let (buffers, bytes) = Count::both(self.group_rx);
         (buffers > 0).then(|| {
             (
                 laid.byte_cells_of(
@@ -2110,7 +2305,7 @@ impl TransportRows {
                     buffers,
                 ),
                 #[cfg(wz_link_pipeline)]
-                self.group_slot_bytes,
+                self.group_slot_bytes.get(),
             )
         })
     }
@@ -2125,13 +2320,13 @@ impl TransportRows {
     /// (`ArenaPlan::lay_group_rows`), which the open lends the table.
     #[cfg(feature = "group")]
     pub(crate) const fn group_rows(&self) -> usize {
-        self.group_rx.0
+        self.group_rx.0.get()
     }
 
     /// The rows the plan counts for the texts of the endpoints the session dials, and of those it
     /// listens on: what the open admits the texts against before it takes anything.
     pub(crate) const fn endpoint_rows(&self) -> (usize, usize) {
-        self.endpoint_rows
+        Count::both(self.endpoint_rows)
     }
 
     /// The rows of the ports the plan counts, one for each endpoint the session listens on
@@ -2139,7 +2334,7 @@ impl TransportRows {
     /// text is written in its row.
     #[cfg(feature = "listen")]
     pub(crate) const fn port_rows(&self) -> usize {
-        self.endpoint_rows.1
+        self.endpoint_rows.1.get()
     }
 
     /// Where the plan laid the ports' rows out ([`ArenaPlan::lay_port_rows`]).
@@ -2155,7 +2350,7 @@ impl TransportRows {
     /// laid none of them out.
     #[cfg(feature = "udp-listen")]
     pub(crate) fn ports_from(&self, laid: &Laid) -> Option<LentPorts<LinkCellFlag>> {
-        let (slots, bytes) = self.port_rx;
+        let (slots, bytes) = Count::both(self.port_rx);
         (slots > 0).then(|| {
             let read = laid.byte_cells_of::<LinkCellFlag>(
                 TableRecord::PortDatagrams.of(self.ports_at),
@@ -2163,9 +2358,10 @@ impl TransportRows {
                 slots,
             );
             let peers_at = self.ports_at.past_cells(bytes, slots);
-            let queue_at = peers_at.past_rows(self.port_peers, core::mem::size_of::<PortPeerRow>());
+            let queue_at =
+                peers_at.past_rows(self.port_peers.get(), core::mem::size_of::<PortPeerRow>());
             let rows = PortRows::over(
-                laid.table(peers_at, self.port_peers),
+                laid.table(peers_at, self.port_peers.get()),
                 laid.table(queue_at, slots),
             );
             LentPorts::new(rows, read)
@@ -2179,15 +2375,15 @@ impl TransportRows {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRows {
     /// The tables of what each face's peer writes and is owed, and the rows of each.
-    peers: FacePeers,
+    peers: PeerCounts,
     /// The bytes of the Requests the session's reader keeps while links owe answers, none for a
     /// session of datagram links alone, which keeps none.
     #[cfg(wz_owes_answers)]
-    kept_bytes: usize,
+    kept_bytes: Count,
     /// The rows of the session's gossip (`wz_gossip_rows`), none for a session that does not
     /// gossip.
     #[cfg(wz_gossip_rows)]
-    gossip: GossipRowCounts,
+    gossip: GossipCounts,
     /// Where the plan laid the kept Requests' place out.
     #[cfg(wz_owes_answers)]
     kept_at: At,
@@ -2200,25 +2396,20 @@ pub struct SessionRows {
     /// Where it laid the peers' pools out and the bytes of their rows, which their lend lends
     /// several spans of (`lay_peer_pools`).
     #[cfg(wz_face_spans)]
-    pools_at: (At, usize),
+    pools_at: (At, Count),
     /// Where it laid the face table's places out and their bytes ([`ArenaPlan::lay_face_rows`]).
     #[cfg(wz_face_spans)]
-    face_rows_at: (At, usize),
+    face_rows_at: (At, Count),
 }
 
 impl SessionRows {
     /// The rows of no session: a vacant plan's.
     const NONE: Self = Self {
-        peers: FacePeers {
-            rows: NO_PEER_ROWS,
-            tables: 1,
-            dial: false,
-            pools: NO_POOL_ROWS,
-        },
+        peers: PeerCounts::NONE,
         #[cfg(wz_owes_answers)]
-        kept_bytes: 0,
+        kept_bytes: Count::NONE,
         #[cfg(wz_gossip_rows)]
-        gossip: GossipRowCounts::NONE,
+        gossip: GossipCounts::NONE,
         #[cfg(wz_owes_answers)]
         kept_at: At::START,
         #[cfg(wz_gossip_rows)]
@@ -2226,9 +2417,9 @@ impl SessionRows {
         #[cfg(wz_face_spans)]
         directory_at: At::START,
         #[cfg(wz_face_spans)]
-        pools_at: (At::START, 0),
+        pools_at: (At::START, Count::NONE),
         #[cfg(wz_face_spans)]
-        face_rows_at: (At::START, 0),
+        face_rows_at: (At::START, Count::NONE),
     };
 
     /// Where the plan laid the kept Requests' place out.
@@ -2252,13 +2443,15 @@ impl SessionRows {
     /// Where the plan laid the peers' pools out, and the bytes of their rows.
     #[cfg(wz_face_spans)]
     pub(crate) const fn pools_at(&self) -> (At, usize) {
-        self.pools_at
+        let (at, bytes) = self.pools_at;
+        (at, bytes.get())
     }
 
     /// Where the plan laid the face table's places out, and their bytes.
     #[cfg(wz_face_spans)]
     pub(crate) const fn face_rows_at(&self) -> (At, usize) {
-        self.face_rows_at
+        let (at, bytes) = self.face_rows_at;
+        (at, bytes.get())
     }
 
     /// The bytes of the place the Requests read while their links owe answers are kept in
@@ -2266,14 +2459,14 @@ impl SessionRows {
     /// first answer it owes instead (docs/design/reader-stops-for-room.md, section 5).
     #[cfg(wz_owes_answers)]
     pub fn kept_bytes(&self) -> usize {
-        self.kept_bytes
+        self.kept_bytes.get()
     }
 
     /// The rows of the session's gossip, lent in the order the plan lays them out: none for a
     /// session that does not gossip.
     #[cfg(wz_gossip_rows)]
     pub fn gossip(&self) -> GossipRowCounts {
-        self.gossip
+        self.gossip.rows()
     }
 }
 
@@ -2283,12 +2476,12 @@ impl SessionRows {
 pub struct PlaceRows {
     /// The bytes of the place of the looks ([`HeldPlaces::with_lookup`]), `0` for none.
     #[cfg(feature = "lookup-walk")]
-    lookup_bytes: usize,
+    lookup_bytes: Count,
     /// Where it laid the looks' place out.
     #[cfg(feature = "lookup-walk")]
     lookup_at: At,
     /// The waits a read makes at once ([`PlanShape::read_waits`]), each a row of the arena.
-    waits: usize,
+    waits: Count,
     /// Where it laid the read's waits out.
     waits_at: At,
     /// Where it laid out the ABI's places the open does not write, past every row it does
@@ -2310,7 +2503,7 @@ pub struct PlaceRows {
     entropy_at: At,
     /// Where it laid the links' wake out, and its bytes: none for links that make no wake.
     #[cfg(feature = "app-transport")]
-    links_wake: (At, usize),
+    links_wake: (At, Count),
     /// The rows of the links over a program's transport and their queues.
     #[cfg(feature = "app-transport")]
     program_links: ProgramLinks,
@@ -2322,12 +2515,12 @@ pub struct PlaceRows {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProgramLinks {
     /// The rows that hold a queue, one for each link and group the session may hold.
-    rows: usize,
+    rows: Count,
     /// The rows that hold none, one for each endpoint it listens on.
-    bare: usize,
-    /// The bound each queue holds (`APP_LINK_QUEUE_BYTES`): `None` where the plan laid out no such
-    /// table, as for a session whose links keep none.
-    queue: Option<Quota>,
+    bare: Count,
+    /// The bound each queue holds (`APP_LINK_QUEUE_BYTES`), of rows the plan laid out
+    /// ([`Self::queue`]).
+    held_to: Count,
     rows_at: At,
     #[cfg(wz_queues_parted)]
     first_at: At,
@@ -2339,9 +2532,9 @@ pub(crate) struct ProgramLinks {
 impl ProgramLinks {
     /// None of them: a vacant plan's.
     const NONE: Self = Self {
-        rows: 0,
-        bare: 0,
-        queue: None,
+        rows: Count::NONE,
+        bare: Count::NONE,
+        held_to: Count::NONE,
         rows_at: At::START,
         #[cfg(wz_queues_parted)]
         first_at: At::START,
@@ -2349,24 +2542,24 @@ impl ProgramLinks {
         further_at: At::START,
     };
 
-    /// `rows` rows holding a queue of `queue` each and `bare` holding none, laid out nowhere yet.
-    pub(crate) const fn of(rows: usize, bare: usize, queue: Quota) -> Self {
-        Self {
-            rows,
-            bare,
-            queue: Some(queue),
-            ..Self::NONE
+    /// The bound of each row's queue: `None` where the plan laid out no row, as for a session whose
+    /// links keep none.
+    const fn queue(&self) -> Option<Quota> {
+        if self.rows.is_none() && self.bare.is_none() {
+            return None;
         }
+        Some(Quota::at_most(self.held_to.get()))
     }
 
     /// The links past the first and the bytes of each one's queue: none where the plan laid out no
     /// queue for one.
     #[cfg(wz_queues_parted)]
     pub(crate) const fn further(&self) -> (usize, usize) {
-        match self.queue {
-            Some(queue) if self.rows > 1 => {
-                (self.rows.saturating_sub(1), LentQueues::row_bytes(queue))
-            }
+        match self.queue() {
+            Some(queue) if self.rows.get() > 1 => (
+                self.rows.get().saturating_sub(1),
+                LentQueues::row_bytes(queue),
+            ),
             _ => (0, 0),
         }
     }
@@ -2380,8 +2573,8 @@ impl ProgramLinks {
         laid: &Laid,
         #[cfg(wz_queues_parted)] apart: Option<&'static dyn LinkQueueMemory>,
     ) -> Option<LentQueues> {
-        let Self { rows, bare, .. } = *self;
-        let queue = self.queue?;
+        let (rows, bare) = Count::both((self.rows, self.bare));
+        let queue = self.queue()?;
         #[cfg(wz_queues_parted)]
         {
             let base = laid.span(self.rows_at, LentQueues::parted_bytes(rows, bare, queue)?);
@@ -2418,10 +2611,10 @@ impl PlaceRows {
     /// The places of none: a vacant plan's.
     const NONE: Self = Self {
         #[cfg(feature = "lookup-walk")]
-        lookup_bytes: 0,
+        lookup_bytes: Count::NONE,
         #[cfg(feature = "lookup-walk")]
         lookup_at: At::START,
-        waits: 0,
+        waits: Count::NONE,
         waits_at: At::START,
         kept_places_at: At::BODY,
         #[cfg(feature = "link-admission")]
@@ -2434,7 +2627,7 @@ impl PlaceRows {
         engine_rows_at: At::BODY,
         entropy_at: At::START,
         #[cfg(feature = "app-transport")]
-        links_wake: (At::START, 0),
+        links_wake: (At::START, Count::NONE),
         #[cfg(feature = "app-transport")]
         program_links: ProgramLinks::NONE,
     };
@@ -2443,7 +2636,7 @@ impl PlaceRows {
     /// takes the room of the heap, and over the arena's rows by [`Self::wait_room_from`].
     #[cfg(test)]
     pub(crate) const fn waits(&self) -> usize {
-        self.waits
+        self.waits.get()
     }
 
     /// The room of the read's waits, over the rows the plan laid out for them in `laid`: the
@@ -2452,12 +2645,13 @@ impl PlaceRows {
     pub(crate) fn wait_room_from(&self, laid: &Laid) -> wz_runtime_coop::faces::WaitRows {
         let bytes = self
             .waits
+            .get()
             .saturating_mul(core::mem::size_of::<wz_runtime_coop::session_drive::LinkWait>());
         let rows = laid.span(self.waits_at, bytes).cast();
         // SAFETY: the plan laid the span out for the waits alone, `waits` rows of their size on an
         // arena's alignment, which is a wait's; it is the arena's, which the session's image holds
         // past its reader and every wait made in the rows, and nothing else is lent of it.
-        unsafe { wz_runtime_coop::faces::WaitRows::over(rows, self.waits) }
+        unsafe { wz_runtime_coop::faces::WaitRows::over(rows, self.waits.get()) }
     }
 
     /// Where the plan laid out the ABI's places the open does not write
@@ -2509,6 +2703,7 @@ impl PlaceRows {
     #[cfg(feature = "app-transport")]
     pub(crate) fn links_wake_from(&self, laid: &Laid) -> Option<core::ptr::NonNull<u8>> {
         let (at, bytes) = self.links_wake;
+        let bytes = bytes.get();
         (bytes != 0).then(|| laid.span(at, bytes))
     }
 
@@ -2517,10 +2712,10 @@ impl PlaceRows {
     /// of the links' ([`ArenaPlan::lay_lookup`]).
     #[cfg(feature = "lookup-walk")]
     pub(crate) fn lookup_from(&self, laid: &Laid) -> Option<LentByteCells<LinkCellFlag>> {
-        (self.lookup_bytes != 0).then(|| {
+        (self.lookup_bytes != Count::NONE).then(|| {
             laid.byte_cells_of::<LinkCellFlag>(
                 TableRecord::Lookup.of(self.lookup_at),
-                self.lookup_bytes,
+                self.lookup_bytes.get(),
                 1,
             )
         })
@@ -2541,7 +2736,7 @@ const LAST_SUM: usize = (PAST & !ROUND_UP) as usize;
 /// spans, each row laid out at the bytes of the rows before it in its section, which the layer
 /// that lays it out keeps as the offset its table is made at ([`At`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
+pub struct LaidPlan<const ROWS: usize = ARENA_ROWS> {
     /// The rows laid out, in order, the first `len` of them: a row is written when it is laid
     /// out, and the rows past `len` are [`ListedRows::UNLAID`]'s in every plan, so two plans of the same rows
     /// are equal. Kept where a plan is read row by row, a build that lays its plans out at the
@@ -2552,24 +2747,215 @@ pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     rows: ListedRows<ROWS>,
     /// How many rows were laid out, where the plan lists them.
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-    len: usize,
+    len: u32,
     /// The bytes the rows laid out in the arena's head take together, each row's span added as it
     /// is laid out ([`ArenaPart::in_body`]); [`PAST`] past the 32 bits an offset of the arena is
     /// counted in ([`At`]), which no sum of spans on [`ARENA_ALIGN`] is.
     head: u32,
     /// The bytes the rows laid out in the arena's body take together, after the head's.
     body: u32,
-    /// The first refusal met while the plan was laid out, kept as it came (the limit it names, or
-    /// the address space), and the one its maker is told once the plan is settled
-    /// ([`Self::settled`]): every row and every limit is put and read in one pass with no exit of
-    /// its own, and nothing after the first refusal replaces it.
-    refused: Option<ArenaRefused>,
     /// The rows the session's transport lends its tables from.
     transport: TransportRows,
     /// The rows the session's state lends its tables from.
     session: SessionRows,
     /// The rows of the ABI's places.
     places: PlaceRows,
+}
+
+/// A plan while its rows are laid out ([`Self::lay_out`]): the rows, and the refusal that says they
+/// are not to be opened by. What an open and a region keep of a plan that settled is its rows alone
+/// ([`LaidPlan`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
+    laid: LaidPlan<ROWS>,
+    /// The first refusal met while the plan was laid out, kept as it came (the limit it names, or
+    /// the address space), and the one its maker is told once the plan is settled
+    /// ([`Self::settled`]): every row and every limit is put and read in one pass with no exit of
+    /// its own, and nothing after the first refusal replaces it.
+    refused: Option<ArenaRefused>,
+}
+
+/// A plan is read as the rows it laid out.
+impl<const ROWS: usize> core::ops::Deref for ArenaPlan<ROWS> {
+    type Target = LaidPlan<ROWS>;
+
+    fn deref(&self) -> &LaidPlan<ROWS> {
+        &self.laid
+    }
+}
+
+#[cfg(test)]
+impl<const ROWS: usize> core::ops::DerefMut for ArenaPlan<ROWS> {
+    fn deref_mut(&mut self) -> &mut LaidPlan<ROWS> {
+        &mut self.laid
+    }
+}
+
+impl<const ROWS: usize> LaidPlan<ROWS> {
+    /// No row.
+    const NONE: Self = Self {
+        #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+        rows: ListedRows::UNLAID,
+        #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+        len: 0,
+        head: 0,
+        body: 0,
+        transport: TransportRows::NONE,
+        session: SessionRows::NONE,
+        places: PlaceRows::NONE,
+    };
+
+    /// The rows the session's transport lends its tables from.
+    pub fn transport(&self) -> &TransportRows {
+        &self.transport
+    }
+
+    /// The rows the session's state lends its plain tables from.
+    pub fn session(&self) -> &SessionRows {
+        &self.session
+    }
+
+    /// The rows of the ABI's places.
+    pub fn places(&self) -> &PlaceRows {
+        &self.places
+    }
+
+    /// The links the session may hold at once ([`PlanShape::links`]), whose buffers the plan holds: the
+    /// rows of the session's link admission too.
+    pub fn links(&self) -> usize {
+        self.transport.links.get()
+    }
+
+    /// The room of one batch of a link, the bytes of each of its slots and of each of the
+    /// [`LINK_RX_BATCHES`] batches its receive buffer holds: the batch the session advertises, or the
+    /// handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]), whether the arena lends the
+    /// links their buffers or each link takes its own of the heap as it opens.
+    pub const fn link_bytes(&self) -> usize {
+        self.transport.link_bytes.get()
+    }
+
+    /// The bytes of each of a link's transmit slots (`slot_capacity`).
+    pub const fn slot_bytes(&self) -> usize {
+        self.transport.slot_bytes.get()
+    }
+
+    /// The bytes of each transmit slot of the link a group sends through ([`group_slot`]).
+    #[cfg(all(test, feature = "std", feature = "group"))]
+    pub(crate) const fn group_slot_bytes(&self) -> usize {
+        self.transport.group_slot_bytes.get()
+    }
+
+    /// The tables of what each face's peer writes and is owed the arena lends, and the rows of
+    /// each.
+    pub fn peers(&self) -> FacePeers {
+        self.session.peers.rows()
+    }
+
+    /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
+    pub fn face_sets(&self) -> usize {
+        self.session.peers.tables.get()
+    }
+
+    /// The length of each buffer a link stages a fragmented message's chain in, and how many
+    /// buffers the session's table holds: every chain its links and groups claim at once.
+    pub fn reassembly(&self) -> (usize, usize) {
+        (
+            self.transport.reassembly_bytes.get(),
+            self.transport.reassembly_chains.get(),
+        )
+    }
+
+    /// The bytes the plan laid out from `at` on in its section: the rows laid out there since that
+    /// row, itself among them, which a lender that lends several spans of them is given whole.
+    #[cfg(wz_face_spans)]
+    const fn laid_since(&self, at: At) -> usize {
+        let sum = if at.is_body() { self.body } else { self.head };
+        match sum {
+            PAST => 0,
+            sum => (sum as usize).saturating_sub(at.offset()),
+        }
+    }
+
+    /// The bytes ahead of the first face's row: the head's rows and the body's that the open writes
+    /// with it.
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    pub(crate) const fn bytes_before_faces(&self) -> usize {
+        let (faces, _) = self.session.face_rows_at;
+        (self.head as usize).saturating_add(faces.offset())
+    }
+
+    /// How far into the arena the first receive buffer and the first transmit slot lie.
+    #[cfg(all(test, feature = "std", feature = "host-pages", wz_links_lent))]
+    pub(crate) fn link_buffers_at(&self) -> (usize, usize) {
+        let links = LentByteCells::links_bytes(self.transport.links.get());
+        (
+            self.head as usize + self.transport.rx_at.offset(),
+            self.head as usize + self.transport.tx_at.offset() + links,
+        )
+    }
+
+    /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
+    /// them, or else, where the links' buffers lie in the arena, a transmit slot of the links'
+    /// (`PlaceRows::lookup_from`, the lend's `transport.links.tables.tx()`); `0` where neither.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) const fn lookup_room_bytes(&self) -> usize {
+        if !self.places.lookup_bytes.is_none() {
+            self.places.lookup_bytes.get()
+        } else if cfg!(wz_links_lent) {
+            self.transport.slot_bytes.get()
+        } else {
+            0
+        }
+    }
+
+    /// The rows, in the order they lie in the arena: the head's in the order the plan laid them
+    /// out, the tables' records among them, then the body's ([`ListedRows::in_place`]).
+    #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+    pub fn rows(&self) -> impl Iterator<Item = ArenaRow> + '_ {
+        self.rows.in_place(self.len as usize)
+    }
+
+    /// The list the plan keeps of its rows, and how many of them it laid out.
+    #[cfg(wz_rows_held)]
+    pub(crate) const fn listed(&self) -> (&ListedRows<ROWS>, usize) {
+        (&self.rows, self.len as usize)
+    }
+
+    /// The bytes the arena reserves: the head's and the body's, each the sum of its rows' spans,
+    /// added as each was laid out. `None` past the address space or past the 32 bits an offset of
+    /// the arena is counted in.
+    pub const fn reserved_bytes(&self) -> Option<usize> {
+        match (self.head, self.body) {
+            (PAST, _) | (_, PAST) => None,
+            (head, body) => match head.checked_add(body) {
+                Some(sum) if sum < PAST => Some(sum as usize),
+                _ => None,
+            },
+        }
+    }
+
+    /// The bytes of the arena's head, where its body starts ([`Laid::over`]): `0` for a plan
+    /// past the address space, which no open reserves by.
+    pub const fn head_bytes(&self) -> usize {
+        match self.head {
+            PAST => 0,
+            head => head as usize,
+        }
+    }
+
+    /// The bytes an open reserves of its memory: [`Self::reserved_bytes`], less the queues of the
+    /// links past the first where the memory gives each link its own as it takes its row
+    /// (`apart`, [`ArenaMemory::link_queues`]). They are the last row the plan lays out, so what
+    /// the open does not take is the arena's end. `None` past the address space.
+    #[cfg(wz_queues_parted)]
+    pub fn reserved_over(&self, apart: bool) -> Option<usize> {
+        let reserved = self.reserved_bytes()?;
+        let (links, bytes) = self.places.program_links.further();
+        if !apart || links == 0 {
+            return Some(reserved);
+        }
+        reserved.checked_sub(Arena::span(links.checked_mul(bytes)?)?)
+    }
 }
 
 impl ArenaPlan {
@@ -2580,16 +2966,8 @@ impl ArenaPlan {
     #[inline(never)]
     pub const fn vacant() -> Self {
         Self {
-            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-            rows: ListedRows::UNLAID,
-            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-            len: 0,
-            head: 0,
-            body: 0,
+            laid: LaidPlan::NONE,
             refused: None,
-            transport: TransportRows::NONE,
-            session: SessionRows::NONE,
-            places: PlaceRows::NONE,
         }
     }
 
@@ -2617,37 +2995,14 @@ impl ArenaPlan {
     }
 }
 
-/// The plan an open lays out and reserves by where the build lays its plans out at the open
-/// (`lend_session`): every sum and every layer's rows of a listed plan, and no list of the rows,
-/// which only a report reads, so the open's frame holds no table of them and its walk writes none.
-/// A build without `runtime-plan` lists no rows in any plan and opens by [`ArenaPlan::vacant`], so
-/// it has no second kind of plan to make. A build whose sessions report their memory
-/// (`memory-rows`) over an arena lists them all: its report is of the plan the open reserved by.
-#[cfg(feature = "runtime-plan")]
-pub(crate) type OpenPlan = ArenaPlan<
-    {
-        if cfg!(wz_rows_held) {
-            ARENA_ROWS
-        } else {
-            0
-        }
-    },
->;
-
 impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// A plan of no rows, the place an open lays its plan out in ([`Self::lay_out`]), listing the
     /// first `ROWS` rows it lays out. An open makes it where it keeps it ([`Self::blank_in`]).
     #[cfg(feature = "runtime-plan")]
     pub(crate) const fn blank() -> Self {
         Self {
-            rows: ListedRows::UNLAID,
-            len: 0,
-            head: 0,
-            body: 0,
+            laid: LaidPlan::NONE,
             refused: None,
-            transport: TransportRows::NONE,
-            session: SessionRows::NONE,
-            places: PlaceRows::NONE,
         }
     }
 
@@ -2667,32 +3022,33 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// (`crate::tests`, `std`).
     #[cfg(all(test, feature = "std", feature = "runtime-plan"))]
     pub(crate) fn take_on<const LAID: usize>(&mut self, laid: &ArenaPlan<LAID>) {
-        let ArenaPlan {
+        let LaidPlan {
             rows,
             len,
             head,
             body,
-            refused,
             transport,
             session,
             places,
-        } = laid;
+        } = &laid.laid;
         let rows = {
             let mut listed = ListedRows::UNLAID;
-            for (at, row) in rows.iter().take(*len).enumerate() {
+            for (at, row) in rows.iter().take(*len as usize).enumerate() {
                 assert!(listed.list(at, &row), "a listed row is listed again");
             }
             listed
         };
         let taken = Self {
-            rows,
-            len: if ROWS == 0 { 0 } else { *len },
-            head: *head,
-            body: *body,
-            refused: *refused,
-            transport: *transport,
-            session: *session,
-            places: *places,
+            laid: LaidPlan {
+                rows,
+                len: if ROWS == 0 { 0 } else { *len },
+                head: *head,
+                body: *body,
+                transport: *transport,
+                session: *session,
+                places: *places,
+            },
+            refused: laid.refused,
         };
         // Made apart and stored whole, as `clone_from` stores a plan, so that no byte of the plan
         // it replaces outlives this store.
@@ -2761,79 +3117,43 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // batch it negotiates (`STREAM_BATCH_LENGTH_BYTES`), and the handshake that comes before
         // any batch is negotiated; a slot holds what the session's links frame.
         let link_bytes = tried!(link_capacity(shape.batch, shape.handshake_bytes(), limits));
-        self.transport = TransportRows {
-            links,
-            #[cfg(wz_links_lent)]
-            rx_buffers: links,
-            link_bytes,
-            slot_bytes: slot_capacity(link_bytes, &shape),
-            reassembly_bytes: 0,
-            reassembly_chains: 0,
-            #[cfg(feature = "reassembly-router")]
-            routed_chains: 0,
-            endpoint_rows: (shape.dials, shape.listens),
-            cell_bytes: 0,
-            links_in_place: false,
-            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            handed_legs: 0,
-            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            handed_bytes: 0,
-            #[cfg(feature = "group")]
-            group_rx: (
-                group_rows(shape.groups),
-                shape.group_batch.saturating_mul(GROUP_RX_SLOTS),
-            ),
-            #[cfg(feature = "group")]
-            group_slot_bytes: group_slot(shape.group_batch),
-            #[cfg(feature = "udp-listen")]
-            port_rx: (0, 0),
-            #[cfg(feature = "udp-listen")]
-            port_peers: 0,
-            #[cfg(feature = "udp-listen")]
-            udp_ports: 0,
-            texts_at: At::START,
-            #[cfg(wz_links_lent)]
-            rx_at: At::START,
-            #[cfg(wz_links_lent)]
-            tx_at: At::START,
-            cells_at: At::START,
-            #[cfg(feature = "group")]
-            group_rx_at: At::START,
-            #[cfg(all(feature = "group", wz_links_lent))]
-            group_tx_at: At::START,
-            #[cfg(feature = "udp-listen")]
-            ports_at: At::START,
-            #[cfg(not(feature = "grow-with-peers"))]
-            reassembly_at: At::START,
-            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            handed_at: At::START,
-            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            handed_rows_at: At::START,
-            #[cfg(feature = "group")]
-            group_rows_at: At::START,
-            #[cfg(feature = "listen")]
-            port_rows_at: At::START,
-        };
+        self.laid.transport.links = self.held(links);
+        #[cfg(wz_links_lent)]
+        {
+            self.laid.transport.rx_buffers = self.laid.transport.links;
+        }
+        self.laid.transport.link_bytes = self.held(link_bytes);
+        self.laid.transport.slot_bytes = self.held(slot_capacity(link_bytes, &shape));
+        self.laid.transport.endpoint_rows = (self.held(shape.dials), self.held(shape.listens));
+        #[cfg(feature = "group")]
+        {
+            let group_bytes = shape.group_batch.saturating_mul(GROUP_RX_SLOTS);
+            self.laid.transport.group_rx =
+                (self.held(group_rows(shape.groups)), self.held(group_bytes));
+            self.laid.transport.group_slot_bytes = self.held(group_slot(shape.group_batch));
+        }
         // The largest message a link rejoins is decided before the lane that hands it on, so a
         // value over the build's is refused under its own name.
-        self.transport.reassembly_bytes = self.lent_to::<{ caps::PICO_FRAG_MAX_BYTES }>(
+        let chain_bytes = self.lent_to::<{ caps::PICO_FRAG_MAX_BYTES }>(
             ArenaLimit::PicoFragMaxBytes,
             limits.pico_frag_max_bytes(),
         );
+        self.laid.transport.reassembly_bytes = self.held(chain_bytes);
         // The session's table of chains, which every link's stage and every group's member rows
         // claim from: every chain they claim at once, so no claim of a link's own buffers finds it
         // empty, and the part of it a session whose faces rejoin in Routers lends them.
         let stated = self.lent_asked(reassembly_chains_limit(limits));
         let table = self.sized(chain_table(stated, chains_claimed(links, shape.groups)));
-        self.transport.reassembly_chains = table;
+        self.laid.transport.reassembly_chains = self.held(table);
         #[cfg(feature = "reassembly-router")]
         {
-            self.transport.routed_chains = least(stated, table);
+            self.laid.transport.routed_chains = self.held(least(stated, table));
         }
         // The links' receive buffers, as `link_buffers` reads them.
         #[cfg(wz_links_lent)]
         if LINKS_SHARE_POOLS {
-            self.transport.rx_buffers = least(self.lent_asked(rx_pool_limit(limits)), links);
+            let pool = least(self.lent_asked(rx_pool_limit(limits)), links);
+            self.laid.transport.rx_buffers = self.held(pool);
         }
         // The bytes of the keys' blocks are no row of the plan: they are read of the limits where they
         // are asked, and refused here, under the limit's name, where they are past the build's.
@@ -2842,7 +3162,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // The texts of the endpoints the session dials and listens on, a text a row of one table
         // each, written once when it opens and named by place after
         // (`TransportRows::endpoints_from`): one row of the plan, the two tables' spans.
-        let (dial_rows, listen_rows) = self.transport.endpoint_rows;
+        let (dial_rows, listen_rows) = Count::both(self.laid.transport.endpoint_rows);
         let texts = self.sized(
             match (
                 Arena::table_bytes::<EndpointRow>(dial_rows),
@@ -2852,7 +3172,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 _ => None,
             },
         );
-        self.transport.texts_at = self.put(ArenaPart::EndpointTexts, 1, texts);
+        self.laid.transport.texts_at = self.put(ArenaPart::EndpointTexts, 1, texts);
         // The links' rows are lent when the session opens, in this order
         // (`TransportRows::links_from`). Where the links take their buffers of the heap (their
         // pipeline's) each link takes its own as it opens, and none is laid out.
@@ -2877,15 +3197,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // session advertises its links' peers. A config that names no group has no table of them.
         #[cfg(feature = "group")]
         if shape.groups > 0 {
-            let (buffers, bytes) = self.transport.group_rx;
-            self.transport.group_rx_at =
+            let (buffers, bytes) = Count::both(self.laid.transport.group_rx);
+            self.laid.transport.group_rx_at =
                 self.put_table(ArenaPart::LinkGroupReceiveBuffers, buffers, bytes);
             #[cfg(wz_links_lent)]
             {
-                self.transport.group_tx_at = self.put_table(
+                self.laid.transport.group_tx_at = self.put_table(
                     ArenaPart::LinkGroupTransmitSlots,
                     buffers,
-                    self.transport.group_ring_bytes(),
+                    self.laid.transport.group_ring_bytes(),
                 );
             }
         }
@@ -2906,10 +3226,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // link the session may hold, and of a datagram sorted for it for each slot a datagram
             // holds while it waits.
             if shape.udp_listens > 0 {
-                self.transport.port_rx = (slots, link_bytes);
-                self.transport.port_peers = links;
-                self.transport.udp_ports = shape.udp_listens;
-                self.transport.ports_at =
+                self.laid.transport.port_rx = (self.held(slots), self.laid.transport.link_bytes);
+                self.laid.transport.port_peers = self.laid.transport.links;
+                self.laid.transport.udp_ports = self.held(shape.udp_listens);
+                self.laid.transport.ports_at =
                     self.put_table(ArenaPart::LinkPortDatagramSlots, slots, link_bytes);
                 let peer_rows = self.sized(Arena::table_bytes::<PortPeerRow>(links));
                 self.put(ArenaPart::UdpPortPeers, 1, peer_rows);
@@ -2921,11 +3241,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // Where chains grow each chain takes its own, and none is laid out.
         #[cfg(not(feature = "grow-with-peers"))]
         {
-            self.transport.reassembly_at = self.put_table(
-                ArenaPart::ReassemblyBuffers,
-                self.transport.reassembly_chains,
-                self.transport.reassembly_bytes,
-            );
+            self.laid.transport.reassembly_at =
+                self.put_table(ArenaPart::ReassemblyBuffers, table, chain_bytes);
         }
         // The publishes the session keeps for its other faces while a send holds it, each in a
         // place of a link's batch: a publish longer than one is dropped on every face, as one
@@ -2944,12 +3261,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 (true, Some(legs)) => legs,
                 _ => 0,
             };
-            self.transport.handed_legs = legs;
-            self.transport.handed_bytes = batch;
-            // Counted in both forms; laid out only where the arena lends them.
-            self.transport.handed_at = self.put_table(ArenaPart::HandedLegPlaces, legs, batch);
+            self.laid.transport.handed_legs = self.held(legs);
+            self.laid.transport.handed_bytes = self.held(batch);
+            self.laid.transport.handed_at = self.put_table(ArenaPart::HandedLegPlaces, legs, batch);
             let rows = self.sized(Arena::table_bytes::<Handed>(legs));
-            self.transport.handed_rows_at = self.put(ArenaPart::HandedLegs, 1, rows);
+            self.laid.transport.handed_rows_at = self.put(ArenaPart::HandedLegs, 1, rows);
         }
         // The rows of the session's own declarations and of its pending gets, judged by the caller.
         if let Some(refused) = entities {
@@ -2978,7 +3294,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // plane, one table for the session (`query::FinalHolds`): its tables stage none.
         #[cfg(feature = "queryable")]
         self.lent_asked(reply_payload_limit(limits));
-        let rows = NO_PEER_ROWS;
         let pools = match pool_rows(limits, faces, shape.member_keyexpr_groups()) {
             Ok(pools) => pools,
             Err(refused) => {
@@ -2986,18 +3301,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 NO_POOL_ROWS
             }
         };
-        let peers = FacePeers {
-            rows,
-            tables: places_of(faces, shape.groups),
-            pools,
+        self.laid.session.peers = PeerCounts {
+            tables: self.held(places_of(faces, shape.groups)),
             dial: shape.dial_role(),
+            aliases: self.held(pools.aliases),
+            remote_decls: self.held(pools.remote_decls),
+            interests: self.held(pools.interests),
         };
-        self.session.peers = peers;
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a region of the dial role's face alone does.
         #[cfg(wz_face_spans)]
         if SHARES_ROWS {
-            let pools = self.session.peers.pools;
             let aliases = self.sized(pools.alias_bytes());
             let at = self.put(ArenaPart::PeerAliasPool, 1, aliases);
             // The bytes of the pools whose slots lie beside one another past their own rows' are
@@ -3015,11 +3329,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 let interests = self.sized(pools.interest_bytes());
                 self.put(ArenaPart::PeerInterestPool, 1, interests);
             }
-            self.session.pools_at = (at, self.laid_since(at));
+            self.laid.session.pools_at = (at, self.held(self.laid.laid_since(at)));
             // The directory the session's key arena names them by, and their heads: all the open
             // writes of the pools, in the head, apart from their rows.
             let directory = self.sized(pools.directory_bytes());
-            self.session.directory_at = self.put(ArenaPart::PeerRowDirectory, 1, directory);
+            self.laid.session.directory_at = self.put(ArenaPart::PeerRowDirectory, 1, directory);
         }
         // A session of many faces lays its links' buffers right past the pools, whose slots lie down
         // from there: the first buffer's page is written before any peer declares. One that dials
@@ -3034,8 +3348,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // makes room only by reading what this session reads on for.
         #[cfg(wz_owes_answers)]
         if shape.streams {
-            self.session.kept_bytes = crate::engine::KEPT_REQUEST_BYTES;
-            self.session.kept_at = self.put(
+            self.laid.session.kept_bytes = self.held(crate::engine::KEPT_REQUEST_BYTES);
+            self.laid.session.kept_at = self.put(
                 ArenaPart::KeptRequests,
                 1,
                 crate::engine::KEPT_REQUEST_BYTES,
@@ -3050,12 +3364,12 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 (shape.dial_role() as usize)
                     .checked_add(faces_beside(shape.max_faces, shape.groups)),
             );
-            self.session.gossip = GossipRowCounts {
-                nodes: gossip_rows::NODE_ROWS,
-                faces,
-                owed_bytes: gossip_rows::OWED_BYTES,
+            self.laid.session.gossip = GossipCounts {
+                nodes: self.held(gossip_rows::NODE_ROWS),
+                faces: self.held(faces),
+                owed_bytes: self.held(gossip_rows::OWED_BYTES),
             };
-            self.session.gossip_at = self.put(
+            self.laid.session.gossip_at = self.put(
                 ArenaPart::GossipNodes,
                 gossip_rows::NODE_ROWS,
                 core::mem::size_of::<gossip_rows::NodeRowOf>(),
@@ -3069,73 +3383,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         // The waits the session's read makes at once, held in the image where it holds the
         // tables, so the read gathers each wait into rows the open took nothing of the heap for.
-        self.places.waits = shape.read_waits();
-        self.places.waits_at = self.put(
+        let waits = shape.read_waits();
+        self.laid.places.waits = self.held(waits);
+        self.laid.places.waits_at = self.put(
             ArenaPart::ReadWaits,
-            self.places.waits,
+            waits,
             core::mem::size_of::<wz_runtime_coop::session_drive::LinkWait>(),
         );
         self.settled()
-    }
-
-    /// The rows the session's transport lends its tables from.
-    pub fn transport(&self) -> &TransportRows {
-        &self.transport
-    }
-
-    /// The rows the session's state lends its plain tables from.
-    pub fn session(&self) -> &SessionRows {
-        &self.session
-    }
-
-    /// The rows of the ABI's places.
-    pub fn places(&self) -> &PlaceRows {
-        &self.places
-    }
-
-    /// The links the session may hold at once ([`PlanShape::links`]), whose buffers the plan holds: the
-    /// rows of the session's link admission too.
-    pub fn links(&self) -> usize {
-        self.transport.links
-    }
-
-    /// The room of one batch of a link, the bytes of each of its slots and of each of the
-    /// [`LINK_RX_BATCHES`] batches its receive buffer holds: the batch the session advertises, or the
-    /// handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]), whether the arena lends the
-    /// links their buffers or each link takes its own of the heap as it opens.
-    pub const fn link_bytes(&self) -> usize {
-        self.transport.link_bytes
-    }
-
-    /// The bytes of each of a link's transmit slots (`slot_capacity`).
-    pub const fn slot_bytes(&self) -> usize {
-        self.transport.slot_bytes
-    }
-
-    /// The bytes of each transmit slot of the link a group sends through ([`group_slot`]).
-    #[cfg(all(test, feature = "std", feature = "group"))]
-    pub(crate) const fn group_slot_bytes(&self) -> usize {
-        self.transport.group_slot_bytes
-    }
-
-    /// The tables of what each face's peer writes and is owed the arena lends, and the rows of
-    /// each.
-    pub fn peers(&self) -> &FacePeers {
-        &self.session.peers
-    }
-
-    /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
-    pub fn face_sets(&self) -> usize {
-        self.session.peers.tables
-    }
-
-    /// The length of each buffer a link stages a fragmented message's chain in, and how many
-    /// buffers the session's table holds: every chain its links and groups claim at once.
-    pub fn reassembly(&self) -> (usize, usize) {
-        (
-            self.transport.reassembly_bytes,
-            self.transport.reassembly_chains,
-        )
     }
 
     /// Add a row of no links, and answer where it lies in the arena ([`Self::put_span`]).
@@ -3175,7 +3430,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.refuse(ArenaRefused::TooLarge);
             return At::START;
         }
-        let sum = if body { &mut self.body } else { &mut self.head };
+        let sum = if body {
+            &mut self.laid.body
+        } else {
+            &mut self.laid.head
+        };
         let at = *sum;
         let end = count
             .saturating_mul(entry_bytes)
@@ -3205,31 +3464,21 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             count,
             entry_bytes,
         };
-        if self.len >= ARENA_ROWS {
+        let at = self.laid.len as usize;
+        if at >= ARENA_ROWS {
             return false;
         }
-        if !self.rows.list(self.len, &row) {
+        if !self.laid.rows.list(at, &row) {
             if name.in_body() {
-                self.body = PAST;
+                self.laid.body = PAST;
             } else {
-                self.head = PAST;
+                self.laid.head = PAST;
             }
             return false;
         }
         // Below `ARENA_ROWS`, checked above.
-        self.len = self.len.saturating_add(1);
+        self.laid.len = self.laid.len.saturating_add(1);
         true
-    }
-
-    /// The bytes the plan laid out from `at` on in its section: the rows laid out there since that
-    /// row, itself among them, which a lender that lends several spans of them is given whole.
-    #[cfg(wz_face_spans)]
-    const fn laid_since(&self, at: At) -> usize {
-        let sum = if at.is_body() { self.body } else { self.head };
-        match sum {
-            PAST => 0,
-            sum => (sum as usize).saturating_sub(at.offset()),
-        }
     }
 
     /// Add a table of `count` entries of `entry_bytes`, its entries the part `entries`: its
@@ -3255,6 +3504,25 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             links,
             entries.in_body(),
         )
+    }
+
+    /// `count` as the plan keeps it; one past the 32 bits an offset of the arena is counted in is kept
+    /// as the plan's refusal, and answers none.
+    #[inline(always)]
+    const fn held(&mut self, count: usize) -> Count {
+        match Count::of(count) {
+            Ok(count) => count,
+            Err(refused) => {
+                self.refuse(refused);
+                Count::NONE
+            }
+        }
+    }
+
+    /// The rows the plan has laid out so far.
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    pub(crate) const fn laid(&self) -> &LaidPlan<ROWS> {
+        &self.laid
     }
 
     /// Keep `refused` as the plan's refusal unless it holds an earlier one.
@@ -3315,7 +3583,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if let Some(refused) = self.refused {
             return Err(refused);
         }
-        match self.reserved_bytes() {
+        match self.laid.reserved_bytes() {
             Some(_) => Ok(()),
             None => Err(ArenaRefused::TooLarge),
         }
@@ -3374,7 +3642,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// of the body the open writes, so none of theirs lies between two of those. Their records lie
     /// with the others' ([`Self::lay_places`]). The plan is not settled.
     pub(crate) const fn lay_kept_places(&mut self, rows: &[PlaceRow], kinds: &KindRows) {
-        self.places.kept_places_at = match self.body {
+        self.laid.places.kept_places_at = match self.laid.body {
             PAST => At::START,
             sum => At::after(sum, true),
         };
@@ -3406,14 +3674,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if sockets.align() > ARENA_ALIGN {
             return Err(ArenaRefused::TooLarge);
         }
-        if sockets.size() == 0 || self.places.lookup_bytes != 0 {
+        if sockets.size() == 0 || !self.laid.places.lookup_bytes.is_none() {
             return Ok(());
         }
         let cell = crate::look_up::cell_holding(sockets);
         // Only links whose buffers the arena lends have transmit slots in it.
-        if !cfg!(wz_links_lent) || self.transport.links == 0 || self.transport.slot_bytes < cell {
-            self.places.lookup_bytes = cell;
-            self.places.lookup_at = self.put_table(ArenaPart::Lookup, 1, cell);
+        if !cfg!(wz_links_lent)
+            || self.laid.transport.links.is_none()
+            || self.laid.transport.slot_bytes.get() < cell
+        {
+            self.laid.places.lookup_bytes = self.held(cell);
+            self.laid.places.lookup_at = self.put_table(ArenaPart::Lookup, 1, cell);
         }
         Ok(())
     }
@@ -3433,19 +3704,16 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// each link is written whole in its holder's place, the ports' cells alone, and no table
     /// where the session listens on none.
     pub(crate) const fn lay_cells(&mut self, bytes: usize, links_in_place: bool) {
-        if self.transport.cell_bytes != 0 || bytes == 0 {
+        if !self.laid.transport.cell_bytes.is_none() || bytes == 0 {
             return;
         }
-        self.transport.links_in_place = links_in_place;
-        let count = self.transport.cell_count();
+        self.laid.transport.links_in_place = links_in_place;
+        let count = self.laid.transport.cell_count();
         if count == 0 {
             return;
         }
-        let at = self.put_table(ArenaPart::LinkCells, count, bytes);
-        {
-            self.transport.cells_at = at;
-        }
-        self.transport.cell_bytes = bytes;
+        self.laid.transport.cells_at = self.put_table(ArenaPart::LinkCells, count, bytes);
+        self.laid.transport.cell_bytes = self.held(bytes);
     }
 
     /// Lay out the place of the faces' rooms, `bytes` large: what each face that is up names for a
@@ -3464,7 +3732,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// out first (`crate::engine::lay_out_open`).
     pub(crate) const fn lay_table_records(&mut self) {
         debug_assert!(
-            self.head == 0,
+            self.laid.head == 0,
             "the records' slots are the head's first row"
         );
         self.put(ArenaPart::TableRecords, TABLE_RECORDS, RECORD_SLOT);
@@ -3475,28 +3743,31 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.put(ArenaPart::LinkRooms, 1, bytes);
     }
 
-    /// Lay out the storage of the rows `links` counts, for a session whose links keep a table of them
+    /// Lay out the storage of the rows of `links` ([`PlanShape::program_links`]), for a session whose links keep a table of them
     /// (a transport the program supplies, `SessionLinks::PROGRAM_QUEUES`): a row for each link and
     /// group the session may hold and one of no queue for each endpoint it listens on, so no link or
     /// listener the session opens takes a row of the heap. The queues, as long as a link of any kind
     /// takes, lie past the rows, or in rows of their own where a memory may give a link its own
     /// (`wz_queues_parted`) ([`Self::lay_program_queues`]). A bound of none lays out nothing. Laid out once, at the open, the plan not settled.
     #[cfg(feature = "app-transport")]
-    pub(crate) const fn lay_program_rows(&mut self, links: ProgramLinks) {
-        let bytes = match links.queue {
-            #[cfg(wz_queues_parted)]
-            Some(queue) => LentQueues::parted_bytes(links.rows, links.bare, queue),
-            #[cfg(not(wz_queues_parted))]
-            Some(queue) => LentQueues::bytes(links.rows, links.bare, queue),
-            None => Some(0),
-        };
-        match bytes {
-            Some(0) => {}
-            Some(bytes) => {
-                self.places.program_links = links;
-                self.places.program_links.rows_at = self.put(ArenaPart::ProgramLinkRows, 1, bytes);
+    pub(crate) const fn lay_program_rows(&mut self, links: (usize, usize), queue: Quota) {
+        let (rows, bare) = links;
+        #[cfg(wz_queues_parted)]
+        let bytes = LentQueues::parted_bytes(rows, bare, queue);
+        #[cfg(not(wz_queues_parted))]
+        let bytes = LentQueues::bytes(rows, bare, queue);
+        match (bytes, queue.most()) {
+            (Some(0), _) => {}
+            (Some(bytes), Some(most)) => {
+                self.laid.places.program_links = ProgramLinks {
+                    rows: self.held(rows),
+                    bare: self.held(bare),
+                    held_to: self.held(most),
+                    rows_at: self.put(ArenaPart::ProgramLinkRows, 1, bytes),
+                    ..ProgramLinks::NONE
+                };
             }
-            None => self.refuse(ArenaRefused::TooLarge),
+            _ => self.refuse(ArenaRefused::TooLarge),
         }
     }
 
@@ -3507,18 +3778,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// ([`Self::reserved_over`]), and every row before it stands.
     #[cfg(wz_queues_parted)]
     pub(crate) const fn lay_program_queues(&mut self) {
-        if let ProgramLinks {
-            rows: 1..,
-            queue: Some(queue),
-            ..
-        } = self.places.program_links
-        {
-            self.places.program_links.first_at =
+        let laid = self.laid.places.program_links;
+        if let (Some(queue), false) = (laid.queue(), laid.rows.is_none()) {
+            self.laid.places.program_links.first_at =
                 self.put(ArenaPart::FirstLinkQueue, 1, LentQueues::row_bytes(queue));
         }
-        let (links, bytes) = self.places.program_links.further();
+        let (links, bytes) = self.laid.places.program_links.further();
         if links > 0 {
-            self.places.program_links.further_at =
+            self.laid.places.program_links.further_at =
                 self.put(ArenaPart::FurtherLinkQueues, links, bytes);
         }
     }
@@ -3548,9 +3815,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// once, at the open, the plan not settled.
     #[cfg(feature = "group")]
     pub(crate) const fn lay_group_rows(&mut self, bytes: usize) {
-        let (groups, _) = self.transport.group_rx;
+        let groups = self.laid.transport.group_rows();
         if groups > 0 {
-            self.transport.group_rows_at = self.put(ArenaPart::GroupRows, groups, bytes);
+            self.laid.transport.group_rows_at = self.put(ArenaPart::GroupRows, groups, bytes);
         }
     }
 
@@ -3559,10 +3826,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// holds its port for the session's life. A plan that counts no port lays none out. Laid out once, at the open, the plan not settled.
     #[cfg(feature = "listen")]
     pub(crate) const fn lay_port_rows(&mut self, row_bytes: usize) {
-        let (_, listens) = self.transport.endpoint_rows;
+        let listens = self.laid.transport.port_rows();
         if listens > 0 {
             let bytes = self.sized(wz_runtime_coop::faces::lent_port_bytes(listens, row_bytes));
-            self.transport.port_rows_at = self.put(ArenaPart::PortRows, 1, bytes);
+            self.laid.transport.port_rows_at = self.put(ArenaPart::PortRows, 1, bytes);
         }
     }
 
@@ -3577,15 +3844,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub(crate) const fn lay_face_rows(&mut self, sets: usize, bytes: usize) {
         let place_bytes = self.sized(Arena::span(bytes));
         let at = self.put(ArenaPart::FaceRows, sets, place_bytes);
-        self.session.face_rows_at = (at, self.laid_since(at));
-    }
-
-    /// The bytes ahead of the first face's row: the head's rows and the body's that the open writes
-    /// with it.
-    #[cfg(all(feature = "host-pages", wz_face_spans))]
-    pub(crate) const fn bytes_before_faces(&self) -> usize {
-        let (faces, _) = self.session.face_rows_at;
-        (self.head as usize).saturating_add(faces.offset())
+        self.laid.session.face_rows_at = (at, self.held(self.laid.laid_since(at)));
     }
 
     /// Lay out the receive buffers of `links` links of `link_bytes` each and the rings they send
@@ -3602,22 +3861,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             Some(cell) => cell.saturating_sub(CELL_HEAD),
             None => usize::MAX,
         };
-        self.transport.rx_at = self.put(
-            ArenaPart::LinkReceiveBuffers,
-            self.transport.rx_buffers,
-            buffer,
-        );
-        self.put(
-            ArenaPart::LinkReceiveHeads,
-            self.transport.rx_buffers,
-            CELL_HEAD,
-        );
+        let pool = self.laid.transport.rx_buffers.get();
+        self.laid.transport.rx_at = self.put(ArenaPart::LinkReceiveBuffers, pool, buffer);
+        self.put(ArenaPart::LinkReceiveHeads, pool, CELL_HEAD);
         // A ring for each link, which bounds the links that open: a link the table has none
         // left for is not opened. Each holds the batches its ring is built for.
-        self.transport.tx_at = self.put_table(
+        self.laid.transport.tx_at = self.put_table(
             ArenaPart::LinkTransmitSlots,
             links,
-            self.transport.ring_bytes(),
+            self.laid.transport.ring_bytes(),
         );
     }
 
@@ -3630,34 +3882,24 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// the two. Buffers too long for two fronts to share a page stay where they are.
     #[cfg(wz_links_lent)]
     pub(crate) const fn place_link_buffers(&mut self, arena_at: usize) {
-        if !ROWS_BESIDE || self.session.peers.tables > 1 || self.refused.is_some() {
+        if !ROWS_BESIDE || self.laid.session.peers.tables.get() > 1 || self.refused.is_some() {
             return;
         }
-        let (rx, tx) = (self.transport.rx_at, self.transport.tx_at);
+        let (rx, tx) = (self.laid.transport.rx_at, self.laid.transport.tx_at);
         let fronts = tx
             .offset()
             .saturating_sub(rx.offset())
-            .saturating_add(LentByteCells::links_bytes(self.transport.links))
+            .saturating_add(LentByteCells::links_bytes(self.laid.transport.links.get()))
             .saturating_add(LINK_HANDSHAKE_BYTES);
         let into = arena_at
-            .saturating_add(self.head as usize)
+            .saturating_add(self.laid.head as usize)
             .saturating_add(rx.offset())
             & LINK_PAGE.saturating_sub(1);
         if fronts <= LINK_PAGE && into.saturating_add(fronts) > LINK_PAGE {
             let left = LINK_PAGE.saturating_sub(into);
-            self.transport.rx_at = rx.past(left);
-            self.transport.tx_at = tx.past(left);
+            self.laid.transport.rx_at = rx.past(left);
+            self.laid.transport.tx_at = tx.past(left);
         }
-    }
-
-    /// How far into the arena the first receive buffer and the first transmit slot lie.
-    #[cfg(all(test, feature = "std", feature = "host-pages", wz_links_lent))]
-    pub(crate) fn link_buffers_at(&self) -> (usize, usize) {
-        let links = LentByteCells::links_bytes(self.transport.links);
-        (
-            self.head as usize + self.transport.rx_at.offset(),
-            self.head as usize + self.transport.tx_at.offset() + links,
-        )
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
@@ -3666,7 +3908,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Laid out once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
     #[cfg(feature = "link-admission")]
     pub(crate) const fn lay_admission(&mut self, bytes: usize) {
-        self.places.admission_at = self.put(ArenaPart::LinkAdmissionState, 1, bytes);
+        self.laid.places.admission_at = self.put(ArenaPart::LinkAdmissionState, 1, bytes);
     }
 
     /// Lay out the rows of the link admission, one for each of the `links` the session may hold at
@@ -3674,7 +3916,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// session writes its row as it opens. Laid out once, as [`Self::lay_admission`] is.
     #[cfg(feature = "link-admission")]
     pub(crate) const fn lay_admission_rows(&mut self, links: usize) {
-        self.places.admission_rows_at = self.put(
+        self.laid.places.admission_rows_at = self.put(
             ArenaPart::LinkAdmissionRows,
             links,
             wz_session_core::link_admission::LinkBook::row_bytes(),
@@ -3687,7 +3929,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// `Self::settled`.
     #[cfg(wz_leaders)]
     pub(crate) const fn lay_claims(&mut self, sets: usize, bytes: usize) {
-        self.places.claims_at = self.put(ArenaPart::FaceClaims, claim_rows(sets), bytes);
+        self.laid.places.claims_at = self.put(ArenaPart::FaceClaims, claim_rows(sets), bytes);
     }
 
     /// Lay out the `bytes` of the rows of the engine's own tables (`engine::table_rows`), a constant
@@ -3695,7 +3937,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// settled: a refusal is kept for `Self::settled`.
     #[cfg(wz_rows_apart)]
     pub(crate) const fn lay_engine_rows(&mut self, bytes: usize) {
-        self.places.engine_rows_at = self.put(ArenaPart::EngineRows, 1, bytes);
+        self.laid.places.engine_rows_at = self.put(ArenaPart::EngineRows, 1, bytes);
     }
 
     /// Lay out the cell of `bytes` the session's entropy source lies in, which every link of the
@@ -3705,7 +3947,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// refusal is kept for `Self::settled`.
     pub(crate) const fn lay_entropy(&mut self, bytes: usize) {
         if bytes > 0 {
-            self.places.entropy_at = self.put(ArenaPart::EntropyCell, 1, bytes);
+            self.laid.places.entropy_at = self.put(ArenaPart::EntropyCell, 1, bytes);
         }
     }
 
@@ -3717,71 +3959,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(feature = "app-transport")]
     pub(crate) const fn lay_links_wake(&mut self, bytes: usize) {
         if bytes > 0 {
-            self.places.links_wake = (self.put(ArenaPart::LinksWake, 1, bytes), bytes);
+            self.laid.places.links_wake =
+                (self.put(ArenaPart::LinksWake, 1, bytes), self.held(bytes));
         }
-    }
-
-    /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
-    /// them, or else, where the links' buffers lie in the arena, a transmit slot of the links'
-    /// (`PlaceRows::lookup_from`, the lend's `transport.links.tables.tx()`); `0` where neither.
-    #[cfg(feature = "lookup-walk")]
-    pub(crate) const fn lookup_room_bytes(&self) -> usize {
-        if self.places.lookup_bytes != 0 {
-            self.places.lookup_bytes
-        } else if cfg!(wz_links_lent) {
-            self.transport.slot_bytes
-        } else {
-            0
-        }
-    }
-
-    /// The rows, in the order they lie in the arena: the head's in the order the plan laid them
-    /// out, the tables' records among them, then the body's ([`ListedRows::in_place`]).
-    #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-    pub fn rows(&self) -> impl Iterator<Item = ArenaRow> + '_ {
-        self.rows.in_place(self.len)
-    }
-
-    /// The list the plan keeps of its rows, and how many of them it laid out.
-    #[cfg(wz_rows_held)]
-    pub(crate) const fn listed(&self) -> (&ListedRows<ROWS>, usize) {
-        (&self.rows, self.len)
-    }
-
-    /// The bytes the arena reserves: the head's and the body's, each the sum of its rows' spans,
-    /// added as each was laid out. `None` past the address space or past the 32 bits an offset of
-    /// the arena is counted in.
-    pub const fn reserved_bytes(&self) -> Option<usize> {
-        match (self.head, self.body) {
-            (PAST, _) | (_, PAST) => None,
-            (head, body) => match head.checked_add(body) {
-                Some(sum) if sum < PAST => Some(sum as usize),
-                _ => None,
-            },
-        }
-    }
-
-    /// The bytes of the arena's head, where its body starts ([`Laid::over`]): `0` for a plan
-    /// past the address space, which no open reserves by.
-    pub const fn head_bytes(&self) -> usize {
-        match self.head {
-            PAST => 0,
-            head => head as usize,
-        }
-    }
-
-    /// The bytes an open reserves of its memory: [`Self::reserved_bytes`], less the queues of the
-    /// links past the first where the memory gives each link its own as it takes its row
-    /// (`apart`, [`ArenaMemory::link_queues`]). They are the last row the plan lays out, so what
-    /// the open does not take is the arena's end. `None` past the address space.
-    #[cfg(wz_queues_parted)]
-    pub fn reserved_over(&self, apart: bool) -> Option<usize> {
-        let reserved = self.reserved_bytes()?;
-        let (links, bytes) = self.places.program_links.further();
-        if !apart || links == 0 {
-            return Some(reserved);
-        }
-        reserved.checked_sub(Arena::span(links.checked_mul(bytes)?)?)
     }
 }
 
@@ -5197,16 +5377,16 @@ impl PlanShape {
         }
     }
 
-    /// The rows a table of a program's links takes, each queue held to `queue`: one for each link and
-    /// group the session may hold, and one of no queue for each endpoint it listens on. `None` past
-    /// the address space.
+    /// The rows a table of a program's links takes: one that holds a queue for each link and group the
+    /// session may hold, and one of no queue for each endpoint it listens on. `None` past the address
+    /// space.
     #[cfg(feature = "app-transport")]
-    pub(crate) const fn program_links(&self, queue: Quota) -> Option<ProgramLinks> {
+    pub(crate) const fn program_links(&self) -> Option<(usize, usize)> {
         let Some(links) = self.links() else {
             return None;
         };
         match links.checked_add(self.groups) {
-            Some(rows) => Some(ProgramLinks::of(rows, self.listens, queue)),
+            Some(rows) => Some((rows, self.listens)),
             None => None,
         }
     }
@@ -5725,7 +5905,7 @@ impl SessionArena {
     /// give.
     #[cfg(test)]
     pub(crate) fn reserve<const ROWS: usize>(
-        plan: &ArenaPlan<ROWS>,
+        plan: &LaidPlan<ROWS>,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
         #[cfg(wz_queues_parted)]
@@ -6306,12 +6486,12 @@ mod tests {
     #[test]
     fn a_plan_lays_out_the_table_of_cells_once() {
         let mut none = empty_plan();
-        none.transport.links = 3;
+        none.transport.links = Count(3);
         none.holding_cells(0).expect("nothing to fit");
         assert_eq!(none.rows().count(), 0, "a size of 0 adds no table");
 
         let mut plan = empty_plan();
-        plan.transport.links = 3;
+        plan.transport.links = Count(3);
         plan.holding_cells(40).expect("the cells fit");
         plan.holding_cells(56).expect("held already");
         let parts: alloc::vec::Vec<_> = plan.rows().map(|row| row.part()).collect();
@@ -6327,8 +6507,8 @@ mod tests {
 
     /// Lay out on `plan` everything an open lays out of the links over a program's transport.
     #[cfg(feature = "app-transport")]
-    fn lay_program_links(plan: &mut ArenaPlan, links: ProgramLinks) {
-        plan.lay_program_rows(links);
+    fn lay_program_links(plan: &mut ArenaPlan, links: (usize, usize), queue: Quota) {
+        plan.lay_program_rows(links, queue);
         #[cfg(wz_queues_parted)]
         {
             plan.lay_program_queues();
@@ -6362,16 +6542,16 @@ mod tests {
     fn a_plan_lays_out_the_rows_and_the_queues_of_a_programs_links() {
         let queue = Quota::at_most(64);
         let mut unbounded = empty_plan();
-        lay_program_links(&mut unbounded, ProgramLinks::of(3, 1, Quota::UNBOUNDED));
+        lay_program_links(&mut unbounded, (3, 1), Quota::UNBOUNDED);
         assert_eq!(unbounded.rows().count(), 0, "a bound of none");
         assert!(lent_program_links(&unbounded, &AllocatorMemory).is_none());
         let mut past = empty_plan();
-        lay_program_links(&mut past, ProgramLinks::of(usize::MAX, 1, queue));
+        lay_program_links(&mut past, (usize::MAX, 1), queue);
         assert_eq!(past.rows().count(), 0, "rows past the address space");
         assert!(past.refused.is_some(), "refused by the plan");
 
         let mut plan = empty_plan();
-        lay_program_links(&mut plan, ProgramLinks::of(3, 1, queue));
+        lay_program_links(&mut plan, (3, 1), queue);
         let laid: alloc::vec::Vec<_> = plan
             .rows()
             .map(|row| (row.name, row.count, row.entry_bytes))
@@ -6405,7 +6585,7 @@ mod tests {
         let lent = lent_program_links(&plan, &AllocatorMemory).expect("a table laid out");
         assert_eq!((lent.rows(), lent.bare(), lent.queue()), (3, 1, queue));
         let mut alone = empty_plan();
-        lay_program_links(&mut alone, ProgramLinks::of(1, 0, queue));
+        lay_program_links(&mut alone, (1, 0), queue);
         assert_eq!(
             alone
                 .rows()
@@ -6428,10 +6608,8 @@ mod tests {
         let shape = PlanShape::listening(0, faces, pending, 1024, &policy);
         let mut plan = ArenaPlan::planned(shape, &limits).expect("the build's limits are laid out");
         if keep {
-            let links = shape
-                .program_links(limits.app_link_queue_bytes())
-                .expect("within the address space");
-            lay_program_links(&mut plan, links);
+            let links = shape.program_links().expect("within the address space");
+            lay_program_links(&mut plan, links, limits.app_link_queue_bytes());
         }
         plan
     }
@@ -6449,12 +6627,12 @@ mod tests {
         let apart = HostPages.link_queues().is_some();
         assert!(apart, "a host's pages give each further link its queue");
         let links = *kept.places().program_links();
-        let queue = links.queue.expect("the build bounds a link's queue");
+        let queue = links.queue().expect("the build bounds a link's queue");
         assert!(
             links.further().0 > 0,
             "CONTROL: the limits admit further links"
         );
-        let table = LentQueues::parted_bytes(links.rows, links.bare, queue)
+        let table = LentQueues::parted_bytes(links.rows.get(), links.bare.get(), queue)
             .and_then(Arena::span)
             .expect("the rows");
         let first = Arena::span(LentQueues::row_bytes(queue)).expect("a queue");
@@ -6497,7 +6675,7 @@ mod tests {
     fn a_plan_lends_its_links_over_an_arena_with_no_further_queue() {
         let queue = Quota::at_most(64);
         let mut plan = empty_plan();
-        lay_program_links(&mut plan, ProgramLinks::of(3, 1, queue));
+        lay_program_links(&mut plan, (3, 1), queue);
         let lent = lent_program_links(&plan, &HostPages).expect("a table laid out");
         assert_eq!((lent.rows(), lent.bare(), lent.queue()), (3, 1, queue));
         assert_eq!(
@@ -6517,7 +6695,7 @@ mod tests {
     #[test]
     fn a_plan_lays_out_a_cell_for_each_udp_port_beside_the_links() {
         let mut alone = empty_plan();
-        alone.transport.links = 3;
+        alone.transport.links = Count(3);
         alone.holding_cells(48).expect("the cells fit");
         assert_eq!(
             alone.rows().next().map(|row| row.count),
@@ -6526,7 +6704,7 @@ mod tests {
         );
 
         let mut plan = empty_plan();
-        plan.transport.links = 3;
+        plan.transport.links = Count(3);
         plan.transport.udp_ports = 2;
         plan.holding_cells(48).expect("the cells fit");
         assert_eq!(plan.rows().next().map(|row| row.count), Some(5));
@@ -6541,7 +6719,7 @@ mod tests {
     #[test]
     fn a_plan_lays_out_no_cell_for_links_written_in_their_rows() {
         let mut cells = empty_plan();
-        cells.transport.links = 3;
+        cells.transport.links = Count(3);
         cells.lay_cells(48, false);
         assert_eq!(
             cells.rows().next().map(|row| row.count),
@@ -6550,10 +6728,10 @@ mod tests {
         );
 
         let mut in_place = empty_plan();
-        in_place.transport.links = 3;
+        in_place.transport.links = Count(3);
         in_place.lay_cells(48, true);
         assert_eq!(in_place.rows().count(), 0, "no table");
-        assert_eq!(in_place.transport.cell_bytes, 0, "no cell's bytes");
+        assert!(in_place.transport.cell_bytes.is_none(), "no cell's bytes");
     }
 
     /// A plan whose links are written in their faces' rows and whose session listens on `udp/`
@@ -6563,7 +6741,7 @@ mod tests {
     #[test]
     fn a_plan_whose_links_lie_in_their_rows_lays_out_the_ports_cells_alone() {
         let mut plan = empty_plan();
-        plan.transport.links = 3;
+        plan.transport.links = Count(3);
         plan.transport.udp_ports = 2;
         plan.lay_cells(48, true);
         assert_eq!(plan.rows().next().map(|row| row.count), Some(2));
@@ -6580,10 +6758,10 @@ mod tests {
         let links = || {
             let mut plan = empty_plan();
             plan.lay_table_records();
-            plan.transport.links = 3;
-            plan.transport.rx_buffers = 1;
-            plan.transport.link_bytes = 16;
-            plan.transport.slot_bytes = 8;
+            plan.transport.links = Count(3);
+            plan.transport.rx_buffers = Count(1);
+            plan.transport.link_bytes = Count(16);
+            plan.transport.slot_bytes = Count(8);
             plan.transport.rx_at = plan.put(ArenaPart::LinkReceiveBuffers, 1, 16);
             plan.put(ArenaPart::LinkReceiveHeads, 1, CELL_HEAD);
             plan.transport.tx_at = plan.put_table(ArenaPart::LinkTransmitSlots, 3, 8);
@@ -7177,12 +7355,16 @@ mod tests {
             offset_of(&plan, ArenaPart::LinksWake),
             Some(plan.places().links_wake.0)
         );
-        assert_eq!(plan.places().links_wake.1, 72);
+        assert_eq!(plan.places().links_wake.1, Count(72));
         let mut none = plan_of();
         none.lay_links_wake(0);
         assert_eq!(none.settled(), Ok(()));
         assert!(none.rows().all(|row| row.name != ArenaPart::LinksWake));
-        assert_eq!(none.places().links_wake.1, 0, "no place of no bytes");
+        assert_eq!(
+            none.places().links_wake.1,
+            Count::NONE,
+            "no place of no bytes"
+        );
     }
 
     /// Two plans of the same rows differ when one kept a refusal the other did not: a plan's

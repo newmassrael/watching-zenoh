@@ -13,8 +13,8 @@ use wz_session_core::bounded::Arena;
 use super::client_config;
 use super::sim::{IpEngine, Sim, SESSION_HOST};
 use crate::arena::{
-    AllocatorMemory, ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, HeldPlaces, OpenStorage,
-    PlanFrom, SessionArena, ShapeRegion,
+    AllocatorMemory, ArenaMemory, ArenaPlan, ArenaRefused, HeldPlaces, OpenRegions, OpenStorage,
+    PlanFrom, SessionArena,
 };
 use crate::image::{ImageHead, Taken};
 use crate::region::StateRegion;
@@ -83,10 +83,7 @@ impl ArenaMemory for NoMemory {
 
 /// A session of `sim`'s config opened in a block of `memory`, laid out by a region of its shape.
 fn opened_in(sim: &Sim, memory: &'static dyn ArenaMemory) -> EngineHold<IpEngine> {
-    let region: &'static ShapeRegion = Box::leak(Box::new(
-        IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
-            .expect("the engine's places lay out"),
-    ));
+    let regions = region_of(&sim.config());
     IpEngine::open_made_in(
         sim.ip_links(SESSION_HOST),
         sim.clock(),
@@ -96,10 +93,7 @@ fn opened_in(sim: &Sim, memory: &'static dyn ArenaMemory) -> EngineHold<IpEngine
         crate::OpenKeyIds::none(),
         OpenStorage {
             memory,
-            plan: PlanFrom::Regions {
-                regions: region,
-                at: 0,
-            },
+            plan: PlanFrom::Regions { regions, at: 0 },
         },
     )
     .expect("the session opens in its region")
@@ -146,19 +140,13 @@ fn opened_ahead(
     guessed: &crate::tests::Stated,
     memory: &'static dyn ArenaMemory,
 ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
-    let region = |of: &crate::tests::Stated| -> &'static ShapeRegion {
-        Box::leak(Box::new(
-            IpEngine::open_region(region_of(of), HeldPlaces::NONE)
-                .expect("the engine's places lay out"),
-        ))
-    };
     let over = |regions| OpenStorage {
         memory,
         plan: PlanFrom::Regions { regions, at: 0 },
     };
     let rows = IpEngine::ahead_rows(&guessed.limits).expect("a build that takes blocks ahead");
-    let own = region(&config());
-    let mut ahead = IpEngine::take_ahead(&over(region(guessed)), rows);
+    let own = region_of(&config());
+    let mut ahead = IpEngine::take_ahead(&over(region_of(guessed)), rows);
     assert!(ahead.is_some(), "a memory of pages gives one");
     let engine = crate::open_ahead::read_into(&mut ahead, |places| {
         config().open_read_to(places, |input| {
@@ -254,9 +242,11 @@ fn an_open_refused_gives_back_the_block_it_took_ahead() {
     }
 }
 
-/// The region a client of `config`'s own shape and limits lays out.
-fn region_of(config: &crate::tests::Stated) -> ArenaRegion {
-    ArenaRegion::of(config.shape(), config.limits).expect("the client's limits lay a region out")
+/// A set of the one region a client of `config`'s own shape and limits lays out.
+fn region_of(config: &crate::tests::Stated) -> &'static OpenRegions {
+    let set = IpEngine::open_regions(config.limits, [Ok(config.shape())], HeldPlaces::NONE);
+    assert_eq!(set.refused(), None, "the client's limits lay a region out");
+    Box::leak(Box::new(set))
 }
 
 /// The plan of `config`'s own rows.
