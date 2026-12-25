@@ -647,11 +647,12 @@ std::thread_local! {
 }
 
 /// The bytes of a plain Put on a key a declaration names whole, up to the payload's length: what
-/// [`write_plain_put`] writes before that length for `(mapping_id, None, qos)`, laid out by that
-/// writer's layout once, when a publisher's plain way is stated, so a put copies the head and writes only
-/// the length and the payload, and a write with fields in its body copies all of the head but its
-/// last byte, the Put's header, and writes the body. The room is the longest such head: the header, a three-byte id,
-/// the QoS extension's header and its two-byte value, and the Put's header.
+/// [`write_plain_put`] writes before that length for `(mapping_id, None, qos)`, made once, when a
+/// publisher's plain way is stated, and anew for a write that states levels of its own
+/// (`Self::laid`), so a put copies the head and writes only the length and the payload, and a write
+/// with fields in its body copies all of the head but its last byte, the Put's header, and writes
+/// the body. The room is the longest such head: the header, a three-byte id, the QoS extension's
+/// header and its two-byte value, and the Put's header.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PutHead {
@@ -673,16 +674,60 @@ impl KeptHead {
     /// This head for a Put that states the QoS byte `qos` of its own, `None` for one that states
     /// none: on the same declaration, laid by the one layout every head is. It stays a head judged:
     /// what the judgement reads of the QoS is that the head carries the Put's.
-    // Out of line: a Put of its entity's own QoS, which is sent the head as kept, holds none of it.
-    #[inline(never)]
-    pub fn riding(self, qos: Option<crate::sample::QosLevel>) -> Option<Self> {
-        PutHead::new(self.0.id, qos.unwrap_or(crate::sample::QosLevel::DEFAULT)).map(Self)
+    #[must_use]
+    pub fn riding(self, qos: Option<crate::sample::QosLevel>) -> Self {
+        let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
+        Self(PutHead::laid(self.0.id, qos))
     }
 }
 
 /// The room of a [`PutHead`].
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const PUT_HEAD_ROOM: usize = 8;
+
+// Every part at its longest fits: the header, the id, the QoS extension's header and its value, and
+// the Put's header.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+const _: () = assert!(
+    3 + (short_vle(crate::wire_id::ExprId::MAX).1 + short_vle(0xff).1) as usize == PUT_HEAD_ROOM
+);
+
+/// A head's bytes joined in a word, the first the lowest, and how many they are.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[derive(Clone, Copy)]
+struct HeadWord {
+    bytes: u64,
+    len: u8,
+}
+
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+impl HeadWord {
+    const EMPTY: Self = Self { bytes: 0, len: 0 };
+
+    /// These and after them the `len` bytes of `value`.
+    #[inline(always)]
+    fn then(self, (value, len): (u32, u8)) -> Self {
+        let at = u32::from(self.len).wrapping_mul(u8::BITS);
+        Self {
+            bytes: self.bytes | u64::from(value).wrapping_shl(at),
+            len: self.len.wrapping_add(len),
+        }
+    }
+}
+
+/// `value` as a VLE, its bytes joined in a word the first the lowest, and how many they are.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[inline(always)]
+const fn short_vle(value: u16) -> (u32, u8) {
+    let value = value as u32;
+    let low = value & 0x7f;
+    let middle = (value >> 7 & 0x7f) << 8;
+    match value {
+        0..=0x7f => (value, 1),
+        0x80..=0x3fff => (low | 0x80 | middle, 2),
+        _ => (low | 0x80 | middle | 0x8000 | value >> 14 << 16, 3),
+    }
+}
 
 /// The first payload length whose VLE takes three bytes, which a [`PutHead`] lays apart from its
 /// word.
@@ -694,9 +739,15 @@ impl PutHead {
     /// The head of a plain Put on declaration `mapping_id` with `qos`; `None` for the id `0`,
     /// which is the literal key, whose text a head does not hold.
     pub fn new(mapping_id: crate::wire_id::ExprId, qos: crate::sample::QosLevel) -> Option<Self> {
-        if mapping_id == 0 {
-            return None;
-        }
+        (mapping_id != 0).then(|| Self::laid(mapping_id, qos))
+    }
+
+    /// [`Self::new`] for a declaration's id: the bytes `lay_push` lays before the length of a Put
+    /// with no field in its body, joined in one word, as each write that states levels of its own
+    /// makes its head anew. The word is the longest head's, eight bytes.
+    // Out of line: a Put of its entity's own QoS, which is sent the head as kept, holds none of it.
+    #[inline(never)]
+    fn laid(mapping_id: crate::wire_id::ExprId, qos: crate::sample::QosLevel) -> Self {
         // A byte that rides no extension is sent as the default one, which is what the send then
         // reads its congestion control and conduit from.
         let qos = if qos_rides(qos) {
@@ -704,33 +755,26 @@ impl PutHead {
         } else {
             crate::sample::QosLevel::DEFAULT
         };
-        // The Push's one layout of the Put with no payload: its last byte is the payload's
-        // length, zero, and what comes before it is the head, so the head is no second
-        // statement of the Put. A head past the room leaves the window short and is no head.
-        let mut laid = [0u8; PUT_HEAD_ROOM + 1];
-        let mut out = Layout::window(&mut laid);
-        lay_push(
-            &mut out,
-            mapping_id,
-            None,
-            true,
-            &crate::byte_run::RunRef::EMPTY,
-            qos,
-            &BodyParts::NONE,
-        )
-        .ok()?;
-        let left = out.left()?;
-        let head_len = laid.len().checked_sub(left)?.checked_sub(1)?;
-        let mut bytes = [0u8; PUT_HEAD_ROOM];
-        bytes
-            .get_mut(..head_len)?
-            .copy_from_slice(laid.get(..head_len)?);
-        Some(Self {
-            bytes,
-            len: u8::try_from(head_len).ok()?,
+        let rides = qos_rides(qos);
+        let header = chained(
+            wz_codecs::wire_const::N_MID_PUSH | FLAG_PUSH_M,
+            usize::from(rides),
+        );
+        let mut head = HeadWord::EMPTY
+            .then((u32::from(header), 1))
+            .then(short_vle(mapping_id));
+        if rides {
+            head = head
+                .then((u32::from(QOS_EXT_HEADER), 1))
+                .then(short_vle(u16::from(qos.raw)));
+        }
+        let HeadWord { bytes, len } = head.then((u32::from(PUT_HEADER), 1));
+        Self {
+            bytes: bytes.to_le_bytes(),
+            len,
             id: mapping_id,
             qos,
-        })
+        }
     }
 
     /// The head's bytes as one word and how many of them are the head's, for a holder that keeps a
@@ -1246,7 +1290,7 @@ mod tests {
                     .map(Some)
                     .chain([None])
                 {
-                    let head = kept.riding(own).expect("a declared id");
+                    let head = kept.riding(own);
                     let qos = own.unwrap_or(QosLevel::DEFAULT);
                     assert_eq!(
                         written(&|out| head.0.write(out, &payload).map(|_| ())),

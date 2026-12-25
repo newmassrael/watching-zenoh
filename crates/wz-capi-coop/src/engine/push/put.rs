@@ -2425,7 +2425,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let head = kept.head()?;
         Some(match way {
             None => (named, head, kept.send()),
-            Some(way) => (named, head.riding(way.qos)?, way.send()),
+            Some(way) => (named, head.riding(way.qos), way.send()),
         })
     }
 
