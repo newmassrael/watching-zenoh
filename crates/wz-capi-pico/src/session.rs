@@ -6509,6 +6509,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             gossip: None,
             // zenoh-pico's sessions forward between none of their faces.
             node: None,
+            node_at_south: None,
             // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
             // lean transport.
             transport_mode: None,

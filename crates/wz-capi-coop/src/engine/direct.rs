@@ -12587,7 +12587,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The router's tick and its offer of what it holds run with no face's slot held, as its
         // writes of a face's records' legs take each face's send place.
         #[cfg(feature = "router")]
-        self.carry_router(served.router);
+        {
+            if served.router.becomes {
+                self.become_node();
+            }
+            self.carry_router(served.router);
+        }
         if let (Some(started_ms), true) = (jobs_due_ms, read.is_ok()) {
             self.run_due_tickers(started_ms);
         }
@@ -14490,6 +14495,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let gets_ended = self.ended_gets(core);
         #[cfg(feature = "router")]
         let mut up = Self::link_up(core, face);
+        #[cfg(feature = "router")]
+        if brought_up || !up {
+            self.hold_first_south(core, face, up, now_us);
+        }
         // Let go of before what the look came to is carried out: a turn of the replay takes the
         // place again.
         #[cfg(wz_place_waits)]
@@ -14773,10 +14782,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the session's record of `face` holds its link up (`LinkPhase::Up`), read under the
     /// session's lock `core`: what the engine's router holds a face's link by.
     #[cfg(feature = "router")]
-    fn link_up(core: &EngineState<L, C, Abi>, face: &DirectFace<L, C, Abi>) -> bool {
+    pub(super) fn link_up(core: &EngineState<L, C, Abi>, face: &DirectFace<L, C, Abi>) -> bool {
         core.faces
             .face(face.at())
             .is_some_and(|place| matches!(place.life.phase(), LinkPhase::Up))
+    }
+
+    /// `f` over every face a read turns with the read slot of each held, so no read of any runs beside
+    /// it: called in the reader's seat, with none of them held by the caller. A slot a read that stood
+    /// up holds still is waited for where `waits`; elsewhere nothing is made and `None` answers.
+    #[cfg(feature = "router")]
+    pub(super) fn with_faces_lent<U>(
+        &self,
+        waits: bool,
+        f: impl FnOnce(&[&DirectFace<L, C, Abi>]) -> U,
+    ) -> Option<U> {
+        #[cfg(test)]
+        if !waits && self.takes.lends_no_slot.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (mut faces, mut slots) = (Vec::new(), Vec::new());
+        for face in self.turned() {
+            #[cfg(wz_leaders)]
+            let slot = if waits {
+                face.hold_slot()
+            } else {
+                face.try_slot()?
+            };
+            // The seat is every slot's guard where one reader reads.
+            #[cfg(not(wz_leaders))]
+            let slot = {
+                let _ = waits;
+                face.hold_slot()
+            };
+            slots.push(slot);
+            faces.push(face);
+        }
+        Some(f(&faces))
     }
 
     /// Hand the engine's router `face`'s link where it is up, as a look of the face does, its caller

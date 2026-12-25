@@ -7,6 +7,8 @@
 //! router sends goes through the other face's own send place to the client at its end, whose
 //! subscriber hears it.
 
+mod becomes;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 

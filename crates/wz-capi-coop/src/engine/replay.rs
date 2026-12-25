@@ -952,6 +952,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(feature = "router")]
     fn quiet_replays(&mut self);
 
+    /// What the peer of the face at `at` holds of the session, as it was told it: the entities, the
+    /// interests asked of it, and whether it was told the end of the session's initial
+    /// declarations, for the router that goes on from it (`FaceRouter::go_on_from`).
+    #[cfg(feature = "router")]
+    fn held_by_peer(&self, at: usize) -> wz_router_core::router_forward::HeldByPeer;
+
     /// The link of the face at `at` has been established: begin to tell its peer what the session
     /// holds, and send the first turn of it through `legs` ([`Self::transfer`]); what that turn
     /// leaves of the link. A build that writes plans begins the replay under the lock and makes the turn apart
@@ -1347,6 +1353,63 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "router")]
+    fn held_by_peer(&self, at: usize) -> wz_router_core::router_forward::HeldByPeer {
+        use wz_router_core::router_forward::{HeldByPeer, HeldDeclaration, HeldKind};
+        let mut held = HeldByPeer::default();
+        let Some(place) = self.faces.face(at) else {
+            return held;
+        };
+        held.ended = !place.replay.owes_end();
+        let asks = place.replay.asks();
+        super::tables(&self.app).each_told_to::<Delta<'_>>(at, &mut |row, said| {
+            if !asks.asked(row, &said) {
+                return;
+            }
+            let kind_of = |kind: DeclaredKind, complete: bool| match kind {
+                DeclaredKind::Subscriber => HeldKind::Subscriber,
+                DeclaredKind::Queryable => HeldKind::Queryable { complete },
+                DeclaredKind::Token => HeldKind::Token,
+            };
+            match said {
+                Change::Entity {
+                    kind,
+                    id,
+                    key,
+                    complete,
+                    ..
+                } => held.declared.push(HeldDeclaration {
+                    kind: kind_of(kind, complete),
+                    id: u64::from(id),
+                    keyexpr: Some(key.text().to_owned()),
+                }),
+                Change::EntityGone { kind, id, .. } => held.declared.push(HeldDeclaration {
+                    kind: kind_of(kind, false),
+                    id: u64::from(id),
+                    keyexpr: None,
+                }),
+                #[cfg(not(feature = "group"))]
+                Change::Interest(asked) => held.asked.push(u64::from(asked.id)),
+                #[cfg(feature = "group")]
+                Change::Filter { links, .. } => {
+                    held.asked.extend(links.map(|asked| u64::from(asked.id)));
+                }
+                #[cfg(feature = "liveliness")]
+                Change::Ask { id, .. } => held.asked.push(u64::from(id)),
+                #[cfg(not(feature = "group"))]
+                Change::InterestEnds { id } => held.asked.push(id),
+                #[cfg(feature = "group")]
+                Change::InterestEnds { id, links, .. } => held.asked.extend(links.then_some(id)),
+                // A name of a key ends with the link and takes no number of an entity's.
+                Change::Keyexpr(..)
+                | Change::KeyexprGone(_)
+                | Change::Unnamed
+                | Change::Final(_) => {}
+            }
+        });
+        held
+    }
+
+    #[cfg(feature = "router")]
     fn quiet_replays(&mut self) {
         let faces = self.engine.transport.links.places_mut(&mut self.faces);
         for (_, held) in faces.placed_mut() {
@@ -1372,7 +1435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn started_replay(&mut self, at: usize, now_ms: u64) -> Option<&mut Replay> {
         #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
+        if !self.engine.tells_faces() {
             // The router tells the peer what it declares for the session from here on.
             #[cfg(feature = "link-loss-detail")]
             if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
@@ -1395,7 +1458,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg_attr(wz_told_at_once, inline(never))]
     fn transfer(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd {
         #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
+        if !self.engine.tells_faces() {
             return TurnEnd::Kept;
         }
         // A turn writes what the face is owed.
@@ -1723,9 +1786,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(not(wz_told_at_once))]
     fn owes_changes(&self, at: usize) -> bool {
-        // The router speaks for the session on its faces, so the session owes their peers nothing.
+        // The router tells the faces' peers for the session, so the session owes them nothing.
         #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
+        if !self.engine.tells_faces() {
             return false;
         }
         let Some(place) = self.faces.face(at) else {
@@ -1743,7 +1806,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(all(not(wz_told_at_once), any(feature = "push", feature = "query")))]
     fn names_on(&self, at: usize, id: ExprId) -> bool {
-        if id == 0 || !self.owes_changes(at) {
+        // While the session's router is made the faces' peers are told nothing more, and the session
+        // writes to them still: what each was told is read of any of them.
+        #[cfg(feature = "router")]
+        let stands_still = self.engine.hushed;
+        #[cfg(not(feature = "router"))]
+        let stands_still = false;
+        if id == 0 || !(stands_still || self.owes_changes(at)) {
             return true;
         }
         let Some(place) = self.faces.face(at) else {
