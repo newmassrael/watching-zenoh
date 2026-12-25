@@ -776,10 +776,9 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_set_lends");
     }
     // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
-    // (`get-legs-by-face`; a count of Finals reads no face), the tokens' history and the synced
-    // event. A Push reads its peer's class and link in the lend that finds its face.
+    // (`get-legs-by-face`; a count of Finals reads no face) and the synced event. A Push reads its
+    // peer's class and link in the lend that finds its face.
     if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
-        || set("CARGO_FEATURE_LIVELINESS")
         || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
     {
         println!("cargo:rustc-cfg=wz_face_set_reads");

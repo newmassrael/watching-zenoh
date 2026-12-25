@@ -208,7 +208,7 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>, call: Opti
 }
 
 /// A reading of a get's row taken before its holders folded into it, in one form of the build: the
-/// pointer's bits, the row's feature columns ([`row_form`]) and the row's bytes less its legs and
+/// pointer's bits, the row's feature columns (`row_form`) and the row's bytes less its legs and
 /// its key, whose widths the build's configuration sets.
 pub type GetRowReading = (u32, u8, usize);
 

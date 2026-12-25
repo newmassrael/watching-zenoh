@@ -1028,6 +1028,9 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InlineKeys;
 
+// SAFETY: a type of no bytes is valid at any, and drops nothing.
+unsafe impl ZeroEmpty for InlineKeys {}
+
 #[cfg(feature = "alloc")]
 impl ByteBacking for Vec<u8> {
     fn as_bytes(&self) -> &[u8] {

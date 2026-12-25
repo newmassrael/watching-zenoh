@@ -125,9 +125,31 @@ pub trait DeclSink {
     /// observers leaves the build.
     const OBSERVES: bool = true;
 
+    /// The observer the holder of a table of these keeps of its own ([`OwnDeclSink`]): `()` where
+    /// it has none.
+    type Own: OwnDeclSink;
+
     /// Observe one inbound peer declaration. The [`DeclView`] is borrowed
     /// for the duration of the call only.
     fn on_declared(&mut self, decl: &dyn DeclView);
+}
+
+/// The observer a table's holder keeps of its own: told each declaration ahead of the installed
+/// observers, from a place in the table and no row of its list. An engine that watched by an
+/// installed observer would take one of the application's [`caps::MAX_DECL_OBSERVERS`], go without
+/// where they were spent, and write the rows' memory at every open.
+pub trait OwnDeclSink: Default + crate::bounded::ZeroEmpty {
+    /// Whether the holder has one, so that a table of none builds no view to tell it.
+    const TOLD: bool;
+
+    /// As [`DeclSink::on_declared`].
+    fn on_declared(&mut self, decl: &dyn DeclView);
+}
+
+impl OwnDeclSink for () {
+    const TOLD: bool = false;
+
+    fn on_declared(&mut self, _decl: &dyn DeclView) {}
 }
 
 /// Undeclaration sink: the seam a remote-declaration registry fans
@@ -491,6 +513,8 @@ impl BoxedDeclSink {
 
 #[cfg(feature = "alloc")]
 impl DeclSink for BoxedDeclSink {
+    type Own = ();
+
     fn on_declared(&mut self, decl: &dyn DeclView) {
         (self.inner)(decl)
     }
@@ -613,6 +637,8 @@ mod tests {
     }
 
     impl DeclSink for CountingDeclSink {
+        type Own = ();
+
         fn on_declared(&mut self, decl: &dyn DeclView) {
             self.decls += 1;
             self.last_id = decl.id();
@@ -667,6 +693,8 @@ mod tests {
 
         struct CountDecl(Arc<AtomicUsize>);
         impl DeclSink for CountDecl {
+            type Own = ();
+
             fn on_declared(&mut self, _d: &dyn DeclView) {
                 self.0.fetch_add(1, Ordering::SeqCst);
             }
@@ -712,6 +740,8 @@ mod tests {
 
         struct CountDecl(Arc<AtomicUsize>);
         impl DeclSink for CountDecl {
+            type Own = ();
+
             fn on_declared(&mut self, _d: &dyn DeclView) {
                 self.0.fetch_add(1, Ordering::SeqCst);
             }
@@ -922,6 +952,8 @@ mod tests {
     struct Dropped(std::rc::Rc<core::cell::Cell<usize>>);
 
     impl DeclSink for Dropped {
+        type Own = ();
+
         fn on_declared(&mut self, _decl: &dyn DeclView) {}
     }
 

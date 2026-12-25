@@ -412,7 +412,8 @@ pub mod app_link;
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
-    not(feature = "session-slot")
+    not(feature = "session-slot"),
+    target_has_atomic = "ptr"
 ))]
 pub mod either_links;
 

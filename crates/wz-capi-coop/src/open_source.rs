@@ -181,7 +181,7 @@ impl OpenEndpoints<'_> {
     /// by its role and its row of its role's list. The open judges them as a stage of their own,
     /// before its session's image is taken and before the frame that takes it, so no reading of a
     /// text lies under the open's lend; the lend answers what was found where the rows are counted
-    /// ([`Self::admit`]).
+    /// (`Self::admit`).
     // Out of line: the caller's frame holds what was found and nothing of the reading.
     #[inline(never)]
     pub fn judge(&self, #[cfg(feature = "link-settings")] batch: u16) -> JudgedTexts {
