@@ -14,7 +14,7 @@ use wz_conformance_lt::clock::instant_of;
 
 use crate::catalog::tests::{environment, pics};
 use crate::catalog::{cases, prepare};
-use crate::{At, Cancel, Clock, Outcome, Over, Record, Verdict};
+use crate::{At, Cancel, Clock, ComponentEnd, Outcome, Over, Record, Verdict};
 
 use super::*;
 
@@ -59,6 +59,10 @@ enum Fault {
     TakesRepeated,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
+    /// It takes what the first write of a batch held for the whole batch.
+    TakesFirstWrite,
+    /// It gives the messages of a Frame from the last to the first.
+    GivesLastFirst,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
     /// A chunk `**` of its key expressions matches at least one chunk.
@@ -138,6 +142,8 @@ struct Implementation {
     taken: u8,
     /// The bytes of the Fragments of a message that has not ended.
     fragments: Vec<u8>,
+    /// The octets the first write of the next batch holds, where it leaves as two.
+    first_write: Option<usize>,
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
@@ -296,6 +302,40 @@ impl Implementation {
         self.frames(now, &message);
         if self.fault == Fault::AnswersTwice {
             self.frames(now, &message);
+        }
+    }
+
+    /// The octets of the first of the Pushes on a key written whole that `messages` holds.
+    fn length_of_push(messages: &[u8]) -> usize {
+        let body = 3 + usize::from(messages[2]);
+        let payload = messages[body + 1];
+        assert!(payload < 0x80, "a payload of a one-byte length");
+        body + 2 + usize::from(payload)
+    }
+
+    /// Takes the Frame of two Pushes `messages`, whose batch must have left as two writes, the
+    /// first of which ended inside the second Push.
+    fn takes_two(&mut self, messages: &[u8], now: Instant) {
+        // The batch's length and the Frame's header and number.
+        const BEFORE: usize = 4;
+        let first = self.first_write.take().expect("a batch in two writes");
+        let second = Self::length_of_push(messages);
+        assert_eq!(
+            second + Self::length_of_push(&messages[second..]),
+            messages.len()
+        );
+        assert!((BEFORE + second + 1..BEFORE + messages.len()).contains(&first));
+        let (one, other) = messages.split_at(second);
+        match self.fault {
+            Fault::TakesFirstWrite => self.takes(one, now),
+            Fault::GivesLastFirst => {
+                self.takes(other, now);
+                self.takes(one, now);
+            }
+            _ => {
+                self.takes(one, now);
+                self.takes(other, now);
+            }
         }
     }
 
@@ -628,6 +668,10 @@ impl Implementation {
             FRAME | FRAGMENT if message[1] == self.taken && self.fault != Fault::TakesRepeated => {
                 return;
             }
+            FRAME if self.first_write.is_some() => {
+                self.taken = message[1];
+                return self.takes_two(&message[2..], now);
+            }
             FRAME => {
                 self.taken = message[1];
                 return self.takes(&message[2..], now);
@@ -706,8 +750,17 @@ fn text(text: &str) -> Vec<u8> {
 
 impl SystemAdapter for Implementation {
     fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
-        let Crossing::Octets { octets, .. } = crossing else {
-            panic!("a message of a codec crosses as its octets");
+        let octets = match crossing {
+            Crossing::Octets { octets, .. } => octets,
+            Crossing::Value(message) => {
+                assert_eq!(
+                    system_port, "ac",
+                    "a message of a codec crosses as its octets"
+                );
+                let split = (control::control("ac".to_string()).split_of)(message);
+                self.first_write = Some(usize::from(split.expect("a split").first_octets));
+                return;
+            }
         };
         match system_port {
             "ut" => self.told(octets, now),
@@ -765,6 +818,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         queries: Vec::new(),
         taken: 0,
         fragments: Vec::new(),
+        first_write: None,
     };
     let codecs = case.test_case.codecs;
     let recorder = RecordingAdapter::wrapping(Box::new(implementation), codecs);
@@ -853,6 +907,20 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
         &[
             (Fault::None, Verdict::Pass),
             (Fault::TakesMandatory, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-BATCH-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::TakesFirstWrite, Verdict::Fail),
+            (Fault::GivesLastFirst, Verdict::Fail),
+            (Fault::GivesTwice, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],
@@ -1064,6 +1132,39 @@ fn a_run_asks_the_upper_tester_to_reset_before_it_ends() {
     }
 }
 
+/// `crate::execute` holds a send that has no link yet against the test system.
+#[test]
+fn a_case_sends_on_a_link_it_does_not_dial_once_something_arrived_on_it() {
+    for (id, faults) in VERDICTS {
+        if prepared(id).links()[0].end == ComponentEnd::Dials {
+            continue;
+        }
+        for (fault, _) in *faults {
+            let result = run(id, *fault);
+            let first = result
+                .records
+                .iter()
+                .find_map(|record| match &record.event {
+                    TestLogEvent::MessageSent { port, .. } if port == "link" => Some(false),
+                    TestLogEvent::MessageDetected { port, .. } if port == "link" => Some(true),
+                    _ => None,
+                });
+            assert_ne!(first, Some(false), "{id} {fault:?}");
+        }
+    }
+}
+
+#[test]
+fn a_link_has_the_control_port_of_its_component() {
+    let control = |id: &str| {
+        let case = executable(&prepared(id)).unwrap();
+        let control = case.links[0].control.as_ref();
+        control.map(|control| control.port.clone())
+    };
+    assert_eq!(control("TP-BATCH-1").as_deref(), Some("ac"));
+    assert_eq!(control("TP-SN-1"), None);
+}
+
 #[test]
 fn an_id_of_a_request_past_the_agreed_resolution_fails() {
     let mut pics = pics("pico");
@@ -1166,6 +1267,17 @@ fn a_message_of_a_record_is_a_codec_s_octets() {
         refused.reason().contains("recorded as its octets"),
         "{refused}"
     );
+    assert!(input("link", "none", &value).is_err());
+    let closed = |text: &str| {
+        let value = TracePayload::Value(json::parse(text).unwrap());
+        input("ac", control::LINK_CLOSED, &value)
+    };
+    let read = closed(r#"{"how":"eof"}"#);
+    let of_schema =
+        matches!(&read, Ok(Crossing::Value(read)) if read.type_name() == "ac_link_closed");
+    assert!(of_schema, "{read:?}");
+    assert!(closed(r#"{"how":"other"}"#).is_err());
+    assert!(input("ac", control::LINK_CLOSED, &octets).is_err());
     assert!(decode("none", &[]).is_none());
     assert!(decode("stream_batch", &[1]).unwrap().is_err());
     let read = decode("stream_batch", &[0, 0]).unwrap().unwrap();
