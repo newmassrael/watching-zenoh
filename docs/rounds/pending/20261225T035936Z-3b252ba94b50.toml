@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+No test of the session core compiled in the build of the fixed-memory client that gets. Two tests read the options an entity's facts are sent with, which exist where there is an allocator and which the tests did not say; and two helpers were built where nothing calls them, which a build that refuses warnings refuses. Its 2204 tests compile and are counted again.
+'''
+changes = '''
+- wz-session-core, src/session_tables/tests.rs: two tests name alloc
+- src/declare/remote.rs: Reads::every is built with alloc, where its callers are
+- src/inbound.rs: the test helper control_read_of is built where a test calls it
+'''
+verification = '''
+- In the fixed-memory client's form: 291 of the modules touched passed, 0 failed, of 2204 tests
+- clippy 0: the default form, every feature, the library's form, the JOIN unit's form with no allocator, and the library target of the client's form
+- Not clean, and not of this change: two integration test files of the crate do not compile in the client's form, which no lane builds
+'''
+carry = '''
+- None
+'''
