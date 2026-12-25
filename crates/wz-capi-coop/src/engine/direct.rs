@@ -18139,17 +18139,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group.count_told();
             let plan = slot.plan();
             let entries = (0..plan::PLAN_ENTRIES).filter(|index| leg.entries & (1 << index) != 0);
-            for told in entries.filter_map(|index| plan.entry(index)) {
-                match told.delta(plan) {
-                    Some(change) => group.tell(&change),
-                    #[cfg(feature = "queryable")]
-                    None => {
-                        if let Some(own) = own {
-                            own.answer_group(group);
-                        }
-                    }
-                    #[cfg(not(feature = "queryable"))]
-                    None => {}
+            for index in entries {
+                if let Some(change) = plan.entry(index) {
+                    group.tell(&super::replay::told_back(change, plan));
+                }
+                #[cfg(feature = "queryable")]
+                if let Some(own) = own.filter(|_| plan.is_own(index)) {
+                    own.answer_group(group);
                 }
             }
         }

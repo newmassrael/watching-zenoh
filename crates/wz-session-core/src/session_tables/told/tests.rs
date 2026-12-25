@@ -990,12 +990,16 @@ fn what_a_face_is_told_is_read_off_the_rows() {
 /// What a destination other than a face is told of a declaration (a group, an Interest's answer)
 /// is read off the row by the reader the walk of what a face is owed reads it by: for each row the
 /// walk hands, `declared_as` answers what the walk handed with it; an entity of the session's own
-/// traffic, which the walk passes over, and a row that went answer nothing. The CONTROL is the walk
-/// itself. Turned red by `declared_as` reading a row otherwise than `next_declared` reads it, or
+/// traffic, which the walk passes over, and a row that went answer nothing. A face told a row as it
+/// is made (`told_as`) is told what the walk hands of it, and nothing of a row the walk passes
+/// over, a filter that asks the groups alone among them. The CONTROL is the walk itself. Turned red
+/// by a row told in place that the walk passes over (`SessionTables::told_links`), by `declared_as` reading a row otherwise than `next_declared` reads it, or
 /// answering an entity told to no peer.
 #[test]
 #[cfg(feature = "declare-subscriber")]
 fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
+    use crate::session_tables::{FilterAsk, FilterNumber};
+
     let mut tables = faces_up();
     let key = declare_key(&mut tables, "demo/read");
     let sub = subscribe(&mut tables, "demo/read/a");
@@ -1008,6 +1012,29 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
             0,
         )
         .expect("a row");
+    let quiet = FilterAsk {
+        plane: Plane::Subscribers,
+        key: "demo/read/quiet",
+        count_local: false,
+        count_peers: true,
+        schema: None,
+        entity: 0,
+        word: 0,
+        timeout_ms: 0,
+        #[cfg(feature = "publish-statements")]
+        node: None,
+        #[cfg(feature = "alloc")]
+        plain: None,
+    };
+    let quiet = tables
+        .put_entity_filter(
+            quiet,
+            FilterNumber::Names,
+            KeyForm::default(),
+            RowLinks::ANY,
+        )
+        .expect("a filter that asks the groups alone")
+        .row;
     {
         let mut from = 0;
         let mut walked = std::vec::Vec::new();
@@ -1030,8 +1057,24 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
                 sub_row(&sub),
                 DeclaredRow::of(filter.handle)
             ],
-            "CONTROL: the walk passes over the entity of the session's own traffic"
+            "CONTROL: the walk passes over the entity of the session's own traffic and the filter \
+             that asks no peer"
         );
+        assert!(
+            matches!(
+                tables.declared_as::<Said<'_>>(quiet, Telling::AsMade),
+                Some(Said::Groups(..))
+            ),
+            "CONTROL: the groups are asked by it"
+        );
+        for row in rows.iter().copied().chain([sub_row(&own), quiet]) {
+            let handed = walked.iter().find(|(walked, _)| *walked == row);
+            assert_eq!(
+                tables.told_as::<Said<'_>>(row, LINK, Telling::AsMade),
+                handed.and_then(|(_, said)| *said),
+                "{row:?} told as it is made and by the walk"
+            );
+        }
         for (row, said) in &walked {
             assert!(said.is_some(), "CONTROL: {row:?} tells a face something");
             assert_eq!(

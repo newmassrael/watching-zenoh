@@ -709,62 +709,70 @@ mod tests {
         HandedLegs::over(cells, legs)
     }
 
-    /// A table of the atomic hold keeps each publish for a sender on another thread, which gives
-    /// its place back by dropping the leg while the table keeps the next publishes: a place the
-    /// sender still holds is never kept into, and the sender reads the payload that was kept. Turned
-    /// red by a keep that claims a cell its flag marks held, or a drop that frees the place before
-    /// the sender is done with it.
-    #[test]
-    fn an_atomic_table_never_keeps_into_a_place_its_sender_on_another_thread_holds() {
-        use core::sync::atomic::AtomicBool;
-        use std::collections::BTreeSet;
-        use std::sync::{mpsc, Mutex};
+    /// A table beside the sender of its publishes, in every schedule and every store each step may
+    /// read that the model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize as Seen, Ordering};
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicBool;
+        use wz_host_sync::model::{check, scope, switch_point};
 
-        const PUBLISHES: u64 = 20_000;
-        let mut arena = arena(1 << 14);
-        let cells = arena
-            .lend_byte_cells_of::<AtomicBool>(32, 2)
-            .expect("the arena holds the places");
-        let legs = arena.lend(2).expect("the arena holds the rows");
-        let mut handed = HandedLegs::<WORDS, AtomicBool>::over(cells, legs);
-        let held = Mutex::new(BTreeSet::new());
-        std::thread::scope(|scope| {
-            let (sent, send) = mpsc::sync_channel::<(HandedLeg<WORDS, AtomicBool>, [u8; 8])>(4);
-            let held = &held;
-            scope.spawn(move || {
-                for (leg, stamp) in send {
-                    assert_eq!(leg.payload(), &stamp[..], "the sender reads what was kept");
-                    let at = leg.payload().as_ptr() as usize;
-                    assert!(
-                        held.lock().expect("held").remove(&at),
-                        "a place it was sent"
-                    );
-                    drop(leg);
-                }
+        /// A table of the atomic hold keeps each publish for a sender on another thread, which
+        /// gives its place back by dropping the leg while the table keeps the next publishes: a
+        /// place the sender still holds is never kept into, so the sender reads the payload that
+        /// was kept for as long as it holds it. The CONTROLs are that a keep beside the sender was
+        /// refused in some schedule and took a place given back in another. Turned red by a keep
+        /// that claims a cell its flag marks held, or a drop that frees the place before the
+        /// sender is done with it.
+        #[test]
+        fn a_table_never_keeps_into_a_place_its_sender_on_another_thread_holds() {
+            let keeps = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&keeps);
+            check(move || {
+                let mut arena = arena(1 << 12);
+                let cells = arena
+                    .lend_byte_cells_of::<AtomicBool>(32, 2)
+                    .expect("the arena holds the places");
+                let legs = arena.lend(2).expect("the arena holds the rows");
+                let mut handed = HandedLegs::<WORDS, AtomicBool>::over(cells, legs);
+                let mut publish = |stamp: u64| {
+                    handed
+                        .keep(
+                            "demo/a",
+                            &stamp.to_le_bytes(),
+                            &PublishOptions::put(),
+                            FaceSlots::none(0),
+                        )
+                        .then(|| handed.take_first().expect("the publish just kept"))
+                };
+                let first = [0, 1].map(|stamp| publish(stamp).expect("both places are free"));
+                scope(|threads| {
+                    threads.spawn(move || {
+                        for (leg, stamp) in first.into_iter().zip(0u64..) {
+                            assert_eq!(leg.payload(), &stamp.to_le_bytes(), "what was kept");
+                            switch_point();
+                            assert_eq!(leg.payload(), &stamp.to_le_bytes(), "while it is held");
+                            drop(leg);
+                        }
+                    });
+                    for stamp in 2..4u64 {
+                        let leg = publish(stamp);
+                        counted[usize::from(leg.is_some())].fetch_add(1, Ordering::Relaxed);
+                        if let Some(leg) = leg {
+                            assert_eq!(leg.payload(), &stamp.to_le_bytes());
+                        }
+                    }
+                });
+                let again = [4, 5].map(|stamp| publish(stamp).is_some());
+                assert_eq!(again, [true, true], "every place given back");
             });
-            let mut publish = 0u64;
-            while publish < PUBLISHES {
-                let stamp = publish.to_le_bytes();
-                if !handed.keep("demo/a", &stamp, &PublishOptions::put(), FaceSlots::none(0)) {
-                    std::thread::yield_now();
-                    continue;
-                }
-                let leg = handed.take_first().expect("the publish just kept");
-                let at = leg.payload().as_ptr() as usize;
-                assert!(
-                    held.lock().expect("held").insert(at),
-                    "a place kept into while its sender holds it"
-                );
-                sent.send((leg, stamp)).expect("the sender takes it");
-                publish += 1;
-            }
-        });
-        assert!(handed.is_empty());
-        assert!(held.lock().expect("held").is_empty());
-        assert!(
-            handed.keep("demo/a", b"one", &PublishOptions::put(), FaceSlots::none(0)),
-            "every place given back"
-        );
+            assert!(
+                keeps.iter().all(|seen| seen.load(Ordering::Relaxed) > 0),
+                "CONTROL: {keeps:?}"
+            );
+        }
     }
 
     /// A set of one place names it as its only one, in any word, and a set of none, of two in one

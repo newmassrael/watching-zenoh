@@ -640,7 +640,14 @@ for be in "${BACKENDS[@]}"; do
         code_up=$(emit upstream "$be" "$UPSTREAM")
         files_up=$(count_emitted "$WORK/upstream/$be")
         if [[ "$code_up" -ne 0 || "$files_up" -eq 0 ]]; then
-            layer2="up:fail"
+            # Two trees of which one was not written are not compared, so this is no match.
+            layer2="up:fail($code_up)"
+            n_fail=$((n_fail+1))
+            note="${note:+$note; }the upstream fixture did not emit"
+            {
+                echo "verify-codegen: $be, the upstream fixture $UPSTREAM, exit $code_up, $files_up file(s):"
+                cat "$WORK/upstream/$be/.stderr"
+            } >>"$DETAILS"
         elif ! hold_document_digest input "$be" "$in_dir" \
                 || ! hold_document_digest upstream "$be" "$WORK/upstream/$be"; then
             layer2="DIGEST"

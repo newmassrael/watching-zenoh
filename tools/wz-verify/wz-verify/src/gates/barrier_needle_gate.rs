@@ -169,7 +169,8 @@ static MUT_PREFIX: LazyLock<Re> = LazyLock::new(|| re(r"^mut\s+"));
 static PARAM_MUT: LazyLock<Re> = LazyLock::new(|| re(r"^(?:mut\s+)"));
 static BARE_TABLE: LazyLock<Re> = LazyLock::new(|| re(r"&?\s*([A-Za-z_][A-Za-z0-9_]*)"));
 
-/// The patterns built from a name, compiled once per process.
+/// The patterns built from a name, compiled once per run: [`run`] lets them go, since each keeps
+/// its search caches for as long as it lives and a tree has thousands of names.
 static BUILT: LazyLock<Mutex<HashMap<String, Arc<Re>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -2147,6 +2148,10 @@ fn run(corpus: &Corpus) -> Report {
     };
     let read = |rel: &str| producer_literals(corpus, rel);
     let (findings, pop) = grade(&loaded.srcs, &loaded.producers, &loaded.raw_by_path, &read);
+    BUILT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
     report(&findings, &pop)
 }
 
