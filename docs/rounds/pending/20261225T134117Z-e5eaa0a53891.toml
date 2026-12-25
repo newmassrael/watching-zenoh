@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The landing's door lets by a generator the lookup has no key for
+
+The door asks for a kept run of the generator an item changes the inputs of, and read none as a
+refusal. A lookup is given no digest of a product, so it has no key for an action that reads what
+another action makes and finds none of its runs: an item was refused however often its generation
+passed. The door now says that was not asked and leaves the item to the integrator's derive. Which
+action that is, is read from the declaration of the item: an input that meets another's product.
+A submission is judged by main's copy of the door, so the item that makes the first such action
+cannot bring the repair with it, and this lands by itself before it.
+'''
+changes = '''
+- scripts/lib/land_preflight.py: nothing kept of a generator that reads another action's product is said, not refused
+'''
+verification = '''
+- land_preflight selftest: 285 cases, 0 failed, 8 of them new; taking either answer for all generators is red
+- The static and ported gates: 0; land_preflight --tip: 0
+'''
+carry = '''
+- An item whose document such a generator refuses is found by the integrator's derive, not at the door, until bx's lookup is given the products' digests
+'''
