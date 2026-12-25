@@ -12429,6 +12429,62 @@
       "carry_forward_bullets": [
         "Whether the counts pass their rows of 2026-12-19 is not known until a night reads them."
       ]
+    },
+    "Round 7332": {
+      "decision_summary": "A program that asks a session how many messages its links lost pays more than the reference's own answer to the same question: 474 instructions against 427 with threads, and 440 against 263 in one thread. 177 of them were the walk of the faces, the release of the session's lock and the copy of the answer, none of them the counting itself.\n\nThe walk stepped an iterator whose step and whose look for the next held place were each a call, made twice for a session of one link. It is now a loop in the count's own body, and each face's facts are read once where they were read twice.\n\nA hold of the session compares, as it is let go of, what the write filters' verdicts and the session's due are read off. A hold that only reads moves none of it, so it now lets the lock go and compares nothing. In a test build it asserts that nothing moved.\n\nThe answer is written whole where the program's struct is this build's, and through the sized copy where it is not, so an older or a later program's struct is written as before.\n\nNo public door is added and no answer changes.",
+      "changes_bullets": [
+        "wz-session-core src/face_table.rs: each_held, the held places read in the caller's loop",
+        "wz-runtime-coop src/faces.rs: FacePlaces::each_placed over it",
+        "wz-capi-coop src/engine/told.rs, engine/router_role.rs: count_faces in one walk; a session that routes asks for the next face from a place",
+        "wz-capi-coop src/engine.rs: read_live and CoreGuard::let_go_read, a hold that only reads",
+        "wz-capi-pico src/link_facts.rs, src/sized.rs: the answer built once and written in line where the struct is this build's",
+        "tests: the two walks compared with the iterators, both writes of a sized struct, a count that leaves the session free, a read that asks for a publish refused"
+      ],
+      "verification_bullets": [
+        "on be1b4377a3: wz-capi-coop with link-loss-detail and listen, tests::link_facts, 6 passed; wz-runtime-coop with alloc, connectivity and session-unicast, the walk's test, 1 passed",
+        "on 3ce84ee595, the same change but for where two tests stand: wz-capi-coop with every feature, let_go, link_facts, multilink_join, tests::group and links_lost, 187 passed, 2 ignored; wz-capi-pico, sized and link_facts, 14 passed, and 1 in a test binary; wz-session-core face_table, 12 passed",
+        "on be1b4377a3: clippy of wz-capi-coop, all targets and warnings denied, exit 0 in the default form, with every feature, with link-facts, listen and router, and with link-loss-detail and listen. On 3ce84ee595: wz-capi-pico, wz-runtime-coop, wz-session-core and wz-capi-pico-ext, exit 0",
+        "on be1b4377a3: 18 static and ported gates, exit 0",
+        "sizes against main d930f3885d, the steps below this one included: nostd +112, api +880, pdef +856 bytes of flash, RAM 0. The same three totals as before the step: these images have link-facts off and pay nothing for it",
+        "not measured yet: the instructions of the question after the step",
+        "not run: whole suites, anything on Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of the question are to be measured again on this commit. If it still loses to the reference, the reason goes in the judgement table."
+      ]
+    },
+    "Round 7333": {
+      "decision_summary": "- A Push that repeats a kept one is told by the bytes before its body, and now nothing of a body is kept: the first record of a stretch has its body read where it lies, and each one behind it is compared, in the frame, with the record before it. Keeping the header and the encoding cost a lone message whose body begins otherwise two compares and a copy into the kept Push's room, which a stretch of one got nothing back for.",
+      "changes_bullets": [
+        "wz-session-core: `RepeatedPush` compares the front alone; `RepeatedPush::first` reads a stretch's first body and `FrameRepeat::next` each one behind it, by the bytes of the record before",
+        "wz-session-core: an encoding whose id lies in one byte or two and whose schema's length in one is read with no cursor, any other by the codec's reader",
+        "wz-session-core: `SampleCallback::hand_each` takes a `SampleStretch`, a type of its own in place of a closure",
+        "wz-capi-coop, wz-capi-pico: that step is laid always in the loop that calls a C callback, and asked for by one body out of line by every other form of a callback",
+        "gone: `RepeatedPush::turned_by`, the header and the encoding kept behind the front, and the step laid in or called as the compiler weighed it"
+      ],
+      "verification_bullets": [
+        "by name, ran and passed on the tip: the engine's runs of Pushes 22 with advanced and query and 19 in one thread; wz-session-core all features 178; wz-capi-pico with unstable-api 35",
+        "mutants, each turned red by a test: a time or a source left from the record before, the front not compared again, a source with bytes behind its number, a zid of zeros, the second byte of an encoding's id, a let-go owed as a run begins, a machine taken up during a run",
+        "the last two were found by no test and have one each now",
+        "the end of a stretch left untold made the tests run on without end, to 53 GB, and was stopped by the machine: no test's own verdict",
+        "instructions of a receive over the receive buffer's step, with threads: an encoding of eight in turn, one 3,956 to 3,619; a put and a deletion in turn, one 3,449 to 3,224; sixteen plain ones 6,793 to 6,760",
+        "in one thread: sixteen plain ones 6,901 to 6,346; an encoding of eight in turn, sixteen 15,599 to 13,278; every receive of the two forms is under the reference",
+        "first-level misses, twenty receives over twenty link orders: nine fewer than the reference, six not told apart, five more by 8 to 11",
+        "sizes of the whole branch, with the two steps under this one, against 61210ec3352: nostd +64, pdef +400, api +1,344, ship +1,184, static RAM 0",
+        "clippy with warnings denied: 15 forms, rc 0; the static gates rc 0 but the census of public features, which names addressed-tokens of wz-capi-port, not of this branch",
+        "not run: the mutant that forgets which kept Push was found last, the whole suites, the workspace lanes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Sixteen Pushes with a source take 57 instructions more with threads, and sixteen deletions with one 62, in `read_body`; why is not read yet.",
+        "Five of twenty receives miss 8 to 11 lines more than the reference, in the code every receive runs: `take_repeats`, `turn_marked` and `row_turn` here, and the link's two reads beside them.",
+        "The four images' growth over the three steps is unpaid; the bodies are named in the rows rxs-S1 and rxs-B4-1."
+      ]
     }
   },
   "inventory_entries": {
