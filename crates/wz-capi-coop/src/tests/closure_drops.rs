@@ -620,7 +620,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                         .reply_query(
                             row,
                             key,
-                            &AnswerParts::keyed(key, b"one").into(),
+                            &(&AnswerParts::keyed(key, b"one")).into(),
                             wz_session_core::query_sink::ReplyFrom::default(),
                         )
                         .expect("a reply on the query's own key");

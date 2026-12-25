@@ -4852,6 +4852,10 @@ layer_c0_test_discipline() {
     # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
     # fixture repository with a fleet that stands in for the machines.
     _runci_leg postsubmit_forms.selftest -- python3 scripts/lib/postsubmit_forms.py --selftest
+    # How this lane's own legs are judged on main in a few units: that they divide into them, each leg in one, and
+    # that the line bx keeps of a unit names every red gate and reads back.
+    _runci_leg gate_turn.selftest -- python3 scripts/lib/gate_turn.py --selftest
+    _runci_leg gate_turn --after gate_turn.selftest -- python3 scripts/lib/gate_turn.py --check
     # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
     # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
     # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its
@@ -19488,6 +19492,10 @@ layer_c2_cargo_clippy() {
     # it needs the target's standard library alone, which rust-toolchain.toml names.
     _runci_leg windows-serial-clippy -- \
         _c2_cargo clippy -p wz-runtime-posix --features serial --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
+    # The slot profile on Windows, which leaves out the completion port's users with the heap's waits:
+    # an item only they use stands unused in no other form.
+    _runci_leg windows-slot-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --all-features --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings

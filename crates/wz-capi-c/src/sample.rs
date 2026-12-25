@@ -1007,7 +1007,7 @@ mod tests {
                                 );
                                 assert_eq!(
                                     crate::source_info::z_source_info_sn(info),
-                                    expected.sn,
+                                    expected.sn(),
                                     "sample {index}: its source sequence number"
                                 );
                             }

@@ -58,7 +58,9 @@ impl ReplyOut for Rec {
                 .map(|e| (e.packed_id, e.schema.map(|schema| schema.to_vec()))),
             parts.attachment.map(|attachment| attachment.to_vec()),
         ));
-        let source = parts.source_info.map(|si| (si.zid.to_vec(), si.eid, si.sn));
+        let source = parts
+            .source_info
+            .map(|si| (si.zid().to_vec(), si.eid(), si.sn()));
         let time = parts
             .timestamp
             .expect("the cache always stamps a timestamp")

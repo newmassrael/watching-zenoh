@@ -49,6 +49,8 @@ mod init_multilink_reject;
 mod init_qos_link_reject;
 mod init_region_name;
 mod init_syn_version;
+mod joined_links;
+mod joined_links_lent;
 mod lean_unit_in_place;
 mod open_remote_bound;
 mod open_shm_reject;
