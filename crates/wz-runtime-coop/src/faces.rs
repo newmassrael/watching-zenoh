@@ -1048,6 +1048,23 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.leave(NEXT_TELL);
     }
 
+    /// Whether another holder has the place now, a tell then left with it
+    /// ([`Self::tell_reader_or_next`]): what a read asks once it knows it leaves something owed,
+    /// so it waits for that holder ([`ReadFacts::waits_for_place`]) and not for room its link may
+    /// have. A place found free is let go of with nothing told: what is owed waits for room, and
+    /// a wait that finds some brings the read back to a free place.
+    #[must_use = "a read that owes waits for the holder only where its facts say so"]
+    pub fn tell_reader_if_held(&self) -> bool {
+        const { assert!(Self::TELLS) };
+        match self.place.leave(NEXT_TELL) {
+            Some(free) => {
+                self.let_go(free);
+                false
+            }
+            None => true,
+        }
+    }
+
     /// Tell the facts what the read's step of `link`, begun at `mark`, left owed on it
     /// ([`SiteFacts::read_wrote`]), and have `told`, what the read tells of the link next, wait
     /// for the holder of the link's send half where another has it. That holder holds this place
@@ -3617,6 +3634,12 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     where
         K: 'a;
 
+    /// `read` each row that holds a face, with its place, in the order of their places:
+    /// [`Self::placed`] whole, for a walk whose step is worth no call.
+    fn each_placed<'a>(&'a self, read: impl FnMut(usize, &'a PeerLocked<K>))
+    where
+        K: 'a;
+
     /// The rows that hold a face in the order of their places, the dial role's first.
     fn faces<'a>(&'a self) -> impl Iterator<Item = &'a PeerLocked<K>>
     where
@@ -3773,6 +3796,18 @@ where
         Placed {
             held: self.held_places(),
         }
+    }
+
+    #[inline(always)]
+    fn each_placed<'a>(&'a self, mut read: impl FnMut(usize, &'a PeerLocked<K>))
+    where
+        K: 'a,
+    {
+        self.each_held(|at, row| {
+            if row.held {
+                read(at, row);
+            }
+        });
     }
 
     fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerLocked<K>)>
@@ -6706,6 +6741,7 @@ mod tests {
     ) -> UnicastLink {
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 10_000,
+            open_counts: wz_session_core::link_life::OpenCounts::APART,
             redial_ms: core::num::NonZeroU64::new(5),
             dial_look_ms: DIAL_LOOK_MS,
             accept_timeout_ms: 1,
@@ -10727,6 +10763,29 @@ mod tests {
         assert_eq!(wakes(), 2, "a tell made once is not made again");
     }
 
+    /// A read that owes something asks whether a holder has the place: one found held keeps a tell,
+    /// which wakes the reader as the holder lets go, and one found free is left free with nobody
+    /// woken, so the read that waits for its link's room is not brought back at once. Turned red by
+    /// a tell carried out where the place is free, a free place kept held, or a held one answered
+    /// as free (`FaceSite::tell_reader_if_held`).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_read_that_owes_leaves_a_tell_only_with_a_holder() {
+        let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+        let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        let wakes = || told.0.load(Ordering::SeqCst);
+        assert!(site.hold(read_parts(&told)).is_none());
+        assert!(!site.tell_reader_if_held(), "a free place has no holder");
+        assert_eq!(wakes(), 0, "nobody woken for a free place");
+        {
+            let send = site.hold_send().expect("the place is free still");
+            assert!(site.tell_reader_if_held(), "a send holds the place");
+            assert_eq!(wakes(), 0, "nothing told while the holder holds the place");
+            drop(send);
+        }
+        assert_eq!(wakes(), 1, "the reader woken as the holder let go");
+    }
+
     /// Parts of a link whose reader `told` counts, held together.
     #[cfg(any(unix, windows))]
     fn read_parts(told: &alloc::sync::Arc<WakeTally>) -> ReadParts {
@@ -14031,6 +14090,9 @@ mod tests {
         assert!(faces.place_face(1, face(3)).is_ok());
         let placed: Vec<(usize, FaceId)> = faces.placed().map(|(at, face)| (at, face.id)).collect();
         assert_eq!(placed, [(0, 100), (1, 3), (2, 2)]);
+        let mut each = Vec::new();
+        FacePlaces::each_placed(&faces.table, |at, face| each.push((at, face.id)));
+        assert_eq!(each, placed, "the walk read whole");
         assert_eq!(faces.places(), 4);
     }
 

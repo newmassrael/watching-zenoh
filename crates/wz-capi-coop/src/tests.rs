@@ -2955,7 +2955,7 @@ trait DoorPut: SessionApi {
             let kept = if own.is_none() {
                 self.publish_kept(filter, payload, facts)
             } else {
-                self.publish_kept_own(filter, &payload.into(), facts, &own)
+                self.publish_kept_own(filter, &payload.into(), facts, &own.kept())
             };
             if let Some(sent) = kept {
                 return FilteredPut::Sent(sent);
@@ -7853,6 +7853,9 @@ mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod listener_heap;
+// What a listening peer allocates as it becomes a node after its open.
+#[cfg(all(feature = "router", feature = "host-pages"))]
+mod node_heap;
 // What a put sent under promises of its faces' room allocates.
 #[cfg(wz_promises)]
 mod promised_put_heap;

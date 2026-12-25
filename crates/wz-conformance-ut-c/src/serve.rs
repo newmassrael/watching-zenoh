@@ -90,7 +90,40 @@ pub struct WzutIdentity {
     pub statement_holds: bool,
 }
 
-/// `wzut_serve`: listens on `listen_address`, takes one connection of the lower tester and
+/// The address that names the listening socket the program was started with as its standard input:
+/// whoever starts the program binds it, so no port is chosen twice and a connection made before the
+/// program accepts waits in the socket.
+const GIVEN: &str = "-";
+
+/// The socket the lower tester connects to: [`GIVEN`]'s, or one bound to `address`.
+fn listener(address: &str) -> Result<TcpListener, String> {
+    if address == GIVEN {
+        return given_listener();
+    }
+    TcpListener::bind(address).map_err(|e| format!("listen on {address}: {e}"))
+}
+
+#[cfg(unix)]
+fn given_listener() -> Result<TcpListener, String> {
+    socket_of(io::stdin()).map_err(|e| format!("standard input is no listening socket: {e}"))
+}
+
+#[cfg(not(unix))]
+fn given_listener() -> Result<TcpListener, String> {
+    Err("a listening socket as standard input is a Unix program's".into())
+}
+
+/// The socket `descriptor` names, by a descriptor of its own.
+#[cfg(unix)]
+fn socket_of(descriptor: impl std::os::fd::AsFd) -> io::Result<TcpListener> {
+    let listener = TcpListener::from(descriptor.as_fd().try_clone_to_owned()?);
+    // Answers an error for a descriptor that is no socket.
+    listener.local_addr()?;
+    Ok(listener)
+}
+
+/// `wzut_serve`: listens on `listen_address` (or, for `-`, on the listening socket that is the
+/// program's standard input), takes one connection of the lower tester and
 /// answers it with the program's `adapter` until the lower tester closes it, the callbacks' queue
 /// holding `queue_capacity` observations. 0 when the lower tester closed the connection; -1, with
 /// why on stderr, when the arguments are refused or the connection failed.
@@ -151,7 +184,7 @@ unsafe fn serve_c(
     let observer = Arc::new(Observer::new(queue_capacity));
     let adapter = CAdapter::new(functions, identity, Arc::clone(&observer))
         .map_err(|refused| format!("the adapter is refused: {refused:?}"))?;
-    let listener = TcpListener::bind(&address).map_err(|e| format!("listen on {address}: {e}"))?;
+    let listener = listener(&address)?;
     let (mut stream, peer) = listener
         .accept()
         .map_err(|e| format!("accept on {address}: {e}"))?;
@@ -335,6 +368,19 @@ mod tests {
             query_timeout: None,
             payload: None,
         })
+    }
+
+    #[test]
+    fn an_address_that_is_none_is_refused_by_its_name() {
+        let refused = listener("no address").expect_err("refused");
+        assert!(refused.starts_with("listen on no address: "), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_given_and_is_no_socket_is_refused() {
+        let file = std::fs::File::open("/dev/null").expect("open");
+        socket_of(file).expect_err("no socket");
     }
 
     type Run = (Vec<TmpUpperMessage<Heap>>, io::Result<()>, Vec<u64>);

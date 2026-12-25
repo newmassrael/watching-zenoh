@@ -2454,3 +2454,35 @@ change = "Ibdc7351e0a25bb52ba3185ea5a4ae334a7d1104d"
 [[landed]]
 step = "S2Q-14"
 change = "I840f2e8d496db0bc558301321026e2d65524b254"
+
+[[landed]]
+step = "rxs-S2"
+change = "I4f772557d6cdde36440b837a93d04f83863c7ce8"
+
+[[landed]]
+step = "NFC-3c"
+change = "I22ab4536a0ccbfe8e3beb6a17844d43b538743bb"
+
+[[landed]]
+step = "ST-RX3-6"
+change = "Ie0bdbb4eff3ca42f86240d84289d7dbbe8902aa3"
+
+[[landed]]
+step = "ST-RX3-8"
+change = "I85aad18194d3d44b6f03aa814f820104e8a966dc"
+
+[[landed]]
+step = "ST-RX3-9"
+change = "Ib3c1269b8478397eb7bbe820edcf3e7f3c8b809c"
+
+[[landed]]
+step = "LC-9P1d"
+change = "I881af80f077ecbcea8fccd7ec80fa64be5a331e9"
+
+[[landed]]
+step = "LC-K6"
+change = "I7b0e4d2c95fa1863de47c0b5a92f6d3801e7c54b"
+
+[[landed]]
+step = "S2Q-15a"
+change = "I63222ec6c1121f146bd52504fd34df12d138e6bf"
