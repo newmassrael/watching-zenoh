@@ -68,6 +68,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+plan_py="$here/lib/verify_plan.py"
 # shellcheck source=scripts/lib/verify-units.sh
 source "$here/lib/verify-units.sh"
 
@@ -254,6 +255,13 @@ upstream() {
     echo "verify.sh: $lane -- zenoh-pico's tests passed against the library under $sanitizer; log $log"
 }
 
+# The symbolizer the sanitizer's runtime names a report's functions with. Without one the report is
+# addresses alone, which nothing reads once the run's binaries are gone, so the lane refuses to run.
+symbolizer() {
+    type -P llvm-symbolizer ||
+        { echo "verify.sh: no llvm-symbolizer on PATH (a sanitizer's report would name no function)" >&2; exit 2; }
+}
+
 sanitized() {
     local lane="$1" part="$2" sanitizer symbolizer
     shift 2
@@ -262,10 +270,7 @@ sanitized() {
         *) sanitizer=address ;;
     esac
     case "$part" in
-        tests)
-            sanitized_tests "$lane" "$@"
-            return
-            ;;
+        tests) select_args "$@" ;;
         # The C programs are one run of each, zenoh-pico's tests one run of the sets the plan names;
         # nothing of them is named.
         programs | upstream) (($# == 0)) || usage ;;
@@ -273,12 +278,23 @@ sanitized() {
     esac
     symbolizer="$(symbolizer)"
     toolchain rust-src
-    sanitizer_env "$lane" "$symbolizer"
+    # The units are resolved before the sanitizer's flags are set: they are the build's, not the
+    # resolution's.
+    if [[ "$part" == tests ]]; then
+        read_units "$lane" provision "${named[@]}"
+    fi
+    local -x RUSTFLAGS="-Zsanitizer=$sanitizer -Cforce-frame-pointers=yes"
+    local -x TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:external_symbolizer_path=$symbolizer"
+    local -x ASAN_OPTIONS="detect_leaks=0:halt_on_error=1:detect_stack_use_after_return=1:external_symbolizer_path=$symbolizer"
     if [[ "$part" == programs ]]; then
         programs "$lane" "$sanitizer"
-    else
-        upstream "$lane" "$sanitizer"
+        return
     fi
+    if [[ "$part" == upstream ]]; then
+        upstream "$lane" "$sanitizer"
+        return
+    fi
+    test_lane "$lane" cargo "+$channel" test -Zbuild-std --target "$host" --target-dir "$build_home/$lane"
 }
 
 case "${1:-}" in
@@ -289,7 +305,7 @@ case "${1:-}" in
         ;;
     miri)
         shift
-        interpret "$@"
+        bash "$here/verify-miri.sh" "$@"
         ;;
     units)
         (($# == 2)) || usage

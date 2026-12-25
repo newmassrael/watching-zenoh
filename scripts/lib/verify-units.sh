@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# verify-units.sh -- how a lane of the measured verification builds and judges its test units
-# (docs/verification.md): sourced by scripts/verify.sh, whose header says what each lane is, and by
-# scripts/verify-tests.sh, which runs the units alone. A unit of the interpreter or of a sanitizer is
-# keyed by what its program names, and the coverage gate and the C programs name most of the tree.
+# verify-units.sh -- how a lane of the measured verification reads, runs and judges its test units
+# (docs/verification.md). scripts/verify.sh, whose header says what each lane is, and
+# scripts/verify-miri.sh source it, each naming in `plan_py` the program that resolves its units.
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh
@@ -18,7 +17,7 @@ if [[ -n "$budget" && ! "$budget" =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 build_home="$(realpath -m "$WZ_ARTIFACTS/target/verify")"
-plan_py="$repo_root/scripts/lib/verify_plan.py"
+: "${plan_py:?the program that resolves the units}"
 channel=""
 host=""
 unit_lines=()
@@ -66,7 +65,7 @@ read_units() {
         bash "$repo_root/scripts/provision-kconfiglib.sh"
     fi
     if ! listing="$(cd "$repo_root" && plain python3 "$plan_py" --units "$lane")"; then
-        echo "verify.sh: the units of $lane did not resolve (scripts/lib/verify_plan.py)" >&2
+        echo "verify.sh: the units of $lane did not resolve ($plan_py)" >&2
         exit 1
     fi
     mapfile -t unit_lines <<<"$listing"
@@ -147,7 +146,7 @@ run_unit() {
     fi
     if ((passed < least)); then
         echo "verify.sh: FAIL $label -- $passed tests passed, fewer than the $least of its unit in" \
-            "scripts/lib/verify_plan.py: tests are gone from its build. A change that means to take them out" \
+            "$plan_py: tests are gone from its build. A change that means to take them out" \
             "lowers the unit's \`least\` in its own commit; log $log" >&2
         return 1
     fi
@@ -222,65 +221,4 @@ test_lane() {
         fail=1
     fi
     return "$fail"
-}
-
-# The symbolizer the sanitizer's runtime names a report's functions with. Without one the report is
-# addresses alone, which nothing reads once the run's binaries are gone, so the lane refuses to run.
-symbolizer() {
-    type -P llvm-symbolizer ||
-        { echo "verify.sh: no llvm-symbolizer on PATH (a sanitizer's report would name no function)" >&2; exit 2; }
-}
-
-# The flags of a sanitizer and its runtime's options, for every build and run after it:
-#   sanitizer_env LANE SYMBOLIZER
-# The units are resolved before it: they are the workspace's build's, not the sanitizer's.
-sanitizer_env() {
-    local sanitizer=address
-    [[ "$1" != tsan ]] || sanitizer=thread
-    export RUSTFLAGS="-Zsanitizer=$sanitizer -Cforce-frame-pointers=yes"
-    export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:external_symbolizer_path=$2"
-    export ASAN_OPTIONS="detect_leaks=0:halt_on_error=1:detect_stack_use_after_return=1:external_symbolizer_path=$2"
-}
-
-# The units of LANE, tsan or asan, that the arguments name: sanitized_tests LANE [UNIT...] [-- TEST...]
-sanitized_tests() {
-    local lane="$1" symbolizer
-    shift
-    select_args "$@"
-    symbolizer="$(symbolizer)"
-    toolchain rust-src
-    read_units "$lane" provision "${named[@]}"
-    sanitizer_env "$lane" "$symbolizer"
-    test_lane "$lane" cargo "+$channel" test -Zbuild-std --target "$host" --target-dir "$build_home/$lane"
-}
-
-interpret() {
-    toolchain miri rust-src
-    select_args "$@"
-    read_units miri none "${named[@]}"
-    # Strict provenance: a pointer made from an integer has none, and a read through it is refused,
-    # so a place is reached only from a pointer that carries the provenance of what it points into;
-    # a unit `test_lane` reads as permissive runs without it.
-    local -x MIRIFLAGS="-Zmiri-ignore-leaks -Zmiri-strict-provenance"
-    case "${WZ_MIRI_BORROWS:-stacked}" in
-        stacked) ;;
-        tree) MIRIFLAGS+=" -Zmiri-tree-borrows" ;;
-        *)
-            echo "verify.sh: WZ_MIRI_BORROWS is stacked or tree, not '${WZ_MIRI_BORROWS}'" >&2
-            exit 2
-            ;;
-    esac
-    echo "verify.sh: miri -- MIRIFLAGS=$MIRIFLAGS"
-    # The interpreter's standard library, built once into a directory of this lane's own and handed
-    # to every unit. Left to each `cargo miri test`, each unit checks the shared default one, and
-    # a build of it by another run on the machine refuses this one ("a concurrent sysroot build
-    # with different settings").
-    local sysroot
-    if ! sysroot="$(cd "$repo_root/crates" && MIRI_SYSROOT="$build_home/miri-sysroot" \
-        cargo "+$channel" miri setup --print-sysroot)" || [[ -z "$sysroot" ]]; then
-        echo "verify.sh: the interpreter's standard library did not build" >&2
-        return 1
-    fi
-    local -x MIRI_SYSROOT="$sysroot"
-    test_lane miri cargo "+$channel" miri test --locked --target-dir "$build_home/miri"
 }

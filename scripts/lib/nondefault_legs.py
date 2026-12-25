@@ -59,13 +59,13 @@ At most `WZ_LEGS_AHEAD` (default 2) keys wait built and not run, because every t
 every feature set held at once took 90 GB of a build machine. After a key's last leg its test units
 are given back with `artifact_reap.evict`, by the builder between two builds, when no cargo of this
 slot holds a lock; `WZ_KEEP_TEST_EXECUTABLES=1` keeps them. The slot is this process's alone, so
-the run lock `run-tests` holds against another runner's eviction is not taken between the two
+the run lock `run_tests.py` holds against another runner's eviction is not taken between the two
 threads; a key whose `@env` words may rebuild a unit in place is built only once every key before it
 has run, and the key after it waits for it the same way.
 
 A leg is run by its own `cargo test` (`leg_argv`, the cargo driver), which finds every unit of its key
 current and runs. A key whose build fails does not fail its legs by itself: each leg then runs its
-own `cargo test` through `artifact_reap.py run-tests`, as before this module, so a leg whose own target
+own `cargo test` through `run_tests.py`, as before this module, so a leg whose own target
 builds is judged as it was. A leg is judged by the names its harness lists (`scripts/lib/test_legs.py`,
 `judge`): each command it runs is run once listing (`--list`) and once running, both with
 `--format pretty`, and it passes when every test listed ran and passed, nothing ran that was not
@@ -959,7 +959,6 @@ class Slot:
 
     def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool,
                  driver: str, facts: Facts | None, times: Path | None = None, tier: str | None = None):
-        self.reaper = repo / "scripts" / "lib" / "artifact_reap.py"
         self.crates = repo / "crates"
         self.target = target
         self.profile = target / "debug"
@@ -1122,7 +1121,7 @@ class Slot:
             # The key's build failed: the leg builds what it selects, as it did alone, its units
             # recorded with the key's so that they are given back with them. The listing after it
             # finds them built.
-            run = ["python3", str(self.reaper), "run-tests", "--profile",
+            run = ["python3", str(self.crates.parent / "scripts" / "lib" / "run_tests.py"), "--profile",
                    str(self.profile), "--messages", str(built.messages), "--", *run[1:]]
         done, listed = (subprocess.run(words, cwd=self.crates, env=self.env_with(leg.env),
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

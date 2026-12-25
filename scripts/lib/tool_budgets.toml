@@ -1127,6 +1127,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."miri_units.py"]
+mem_mb = 512
+where = "local"
+
+[tool."miri_units.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."nda_scan_selftest.py"]
 mem_mb = 512
 where = "local"
@@ -1614,6 +1622,10 @@ where = "local"
 
 [tool."row_table.py --selftest"]
 mem_mb = 128
+where = "local"
+
+[tool."run_tests.py"]
+mem_mb = 512
 where = "local"
 
 [tool."run_text.py"]

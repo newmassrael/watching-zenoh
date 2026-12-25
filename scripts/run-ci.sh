@@ -31082,7 +31082,7 @@ layer_vtsan_thread_sanitizer() {
     fi
     _runci_legs_open Vtsan || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg tests --after verify_plan.selftest -- bash scripts/verify-tests.sh tsan
+    _runci_leg tests --after verify_plan.selftest -- bash scripts/verify.sh tsan tests
     _runci_leg programs --after verify_plan.selftest -- bash scripts/verify.sh tsan programs
     _runci_leg upstream --after verify_plan.selftest -- bash scripts/verify.sh tsan upstream
     _runci_legs_close
@@ -31103,7 +31103,7 @@ layer_vasan_address_sanitizer() {
         return
         ;;
     ?*.?*)
-        bash scripts/verify-tests.sh asan "${part%%.*}/${part#*.}"
+        bash scripts/verify.sh asan tests "${part%%.*}/${part#*.}"
         return
         ;;
     *)
@@ -31113,7 +31113,7 @@ layer_vasan_address_sanitizer() {
     esac
     _runci_legs_open Vasan || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg tests --after verify_plan.selftest -- bash scripts/verify-tests.sh asan
+    _runci_leg tests --after verify_plan.selftest -- bash scripts/verify.sh asan tests
     _runci_leg programs --after verify_plan.selftest -- bash scripts/verify.sh asan programs
     _runci_leg upstream --after verify_plan.selftest -- bash scripts/verify.sh asan upstream
     _runci_legs_close
@@ -31124,23 +31124,23 @@ layer_vmiri_interpreter() {
         _runci_skip not-asked "Layer Vmiri SKIP (opt-in verification lane; --layer Vmiri or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
-    # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts miri`): a unit's
-    # tests, whose crate and build scripts/verify-tests.sh holds to the lane's.
+    # One part of it alone, as a unit of the gate runs it (`miri_units.py --parts miri`): a unit's
+    # tests, whose crate and build scripts/verify-miri.sh holds to the lane's.
     local part="${WZ_VMIRI_PART:-}"
     case "$part" in
     "") ;;
     ?*.?*)
-        bash scripts/verify-tests.sh miri "${part%%.*}/${part#*.}"
+        bash scripts/verify-miri.sh "${part%%.*}/${part#*.}"
         return
         ;;
     *)
-        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/verify_plan.py --parts miri lists them)" >&2
+        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/miri_units.py --parts miri lists them)" >&2
         return 1
         ;;
     esac
     # A hosted matrix splits the lane by an index and a count (`WZ_VMIRI_SHARD` of
     # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts at the positions
-    # `verify_plan.py --shard` deals it, so the shards of one count run every part once.
+    # `miri_units.py --shard` deals it, so the shards of one count run every part once.
     local -a shard_units=()
     if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
         if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
@@ -31148,8 +31148,8 @@ layer_vmiri_interpreter() {
             return 1
         fi
         local dealt shard_part
-        if ! dealt="$(python3 scripts/lib/verify_plan.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
-            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/verify_plan.py --parts miri --shard)" >&2
+        if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
+            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/miri_units.py --parts miri --shard)" >&2
             return 1
         fi
         while IFS= read -r shard_part; do
@@ -31159,8 +31159,8 @@ layer_vmiri_interpreter() {
         done <<<"$dealt"
     fi
     _runci_legs_open Vmiri || return 1
-    _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify-tests.sh miri ${shard_units[@]+"${shard_units[@]}"}
+    _runci_leg miri_units.selftest -- python3 scripts/lib/miri_units.py --selftest
+    _runci_leg interpret --after miri_units.selftest -- bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
 }
 
