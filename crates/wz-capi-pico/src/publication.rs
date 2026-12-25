@@ -1534,14 +1534,16 @@ impl WriteStatements {
     }
 
     /// Whether the set of nodes the write states is admitted, read once [`Self::admitted`] admitted
-    /// the rest: `targeted` whether the session it is made on, or the publisher's, lets a write be
-    /// addressed (`targeted-publication`), `ZEXT_ERR_POLICY_OFF` while it does not; `Z_EINVAL` on
-    /// a publisher `addressed` says was declared for one node, whose writes go to that node alone.
-    /// A write that states no set is admitted, and neither is read.
+    /// the rest: `admits` whether the session it is made on (`targeted-publication`), or its
+    /// publisher, takes one. Of a refusal alone `addressed` is asked, which takes the session's
+    /// lock: `Z_EINVAL` on a publisher declared for one node, whose writes go to that node alone and
+    /// which only a session whose policy is on declares, else `ZEXT_ERR_POLICY_OFF`. A write that
+    /// states no set is admitted, and neither is read.
     #[cfg(feature = "publication-targets")]
+    #[inline(always)]
     pub(crate) fn targets_admitted(
         &self,
-        targeted: impl FnOnce() -> bool,
+        admits: impl FnOnce() -> bool,
         addressed: impl FnOnce() -> bool,
     ) -> Result<(), ZResult> {
         let Ok(Stated {
@@ -1550,13 +1552,13 @@ impl WriteStatements {
         else {
             return Ok(());
         };
-        if !targeted() {
-            return Err(ZEXT_ERR_POLICY_OFF);
+        if admits() {
+            Ok(())
+        } else if addressed() {
+            Err(Z_EINVAL)
+        } else {
+            Err(ZEXT_ERR_POLICY_OFF)
         }
-        if addressed() {
-            return Err(Z_EINVAL);
-        }
-        Ok(())
     }
 
     /// Lay what the write states over `opts`, where they lie: its QoS over theirs, its attachment,
@@ -1672,16 +1674,17 @@ impl WriteStatements {
     }
 
     /// The levels the write rides by where it states any, laid over `levels`, those its entity
-    /// sends every write with; none for a write that states none, which rides by those.
+    /// sends every write with; none for a write that states none, which rides by those and reads
+    /// none of them here.
     pub(crate) fn own_levels(
         &self,
-        levels: crate::pubsub::QosLevels,
+        levels: impl FnOnce() -> crate::pubsub::QosLevels,
     ) -> wz_session_core::qos::OwnLevels {
         #[cfg(feature = "publication-options")]
         {
             let qos = self.stated.as_ref().ok().map(|stated| stated.qos);
             let qos = qos.filter(|qos| qos.any());
-            wz_session_core::qos::OwnLevels::of(qos.map(|qos| qos.laid_over(levels)))
+            wz_session_core::qos::OwnLevels::of(qos.map(|qos| qos.laid_over(levels())))
         }
         #[cfg(not(feature = "publication-options"))]
         {
@@ -3504,10 +3507,11 @@ mod tests {
         );
     }
 
-    /// A set is admitted where the session, or the publisher's, lets a write be addressed
-    /// (`ZEXT_ERR_POLICY_OFF` where it does not) and refused on a publisher declared for one node
-    /// (`Z_EINVAL`); a write that states no set reads neither. Turned red by a set sent while the
-    /// policy is off, or on a publisher whose writes go to one node alone.
+    /// A set is admitted where the session, or the publisher, takes one, with whether the publisher
+    /// was declared for one node asked of a refusal alone: `Z_EINVAL` where it was,
+    /// `ZEXT_ERR_POLICY_OFF` where the policy is off; a write that states no set reads neither.
+    /// Turned red by a set sent where none is taken, by a publisher's node read for a write that is
+    /// sent, or by one refusal answered for the other.
     #[cfg(feature = "publication-targets")]
     #[test]
     fn a_set_of_nodes_is_admitted_by_the_policy_and_refused_on_an_addressed_publisher() {
@@ -3521,8 +3525,14 @@ mod tests {
             stated.targets_admitted(|| false, || false),
             Err(ZEXT_ERR_POLICY_OFF)
         );
-        assert_eq!(stated.targets_admitted(|| true, || true), Err(Z_EINVAL));
-        assert_eq!(stated.targets_admitted(|| true, || false), Ok(()));
+        assert_eq!(stated.targets_admitted(|| false, || true), Err(Z_EINVAL));
+        assert_eq!(
+            stated.targets_admitted(
+                || true,
+                || unreachable!("no node read for one that is sent")
+            ),
+            Ok(())
+        );
         let plain = zext_put_options_t::default();
         // SAFETY: a live struct of its size, every pointer null.
         let (_, none) = unsafe { WriteStatements::of(core::ptr::from_ref(&plain)) };
@@ -3605,7 +3615,7 @@ mod tests {
             destination: wz_session_core::locality::Locality::Remote,
         };
         assert_eq!(
-            stated.own_levels(of_entity).get(),
+            stated.own_levels(|| of_entity).get(),
             Some(crate::pubsub::QosLevels {
                 priority: Priority::from_wire(2),
                 is_express: true,
@@ -3614,7 +3624,9 @@ mod tests {
             })
         );
         assert_eq!(
-            WriteStatements::none().own_levels(of_entity).get(),
+            WriteStatements::none()
+                .own_levels(|| unreachable!("a write that states none reads none"))
+                .get(),
             None,
             "a write that states none rides by its entity's"
         );

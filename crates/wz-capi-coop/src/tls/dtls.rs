@@ -48,13 +48,7 @@ pub type HostPort<U, C> = DtlsPort<U, C, PORT_SESSIONS, Box<PortMemory<U, C, POR
 /// or a port's peer's share of the port's socket.
 pub type DtlsSockets<U, C> = OneOf<
     OneDatagram<DtlsSocket<U, C>>,
-    OneDatagram<
-        LinkSocket<
-            HostPort<U, C>,
-            <crate::LinkCount as CountKind>::Shared,
-            <crate::LinkCount as CountKind>::Ports,
-        >,
-    >,
+    OneDatagram<LinkSocket<HostPort<U, C>, <crate::LinkCount as CountKind>::Shared>>,
 >;
 
 /// The sockets a `dtls/` link over the host's datagram sockets `U` holds in the place of the links
@@ -66,11 +60,7 @@ where
     C: ClockSource + 'static,
 {
     use crate::held_sockets::{Flow, Held};
-    type PortShare<U, C> = LinkSocket<
-        HostPort<U, C>,
-        <crate::LinkCount as CountKind>::Shared,
-        <crate::LinkCount as CountKind>::Ports,
-    >;
+    type PortShare<U, C> = LinkSocket<HostPort<U, C>, <crate::LinkCount as CountKind>::Shared>;
     [
         Held::of::<DtlsSocket<U, C>>("a dtls/ dial's sealed socket", Flow::Datagram),
         Held::of::<PortShare<U, C>>("a dtls/ port's peer's socket", Flow::Datagram),

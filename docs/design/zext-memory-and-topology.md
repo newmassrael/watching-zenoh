@@ -175,10 +175,6 @@ session lies in no arena. A second call replaces the first. `z_open`: as today, 
 `zext_session_region_get_state`: `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a short
 struct, a base not aligned, or a head that holds no record.
 
-**A build whose tables take their memory on use** (`tables-on-use`) reserves only the session's
-state in its arena; its tables take their rows of the allocator as they fill. The region then holds
-that state, and the rows are not the region's.
-
 **The record's word.** The head holds a mark and two bits: an open is under way (from its claim
 until it ends, opened or refused) and an arena lies there (from its reserve until it is given
 back). Each bit changes by one atomic step, so an arena given back while its open is still ending,
