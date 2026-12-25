@@ -11319,7 +11319,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads"
     ))]
     pub(crate) fn wake_owned_links_readers(&self) -> usize {
-        (0..crate::arena::MAX_FACE_SETS)
+        self.owners
+            .given_rows()
             .filter(|&at| self.owners.owner_of(at).is_some())
             .filter_map(|at| self.link_reader(at))
             // Each woken through a clone, the reader made dropped first: a send's waker is a clone.
@@ -11615,7 +11616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owners)]
     pub(super) fn back_unowned(&self, run: usize) {
         let mut back = LentSet::new();
-        for at in 0..crate::arena::MAX_FACE_SETS {
+        for at in self.owners.given_rows() {
             if self.owners.release_run(at, run) {
                 back.lend(at);
             }

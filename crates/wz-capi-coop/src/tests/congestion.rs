@@ -127,6 +127,50 @@ fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
     }
 }
 
+/// An open writes no place of the table of rooms, however many faces it has room for: a face that
+/// takes a place writes the ones before it free and its own, and none past it. A place past the
+/// table writes nothing. Turned red by rooms made with their places written, or by a face that
+/// writes the table whole.
+#[cfg(any(feature = "group", feature = "listen"))]
+#[test]
+fn an_open_writes_no_place_of_the_rooms() {
+    const UNWRITTEN: u8 = 0xa5;
+    const FACES: usize = 4;
+    let size = core::mem::size_of::<Option<RoomPlace>>();
+    let mut lent = places(FACES);
+    let at = lent.as_mut_ptr().cast::<u8>();
+    // SAFETY: the rows are the lent table's, which holds none of them yet, in an arena the test
+    // leaked.
+    unsafe { at.write_bytes(UNWRITTEN, FACES * size) };
+    let answers = Answers::default();
+    let mut place = Box::<LinkRooms<Answers>>::new_uninit();
+    // SAFETY: the box's place is valid for writes of the rooms, which stay there.
+    let rooms = unsafe {
+        LinkRooms::init_at(
+            NonNull::from(&mut *place).cast::<LinkRooms<Answers>>(),
+            || answers.clone(),
+            lent,
+        );
+        place.assume_init()
+    };
+    let unwritten_from = |row: usize| {
+        (row * size..FACES * size).all(|byte| {
+            // SAFETY: a byte of a row that nothing but the write above is to have written, in memory
+            // that stands.
+            unsafe { at.add(byte).read() == UNWRITTEN }
+        })
+    };
+    assert!(unwritten_from(0), "the open wrote a place");
+    rooms.hold(FACES, answers.face(40, true));
+    assert!(unwritten_from(0), "a place past the table was taken");
+    rooms.forget(1);
+    assert!(unwritten_from(0), "a place no face took was freed");
+    rooms.hold(1, answers.face(10, true));
+    assert!(unwritten_from(2), "a place past the face's was written");
+    rooms.hold(0, answers.face(20, true));
+    assert!(unwritten_from(2), "the place before it was there to take");
+}
+
 /// The places of the faces `room` names congested, or `None` for another answer.
 #[cfg(wz_held_waits)]
 fn congested(room: Room) -> Option<Vec<usize>> {
