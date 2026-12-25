@@ -1330,7 +1330,7 @@ mod tests {
 
     #[test]
     fn discard_site_lint_allowed_list_is_well_formed() {
-        assert_eq!(ALLOWED.len(), 55);
+        assert_eq!(ALLOWED.len(), 56);
         assert!(ALLOWED.iter().all(|(f, l, c, r)| {
             !f.is_empty()
                 && !l.is_empty()
