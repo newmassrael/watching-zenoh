@@ -267,11 +267,12 @@ line moves the lanes hosted CI moved and no others, the plan line of every other
 it was, and a lane run by two jobs, one in the image and one not, is refused rather than planned
 in one of them.
 
-Every unit names the same `exclusive` token. A hosted job has a machine to
-itself; the lanes were written for that, and some of them bind fixed ports and
-fixed paths. Until a unit runs in an image and a network of its own (RFC 0034),
-two lanes do not share a machine at once, nor two parts of one lane. The
-parallelism is across machines.
+Every unit names the same `exclusive` token, so no two units of this plan run at
+once on a machine, nor two parts of one lane: the parallelism is across
+machines. A hosted job has a machine to itself, and the lanes were written for
+that. bx gives a run a loopback and a `/tmp` of its own, and the units of one run
+share those and the tree's build directories. The turns after a landing name
+what each unit of theirs shares instead (`SHARES` of postsubmit_forms.py).
 
 The list is the dispatch table, in its order, and nothing else: every lane of
 the table is wired into hosted CI (`unwired_lane_lint.py`), so the table is the
@@ -1964,6 +1965,7 @@ def selftest() -> int:
     # or a leg that printed nothing, says nothing.
     began, ended = "runci legs began: C0 a\n", "runci legs failed: C0 a\n  C0 FAIL: leg a exited 1\n"
     over = "[2026-12-25T00:00:00+0900] ERROR Layer C0 FAIL (rc=1, 3s)\nrun-ci: full log -> x.log\n"
+    failed = "nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\n"
     for text, want in (
             (began + "read 3\nlint: FAIL two of one name\n  in the second file\n" + ended + "error: later\n" + over, "leg a: lint: FAIL two of one name"),
             ("runci legs began: C0 z\nerror: of a pass\nrunci legs passed: C0 z\n" + began + "it is stale\n" + ended, "leg a: it is stale"),
@@ -1976,6 +1978,27 @@ def selftest() -> int:
              "thread 't::a' (7) panicked at its line: assertion failed: x"),
             ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\ntest t::a ... FAILED\nerror: test failed, to rerun pass `--lib`\n" + over,
              "test t::a ... FAILED"),
+            # Red if a failed test whose panic is another thread's is not named, or if what a test that passed let through is
+            # taken for the reason, or what the second failed one printed.
+            (failed + "running 3 tests\nthread 'x' (3) panicked at a place:\nof a pass\ntest t::b ... FAILED\n\nfailures:\n\n---- t::a stdout ----\n"
+             "one\n\nthread '<unnamed>' (7) panicked at its line:\nno row\n\n---- t::b stdout ----\nthread 't::b' (8) panicked at another:\nno\n" + over,
+             "t::a: thread '<unnamed>' (7) panicked at its line: no row"),
+            (failed + ".F\nfailures:\n\n---- t::a stdout ----\nError: no such row\n\nfailures:\n    t::a\nerror: test failed, to rerun pass `--lib`\n" + over,
+             "t::a: Error: no such row"),
+            (failed + "---- t::a stdout ----\nquiet\n---- t::b stdout ----\nError: later\n" + over, "test t::a ... FAILED"),
+            (failed + "---- t::a stdout ----\nquiet\nerror: test failed, to rerun pass `--lib`\n" + over, "test t::a ... FAILED"),
+            # Red if that a build failed stands for why.
+            (failed + "error: could not compile `p` (lib) due to 1 previous error\nerror[E1]: this\n  --> its place\nerror[E2]: later\n  --> later\n"
+             + over, "error[E1]: this --> its place"),
+            # Red if a program that died says no more than how to run it again.
+            (failed + "running 2 tests\nerror: test failed, to rerun pass `--lib`\n\nCaused by:\n  process didn't exit successfully: "
+             "`its program t:: --quiet` (signal: 11, SIGSEGV: invalid memory reference)\n" + over,
+             "error: test failed, to rerun pass `--lib` (signal: 11, SIGSEGV: invalid memory reference)"),
+            (failed + "\nthread 't::a' (9) has overflowed its stack\nfatal runtime error: stack overflow, aborting\n" + over,
+             "thread 't::a' (9) has overflowed its stack"),
+            # Red if a remark before the legs is the reason of the one that failed, or a second failed leg is that of the first.
+            ("the two registrations will FAIL on\n  this host\n" + failed + "error[E1]: this\n" + failed + "error[E2]: later\n" + over, "error[E1]: this"),
+            ("the two registrations will FAIL on\n  this host\n" + failed + failed.replace("p:t", "q:t") + over, "nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)"),
             ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nerror[E1]: later\n" + over, "error[E1]: later"),
             ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nrunning 0 tests\n" + over, "nondefault-tests: FAIL -- p:t [p:t:1] no test ran"),
             (began + "error[E0432]: no such import\n  --> its place\nerror: could not compile\n" + ended,

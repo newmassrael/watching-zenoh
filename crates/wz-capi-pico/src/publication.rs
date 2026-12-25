@@ -5810,8 +5810,12 @@ mod sessions {
             assert!(entries.iter().all(|entry| entry.outcome == ZEXT_SEND_SENT));
 
             world.turns_until("the addressed publisher to match", || matching(&addressed));
-            for _ in 0..2 {
-                assert_eq!(bare_put(&addressed), (Z_OK, 0), "it keeps no plan");
+            for planned in 0..2 {
+                assert_eq!(
+                    bare_put(&addressed),
+                    (Z_OK, planned),
+                    "the second by the plan the first made, which admits no list either"
+                );
                 assert_eq!(
                     publisher_put(&addressed, &[]),
                     (Z_EINVAL, ZEXT_SEND_REFUSED, 0),

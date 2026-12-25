@@ -1697,11 +1697,18 @@ pub(crate) enum PublicationBody<'a, 'f> {
 pub(crate) struct LentBody<'f> {
     /// The payload of a Put; `None` for a Del, which has none ([`Self::kind`]).
     payload: Option<&'f [u8]>,
-    pub(crate) timestamp: Option<crate::reply_stage::TimestampParts<'f>>,
-    /// The encoding's id word and its schema's bytes.
-    pub(crate) encoding: Option<(u32, Option<&'f [u8]>)>,
+    /// The time of the timestamp, by halves: a word of eight bytes would have a body, and the reply
+    /// a link's row holds, aligned to eight on a target of 32 bits.
+    time: [u32; 2],
+    /// The identity of the timestamp's clock; `None` for no timestamp.
+    clock: Option<&'f [u8]>,
+    /// The encoding's id word, [`Self::NO_ENCODING`] beside no schema for no encoding.
+    encoding: u32,
+    /// The encoding's schema.
+    schema: Option<&'f [u8]>,
     pub(crate) attachment: Option<&'f [u8]>,
     /// The body of the source-info entry.
+    #[cfg(wz_lent_source_info)]
     pub(crate) source_info: Option<&'f [u8]>,
 }
 
@@ -1719,19 +1726,57 @@ pub(crate) struct LentBody<'f> {
     allow(dead_code)
 )]
 impl<'f> LentBody<'f> {
+    /// The id word that says a schema follows (`Encoding::has_schema`), which no encoding read
+    /// carries without one: an encoding's absence takes no word of its own.
+    const NO_ENCODING: u32 = 1;
+
+    /// A body of `payload`, its timestamp and its encoding, with no entry of a chain.
+    const fn new(
+        payload: Option<&'f [u8]>,
+        timestamp: Option<crate::reply_stage::TimestampParts<'f>>,
+        encoding: Option<(u32, Option<&'f [u8]>)>,
+    ) -> Self {
+        let (time, clock) = match timestamp {
+            Some(stamp) => (stamp.time, Some(stamp.zid)),
+            None => (0, None),
+        };
+        let (encoding, schema) = match encoding {
+            Some(parts) => parts,
+            None => (Self::NO_ENCODING, None),
+        };
+        Self {
+            payload,
+            time: [(time >> 32) as u32, time as u32],
+            clock,
+            encoding,
+            schema,
+            attachment: None,
+            #[cfg(wz_lent_source_info)]
+            source_info: None,
+        }
+    }
+
     /// A body of a payload and its encoding alone, as an error reply's is.
     #[cfg(feature = "codec-response")]
     pub(crate) const fn plain(
         payload: &'f [u8],
         encoding: Option<(u32, Option<&'f [u8]>)>,
     ) -> Self {
-        Self {
-            payload: Some(payload),
-            timestamp: None,
-            encoding,
-            attachment: None,
-            source_info: None,
-        }
+        Self::new(Some(payload), None, encoding)
+    }
+
+    /// The timestamp.
+    pub(crate) fn timestamp(&self) -> Option<crate::reply_stage::TimestampParts<'f>> {
+        let [high, low] = self.time;
+        let time = u64::from(high) << 32 | u64::from(low);
+        self.clock
+            .map(|zid| crate::reply_stage::TimestampParts { time, zid })
+    }
+
+    /// The encoding's id word and its schema's bytes.
+    pub(crate) fn encoding(&self) -> Option<(u32, Option<&'f [u8]>)> {
+        (self.schema.is_some() || self.encoding != Self::NO_ENCODING)
+            .then_some((self.encoding, self.schema))
     }
 
     /// Whether it is a Put's or a Del's.
@@ -1749,9 +1794,13 @@ impl<'f> LentBody<'f> {
 }
 
 /// An encoding read where its frame lies, as the id word and the schema bytes a lent body carries.
+// Of a Put's encoding, and of an error reply's.
 #[cfg(all(
     feature = "storage-profile",
-    any(feature = "pubsub-encoding", feature = "codec-response")
+    any(
+        feature = "codec-response",
+        all(feature = "pubsub-encoding", feature = "pubsub-put")
+    )
 ))]
 #[cfg_attr(
     not(any(feature = "rx-push", feature = "rx-response")),
@@ -1770,7 +1819,15 @@ pub(crate) fn encoding_parts<'f>(
 }
 
 /// A timestamp read where its frame lies, as its parts.
-#[cfg(all(feature = "storage-profile", feature = "pubsub-timestamp"))]
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "pubsub-timestamp",
+    any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
+    )
+))]
 #[cfg_attr(
     not(any(feature = "rx-push", feature = "rx-response")),
     allow(dead_code)
@@ -1803,6 +1860,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
     pub(crate) fn lent(self) -> Result<Option<LentBody<'f>>, ()> {
+        #[cfg(wz_lent_source_info)]
         use crate::ext_view::ExtEntryBytes;
         match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
@@ -1812,16 +1870,16 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 else {
                     return Err(());
                 };
+                #[cfg(feature = "pubsub-timestamp")]
+                let timestamp = put.timestamp.as_option().map(timestamp_parts);
+                #[cfg(not(feature = "pubsub-timestamp"))]
+                let timestamp = None;
+                #[cfg(feature = "pubsub-encoding")]
+                let encoding = put.encoding.as_option().map(encoding_parts);
+                #[cfg(not(feature = "pubsub-encoding"))]
+                let encoding = None;
+                let payload = Some(payload.into_inner().as_slice());
                 Ok(Some(LentBody {
-                    payload: Some(payload.into_inner().as_slice()),
-                    #[cfg(feature = "pubsub-timestamp")]
-                    timestamp: put.timestamp.as_option().map(timestamp_parts),
-                    #[cfg(not(feature = "pubsub-timestamp"))]
-                    timestamp: None,
-                    #[cfg(feature = "pubsub-encoding")]
-                    encoding: put.encoding.as_option().map(encoding_parts),
-                    #[cfg(not(feature = "pubsub-encoding"))]
-                    encoding: None,
                     #[cfg(feature = "pubsub-attachment")]
                     attachment: crate::ext_view::kept_zbuf(
                         put.attachment.as_option(),
@@ -1831,33 +1889,37 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     ),
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
+                    #[cfg(wz_lent_source_info)]
                     source_info: put
                         .source_info
                         .as_option()
                         .and_then(ExtEntryBytes::plain_zbuf_in),
+                    ..LentBody::new(payload, timestamp, encoding)
                 }))
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            Self::Del(del) => Ok(Some(LentBody {
-                payload: None,
+            Self::Del(del) => {
                 #[cfg(feature = "pubsub-timestamp")]
-                timestamp: del.timestamp.as_option().map(timestamp_parts),
+                let timestamp = del.timestamp.as_option().map(timestamp_parts);
                 #[cfg(not(feature = "pubsub-timestamp"))]
-                timestamp: None,
-                // Encoding is Put-only on the wire.
-                encoding: None,
-                #[cfg(feature = "pubsub-attachment")]
-                attachment: crate::ext_view::kept_zbuf(
-                    del.attachment.as_option(),
-                    crate::attachment::attachment_eid(crate::attachment::ATTACHMENT_EXT_ID_DEL),
-                ),
-                #[cfg(not(feature = "pubsub-attachment"))]
-                attachment: None,
-                source_info: del
-                    .source_info
-                    .as_option()
-                    .and_then(ExtEntryBytes::plain_zbuf_in),
-            })),
+                let timestamp = None;
+                Ok(Some(LentBody {
+                    #[cfg(feature = "pubsub-attachment")]
+                    attachment: crate::ext_view::kept_zbuf(
+                        del.attachment.as_option(),
+                        crate::attachment::attachment_eid(crate::attachment::ATTACHMENT_EXT_ID_DEL),
+                    ),
+                    #[cfg(not(feature = "pubsub-attachment"))]
+                    attachment: None,
+                    #[cfg(wz_lent_source_info)]
+                    source_info: del
+                        .source_info
+                        .as_option()
+                        .and_then(ExtEntryBytes::plain_zbuf_in),
+                    // Encoding is Put-only on the wire.
+                    ..LentBody::new(None, timestamp, None)
+                }))
+            }
             Self::Other => Ok(None),
         }
     }
@@ -2354,6 +2416,8 @@ pub(crate) fn walk_each_record<'f>(
             each,
             ingress,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            rules,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
         };
         pull::hand_records(rules, payload, &mut admitting)
@@ -2385,7 +2449,11 @@ pub(crate) fn walk_each_record<'f>(
             )
         ))
     ))]
-    let each = &mut Counting { each, counted };
+    let each = &mut Counting {
+        rules,
+        each,
+        counted,
+    };
     #[cfg(not(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
@@ -2428,6 +2496,7 @@ pub(crate) fn walk_each_record<'f>(
     ))
 ))]
 struct Counting<'c, E> {
+    rules: crate::ext_admit::ChainRules,
     each: &'c mut E,
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
@@ -2507,6 +2576,24 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
     fn asked_read(&mut self, read: bool, request: bool) -> bool {
         self.each.asked_read(read, request)
     }
+
+    fn take_known(&mut self, rest: &[u8]) -> usize {
+        let known = self.each.take_known(rest);
+        count_known(
+            self.rules,
+            rest.get(..known).unwrap_or_default(),
+            self.counted,
+        );
+        known
+    }
+
+    fn asks_known(&mut self) -> bool {
+        self.each.asks_known()
+    }
+
+    fn read_alone(&mut self, wire: &[u8]) {
+        self.each.read_alone(wire);
+    }
 }
 
 /// The consumer of a walk on a session with a namespace: each record is offered to the namespace
@@ -2537,6 +2624,8 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
 struct Admitting<'c, 'i, E> {
     each: &'c mut E,
     ingress: Option<&'i mut dyn crate::lent_ingress::LentIngress>,
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    rules: crate::ext_admit::ChainRules,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
@@ -2611,7 +2700,14 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     }
 
     fn take_known(&mut self, rest: &[u8]) -> usize {
-        self.each.take_known(rest)
+        let known = self.each.take_known(rest);
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        count_known(
+            self.rules,
+            rest.get(..known).unwrap_or_default(),
+            self.counted,
+        );
+        known
     }
 
     fn asks_known(&mut self) -> bool {
@@ -2668,6 +2764,47 @@ fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass
     if let Some(class) = RecordClass::of_lent(one) {
         counted(&class);
     }
+}
+
+/// Count the Pushes `known` holds, which the consumer knew by their bytes and handed itself
+/// ([`EachRecord::take_known`]), with `counted`: each by the class of its own body, read as the walk
+/// reads one it lends.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "transport-stats",
+    feature = "alloc",
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
+fn count_known(
+    rules: crate::ext_admit::ChainRules,
+    known: &[u8],
+    counted: &mut dyn FnMut(&RecordClass<'_>),
+) {
+    struct Counted<'c>(&'c mut dyn FnMut(&RecordClass<'_>));
+    impl<'f> EachRecord<'f> for Counted<'_> {
+        fn take_record(
+            &mut self,
+            one: WalkedRecord<'_, 'f>,
+        ) -> Result<(), crate::parse_error::InboundParseError> {
+            count_handed(&one, self.0);
+            Ok(())
+        }
+    }
+    let read = pull::hand_records(rules, known, &mut Counted(counted));
+    debug_assert!(
+        matches!(read, Ok((end, false)) if end == known.len()),
+        "a consumer handed what the walk does not read"
+    );
 }
 
 /// What a record walk hands each record to, and what ends the walk: a record not taken
@@ -6251,6 +6388,40 @@ mod record_walk_tests {
         let (seen, read) = walk_read(&payload);
         assert_eq!(seen, vec![('o', 4), ('o', 5)]);
         assert_eq!(read, Ok(payload.len()));
+    }
+}
+
+#[cfg(all(test, feature = "storage-profile", feature = "codec-response"))]
+mod lent_body_tests {
+    use super::LentBody;
+    use crate::reply_stage::TimestampParts;
+
+    /// A body answers the timestamp and the encoding it was made of, though it holds the one by
+    /// halves and no word for the other's absence: an encoding of the id 0 with a schema, whose id
+    /// word is the one that stands for none, is told apart by its schema. Turned red by halves read
+    /// back in the other order, and by an absence told by the id word alone.
+    #[test]
+    fn a_body_answers_the_timestamp_and_the_encoding_it_was_made_of() {
+        let stamp = TimestampParts {
+            time: 0x0123_4567_89ab_cdef,
+            zid: &[7, 8],
+        };
+        let schema: &[u8] = b"s";
+        for encoding in [
+            None,
+            Some((0, None)),
+            Some((2 << 1, None)),
+            Some((1, Some(schema))),
+            Some((1, Some(&[][..]))),
+            Some((u32::MAX, Some(schema))),
+        ] {
+            let stamped = LentBody::new(Some(b"v"), Some(stamp), encoding);
+            assert_eq!(stamped.timestamp(), Some(stamp));
+            assert_eq!(stamped.encoding(), encoding);
+            let bare = LentBody::plain(b"v", encoding);
+            assert_eq!(bare.timestamp(), None);
+            assert_eq!(bare.encoding(), encoding);
+        }
     }
 }
 

@@ -730,6 +730,7 @@ atomic-tx = [
     "reader-never-waits",
     "wz-session-core/publish-statements",
     "wz-runtime-coop/room-promises",
+    "wz-runtime-posix?/room-promises",
 ]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
@@ -763,6 +764,7 @@ publish-targets = [
     "publish-target",
     "wz-capi-port/publish-targets",
     "wz-runtime-coop/room-promises",
+    "wz-runtime-posix?/room-promises",
 ]
 # `publish-reached-targets`: a publish addressed to a list of nodes (the session core's feature of the
 # name), sent as any publish is to the faces of those reached and answered by none only where none

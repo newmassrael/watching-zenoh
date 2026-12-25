@@ -568,6 +568,8 @@ pub struct SocketOps {
     /// which a program's transport alone may say.
     #[cfg(feature = "app-link")]
     room_is_asked: bool,
+    #[cfg(all(wz_room_promises, feature = "app-link"))]
+    hold_next_send: unsafe fn(&SocketPlace),
     /// Whether the socket's stack has IPv6 (`DatagramSocket::IPV6`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     ipv6: bool,
@@ -787,6 +789,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             lend_recv: no_lend,
             #[cfg(feature = "app-link")]
             room_is_asked: false,
+            #[cfg(all(wz_room_promises, feature = "app-link"))]
+            hold_next_send: no_next_send,
         }
     };
 }
@@ -847,9 +851,17 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             step_due_ms: no_ms,
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: no_expiry,
-            #[cfg(any(feature = "app-link", feature = "multicast-send-hold"))]
+            #[cfg(any(
+                feature = "app-link",
+                feature = "multicast-send-hold",
+                wz_room_promises
+            ))]
             wait_writable: datagram_wait_to_send::<S>,
-            #[cfg(not(any(feature = "app-link", feature = "multicast-send-hold")))]
+            #[cfg(not(any(
+                feature = "app-link",
+                feature = "multicast-send-hold",
+                wz_room_promises
+            )))]
             wait_writable: no_room,
             set_send_low_water: no_low_water,
             try_read: no_read,
@@ -929,6 +941,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             },
             #[cfg(feature = "app-link")]
             room_is_asked: S::ROOM_IS_ASKED,
+            #[cfg(all(wz_room_promises, feature = "app-link"))]
+            hold_next_send: datagram_hold_next_send::<S>,
         }
     };
 }
@@ -1048,6 +1062,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         lend_recv: no_lend,
         #[cfg(feature = "app-link")]
         room_is_asked: false,
+        #[cfg(all(wz_room_promises, feature = "app-link"))]
+        hold_next_send: no_next_send,
     };
 }
 
@@ -1466,6 +1482,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     #[cfg(feature = "app-link")]
     pub fn room_is_asked(&self) -> bool {
         self.with_table(|table| table.room_is_asked)
+    }
+
+    /// Have a datagram socket hold the send that follows until it takes it
+    /// (`DatagramSocket::hold_next_send`).
+    #[cfg(all(wz_room_promises, feature = "app-link"))]
+    pub fn hold_next_send(&self) {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.hold_next_send)(self.place()) });
     }
 
     /// Have the stream answer room only while it can take `bytes` more
@@ -2293,7 +2317,11 @@ unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
     unsafe { socket::<S>(place) }.times_out()
 }
 
-#[cfg(any(feature = "app-link", feature = "multicast-send-hold"))]
+#[cfg(any(
+    feature = "app-link",
+    feature = "multicast-send-hold",
+    wz_room_promises
+))]
 unsafe fn datagram_wait_to_send<S: DatagramSocket>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -2384,6 +2412,12 @@ unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> 
     unsafe { socket::<S>(place) }.holds_port_source()
 }
 
+#[cfg(all(wz_room_promises, feature = "app-link"))]
+unsafe fn datagram_hold_next_send<S: DatagramSocket>(place: &SocketPlace) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.hold_next_send();
+}
+
 #[cfg(feature = "udp-listen")]
 unsafe fn datagram_wake_on_input<S: DatagramSocket>(
     place: &SocketPlace,
@@ -2450,7 +2484,11 @@ unsafe fn no_expiry(_: &SocketPlace) -> Option<u64> {
     None
 }
 
-#[cfg(not(any(feature = "app-link", feature = "multicast-send-hold")))]
+#[cfg(not(any(
+    feature = "app-link",
+    feature = "multicast-send-hold",
+    wz_room_promises
+)))]
 unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
 }
@@ -2537,6 +2575,9 @@ unsafe fn no_send_to(_: &SocketPlace, _: SocketAddr, _: &[u8]) -> Result<(), Soc
 unsafe fn no_answer(_: &SocketPlace) -> bool {
     false
 }
+
+#[cfg(all(wz_room_promises, feature = "app-link"))]
+unsafe fn no_next_send(_: &SocketPlace) {}
 
 #[cfg(feature = "udp-listen")]
 unsafe fn no_wake_on_input(_: &SocketPlace, _: &core::task::Waker) {}
