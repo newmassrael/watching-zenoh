@@ -106,6 +106,9 @@ pub(super) enum Type {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Enum {
+    pub(super) name: String,
+    /// Whether it is the tag of a codec's variant, which no document declares.
+    pub(super) is_derived: bool,
     pub(super) variants: Vec<(String, u64)>,
 }
 
@@ -124,6 +127,9 @@ pub(super) struct Field {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Union {
+    /// The name its tag is read by, and the tags.
+    pub(super) tag: String,
+    pub(super) tags: Arc<Enum>,
     /// The record of each case, by its variant; one of no field for a case that holds none.
     pub(super) cases: Vec<(String, Arc<Record>)>,
 }
@@ -190,6 +196,33 @@ impl Type {
         Ok((of, false))
     }
 
+    /// The derived tags of the unions a value of this type holds at any depth, each once.
+    pub(super) fn tags(&self) -> Vec<Arc<Enum>> {
+        let mut tags = Vec::new();
+        self.gather(&mut tags);
+        tags
+    }
+
+    fn gather(&self, tags: &mut Vec<Arc<Enum>>) {
+        match self {
+            Type::List(of, _) => of.gather(tags),
+            Type::Record(record) => {
+                for field in &record.fields {
+                    field.of.gather(tags);
+                }
+            }
+            Type::Union(union) => {
+                if union.tags.is_derived && !tags.contains(&union.tags) {
+                    tags.push(union.tags.clone());
+                }
+                for (_, record) in &union.cases {
+                    Type::Record(record.clone()).gather(tags);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The value the attribute `text` of a matcher or a variable writes in this type.
     pub(super) fn literal(&self, text: &str) -> Result<Datum, String> {
         let past = |bound: usize| format!("{text:?} is past the {bound} its type holds");
@@ -221,7 +254,7 @@ impl Type {
 }
 
 impl Enum {
-    fn read(source: &Source) -> Result<Self, String> {
+    pub(super) fn read(source: &Source) -> Result<Self, String> {
         let variants = source
             .data()
             .flat_map(elements)
@@ -231,6 +264,8 @@ impl Enum {
             Ok((required(node, "name")?.to_string(), value))
         });
         Ok(Enum {
+            name: source.name()?.to_string(),
+            is_derived: false,
             variants: variants
                 .collect::<Result<_, String>>()
                 .map_err(|e| source.wrong(e))?,
@@ -240,6 +275,11 @@ impl Enum {
 
 impl Union {
     fn read(source: &Source) -> Result<Self, String> {
+        let tag = source.data().next();
+        let tag = tag.ok_or_else(|| source.wrong("is a union of no tag"))?;
+        let (Type::Enum(tags), false) = Type::parse(source, required(tag, "type")?)? else {
+            return Err(source.wrong("has a tag of no enum"));
+        };
         let cases = source
             .data()
             .flat_map(elements)
@@ -250,6 +290,8 @@ impl Union {
             Ok((variant.to_string(), Arc::new(Record::read(&record)?)))
         });
         Ok(Union {
+            tag: required(tag, "id")?.to_string(),
+            tags,
             cases: cases
                 .collect::<Result<_, String>>()
                 .map_err(|e| source.wrong(e))?,
@@ -355,6 +397,11 @@ mod tests {
         };
         assert_eq!(upper.case("confirm"), Some(&confirm));
         assert_eq!(upper.case("none"), None);
+        assert_eq!(
+            (&*upper.tag, &*upper.tags.name),
+            ("kind", "tmp_upper_message_kind")
+        );
+        assert!(Type::Union(upper.clone()).tags().is_empty());
         let handle = confirm.field("handle").unwrap();
         assert_eq!(
             (&handle.of, handle.optional),
