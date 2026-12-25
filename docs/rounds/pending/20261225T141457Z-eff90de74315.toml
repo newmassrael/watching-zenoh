@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The bytes a program hands in were copied twice, into its link's queue and from there into the link's
+buffer. The session now reads a bounded stream's oldest run where the queue holds it, and what the
+program hands in next lands behind it. The buffer takes only a batch the storage's end cuts. A stream
+with no bound keeps the copy, since its queue moves as it grows. It is the first of two steps: the
+second gives the lent form the same ring and deletes its two places.
+'''
+changes = '''
+- app_link_table: hold_stream and let_go_stream answer the ring's oldest run in a build that lends nothing
+- StreamSocket::holds_its_input is asked of the stream where its link is made, a constant of the type before
+- app-link turns placed-reads on, the reader of input that lies in its stream
+- entity-link-sets.md: why the zenoh-pico builds keep session as their write-filter-scope
+'''
+verification = '''
+- wz-session-core: app_link_table 113 pass with app-link and 126 with app-link-lend
+- wz-runtime-coop: app_link 55 pass with app-link and 58 with app-link-lend
+- wz-capi-coop: app_step 22 pass with --all-features, dial_in_flight 1 pass in the form of one face
+- clippy -D warnings, rc 0: wz-runtime-coop default, app-link and Layer C1bf's heap form; wz-session-core app-link; wz-capi-coop --all-features; wz-capi-pico app-transport-lend
+- size-verdict.sh: nostd, pdef, api and ship 0 flash, RAM 0
+- Not measured: the instructions a message, estimated 58 fewer.
+'''
+carry = '''
+- the instructions a message on the measurement host, then the lent form over the same ring, whose places go
+'''
