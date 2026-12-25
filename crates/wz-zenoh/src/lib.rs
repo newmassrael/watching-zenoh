@@ -81,6 +81,7 @@ pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
     features = [
         "shared-memory",
         "transport_quic",
+        "transport_quic_datagram",
         "transport_serial",
         "transport_unixpipe",
         "transport_tcp",

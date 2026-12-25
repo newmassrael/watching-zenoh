@@ -29,8 +29,7 @@ fn routed(sim: &Sim, config: crate::tests::Stated) -> EngineHold<SimEngine> {
 /// A peer that dials the router stand-in, opened in the simulated world and not stepped past its
 /// open: a build that takes faces beside the dial role's lays its face table out for the faces
 /// its config allows, so the table holds the dial role's row and one row for each face it may
-/// take beside it, each row's read slot made, as where the tables take their memory on use each
-/// is at its first face.
+/// take beside it, each row's read slot made.
 fn peer(sim: &Sim) -> EngineHold<SimEngine> {
     let engine = routed(
         sim,
@@ -41,7 +40,7 @@ fn peer(sim: &Sim) -> EngineHold<SimEngine> {
             ..config
         }),
     );
-    #[cfg(any(wz_on_use, wz_face_spans))]
+    #[cfg(wz_face_spans)]
     engine.make_every_face();
     engine
 }

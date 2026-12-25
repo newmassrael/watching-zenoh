@@ -186,6 +186,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kit_compare  # noqa: E402  (the one verdict of an interval, decision D1)
 import tokio_exit_ratchet  # noqa: E402  (the one reader of which crates reach the tokio engine)
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("deploy/engine_swap_perf.json", "deploy/wz-config.toml")}
+
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = Path("deploy/engine_swap_perf.json")
 # The rows read against upstream's own programs, each with the debt it is owed to (null once won).

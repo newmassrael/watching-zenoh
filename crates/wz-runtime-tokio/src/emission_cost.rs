@@ -106,8 +106,8 @@ const PROBE_FRAME: [u8; 3] = [1, 0, 0x04];
 /// recorded cost alone, on a host that may charge four times it. The obvious way to have one at
 /// once, a KeepAlive sent the moment a session is established, is wrong and was measured to be: on
 /// a lowlatency link the stream length prefix changes width (2 to 4 bytes) after the open returns,
-/// so a frame written inside the open is read by the peer as garbage and the link is lost
-/// (`lowlatency_e2e`). The probe touches no peer: it writes to its own socket pair, so it cannot
+/// so a frame written inside the open is read by the peer as garbage and the link is lost.
+/// The probe touches no peer: it writes to its own socket pair, so it cannot
 /// be a frame on anyone's wire, and what it times is the dominant cost of an emission, a small
 /// write to a stream socket. Called by a host before it accepts sessions; a host that does not
 /// call it has the node's own emissions only, which is also correct, only later.

@@ -24,22 +24,13 @@ use std::sync::{Arc, Mutex};
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::arena::{AllocatorMemory, SessionArena};
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::RoomPlace;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::{LinkRooms, Room, RoomPlaces};
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::bounded::Arena;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::face_send::Holder;
@@ -105,10 +96,7 @@ impl LinkWaits for Answers {
 
 /// `count` places of the table of rooms lent from an arena the test leaks, as the open lends them
 /// where it lays them out: as many as a build has faces where it has fewer.
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 fn places(count: usize) -> RoomPlaces {
     let count = count.min(crate::arena::MAX_FACE_SETS);
     let bytes =
@@ -120,13 +108,6 @@ fn places(count: usize) -> RoomPlaces {
         .arena_mut()
         .lend(count)
         .expect("the arena has the places")
-}
-
-/// `count` rows of the table of rooms, each place made as its face's link is placed, as the open
-/// counts them where the tables take their memory on use.
-#[cfg(all(wz_on_use, any(feature = "group", feature = "listen", wz_held_waits)))]
-fn places(count: usize) -> RoomPlaces {
-    RoomPlaces::counted(count).expect("the test allocator answers")
 }
 
 /// The rooms of a session over a stack whose waits are `answers`: four places, or the one of a
@@ -505,63 +486,6 @@ fn a_faces_room_lies_at_its_own_place() {
         "a place past the table holds no room"
     );
     assert!(answers.asked(90).is_empty());
-}
-
-/// Where the tables take their memory on use, a face's place in the table of rooms is made as its
-/// link is placed (`LinkRooms::make`), before any hold, and kept for the place's next face: none
-/// when the rooms are made, none for a let-go of a place no link made, one for the one link made,
-/// which its hold makes no other, still one once its face is let go of and its place held again,
-/// one more where a hold finds no place made, none past the table, and the place made is the one
-/// a publish asks. Turned red by rooms that make every row's place when made (`RoomTable::over`
-/// making a place for each row, as the forms that lay the places out write one), by a `forget`
-/// that makes a place (`RoomTable::held` reading through `made_mut`), or by a make or a hold
-/// that makes no place (`RoomTable::taken` reading through `row_mut`).
-#[cfg(wz_on_use)]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn an_on_use_rooms_place_is_made_as_its_link_is_placed() {
-    let answers = Answers::default();
-    let rooms = rooms(&answers);
-    assert_eq!(
-        rooms.places_made(),
-        (0, 4),
-        "CONTROL: four rows, no place made"
-    );
-    rooms.forget(2);
-    assert_eq!(rooms.places_made(), (0, 4), "letting go makes no place");
-    rooms.make(2);
-    assert_eq!(
-        rooms.places_made(),
-        (1, 4),
-        "the link's place alone, before any hold"
-    );
-    rooms.hold(2, answers.face(20, true));
-    assert_eq!(rooms.places_made(), (1, 4), "its hold makes no other");
-    rooms.forget(2);
-    rooms.hold(2, answers.face(21, true));
-    assert_eq!(
-        rooms.places_made(),
-        (1, 4),
-        "the place is kept for its next face"
-    );
-    rooms.hold(3, answers.face(30, true));
-    assert_eq!(
-        rooms.places_made(),
-        (2, 4),
-        "a hold makes the place no making made"
-    );
-    rooms.hold(9, answers.face(90, true));
-    assert_eq!(
-        rooms.places_made(),
-        (2, 4),
-        "past the table nothing is made"
-    );
-    #[cfg(wz_held_waits)]
-    {
-        assert_eq!(rooms.within(1_000), Room::Free);
-        assert_eq!(answers.asked(21).len(), 1, "the place made is asked");
-        assert!(answers.asked(20).is_empty(), "the face before it is not");
-    }
 }
 
 /// A face keeps its place while it is up, and a publish dropped on a set read at one mark is sent
