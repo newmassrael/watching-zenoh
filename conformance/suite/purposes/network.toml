@@ -83,6 +83,16 @@ when = "The UT undeclares the token on a/b."
 then = "The LT reads a Declare holding one token undeclaration whose id is that of the declaration on a/b; when it carries the wire expression extension (id 0x0f) with a key, the key stands for a/b."
 
 [[purpose]]
+id = "TP-DECL-7"
+requirements = ["B-DECL-8"]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE", "QUERYABLE-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a subscriber on a/b and a queryable on c/d, and the LT has established a session with it and asked nothing."
+when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 5."
+then = "Each subscriber or queryable undeclaration the LT reads before the ResponseFinal of request id 5 is of an id that a declaration of the same kind on the link gave before it and that no undeclaration has ended since."
+
+[[purpose]]
 id = "TP-REQ-1"
 requirements = ["B-RESP-3", "B-RESP-1", "B-RESP-2", "B-REQ-1", "B-NET-1", "B-QUERY-1", "B-REPLY-1"]
 configuration = "CF-UC-IUT-DIALS"
@@ -131,6 +141,26 @@ primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
 with = "A session is established."
 when = "The UT gets a/b; the LT answers the Request it reads with one Response whose body is an Err, and one ResponseFinal of its id."
 then = "The UT indicates one reply, an error with the bytes of the Err, then the end of the query."
+
+[[purpose]]
+id = "TP-REQ-6"
+requirements = ["B-NET-3", "B-NET-2"]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, the UT has declared the key expression a/b and a queryable on it, and the LT has read the id the implementation declared a/b, or a, under."
+when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
+then = "The UT indicates one query on a/b."
+
+[[purpose]]
+id = "TP-REQ-7"
+requirements = ["B-NET-3", "B-NET-2"]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "QUERY"]
+with = "The UT has opened a peer session that listens, declared the key expression a/b and a queryable on it, and the LT has established a session with it, sent an Interest in the queryables on a/**, and read the id the implementation declared a/b, or a, under."
+when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
+then = "The UT indicates one query on a/b."
 
 [[purpose]]
 id = "TP-INT-1"

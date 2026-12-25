@@ -377,6 +377,29 @@ The pinned implementation's codec writes it empty for a queryable and a token th
 '''
 
 [[requirement]]
+id = "B-DECL-8"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A node undeclares an entity on a link only under an id it declared an entity of that kind under
+there and has not undeclared since.
+'''
+sources = [
+    '`zenoh/src/net/routing/hat/client/pubsub.rs` @ `if let Some(id) = self.face_hat_mut(&mut dst_face).local_subs.remove(&res) {`',
+    '`vendor/zenoh-pico/src/session/interest.c` @ `_z_declare_data_t *prev_decl = _unsafe_z_get_declare(zn, msg.id, decl_type);`',
+]
+issue = '''
+The definition gives no rule for an id nothing was declared under. zenoh-pico holds it an error of
+the message and ends the session, so a node that sends one loses such a peer; the pinned
+implementation logs it and goes on. Two undeclarations rest on no id, and no client reads them:
+between routers a declaration has none
+(`zenoh/src/net/routing/hat/router/pubsub.rs` @ `id: SubscriberId::default(), // Sourced subscribers do not use ids`),
+and a token a peer was never told of goes under its key (B-DECL-7).
+'''
+
+[[requirement]]
 id = "B-DECL-6"
 strength = "MUST"
 kind = "dynamic"

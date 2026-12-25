@@ -291,21 +291,6 @@ because = "unwritten"
 why = "No case sends or reads a network OAM."
 
 [[unasked]]
-requirement = "B-NET-2"
-text = "clear, the receiver's"
-because = "unwritten"
-why = "No case sends a scope the implementation declared."
-
-[[unasked]]
-requirement = "B-NET-3"
-text = "by the side its flag M names"
-because = "unwritten"
-why = '''
-The scopes the cases send are those the lower tester declared: none is one the implementation
-did.
-'''
-
-[[unasked]]
 requirement = "B-NET-4"
 text = "bit 5 (F) is block for the first message only"
 because = "unwritten"
