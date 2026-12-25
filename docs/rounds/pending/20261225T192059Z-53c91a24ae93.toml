@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An all-or-none put asks each link for room before it writes any. A datagram link answered yes whatever its socket held, so a put to a stream peer and a full udp peer reached the first and not the second, and answered as sent. A datagram link now promises what its socket says it takes at that moment, and holds the one send made under the promise in the socket until the socket takes it or the link ends. A datagram link that keeps its frames in a ring promises places of the ring, as a stream does.
+'''
+changes = '''
+- crates/wz-runtime-coop: the udp, app-transport and dtls-carrying sockets answer a promise of room from the socket (wait_to_send) and hold the next send under it (hold_next_send); a paced link counts the records it promised.
+- crates/wz-runtime-posix: the socket's room query is built for room-promises as for multicast-send-hold, on Linux, Android, QNX, macOS and Windows.
+- crates/wz-tls-mbedtls: a datagram session's socket passes both on to the socket below it.
+- crates/wz-capi-coop: the simulated world's datagram socket can be full, for the tests.
+- The library in its default build carries no room-promises and is unchanged.
+'''
+verification = '''
+- cargo test -p wz-capi-coop --features atomic-tx,listen,udp-listen atomic_tx:: passes; the new test read (Ok(0), [1, 0]) in place of (Ok(0), [0, 0]) before the fix.
+- cargo test -p wz-runtime-coop: paced (with fragment-pacing, multicast-send-hold, room-promises), link_body::tests (room-promises) and a_datagram_links_socket_holds_the_send (app-link, room-promises, model, every schedule) pass.
+- cargo clippy --all-targets -D warnings exits 0 for wz-runtime-coop (two forms), wz-capi-coop (two forms), wz-tls-mbedtls (two forms) and wz-runtime-posix.
+'''
+carry = '''
+- A plain blocking put on a unicast datagram link over the program's transport that answers would-block loses that datagram without a word, though transport.h says the session goes on with the same bytes once the link is writable. Found here, not fixed here.
+'''
