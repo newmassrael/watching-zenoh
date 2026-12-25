@@ -9899,6 +9899,51 @@
         "The regions test is compiled with the tokio engine and leaves with it.",
         "Tests of wz-integration-tests that read the host's addresses are the next item."
       ]
+    },
+    "Round 7747": {
+      "decision_summary": "The conformance suite asks what its test management protocol could not say before: version 5 adds a request for a new timestamp, a timestamp on a put and a delete, the attachment and the kind of a reply, and a publisher declared as an advanced one. Three cases judge them: TP-PUSH-3 and TP-PUSH-4 send a timestamp the user gives, through a plain and an advanced publisher, and TP-REPLY-1 reads the attachment of a reply that deletes. zenoh-pico fails the last, since it writes an attachment beside a Put alone (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `bool has_attachment = pshb->_is_put && _z_bytes_check(&pshb->_body._put._attachment);`); the five other libraries pass it. Two items join the PICS proforma: T-QOS, and N-INTEREST, whether an implementation answers the Interests it receives on a unicast session. zenoh-pico says no (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so the cases of the Interest are excluded for it instead of failing. wz's own answer to N-INTEREST was read from the capability interest-answer, which says that a build can answer; whether it does is the policy of the same name, off in the pico library and on in the zenoh-c one. The first run at the new hello showed it: the program said yes and TP-INT-1, 2 and 4 failed on it. A policy could answer only an item that takes a value; it now answers one that takes yes or no too, through its map, and the suite's statement of a build that names nothing gives each policy the value the build's own statement gives it: its original's, or the first value where the build lacks the capability the policy turns on.",
+      "changes_bullets": [
+        "conformance/suite/tmp.toml, tmp/: version 5 of the test management protocol, with TIMESTAMP-NEW, the timestamp of a put and a delete, the attachment and kind of a reply, the advanced publisher, and the PICS items T-QOS and N-INTEREST in the hello-reply",
+        "crates/wz-conformance-ut, wz-conformance-ut-c, conformance/ut-zenoh: every upper tester answers the new requests",
+        "conformance/suite/ats: cases TP-PUSH-3, TP-PUSH-4 and TP-REPLY-1 with their faults and their expected verdicts, and every record made again at the new hello",
+        "crates/wz-conformance-suite: a policy answers a support item through its map, and Statement::defaults gives a policy its original's own value and folds one whose capability the build lacks",
+        "conformance/suite/answers/wz.toml: N-INTEREST of both C libraries is read from the policy interest-answer",
+        "deleted: the rows of unasked.toml the three cases and the undeclarations now ask, the refusal of a policy for a support item, and zenoh-pico's records of the Interest cases, which are excluded for it",
+        "out/wz-conformance-ut: made again by the coordinator's regeneration"
+      ],
+      "verification_bullets": [
+        "conformance cases in a network of their own, on the merged tree: the verdicts of 57 cases on each of six libraries are the ones stated (2 tests pass)",
+        "wz-conformance-suite 165 and wz-conformance-run 73 unit tests, its 7 record and catalogue tests and its 11 tests of the host pass",
+        "wz-conformance-ut executor 36 and wz-conformance-ut-c adapter 12 tests pass; the four legs of the upper tester on zenoh-pico, wz's pico library, zenoh-c and wz's zenoh-c library pass",
+        "clippy with all targets, no warning: wz-conformance-run, wz-conformance-suite, wz-conformance-ut, wz-conformance-ut-c, wz-integration-tests, ut-zenoh-wz",
+        "the test of the host failed before this step too, as its environment named no multicast group"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy of conformance/ut-zenoh was not run: the guard refuses a manifest that holds more than one package",
+        "Statement::defaults of the suite takes a capability's default without its default_off_abis, so it says a pico build that names nothing has what only a named build has",
+        "with the sessions closed first at a reset, wz's zenoh crate fails an assertion on the order of its locks in TP-REQ-7",
+        "a zenoh-pico program can die in the reset of TP-CLOSE-3, as its thread frees the transport an undeclaration sends on"
+      ]
+    },
+    "Round 7748": {
+      "decision_summary": "A lent body carries the bytes of its source info only in a build whose sample or whose reply says a source; a publication delivery that says none no longer reads the field to discard it.",
+      "changes_bullets": [
+        "crates/wz-session-core/build.rs: the cfg wz_lent_source_info asks pubsub-source-info of a publication, as it asked reply-source-info of a reply.",
+        "crates/wz-session-core/src/pubsub/in_place.rs: the discarded read of the field in a build without pubsub-source-info is gone."
+      ],
+      "verification_bullets": [
+        "Clippy of wz-router-core with the feature router and all targets, the form that did not compile: exit 0. Clippy of wz-session-core with all features and all targets: exit 0.",
+        "No test was run and no size was measured: a build that says a source compiles the same code as before."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None from this repair."
+      ]
     }
   },
   "inventory_entries": {
