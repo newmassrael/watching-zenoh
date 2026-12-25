@@ -3951,7 +3951,14 @@ impl Sim {
 
     /// [`Self::assembled`] over the IP links the engine's own stack makes on the world's sockets,
     /// which lie where the session's memory gives them a place.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(any(
+        all(feature = "push", feature = "listen"),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
+    ))]
     pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         let policy = crate::engine::resolve_policy(&config);
         self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
