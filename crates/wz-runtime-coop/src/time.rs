@@ -85,6 +85,24 @@ use wz_runtime_core::{TimeSource, TimeoutElapsed};
 pub trait ClockSource: Send + Sync + 'static {
     /// Current monotonic time in microseconds.
     fn now_us(&self) -> u64;
+
+    /// Whether a clock of this type may tell the wall clock's time beside its own
+    /// ([`Self::wall_ns`]). Of the type and not of a value, so a session over a clock that tells
+    /// none has no text and no lock for the question.
+    #[inline(always)]
+    fn tells_the_wall() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    /// The wall clock's time of the sessions on this clock, in nanoseconds since the Unix epoch;
+    /// `None`, the provided answer, where theirs is the host's.
+    #[inline(always)]
+    fn wall_ns(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// `impl TimeSource` backed by the runtime's shared [`ClockSource`].

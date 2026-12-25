@@ -68,7 +68,11 @@ impl<T, const N: usize> UnmadeRows<T, N> {
 
     /// Rows a test makes one table over, every byte of them `fill`, which stand for the rest of the
     /// test's process.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        any(feature = "replay-cache", wz_plans, wz_pushes_apart, wz_rows_apart)
+    ))]
     pub(super) fn for_a_test(fill: u8) -> Self {
         #[cfg(wz_rows_apart)]
         {

@@ -8,6 +8,8 @@
 use super::*;
 #[cfg(wz_promises)]
 use wz_session_core::atomic_tx::{LegRoom, Rooms};
+use wz_session_core::byte_run::RunRef;
+use wz_session_core::publish_options::{WriteBody, WriteOwn};
 #[cfg(wz_prepared_puts)]
 use wz_session_core::session_actions::KeptPut;
 #[cfg(any(wz_prepared_group_puts, wz_promises))]
@@ -62,18 +64,41 @@ pub(in crate::engine) enum PutBy<'a> {
     Options(&'a PublishOptions<'a>),
     /// A plain Put, which brings nothing of its own, sent from the facts its caller gave.
     Plain(PlainPutParams),
-    /// A put of a publisher that brings nothing of its own but the levels it rides by, none for one
-    /// that rides by its entity's, sent from the way its write filter's row keeps, which is read under
-    /// the session's lock, and riding by those levels or as the row's facts word keeps, read
-    /// before anything is taken. Where the session does not send it plain, nothing is
+    /// A write of a publisher that brings what `WriteOwn` holds and nothing else of its own, none of
+    /// it for a put that rides by its entity's levels with its payload alone, sent from the way its
+    /// write filter's row keeps, which is read under the session's lock, and riding by those levels
+    /// or as the row's facts word keeps, read before anything is taken. Where the session does not send it plain, nothing is
     /// sent, and its caller sends it with options (`FilteredPut::NotPlain`).
     Bare(
         &'a wz_session_core::session_tables::FilterFacts,
-        wz_session_core::qos::OwnLevels,
+        WriteOwn<'a>,
     ),
 }
 
-impl PutBy<'_> {
+/// The metadata of a plain put sent with `qos`: with `body`, what it brings after its key.
+pub(in crate::engine) fn plain_metadata<'a>(
+    body: Option<&'a WriteBody<'a>>,
+    qos: Option<QosLevel>,
+) -> PushMetadata<'a> {
+    match body {
+        Some(body) => body.metadata(qos),
+        None => PushMetadata {
+            qos,
+            ..PushMetadata::default()
+        },
+    }
+}
+
+impl<'a> PutBy<'a> {
+    /// What a plain put brings after its key, sent the plain way with it; `None` for a put of its
+    /// payload alone, and for one by options, which state their own.
+    pub(in crate::engine) fn body(&self) -> Option<&'a WriteBody<'a>> {
+        match *self {
+            Self::Bare(_, own) => own.body,
+            Self::Options(_) | Self::Plain(_) => None,
+        }
+    }
+
     /// How the put rides, which decides whether it may be dropped on a link with no room
     /// (`Session::drops`): its reliability and its congestion control, judged before anything is
     /// taken, by its options or by the levels a plain one rides with. A message with no QoS of its
@@ -85,7 +110,7 @@ impl PutBy<'_> {
                 opts.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             ),
             Self::Plain(params) => Self::plain_rides(&params),
-            Self::Bare(facts, own) => Self::bare_rides(facts, own),
+            Self::Bare(facts, own) => Self::bare_rides(facts, own.levels),
         }
     }
 
@@ -285,14 +310,11 @@ impl<'a> PutOn<'a> {
         plans: bool,
     ) -> Decided<'a> {
         let (kind, meta, send) = match facts {
-            // A plain put carries its QoS and nothing else of a publication's, and rides as its
-            // facts say, whether its plan writes it or its key is named.
+            // A plain put carries its QoS and, of a publication's, what its body brings, and rides
+            // as its facts say, whether its plan writes it or its key is named.
             PutFacts::Plain(params) => (
-                SampleKind::Put,
-                PushMetadata {
-                    qos: params.qos,
-                    ..PushMetadata::default()
-                },
+                self.by.body().map_or(SampleKind::Put, |body| body.kind),
+                plain_metadata(self.by.body(), params.qos),
                 params.send,
             ),
             PutFacts::Options(opts) => {
@@ -1336,26 +1358,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
         match put.by {
             PutBy::Bare(facts, own)
-                if own.get().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
+                if own.levels.get().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
             {
-                let (reliable, congestion) = PutBy::bare_rides(facts, own);
+                let (reliable, congestion) = PutBy::bare_rides(facts, own.levels);
                 self.drops(reliable, congestion) != droppable
             }
             _ => false,
         }
     }
 
-    /// The way `put`, a bare put sent as a take kept it, rides by where it states levels of its own,
-    /// on the plan its entity's levels made; `None` in it for one that rides as it was kept, so a
-    /// change of its entity's settings since is of the put after it. `None` for a put that is not
-    /// bare, or whose own levels are not a plain put's.
+    /// The way a write sent as a take kept its entity's rides by where it states `levels` of its
+    /// own, on the plan its entity's levels made; `None` in it for one that rides as it was kept, so
+    /// a change of its entity's settings since is of the write after it. `None` for levels that are
+    /// not a plain put's.
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
-    fn own_way(put: &PutOn<'_>) -> Option<Option<PlainPutParams>> {
-        let PutBy::Bare(_, own) = put.by else {
-            return None;
-        };
-        match own.get() {
+    fn own_way(levels: wz_session_core::qos::OwnLevels) -> Option<Option<PlainPutParams>> {
+        match levels.get() {
             Some(levels) => levels.plain_params().map(Some),
             None => Some(None),
         }
@@ -1434,7 +1453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Bare(_, own) => self
                 .ways
                 .plain_way(row_of(put.filter()?)?)
-                .and_then(|way| own.get().map_or(Some(way), QosLevels::plain_params))
+                .and_then(|way| own.levels.get().map_or(Some(way), QosLevels::plain_params))
                 .filter(|way| {
                     let (reliable, congestion) = PutBy::plain_rides(way);
                     self.drops(reliable, congestion)
@@ -2057,7 +2076,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 PutBy::Options(opts) => opts,
                 PutBy::Plain(_) | PutBy::Bare(..) => match self.dropped_way(put) {
                     Some(params) => {
-                        plain = params.options();
+                        let mut opts = params.options();
+                        if let Some(body) = put.by.body() {
+                            body.clone().lay_on(&mut opts);
+                        }
+                        plain = opts;
                         &plain
                     }
                     None => {
@@ -2349,38 +2372,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Lend `send` the leg each face `put` goes to is sent, as `kept` keeps it: the head its take
-    /// kept, on the key that head names, and riding by its `own` way where the put states one
-    /// (`Self::own_way`), on the payload the put brings. `None`, with nothing sent, for a put of
-    /// the groups, which keeps no head.
+    /// Lend `send` the leg each face a write goes to is sent, as `kept` keeps it: the head its take
+    /// kept, on the key that head names, and riding by its own `way` where the write states one
+    /// (`Self::own_way`), on the payload and the body the write brings. `None`, with nothing sent,
+    /// for a put of the groups, which keeps no head.
     ///
     /// # Safety
     /// As for `Kept::named`: the filter stands across its entity's put.
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
     unsafe fn lend_kept<R>(
-        put: &PutOn<'_>,
+        (payload, body): (RunRef<'_>, Option<&WriteBody<'_>>),
         kept: Kept,
-        own: Option<PlainPutParams>,
+        way: Option<PlainPutParams>,
         send: impl FnOnce(Leg<'_, '_>) -> R,
     ) -> Option<R> {
-        // A put whose payload lies in a buffer is decided by its own options, never kept.
-        #[cfg(feature = "transport-shm")]
-        debug_assert!(put.shm.is_none(), "a kept put is one of bytes");
         // SAFETY: the caller's contract.
         let named = unsafe { kept.named() }?;
         let head = kept.head()?;
-        let (head, rides) = match own {
+        let (head, rides) = match way {
             None => (head, kept.send()),
             Some(way) => (head.riding(way.qos)?, way.send),
         };
-        Some(KeptPut::lend(
-            named,
-            head,
-            wz_session_core::byte_run::RunRef::of(put.payload),
-            rides,
-            |put| send(Leg::Kept(put)),
-        ))
+        Some(KeptPut::lend(named, head, payload, body, rides, |put| {
+            send(Leg::Kept(put))
+        }))
     }
 
     /// `put`'s legs sent as a take kept them (`HeldPuts`), with nothing of the session taken but the
@@ -2397,16 +2413,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(in crate::engine) fn put_prepared(
         &self,
-        put: &PutOn<'_>,
+        filter: FilterId,
+        payload: RunRef<'_>,
+        own: WriteOwn<'_>,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(feature = "group")]
         if self.joins_groups {
             if !self.puts_to_groups_alone() {
                 return None;
             }
-            return self.put_prepared_group(put).map(|(_, sent)| sent);
+            return self.put_prepared_group(filter, payload, own);
         }
-        let filter = row_of(put.filter()?)?;
+        let filter = row_of(filter)?;
         // A prepared put is forgotten only as a hold lets go, so a put on a thread that held the
         // session would read one kept before a write of that same hold standing. The session's lock
         // is not reentrant and no callback runs under it, so none does.
@@ -2423,12 +2441,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let kept = self.prepared.read(filter)?;
         let reached = *kept.reached();
-        let own = Self::own_way(put)?;
-        let droppable = self.kept_drops(&kept, own);
+        let way = Self::own_way(own.levels)?;
+        let droppable = self.kept_drops(&kept, way);
         // SAFETY: the filter stands across its entity's put, as a take's read of its key relies on
         // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs.
         let sent = unsafe {
-            Self::lend_kept(put, kept, own, |leg| {
+            Self::lend_kept((payload, own.body), kept, way, |leg| {
                 self.send_prepared(leg, &reached, droppable)
             })
         }?;
@@ -2469,11 +2487,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(in crate::engine) fn put_prepared(
         &self,
-        put: &PutOn<'_>,
+        filter: FilterId,
+        payload: RunRef<'_>,
+        own: WriteOwn<'_>,
         droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
-        let filter = row_of(put.filter()?)?;
-        if !self.prepared.marked(filter) {
+        let row = row_of(filter)?;
+        if !self.prepared.marked(row) {
             return None;
         }
         // A session whose put goes to its groups alone sends a bare put its take kept for them as
@@ -2489,7 +2509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 self.send_held()
             };
-            return self.put_prepared_group(put, &send).map(|(_, sent)| sent);
+            return self.put_prepared_group(filter, payload, own, &send);
         }
         let wait = SendWait::of(droppable);
         let send = if droppable {
@@ -2510,18 +2530,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a prepared put is read on a thread that holds its session"
         );
         // One forgotten since the mark was read lets the lock go, and a take sends the put.
-        let kept = self.prepared.read(filter)?;
+        let kept = self.prepared.read(row)?;
         let reached = *kept.reached();
         // Kept since the lock was waited for or tried, by a put of other levels: a take sends this
         // one, by the levels it reads.
-        let own = Self::own_way(put)?;
+        let way = Self::own_way(own.levels)?;
         #[cfg(any(test, feature = "filter-room"))]
-        if self.kept_drops(&kept, own) != droppable {
+        if self.kept_drops(&kept, way) != droppable {
             return None;
         }
         // SAFETY: the filter stands across its entity's put (`Self::row_key`).
         let sent = unsafe {
-            Self::lend_kept(put, kept, own, |leg| {
+            Self::lend_kept((payload, own.body), kept, way, |leg| {
                 self.put_by_passes(leg, &reached, &wait, send)
             })
         }?;
@@ -2545,24 +2565,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// put that is not bare, and on a closed session; a take sends it.
     #[cfg(wz_prepared_group_puts)]
     #[inline(always)]
-    pub(in crate::engine) fn put_prepared_group<'p>(
+    pub(in crate::engine) fn put_prepared_group(
         &self,
-        put: &PutOn<'p>,
+        filter: FilterId,
+        payload: RunRef<'_>,
+        own: WriteOwn<'_>,
         #[cfg(wz_send_lock)] _send: &SendHeld<'_>,
-    ) -> Option<(Option<Answer<'p>>, Result<usize, FanoutError>)> {
+    ) -> Option<Result<usize, FanoutError>> {
         // A build that keeps none sends every put by a take, and builds none of what follows.
         if !<GroupPutsKept as Presence>::KEPT {
             return None;
         }
-        let filter = row_of(put.filter()?)?;
+        // The groups' rows are sent a payload in one slice; one of several is joined by its door.
+        let payload = payload.flat()?;
+        let filter = row_of(filter)?;
         // As in `Self::put_prepared`: a plan stands for the session's life.
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
         let kept = self.prepared.read(filter)?;
         let (mapping_id, qos) = kept.of_groups()?;
-        let own = Self::own_way(put)?;
-        let (qos, send) = match own {
+        let way = Self::own_way(own.levels)?;
+        let (qos, send) = match way {
             Some(way) => (way.qos, way.send),
             None => (qos, kept.send()),
         };
@@ -2570,10 +2594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let keyexpr = unsafe { kept.text() };
         #[cfg(test)]
         self.takes.prepared.fetch_add(1, Ordering::Relaxed);
-        let meta = PushMetadata {
-            qos,
-            ..PushMetadata::default()
-        };
+        let meta = plain_metadata(own.body, qos);
         // Named as the take's row named it (`Self::row_key`): by the filter's own declaration,
         // or in full where it holds none.
         let wire = match mapping_id {
@@ -2583,23 +2604,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let group_put = GroupPut {
             keyexpr,
             wire: &wire,
-            payload: put.payload,
-            kind: SampleKind::Put,
+            payload,
+            kind: own.body.map_or(SampleKind::Put, |body| body.kind),
             meta: &meta,
             reliable: send.reliable,
             priority: send.priority,
-            shm: put.shm,
+            shm: InShm::default(),
             #[cfg(wz_write_reports)]
             report: None,
         };
         #[cfg(wz_face_places)]
         let sent = {
-            let droppable = self.kept_drops(&kept, own);
+            let droppable = self.kept_drops(&kept, way);
             self.put_on_group_rows(group_put, droppable, None).answer()
         };
         #[cfg(wz_send_lock)]
         let sent = self.put_on_group_rows_after_take(group_put, None).answer();
-        Some((Some(Answer::Through(keyexpr)), sent))
+        Some(sent)
     }
 
     /// Whether a put of the session goes to its groups alone, so that one sent to them may be kept
@@ -2658,7 +2679,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn entity_way(put: &PutOn<'_>) -> Option<PlainPutParams> {
         match put.by {
-            PutBy::Bare(facts, own) => own.get().and_then(|_| facts.levels().plain_params()),
+            PutBy::Bare(facts, own) => own.levels.get().and_then(|_| facts.levels().plain_params()),
             PutBy::Options(_) | PutBy::Plain(_) => None,
         }
     }
@@ -5393,39 +5414,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::publish_kept`]: a bare put of `filter`'s entity sent from the
-    /// plan a take of the filter kept, under each face's own place alone or under the send lock
-    /// every face shares (`Self::put_prepared`), riding as `facts` say, or by its `own` levels
-    /// where it states them, on the head the plan keeps laid for those; `None` where none stands
-    /// (one its filter holds back, or that is not plain, has none), nothing taken. The one read of
-    /// a bare put's plan: a door asks it first, and sends a put it finds none for by a take
-    /// (`Self::publish_filtered`), which reads none.
-    // Out of line: the body of every put a plan stands for, whatever door it came by.
+    /// plan a take of the filter kept (`Self::put_from_plan`), one of `payload` alone that rides by
+    /// the entity's levels: what a write may bring of its own is a constant here, so this body asks
+    /// nothing of it.
+    // Out of line: the body of every bare put a plan stands for, whatever door it came by.
     #[inline(never)]
     pub fn publish_kept(
         &self,
         filter: FilterId,
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: wz_session_core::qos::OwnLevels,
     ) -> Option<Result<usize, FanoutError>> {
-        #[cfg(any(wz_face_places, wz_send_lock))]
+        self.put_from_plan(filter, RunRef::of(payload), facts, WriteOwn::NONE)
+    }
+
+    /// The session's [`SessionApi::publish_kept_own`]: [`Self::publish_kept`] for a write that
+    /// brings `own`, by the same steps.
+    #[inline(never)]
+    pub fn publish_kept_own(
+        &self,
+        filter: FilterId,
+        payload: &RunRef<'_>,
+        facts: &wz_session_core::session_tables::FilterFacts,
+        own: &WriteOwn<'_>,
+    ) -> Option<Result<usize, FanoutError>> {
+        self.put_from_plan(filter, *payload, facts, *own)
+    }
+
+    /// A write of `filter`'s entity sent from the plan a take of the filter kept, under each face's
+    /// own place alone or under the send lock every face shares (`Self::put_prepared`), riding as
+    /// `facts` say, or by its `own` levels where it states them, on the head the plan keeps laid for
+    /// those; `None` where none stands (one its filter holds back, or that is not plain, has none),
+    /// nothing taken. The one read of a plan: a door asks it first, and sends a write it finds none
+    /// for by a take (`Self::publish_filtered`), which reads none.
+    #[inline(always)]
+    fn put_from_plan(
+        &self,
+        filter: FilterId,
+        payload: RunRef<'_>,
+        facts: &wz_session_core::session_tables::FilterFacts,
+        own: WriteOwn<'_>,
+    ) -> Option<Result<usize, FanoutError>> {
+        #[cfg(wz_face_places)]
         {
-            let put = PutOn {
-                named: PutNamed::Row(filter),
-                payload,
-                by: PutBy::Bare(facts, own),
-                shm: InShm::default(),
-                #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
-                own: None,
-            };
-            #[cfg(wz_face_places)]
-            {
-                self.put_prepared(&put)
-            }
-            #[cfg(wz_send_lock)]
-            {
-                self.put_prepared(&put, self.drops_put(&put.by))
-            }
+            // The kept put says how it rides.
+            let _ = facts;
+            self.put_prepared(filter, payload, own)
+        }
+        #[cfg(wz_send_lock)]
+        {
+            let droppable = self.drops_put(&PutBy::Bare(facts, own));
+            self.put_prepared(filter, payload, own, droppable)
         }
         #[cfg(not(any(wz_face_places, wz_send_lock)))]
         {
@@ -5969,6 +6008,35 @@ mod put_record_tests {
                 priority: wz_session_core::qos::Priority::DataLow,
             }
         );
+        assert!(decided.plans);
+    }
+
+    /// A write that brings its body alone is recorded with its kind and its fields, its QoS and its
+    /// ride its facts'. Turned red by a record that leaves the body out.
+    #[test]
+    fn a_bare_write_records_the_body_it_brings() {
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let brought = WriteBody {
+            kind: SampleKind::Del,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: Some(b"at"),
+        };
+        let wire = WireKey::literal();
+        let facts = crate::tests::bare_facts();
+        let own = WriteOwn {
+            body: Some(&brought),
+            ..WriteOwn::NONE
+        };
+        let put = put_on(&wire, PutBy::Bare(facts, own));
+        let decided = put.decided(key(), PutFacts::Plain(params), None, None, true);
+        let body = &decided.put.body;
+        assert_eq!(body.kind, SampleKind::Del);
+        assert_eq!(body.meta.qos, params.qos);
+        assert_eq!(body.meta.attachment, brought.metadata(None).attachment);
         assert!(decided.plans);
     }
 }

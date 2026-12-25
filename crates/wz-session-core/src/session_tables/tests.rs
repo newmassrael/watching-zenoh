@@ -2953,14 +2953,16 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
     );
 }
 
-/// Every row of any kind of the one table of entities and every write filter, declared or
-/// undeclared, moves the declared epoch once: a filter that counts the session's own entities
-/// reads them anew after any of them. A refusal and an undeclaration of a row already gone move
-/// nothing. Turned red by a kind whose declaration or undeclaration leaves the count where it was
-/// (a queryable's, `SessionTables::write_listener` moving it for a subscriber alone), or by a
-/// filter declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
+/// Every subscriber, queryable and write filter, declared or undeclared, moves the declared epoch
+/// once: a filter that counts the session's own entities reads them anew after any of them. A
+/// token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
+/// sample's match cache is read under, as they come and as they go. A refusal and an undeclaration
+/// of a row already gone move nothing. The CONTROL of each kind that moves nothing is that its row
+/// stands. Turned red by a kind a verdict reads whose declaration or undeclaration leaves the count
+/// where it was, by a kind none reads that moves it (`ListenerKind::judges_writes`), or by a filter
+/// declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
 #[test]
-fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
+fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     let mut tables = of_build::<Calls>();
     let mut filters = tables.filter_moves();
     tables.limit_to(&TableRows {
@@ -3000,6 +3002,29 @@ fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
     assert!(tables.undeclare_filter_alone(filter).is_some());
     moved(&tables, "a write filter undeclared", 1);
     filters.moved();
+    let samples = crate::pubsub::LocalSubscribers::epoch(&tables);
+    let token = tables.declare_token("m", KeyForm::default()).unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("m", false, KeyForm::default(), 4)
+        .unwrap();
+    assert_eq!(
+        (
+            tables.tokens().iter().count(),
+            tables.liveliness_subscribers().iter().count()
+        ),
+        (1, 1),
+        "CONTROL: both stand"
+    );
+    moved(&tables, "a token and a liveliness subscriber declared", 0);
+    for row in [DeclaredRow::of(token.handle), DeclaredRow::of(live.handle)] {
+        assert!(tables.undeclare(row, None, Going::Told, false).is_some());
+    }
+    moved(&tables, "both undeclared", 0);
+    assert_eq!(
+        crate::pubsub::LocalSubscribers::epoch(&tables),
+        samples,
+        "no row a sample reaches came or went"
+    );
     assert!(tables.undeclare_subscriber(subscriber.handle).is_none());
     assert!(tables.undeclare_filter_alone(filter).is_none());
     moved(&tables, "a row already gone moves nothing", 0);

@@ -1037,6 +1037,87 @@ pub struct SendAs {
     pub priority: Priority,
 }
 
+/// What a write of a declared entity brings of its own where all of it follows the key: its kind and
+/// the fields of its body. None of it says where the write goes or how it rides, which are the
+/// entity's, so a write that brings this alone is sent the way one that brings nothing is.
+#[derive(Debug, Clone)]
+pub struct WriteBody<'a> {
+    /// A Put or a Del.
+    pub kind: SampleKind,
+    /// As [`PublishOptions::timestamp`].
+    pub timestamp: Option<TimestampHint>,
+    /// As [`PublishOptions::encoding`]; a Del's is not written.
+    pub encoding: Option<EncodingRef<'a>>,
+    /// As [`PublishOptions::source_info`].
+    pub source_info: Option<SourceInfo>,
+    /// As [`PublishOptions::attachment`].
+    pub attachment: Option<&'a [u8]>,
+}
+
+impl<'a> WriteBody<'a> {
+    /// The metadata of the write sent with `qos`, its entity's: every field through the gate
+    /// [`PublishOptions::push_metadata`] reads it through, and no timestamp stack, which lies
+    /// before the body.
+    pub fn metadata(&self, qos: Option<QosLevel>) -> PushMetadata<'_> {
+        PushMetadata {
+            timestamp: gated_timestamp(self.timestamp.as_ref()),
+            encoding: gated_encoding(self.encoding),
+            source_info: gated_source_info(self.source_info.clone()),
+            attachment: gated_attachment(self.attachment),
+            qos,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+        }
+    }
+
+    /// The same write stated in `opts`: its kind and each field it brings, over what they hold,
+    /// for a holder that sends it the general way.
+    pub fn lay_on(self, opts: &mut PublishOptions<'a>) {
+        opts.kind = self.kind;
+        if self.timestamp.is_some() {
+            opts.timestamp = self.timestamp;
+        }
+        if let Some(encoding) = self.encoding {
+            opts.encoding = Some(PublishEncoding::Lent(encoding));
+        }
+        if self.source_info.is_some() {
+            opts.source_info = self.source_info;
+        }
+        if self.attachment.is_some() {
+            opts.attachment = self.attachment;
+        }
+    }
+}
+
+/// What one write of a declared entity brings of its own, which its entity's plan does not keep: the
+/// one value a door hands down to what writes the Push, so that a thing a write may bring is added
+/// here and read by the one writer.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteOwn<'a> {
+    /// The levels it rides by, over its entity's.
+    pub levels: crate::qos::OwnLevels,
+    /// What follows its key beside its payload, `None` for a put of its payload alone.
+    pub body: Option<&'a WriteBody<'a>>,
+}
+
+impl WriteOwn<'_> {
+    /// A put of its payload alone, which rides by its entity's levels.
+    pub const NONE: Self = Self {
+        levels: crate::qos::OwnLevels::NONE,
+        body: None,
+    };
+
+    /// A put of its payload alone that rides by `levels`.
+    pub const fn riding(levels: crate::qos::OwnLevels) -> Self {
+        Self { levels, body: None }
+    }
+
+    /// Whether the write is a put of its payload alone that rides by its entity's levels.
+    pub fn is_none(&self) -> bool {
+        self.body.is_none() && self.levels.get().is_none()
+    }
+}
+
 /// The facts a plain Put is sent from ([`PublishOptions::plain_put_params`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlainPutParams {

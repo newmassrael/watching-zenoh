@@ -204,6 +204,18 @@ impl GetOf<'_> {
         }
     }
 
+    /// This get of the tokens asked on the link to `node` alone, or on every link for `None`. A
+    /// query keeps the node its own record names.
+    #[cfg(feature = "addressed-tokens")]
+    #[inline(always)]
+    #[must_use]
+    pub const fn tokens_asked_of(mut self, node: Option<SessionZid>) -> Self {
+        if let Self::Tokens { target_peer, .. } = &mut self {
+            *target_peer = node;
+        }
+        self
+    }
+
     /// The one node whose link a get of the tokens is asked on; `None` for one asked on every
     /// link, for a query, whose own record names its node, and in a build whose orders name none.
     #[inline(always)]
@@ -854,16 +866,31 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// stands for everything a bare put's door would judge (the session open and started, the
     /// entity's word saying nothing more than its row's `facts`), so a door asks for it before it
     /// judges the write, and sends one that finds none through [`Self::publish_filtered`]. The
-    /// provided answer is `None`: an engine that keeps no plan. `own` is what the put rides by
-    /// where it states levels of its own ([`crate::FilteredWrite::Bare`]): it goes from the same
-    /// plan, which stays as the entity's levels made it.
+    /// provided answer is `None`: an engine that keeps no plan.
+    ///
+    /// The put of a payload alone has this call of its own, apart from [`Self::publish_kept_own`],
+    /// so that it is asked nothing of what a write may bring.
     #[cfg(feature = "push")]
     fn publish_kept(
         &self,
         filter: FilterId,
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: wz_session_core::qos::OwnLevels,
+    ) -> Option<Result<usize, crate::FanoutError>> {
+        let _ = (filter, payload, facts);
+        None
+    }
+
+    /// [`Self::publish_kept`] for a write that brings `own` ([`crate::FilteredWrite::Bare`]): it
+    /// goes from the same plan, which stays as the entity's levels made it. The payload is read
+    /// where it lies, in however many pieces.
+    #[cfg(feature = "push")]
+    fn publish_kept_own(
+        &self,
+        filter: FilterId,
+        payload: &wz_session_core::byte_run::RunRef<'_>,
+        facts: &wz_session_core::session_tables::FilterFacts,
+        own: &wz_session_core::publish_options::WriteOwn<'_>,
     ) -> Option<Result<usize, crate::FanoutError>> {
         let _ = (filter, payload, facts, own);
         None
@@ -1249,6 +1276,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The next timestamp off this node's clock, strictly after the one before, or `None` for a
     /// node that holds no clock, which is the provided answer.
     fn node_timestamp(&self) -> Option<TimestampHint> {
+        None
+    }
+
+    /// The wall clock's time as the session's own clock tells it, an NTP64 word: what a reader of
+    /// the time asks where no stamp of the node's clock is its answer. `None`, the provided
+    /// answer, from an engine whose wall clock is the host's, which the reader then reads itself.
+    fn wall_ntp64(&self) -> Option<u64> {
         None
     }
 
