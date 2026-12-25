@@ -822,6 +822,7 @@ mod resident {
         static DIALS_AGAIN: Recorded = Recorded::new(true);
         let opened = |memory: &'static Recorded, config: crate::tests::Stated| {
             let policy = crate::engine::resolve_policy(&config);
+            paint_the_stack();
             Engine::open_made_in(
                 host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
                 host::Clock,
@@ -941,8 +942,21 @@ mod resident {
         std::println!("open-words: {role} all {all} words, {} B", all * WORD);
     }
 
+    /// What each byte of the frames an open runs over holds before it ([`paint_the_stack`]).
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    const PAINT: u8 = 0xa5;
+
+    /// Write [`PAINT`] over the stack the next call runs on, so a byte of a block that holds it is one
+    /// no maker wrote: it came with a value moved out of a frame.
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[inline(never)]
+    fn paint_the_stack() {
+        core::hint::black_box(&mut [PAINT; 256 * 1024]);
+    }
+
     /// Print each word the last block `one` gave holds that is not zero, by what it is against the word
-    /// at the same place of `other`'s, the block of a session opened alike: a place in its own block,
+    /// at the same place of `other`'s, the block of a session opened alike: what a frame left there
+    /// ([`PAINT`] at one byte in both); a place in its own block,
     /// which where the block starts gives again; the same value in both, which one place of the
     /// process could hold; or the session's own.
     #[cfg(all(feature = "threads", not(wz_on_use)))]
@@ -955,6 +969,14 @@ mod resident {
         for (at, (word, twin)) in words_of(one).into_iter().zip(words_of(other)).enumerate() {
             let kind = match word {
                 0 => continue,
+                word if word
+                    .to_ne_bytes()
+                    .iter()
+                    .zip(twin.to_ne_bytes())
+                    .any(|(byte, of_twin)| *byte == PAINT && of_twin == PAINT) =>
+                {
+                    std::format!("frame {word:#x} {twin:#x}")
+                }
                 word if here.contains(&word) => {
                     std::format!("place {}", word - here.start)
                 }
