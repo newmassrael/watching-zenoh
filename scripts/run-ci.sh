@@ -20710,17 +20710,13 @@ layer_e_ap_demo_round_trip() {
     # whatever its siblings did, and skips only when a leg whose output it reads did not pass.
     _runci_legs_open E || return 1
     _e_build_wz_binaries() {
-        # R311y265 — build the DEFAULT wz-ap-demo rather than SKIPping when it is absent,
-        # the same rule E2 / E6 / E8 / Z now follow: SKIP on a FOREIGN binary (a machine may
-        # legitimately lack the zenoh-pico CLI), never on a wz binary we can just build.
-        # Layer A4 treats "this lane is in ci.yml" as evidence its proofs EXECUTED, so a
-        # hosted lane that can SKIP green on a missing wz binary would make the number lie.
-        # The workflow still builds the demo explicitly before this lane; that step is now a
-        # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-        # With `engine-coop`, which keeps the tokio run the demo's default and adds
-        # `--coop-engine`: the sweep runs each leg's tokio form and its cooperative form on
-        # this one binary (docs/design/tokio-engine-exit.md, T9, demo-legs-coop).
-        (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
+        # The demo every test of the sweep that spawns one names (`wz_ap_demo_binary_with`), made
+        # here so that a build that fails is this leg's red and no test waits for a compiler. A
+        # wz binary we can build is never a reason to skip. With `engine-coop`, which keeps the
+        # tokio run the demo's default and adds `--coop-engine`: the sweep runs each leg's tokio
+        # form and its cooperative form on this one binary (docs/design/tokio-engine-exit.md, T9,
+        # demo-legs-coop).
+        WZ_FIXTURE_FEATURES=engine-coop _runci_fixture wz-ap-demo || return 1
         # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
         # double whose only job is to never answer (its predecessor borrowed its
         # silence from R311y337's defect and inverted when that was fixed). Built
@@ -26129,11 +26125,12 @@ layer_e5_router_forward() {
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
-    _e5_cargo() {
-        (cd crates && cargo "$@")
+    # The build of the demo this lane's tests name (`wz_ap_demo_binary_with`).
+    _e5_demo() {
+        WZ_FIXTURE_FEATURES=routing-routes _runci_fixture wz-ap-demo
     }
     _runci_legs_open E5 || return 1
-    _runci_leg demo -- _e5_cargo build -p wz-ap-demo --features routing-routes --quiet
+    _runci_leg demo -- _e5_demo
     # The file's three ignored legs: the two Push forwards and the wz querier
     # reaching a wz queryable across the router (the query plane's leg that needs
     # no foreign oracle).
@@ -26147,7 +26144,7 @@ layer_e5_router_forward() {
     # the FOREIGN pico CLI, so SKIP green when it is absent (WZ_PICO_REQUIRE
     # escalates to FAIL, per the E/E2/E6/E8 rule); the self-contained wz<->wz
     # wz_router_forward leg above stays a hard gate. Rides the SAME routing-routes
-    # demo binary (built above), so no extra build. --test-threads=1 keeps the
+    # demo fixture (made above), so no extra build. --test-threads=1 keeps the
     # per-router pico spawns from contending.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
