@@ -139,11 +139,19 @@ BACKENDS=("rust" "cpp" "kotlin" "go" "c11" "python")
 #             lowers a map in an algorithm on Rust and C11 only (`ALGORITHM_MAP_BACKENDS` in
 #             vendor/sce/sce-build/src/forge/codegen_matrix.rs; docs/adr/0108, D10). wz builds
 #             it for Rust; C11 emits too.
+#   request -- its Query arm is crossed by a build without `request-query` (`unbuilt="cross"`,
+#             vendor/sce/docs/adr/0072, the amendment of 2026-12-15), and the C++ printer prints no
+#             crossing yet (`prints_crossed_arm` in vendor/sce/sce-build/src/forge/generator.rs).
+#   network_message -- it imports `request`, whose refusal it carries.
 declare -A UNLOWERED_ON=(
     [take_generation]="cpp kotlin go python"
+    [request]="cpp"
+    [network_message]="cpp"
 )
 declare -A UNLOWERED_BECAUSE=(
     [take_generation]="does not lower a map or a set in an algorithm yet (docs/adr/0108, D10)"
+    [request]="is crossed by a build without its feature (unbuilt=\"cross\"), which has no Cpp lowering yet"
+    [network_message]="is crossed by a build without its feature (unbuilt=\"cross\"), which has no Cpp lowering yet"
 )
 
 # sce-codegen Go backend wants an import-path prefix; supply a stable
