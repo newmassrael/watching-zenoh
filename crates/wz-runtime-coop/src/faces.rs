@@ -2566,8 +2566,8 @@ pub fn hold_written<R: SiteRow>(row: &R, waits: bool) -> Lend<WrittenLink<'_, R:
     }
 }
 
-/// [`on_row_link`] for what may write on the link: made under [`hold_written`], waiting for
-/// nothing.
+/// `f`, which may write on the link placed from `row`, made on the link when its place is free now
+/// ([`hold_written`], waiting for nothing).
 #[inline(always)]
 fn on_written_link<R: SiteRow, U>(
     row: &R,

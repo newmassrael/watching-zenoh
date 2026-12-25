@@ -3228,13 +3228,15 @@
 
 # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
 # the link whose settled band holds it, both ways, and each link's row says what it lost
-# (`link-facts`).
+# (`link-facts`). The program's hold of every link's transmit admission (`transmit-hold`) holds a
+# face of two links by the face's own place.
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e gossip" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e link-facts" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e transmit-hold" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
 
 # A face a blocking get past its wait takes out of the view while a link joined it, in the

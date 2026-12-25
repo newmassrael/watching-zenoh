@@ -1485,6 +1485,59 @@ fn an_asked_keep_alive_on_a_joined_link_is_written_under_the_faces_place() {
     });
 }
 
+/// The program's hold of every link's transmit admission holds a face two links carry whole by the
+/// face's own place, which every write on the joined link takes first: the take is not refused as
+/// busy for the row of the joined link, a droppable put of another thread finds the face held and
+/// sends on neither link, and once let go of the same put is heard. The CONTROL is that put heard
+/// before the take. Turned red by a take that asks the joined row's places too
+/// (`TransmitKept::try_keep`): it finds the face's held, by its own thread.
+#[cfg(all(wz_transmit_hold, wz_face_places))]
+#[test]
+fn a_hold_of_every_link_keeps_a_face_of_two_by_the_faces_place() {
+    use wz_capi_port::{FanoutError, SessionDrive};
+    use wz_session_core::qos::CongestionControl;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        let hears = |text: &[u8]| heard.lock().unwrap().iter().any(|(_, got)| got == text);
+        let engine: &IpEngine = &client;
+        let put = |text: &'static [u8]| {
+            let droppable = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(move || {
+                        engine
+                            .publish_on_wire_all("lab/rig", &WireKey::literal(), text, &droppable)
+                            .map(|_| ())
+                    })
+                    .join()
+                    .expect("the put's thread")
+            })
+        };
+        assert_eq!(put(b"ahead"), Ok(()));
+        sim.turns_until("CONTROL: the put before the take", || hears(b"ahead"));
+        assert_eq!(SessionDrive::hold_transmit(engine, true, 0), Ok(()));
+        assert_eq!(put(b"held"), Err(FanoutError::HeldConduit));
+        assert_eq!(SessionDrive::hold_transmit(engine, false, 0), Ok(()));
+        assert_eq!(put(b"after"), Ok(()));
+        sim.turns_until("the put after the let go", || hears(b"after"));
+        assert!(!hears(b"held"), "the put made meanwhile was sent");
+        hold(&listener, &client, (1, 1));
+    });
+}
+
 /// Attach a second link to a face of two engines while another thread holds the send place of the
 /// joining row (`of_the_face` false) or of the face it joins (true), held from before the look
 /// that joins it, as a send that took the place first holds it, and let go of once the link joined
