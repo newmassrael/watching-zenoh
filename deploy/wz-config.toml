@@ -241,9 +241,10 @@
 # `session`: the session itself, as before it, since the policy is of its links, its handshakes,
 # its entities or its program's doors. `router`: the router's crates, the node's clock and event
 # log among them, which read the value. `any`: the router in a way of its own, which no value asks
-# to be otherwise; the line above says why. A list: the router does as those values say and as no
-# other, so a peer that runs another one stays without a router. Every policy states it, so one
-# that is added is judged for a node as it is added.
+# to be otherwise; the line above says why, or says `Owed` of a value the router has yet to read.
+# A list: the router does as those values say and as no other, so a peer that runs another one
+# stays without a router. Every policy states it, so one that is added is judged for a node as it
+# is added.
 #
 # ## Images and their axes
 #
@@ -12725,7 +12726,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: an Err carries the query's key or none.
 wire = "visible"
-# Neither original reads the key of an Err it receives, which goes to its query by its id.
+# Owed: the router does not read the value. The Err it writes always carries the query's key.
 on_node = "any"
 since = 2
 help = '''
@@ -12757,7 +12758,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Response that carries an Err states the QoS it goes at.
 wire = "visible"
-# The QoS of an Err states how it crosses a link, which the router states for each of its own.
+# Owed: the router does not read the value. The Err it writes always goes at the query's QoS.
 on_node = "any"
 since = 2
 help = '''
@@ -12791,7 +12792,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the querier is sent an Err in the reply's place, or nothing.
 wire = "visible"
-# The router has one answer to a reply the codec cannot write, and stays the one that writes it.
+# Owed: the router does not read the value. It drops the reply and answers its queryable as sent.
 on_node = "any"
 since = 2
 help = '''
@@ -12898,7 +12899,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Interest carries the QoS extension or does not.
 wire = "visible"
-# The router asks in its own form, which every reader takes.
+# Owed: the router does not read the value in the interest it sends for the node's own subscriber.
 on_node = "any"
 since = 2
 help = '''
@@ -12964,7 +12965,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Interest asks for key expressions or not, and the peer answers so.
 wire = "visible"
-# The router asks in its own form, which every reader takes.
+# Owed: the router does not read the value in the interest it sends for the node's own subscriber.
 on_node = "any"
 since = 2
 help = '''
