@@ -35,7 +35,7 @@ use wz_conformance_ut::tmp::tmp_ind_reply::TmpIndReplyPayload;
 use wz_conformance_ut::tmp::tmp_ind_sample::TmpIndSamplePayload;
 use wz_conformance_ut::tmp::tmp_ind_sample_sample_kind::TmpIndSampleSampleKind;
 use wz_conformance_ut::tmp::tmp_lower::TmpLower;
-use wz_conformance_ut::tmp::tmp_lower_message::TmpLowerMessage;
+use wz_conformance_ut::tmp::tmp_lower_pdu::TmpLowerPdu;
 use wz_conformance_ut::tmp::tmp_msg_command::TmpMsgCommandPayload;
 use wz_conformance_ut::tmp::tmp_msg_hello::TmpMsgHelloPayload;
 use wz_conformance_ut::tmp::tmp_msg_reset::TmpMsgResetPayload;
@@ -72,7 +72,7 @@ use wz_conformance_ut::tmp::tmp_req_token_undeclare::TmpReqTokenUndeclarePayload
 use wz_conformance_ut::tmp::tmp_request::TmpRequest;
 use wz_conformance_ut::tmp::tmp_result::TmpResult;
 use wz_conformance_ut::tmp::tmp_upper::TmpUpper;
-use wz_conformance_ut::tmp::tmp_upper_message::TmpUpperMessage;
+use wz_conformance_ut::tmp::tmp_upper_pdu::TmpUpperPdu;
 use wz_conformance_ut_c::frame::{write_frame, Frames};
 use wz_host_test_support::stall::until;
 use zenoh::bytes::Encoding;
@@ -123,11 +123,11 @@ impl UpperTester {
             sent: 0,
             indications: VecDeque::new(),
         };
-        upper.send(TmpLowerMessage::Hello(TmpMsgHelloPayload {
+        upper.send(TmpLowerPdu::Hello(TmpMsgHelloPayload {
             tmp_version: TMP_VERSION,
             suite: text("zenoh"),
         }));
-        let TmpUpperMessage::HelloReply(reply) = upper.received("the hello-reply") else {
+        let TmpUpperPdu::HelloReply(reply) = upper.received("the hello-reply") else {
             panic!("a hello is answered first");
         };
         assert_eq!(reply.refusal, None);
@@ -166,7 +166,7 @@ impl UpperTester {
         self.send(message(self.sent));
         loop {
             match self.received("a confirm") {
-                TmpUpperMessage::Confirm(confirm) => {
+                TmpUpperPdu::Confirm(confirm) => {
                     assert_eq!(confirm.sequence_number, self.sent);
                     return confirm;
                 }
@@ -177,7 +177,7 @@ impl UpperTester {
 
     fn ask(&mut self, request: TmpRequest<Heap>) -> Confirm {
         self.confirmed(|sequence_number| {
-            TmpLowerMessage::Command(TmpMsgCommandPayload {
+            TmpLowerPdu::Command(TmpMsgCommandPayload {
                 sequence_number,
                 request,
             })
@@ -193,7 +193,7 @@ impl UpperTester {
 
     fn indicated(&mut self, message: Upper) {
         match message {
-            TmpUpperMessage::Indication(indication) => {
+            TmpUpperPdu::Indication(indication) => {
                 self.indications.push_back(indication.report);
             }
             other => panic!("not an indication: {other:?}"),
@@ -216,7 +216,7 @@ impl UpperTester {
         }
     }
 
-    fn sample(&mut self, of: u64) -> TmpIndSamplePayload<Heap> {
+    pub fn sample(&mut self, of: u64) -> TmpIndSamplePayload<Heap> {
         self.indication("a sample", |report| match report {
             TmpReport::SAMPLE(sample) if sample.subscriber == of => Some(sample.clone()),
             _ => None,
@@ -247,7 +247,7 @@ impl UpperTester {
     }
 
     /// Everything either end of `session`'s link said before this call has arrived at the other.
-    fn settled(&mut self, session: u64) {
+    pub fn settled(&mut self, session: u64) {
         let get = self.made(get_of(session, "node/value"));
         assert_eq!(self.replies(get).len(), 1);
     }
@@ -287,6 +287,17 @@ pub fn open(
         session_mode,
         connect_to,
         listen_on,
+        max_message_size: None,
+    })
+}
+
+/// A client session dialling `at` that rejoins from fragments no message longer than `most` bytes.
+pub fn open_rejoining(at: &str, most: u64) -> TmpRequest<Heap> {
+    TmpRequest::SESSIONOPEN(TmpReqSessionOpenPayload {
+        session_mode: TmpReqSessionOpenSessionMode::Client,
+        connect_to: Some(text(at)),
+        listen_on: None,
+        max_message_size: Some(most),
     })
 }
 
@@ -325,7 +336,7 @@ fn put_on(session: u64, keyexpr: &str) -> TmpReqSessionPutPayload<Heap> {
     }
 }
 
-fn subscriber_of(
+pub fn subscriber_of(
     session: u64,
     keyexpr: &str,
     locality: Option<TmpReqSubscriberDeclareLocality>,
@@ -365,7 +376,7 @@ fn end_of(query: u64) -> TmpRequest<Heap> {
 /// queryable that answers and one that answers an error, and a subscriber of what the upper tester
 /// puts.
 pub struct Node {
-    session: Session,
+    pub session: Session,
     pub at: String,
     samples: Subscriber<FifoChannelHandler<Sample>>,
 }
@@ -373,9 +384,16 @@ pub struct Node {
 impl Node {
     /// The node on the loopback, over the transport `link`.
     pub fn listening(link: &str) -> Self {
+        Self::of_batches(link, u16::MAX)
+    }
+
+    /// [`Self::listening`], in batches of at most `batch` bytes: it sends a longer message in
+    /// fragments.
+    pub fn of_batches(link: &str, batch: u16) -> Self {
         let config = Config::from_json5(&format!(
             r#"{{ mode: "peer",
                   listen: {{ endpoints: ["{link}/127.0.0.1:0"] }},
+                  transport: {{ link: {{ tx: {{ batch_size: {batch} }} }} }},
                   scouting: {{ multicast: {{ enabled: false }} }} }}"#
         ))
         .expect("a configuration zenoh reads");
@@ -689,9 +707,16 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
     if let Some(dialled) = dialled.handle {
         upper.settled(dialled);
     }
-    let reset = upper.confirmed(|sequence_number| {
-        TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number })
-    });
+    let limited = rows.ask(
+        &mut upper,
+        "SESSION-OPEN client connect-to max-message-size",
+        open_rejoining(&node.at, 2000),
+    );
+    if let Some(limited) = limited.handle {
+        upper.settled(limited);
+    }
+    let reset = upper
+        .confirmed(|sequence_number| TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number }));
     rows.keep("reset", &reset);
     dialling.close().wait().expect("the dialling peer closes");
     upper.end();
@@ -792,7 +817,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
     );
     assert!(delete.attachment().is_none());
     let periodic = upper.confirmed(|sequence_number| {
-        TmpLowerMessage::RunProcedure(TmpMsgRunProcedurePayload {
+        TmpLowerPdu::RunProcedure(TmpMsgRunProcedurePayload {
             sequence_number,
             compound: TmpCompound::PeriodicPut(TmpProcPeriodicPutPayload {
                 publisher,
