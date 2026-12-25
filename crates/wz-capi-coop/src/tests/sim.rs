@@ -1833,9 +1833,11 @@ pub(super) fn departure_causes(
 /// answers it, where no borrow of the simulation reaches: inside what a test set at a point of the
 /// close.
 #[cfg(all(
-    feature = "transport-multilink",
-    feature = "listen",
-    feature = "connectivity"
+    feature = "push",
+    feature = "connectivity",
+    wz_joins_apart,
+    wz_face_places,
+    debug_assertions
 ))]
 pub(super) fn tapped_beside() -> StreamTap {
     WORLD
