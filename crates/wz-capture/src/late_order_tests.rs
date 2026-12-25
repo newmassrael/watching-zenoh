@@ -47,12 +47,29 @@ fn put(value: u8, len: usize) -> Vec<u8> {
     ))
 }
 
-/// The most messages each reading folds in one step, over a capture that held
-/// `before` messages when its stream began.
-fn most_folded_in_a_step(before: usize, kept: Kept) -> Vec<(&'static str, u64)> {
-    let text = alloc::format!("{}{}\n{}", e2e_rules(), transfer_rules(), segment_rules(""));
+/// The messages each reading has folded, and the messages and the earlier rows
+/// the field document has gone through beside its pairing.
+fn work(readings: &Readings) -> Vec<(&'static str, u64)> {
+    let fields = readings.fields.stats();
+    let folded = readings
+        .work()
+        .into_iter()
+        .map(|(name, _, folded)| (name, folded));
+    folded
+        .chain([
+            ("fields, walked", fields.messages_walked),
+            ("fields, begun again", fields.restarted),
+            ("fields, every row compared", fields.compared),
+            ("fields, rows compared", fields.asked_again),
+        ])
+        .collect()
+}
+
+/// The most of [`work`] one step takes under the declarations `text`, over a
+/// capture that held `before` messages when its stream began.
+fn most_in_a_step(before: usize, kept: Kept, text: &str) -> Vec<(&'static str, u64)> {
     let mut map = FormatMap::new();
-    map.declare_all(&text).expect("declarations install");
+    map.declare_all(text).expect("declarations install");
     let mut c = Capture::opening();
     for n in 0..before {
         c.put(SESSION, "demo/temp", &[n as u8; 4]);
@@ -63,11 +80,13 @@ fn most_folded_in_a_step(before: usize, kept: Kept) -> Vec<(&'static str, u64)> 
     }
     let (mut ours, mut again) = (Readings::new(), Readings::new());
     c.numbering.drain(&c.d);
-    let _ = ours.documents(&c, (&map, &text), 0);
-    let _ = again.documents(&c, (&map, &text), 0);
+    let _ = ours.documents(&c, (&map, text), 0);
+    let _ = again.documents(&c, (&map, text), 0);
     let mut cursor = c.numbering.issued;
-    let mut most: Vec<(&'static str, u64)> =
-        ours.work().iter().map(|(name, _, _)| (*name, 0)).collect();
+    let mut most = work(&ours);
+    for (_, most) in &mut most {
+        *most = 0;
+    }
     for step in 0..STEPS {
         for n in 0..A_STEP {
             let packet = match kept {
@@ -87,15 +106,15 @@ fn most_folded_in_a_step(before: usize, kept: Kept) -> Vec<(&'static str, u64)> 
             c.put(SESSION, "demo/temp", &[n as u8; 4]);
         }
         c.numbering.drain(&c.d);
-        let was = ours.work();
+        let was = work(&ours);
         again.begin_again();
-        let mine = ours.documents(&c, (&map, &text), cursor);
-        let theirs = again.documents(&c, (&map, &text), cursor);
+        let mine = ours.documents(&c, (&map, text), cursor);
+        let theirs = again.documents(&c, (&map, text), cursor);
         for ((name, mine), (_, theirs)) in mine.iter().zip(&theirs) {
             assert_eq!(mine, theirs, "{kept:?}, step {step}: {name}");
         }
-        for ((most, was), now) in most.iter_mut().zip(&was).zip(&ours.work()) {
-            most.1 = most.1.max(now.2 - was.2);
+        for ((most, was), now) in most.iter_mut().zip(&was).zip(&work(&ours)) {
+            most.1 = most.1.max(now.1 - was.1);
         }
         cursor = c.numbering.issued;
     }
@@ -104,11 +123,33 @@ fn most_folded_in_a_step(before: usize, kept: Kept) -> Vec<(&'static str, u64)> 
 
 #[test]
 fn a_message_read_late_is_folded_with_what_followed_it_and_no_more() {
+    let text = alloc::format!("{}{}", e2e_rules(), transfer_rules());
     for kept in [Kept::BehindALoss, Kept::ByItsLength] {
         assert_eq!(
-            most_folded_in_a_step(100, kept),
-            most_folded_in_a_step(800, kept),
+            most_in_a_step(100, kept, &text),
+            most_in_a_step(800, kept, &text),
             "{kept:?}"
         );
+    }
+}
+
+/// Under a segment rule the field document has no copy of the pieces it has
+/// joined to go back to, so it goes through every row: that cost is its own, and
+/// every other reading still pays for what followed the message only.
+#[test]
+fn a_segment_rule_costs_the_field_document_alone() {
+    let text = alloc::format!("{}{}\n{}", e2e_rules(), transfer_rules(), segment_rules(""));
+    for kept in [Kept::BehindALoss, Kept::ByItsLength] {
+        let (short, long) = (
+            most_in_a_step(100, kept, &text),
+            most_in_a_step(800, kept, &text),
+        );
+        let grew: Vec<&str> = short
+            .iter()
+            .zip(&long)
+            .filter(|(short, long)| short != long)
+            .map(|(short, _)| short.0)
+            .collect();
+        assert_eq!(grew, ["fields, walked"], "{kept:?}: {short:?} {long:?}");
     }
 }

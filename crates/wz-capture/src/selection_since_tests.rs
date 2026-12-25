@@ -362,10 +362,11 @@ fn a_zid_selector_follows_the_nodes_and_the_stream_order() {
 }
 
 /// A STREAM MESSAGE DECODED AFTER A PACKET THAT FOLLOWED IT (a segment held
-/// behind a gap) sorts before a row already written: the planes begin again and
-/// every row is read, and the document still equals one that begins again.
+/// behind a gap) sorts before a row already written: the planes go back to where
+/// the stream was waiting, the rows that followed are read again, and the
+/// document still equals one that begins again.
 #[test]
-fn a_message_held_behind_a_gap_reads_every_row_again() {
+fn a_message_held_behind_a_gap_reads_again_what_followed_it() {
     let mut g = Growing::new(Dissection::new(), "msg == KeepAlive");
     g.raw_at(None, &tcp_packet_on(1111, 0, &framed_keepalive()));
     g.ask("the stream begins");
@@ -378,7 +379,13 @@ fn a_message_held_behind_a_gap_reads_every_row_again() {
     assert_eq!(work.whole, 0, "{work:?}");
     g.raw_at(None, &tcp_packet_on(1111, 3, &framed_keepalive()));
     let (_, work) = g.ask("the gap fills");
-    assert_eq!(work.whole, 1, "{work:?}");
+    assert_eq!((work.whole, work.fold.restarts), (0, 0), "{work:?}");
+    // The two messages released, and the two datagrams that followed.
+    assert_eq!(
+        (work.fold.messages_folded, work.rows_read),
+        (4, 4),
+        "{work:?}"
+    );
 }
 
 /// A CURSOR BELOW THE ONE THE LAST DOCUMENT GAVE reads every row, since the rows
