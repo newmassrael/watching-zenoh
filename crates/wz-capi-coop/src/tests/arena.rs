@@ -261,7 +261,7 @@ fn the_queues_of_the_further_links_stay_the_last_row() {
     );
     let last: Vec<_> = plan.rows().map(|row| row.name).collect();
     // A build whose session takes no link beside the one it dials has no further link.
-    let queues: &[_] = if BESIDE_DIAL > 0 {
+    let queues: &[_] = if BESIDE_DIAL != 0 {
         &[
             crate::arena::ArenaPart::FirstLinkQueue,
             crate::arena::ArenaPart::FurtherLinkQueues,
@@ -3546,7 +3546,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
     // The room beside the links' buffers is a session's of one face, which these are not.
-    let of_one_face = usize::from(crate::arena::ROWS_BESIDE && plan.peers().tables > 1);
+    let of_one_face =
+        usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent) && plan.peers().tables > 1);
     assert_eq!(
         laid + of_one_face,
         crate::arena::ARENA_ROWS,

@@ -845,10 +845,11 @@ pub struct InterfaceNames {
 
 impl InterfaceNames {
     /// The names `described` give, in the walk's order
-    /// ([`crate::Dissection::interface_names`]).
-    pub fn of(described: &[crate::pcapng::InterfaceName]) -> Self {
-        let key =
-            |i: &crate::pcapng::InterfaceName| (u32::try_from(i.section).unwrap_or(u32::MAX), i.id);
+    /// ([`crate::Dissection::described_interfaces`]).
+    pub fn of(described: &[crate::pcapng::InterfaceDescription]) -> Self {
+        let key = |i: &crate::pcapng::InterfaceDescription| {
+            (u32::try_from(i.section).unwrap_or(u32::MAX), i.id)
+        };
         let mut keys: Vec<InterfaceAt> = described.iter().map(key).collect();
         keys.sort_unstable();
         keys.dedup();
