@@ -61,6 +61,7 @@ use wz_integration_tests::common::{
     wait_for_substring, wait_for_tcp_accept_alive, wz_ap_demo_binary, zenohd_binary, ChildGuard,
     PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
 };
+use zenoh::Wait;
 
 /// The storage's keyexpr, and therefore the queryable zenohd declares for it. A
 /// wildcard that INCLUDES the querier's literal, so the keyexpr half of the
@@ -96,10 +97,49 @@ const NARROW_KEYEXPR: &str = "acdemo/matching/**";
 /// 100ms cadence.
 const MATCHING_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// How long to let the AllComplete listener stay silent after the ordinary one
-/// has spoken. Both are fed by the same dispatch of the same declaration, so
-/// this is slack for one deferred-fire drain rather than for the router.
-const SETTLE_AFTER_CONTROL: Duration = Duration::from_secs(3);
+/// Whether the storages alone satisfy an AllComplete querier on `querier_key`, asked without
+/// waiting for silence. A complete queryable on the querier's own key joins and leaves: with it the
+/// status is true whatever the storages are, and once it has gone the listener says false only
+/// where nothing else satisfied the querier. A status that stays true says nothing.
+fn satisfied_without_a_complete_queryable(
+    port: u16,
+    querier_key: &str,
+    demo_stderr: &mut std::fs::File,
+) -> bool {
+    let session = zenoh::open(
+        zenoh::Config::from_json5(&format!(
+            r#"{{ mode: "client",
+                  connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration the preset reads"),
+    )
+    .wait()
+    .expect("a client opens a session to zenohd");
+    let complete = session
+        .declare_queryable(querier_key)
+        .complete(true)
+        .wait()
+        .expect("the client declares a complete queryable");
+    let raised =
+        format!("QUERIER ALLCOMPLETE MATCHING STATUS keyexpr='{querier_key}' matching=true");
+    if let Err(captured) = wait_for_substring(demo_stderr, &raised, MATCHING_TIMEOUT) {
+        panic!(
+            "a complete queryable on the querier's own key never satisfied the AllComplete \
+             querier, so its silence about the storages says nothing\n\
+             --- captured demo stderr ---\n{captured}"
+        );
+    }
+    complete
+        .undeclare()
+        .wait()
+        .expect("the client takes its queryable back");
+    let fallen =
+        format!("QUERIER ALLCOMPLETE MATCHING STATUS keyexpr='{querier_key}' matching=false");
+    let fell = wait_for_substring(demo_stderr, &fallen, MATCHING_TIMEOUT).is_ok();
+    session.close().wait().expect("the client closes");
+    !fell
+}
 
 /// Spawn a zenohd whose storage-manager holds ONE memory storage on
 /// [`STORAGE_KEYEXPR`], declared with the given completeness. zenohd EXITS if
@@ -227,12 +267,10 @@ fn run_against_storages(
 
     let all_complete_line = format!("QUERIER ALLCOMPLETE MATCHING STATUS keyexpr='{querier_key}'");
     // In a run that should SEE the line, wait for it; in one that should not,
-    // let the settle elapse. Waiting in both would make the refusing run pay
-    // the full timeout for a result it already has.
+    // ask what is true without the storages' help.
     //
-    // R2581 — `wait_for_line` is a TIMING choice and nothing else. The verdict
-    // is `spoke`, which the LEG asserts on; getting this argument wrong costs
-    // 25s of wall clock and cannot change what the run reports. It is passed in
+    // R2581 — `wait_for_line` is which way the question is ASKED and nothing else.
+    // The verdict is `spoke`, which the LEG asserts on. It is passed in
     // rather than derived from `storages` because "a complete storage is
     // present" stopped predicting the answer the moment inclusion entered the
     // picture: Leg B below has one and must NOT see the line.
@@ -244,8 +282,7 @@ fn run_against_storages(
         )
         .is_ok()
     } else {
-        std::thread::sleep(SETTLE_AFTER_CONTROL);
-        read_captured(&mut demo_stderr_reader).contains(&all_complete_line)
+        satisfied_without_a_complete_queryable(port, querier_key, &mut demo_stderr_reader)
     };
 
     let captured = read_captured(&mut demo_stderr_reader);

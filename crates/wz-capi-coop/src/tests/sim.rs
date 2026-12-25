@@ -2819,6 +2819,8 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         found: &mut [SocketAddr],
     ) -> usize {
         uncounted(|| {
+            // A host written as an address is read and looked up nowhere, as a host's resolver does.
+            let written = name.host().parse().ok();
             let net = WORLD.with(World::net);
             let mut state = net.state();
             let said: &[IpAddr] = match state.named.get_mut(name.host()) {
@@ -2827,7 +2829,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     *unanswered -= 1;
                     &[]
                 }
-                None => &[],
+                None => written.as_slice(),
             };
             found
                 .iter_mut()
@@ -4097,23 +4099,6 @@ impl Sim {
             clock: self.clock(),
             dials: dials.clone(),
         }
-    }
-
-    /// [`Self::open`] in the memory and by the plan `storage` names (`Session::open_made_in`):
-    /// the open whose reservations a test counts.
-    #[cfg(wz_on_use)]
-    pub(super) fn open_made_in<S: crate::arena::RegionSet + ?Sized>(
-        &self,
-        config: crate::tests::Stated,
-        storage: crate::arena::OpenStorage<S>,
-    ) -> EngineHold<SimEngine> {
-        self.try_open_made_in(
-            self.entropy(),
-            config,
-            wz_session_core::policy::SessionPolicy::defaults(),
-            storage,
-        )
-        .expect("the session opens")
     }
 
     /// The open of `Session::open_made_in` on the simulated network and the simulation's

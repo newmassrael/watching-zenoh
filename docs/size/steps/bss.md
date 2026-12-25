@@ -245,7 +245,7 @@ The locale is made where the context is laid (`Reserved::lay`), held in the cont
 its let-go (`Context::let_go`, by the drop of `os::CLocale`). A number is read with a copy of its
 handle (`os::CReader`) taken under the lock the context is held behind (`process_pool::c_reader`)
 and read after it, so a read waits for no other holder of the lock and takes it again from no path
-(`a_number_is_read_while_another_thread_holds_the_context`). The copy reads while the context
+(`a_number_is_read_while_the_context_is_held`). The copy reads while the context
 stands: a time is read by the cache of an open session's advanced publisher, and `release` lets
 the context go only while no session is open. Deleted: `C_LOCALE` on both systems and
 `c_locale`'s make at the first number read, an allocation of the C library's after the open. A

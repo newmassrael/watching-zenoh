@@ -27,7 +27,7 @@ use wz_capi_pico::connectivity::{
 };
 use wz_capi_pico::link_facts::{
     zext_link_facts_t, zext_link_get_facts, zext_session_get_links, zext_session_links_t,
-    ZEXT_LINK_ROLE_ACCEPTED, ZEXT_LINK_ROLE_DIALLED,
+    SessionLinkCounts, ZEXT_LINK_ROLE_ACCEPTED, ZEXT_LINK_ROLE_DIALLED,
 };
 use wz_capi_pico::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::{
@@ -55,26 +55,28 @@ unsafe fn open(world: &World, streams: &Arc<Streams>, mode: &CStr, key: u8) -> N
         .expect("a session of the world opens")
 }
 
-fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
+fn counts(session: &z_owned_session_t) -> (ZResult, SessionLinkCounts) {
     let mut out = zext_session_links_t {
         struct_size: std::mem::size_of::<zext_session_links_t>(),
         reserved_size: [0; 8 - std::mem::size_of::<usize>()],
-        dialled: 0,
-        accepted: 0,
-        dialled_synced: 0,
-        accepted_synced: 0,
-        lost_frames: u64::MAX,
-        messages_lost_this_life: u64::MAX,
-        links_lost: u64::MAX,
-        framed_data_lost_this_life: u64::MAX,
-        declared_links_lost: u32::MAX,
-        loss_detail_result: i8::MAX,
-        reserved: [u8::MAX; 3],
-        dispatch_lost: u64::MAX,
+        counts: SessionLinkCounts {
+            dialled: 0,
+            accepted: 0,
+            dialled_synced: 0,
+            accepted_synced: 0,
+            lost_frames: u64::MAX,
+            messages_lost_this_life: u64::MAX,
+            links_lost: u64::MAX,
+            framed_data_lost_this_life: u64::MAX,
+            declared_links_lost: u32::MAX,
+            loss_detail_result: i8::MAX,
+            reserved: [u8::MAX; 3],
+            dispatch_lost: u64::MAX,
+        },
     };
     // SAFETY: a session of this test's and a local struct.
     let code = unsafe { zext_session_get_links(z_session_loan(session), &mut out) };
-    (code, out)
+    (code, out.counts)
 }
 
 /// What one walk of a session's links read, each link's answer and facts.

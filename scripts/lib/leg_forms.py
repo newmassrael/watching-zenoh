@@ -59,7 +59,8 @@ and the use that breaks stands in another module, under a cfg the module itself 
 
 ## What answers it
 
-The plain build of each package that holds a condition, and each leg of that package; and, for a
+The plain build of each package that holds a condition, each configuration Layer C1bf clippies it in
+(`planned_forms`: the largest sets of features it can hold at once), and each leg of that package; and, for a
 condition none of those answers, the same of every package that depends on it, which builds it with
 features no leg of its own names together. A form's
 features are `lane_graph.feature_sets`'s, in each package it builds, which may hold more than cargo
@@ -69,7 +70,8 @@ environment words and the dependencies' statements (`DEP_*`) of the form, as car
 answers a condition of another package than its own only outside that package's tests and the targets
 beside its library, which no dependent compiles.
 
-The plain build of each changed package is always taken; then the forms of the features the change switches, those of
+The plain build of each changed package and its configurations of Layer C1bf are always taken, since what
+two features do to each other's types is no cfg's to say; then the forms of the features the change switches, those of
 the places taken out of some forms or put into others and of the sides left off, then those of the rest: each time the form that answers the most
 conditions still open, the fewest tokens among equals, until none answers one.
 
@@ -98,7 +100,7 @@ compiles is the compiler's to say.
 
 The forms are printed in one order across every workspace the change reaches (`ranked`): the forms of the features it
 switches; those of the places whose predicates the change moved and of the sides left off, both by how many conditions
-each was the first to answer, most first; the plain build of each changed package; then the others, by the
+each was the first to answer, most first; what is always taken of each changed package; then the others, by the
 same count. The features, the moved places and the sides come first because their author built the form he wrote them
 for, and because the plain builds of a landing of many packages reach a cut alone. `--first N` prints
 the forms up to the cut, with the name of each form past it, and `--after N` those past it; `--units`
@@ -176,6 +178,9 @@ FORM_MEM_GB = 1.6
 #: How many forms of the queue's tip are compiled while its items wait; the rest compile
 #: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
 LAND_FIRST = 30
+#: The packages that read a value `west build` hands an image, and which: what builds one of them in a configuration of
+#: Layer C1bf is given the lane's stand-in (`ZEPHYR_BUILD_VALUES` of no_allocator_link_gate.py). The selftest holds the list.
+VALUE_READERS = {"freertos-sys": ("WZ_FREERTOS_CONFIG",), "wz-runtime-zephyr": ("WZ_TICKS_PER_SEC",)}
 #: The table that states the target of each image (`[[form]]`, `target`).
 LAYERS = "deploy/crate_layers.toml"
 #: The set of checks a form is a unit of (bx.toml).
@@ -233,6 +238,9 @@ class Form:
     legs: tuple[str, ...] = ()
     #: whether a lane lints the form's workspace (`linted`)
     lint: bool = True
+    #: of a configuration of Layer C1bf (`planned_forms`): its label there, and its targets and features as cargo's words
+    label: str = ""
+    words: tuple[str, ...] = ()
 
     @property
     def default(self) -> bool:
@@ -249,10 +257,23 @@ class Form:
     def cargo(self) -> list[str]:
         """The words after `cargo` of the form's clippy, or of its check where no lane lints its workspace."""
         manifest = f"{self.root}/Cargo.toml" if self.root else "Cargo.toml"
+        if self.words:
+            return ([self.verb, "--manifest-path", manifest, "-p", self.package, *self.words]
+                    + (["--", "-D", "warnings"] if self.lint else []))
         return ([self.verb, "--manifest-path", manifest, "-p", self.package]
                 + ([] if self.default else ["--no-default-features"])
                 + (["--features", ",".join(self.features)] if self.features else [])
                 + ["--all-targets"] + (["--", "-D", "warnings"] if self.lint else []))
+
+    @property
+    def tests(self) -> bool:
+        """Whether it builds the package's tests and the targets beside its library."""
+        return not self.words or "--all-targets" in self.words
+
+    def ask(self) -> lane_graph.Ask:
+        """What its build asks of its package."""
+        targets = (None, True) if self.tests else (frozenset({"lib"}), False)
+        return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
     @property
     def verb(self) -> str:
@@ -1303,15 +1324,24 @@ class Reader:
     def sets(self, form: Form) -> dict[str, frozenset[str] | None]:
         if self._sets[0] != form:
             self._sets = form, lane_graph.feature_sets(
-                self.tree, self.ws, {form.key: lane_graph.Ask(frozenset(form.features), form.default)}, self._models)
+                self.tree, self.ws, {form.key: form.ask()}, self._models)
         return self._sets[1]
 
     def script(self, form: Form, key: str) -> tuple[frozenset[str], dict[str, str]]:
         """What the build script of a package says in a form; Unread where it cannot be asked."""
         p = self.package(key)
-        features = self.sets(form).get(key)
         if p is None or not p.script:
             return frozenset(), {}
+        stated = self.stated(form, key)
+        return self.scripts.run(p.d, p.build_deps, self.sets(form)[key] or frozenset(), form.env, stated)
+
+    def stated(self, form: Form, key: str) -> tuple[tuple[str, str], ...]:
+        """What the packages a package depends on state to its build script in a form; Unread where one
+        it reads cannot be asked."""
+        p = self.package(key)
+        features = self.sets(form).get(key)
+        if p is None or not p.script:
+            return ()
         if features is None:
             raise Unread("its features are not read")
         stated: dict[str, str] = {}
@@ -1326,7 +1356,7 @@ class Reader:
             except Unread as err:
                 if self.scripts.reads_word(p.d, word_of(q.links)):
                     raise Unread(f"a statement of {q.d} is not read: {err}") from err
-        return self.scripts.run(p.d, p.build_deps, features, form.env, tuple(sorted(stated.items())))
+        return tuple(sorted(stated.items()))
 
     def answers(self, form: Form, key: str, asked: Iterable[Condition]) -> tuple[set[Condition], set[Condition]]:
         """The conditions of the package key a form answers, and those it leaves unknown."""
@@ -1344,8 +1374,8 @@ class Reader:
         unknown: set[Condition] = set()
         for asked_one in asked:
             got = []
-            for test in (False, True) if own else (False,):
-                if asked_one.own and not own:
+            for test in (False, True) if own and form.tests else (False,):
+                if asked_one.own and not (own and form.tests):
                     continue
 
                 def atom(name: str, value: str | None) -> bool | None:
@@ -1405,7 +1435,7 @@ def cover(asked: int, answers: dict[Form, int], first: Iterable[Form], *parts: i
 
 def ranked(taken: list[tuple[Form, int]], first: set[Form], *early: set[Form]) -> list[tuple[Form, int]]:
     """The forms of every workspace in one order: those of each of `early` (taken for the features the change
-    switches, then for the places whose predicates moved), then those of `first` (the plain builds of the changed packages) as they stand,
+    switches, then for the places whose predicates moved), then those of `first` (each changed package's plain build and its configurations of Layer C1bf) as they stand,
     then the rest, by how many conditions each was the first to answer, most first; among equal
     counts the order they were taken in."""
     def most(part: list[tuple[Form, int]]) -> list[tuple[Form, int]]:
@@ -1477,7 +1507,9 @@ class Report:
 
 
 def held_by(form: Form) -> str:
-    """What a form stands for: the legs that build it, or the plain build."""
+    """What a form stands for: the legs that build it, the configuration of Layer C1bf, or the plain build."""
+    if form.label:
+        return f"Layer C1bf's {form.package} {form.label}"
     if not form.legs:
         return "the plain build"
     return f"leg {form.legs[0]}" + (f" and {len(form.legs) - 1} more" if len(form.legs) > 1 else "")
@@ -1731,9 +1763,39 @@ def linted(tree, spaces) -> frozenset[str]:
     return frozenset(r for r in out if r is not None) or frozenset(spaces)
 
 
-def forms_of(spaces, root: str, keys: Iterable[str], listed, lint: bool) -> tuple[dict[str, Form], list[Form]]:
-    """The plain build of each package of `keys` in the workspace `root`, and all its forms: that and one for
-    each feature set its legs name; `lint` says whether a lane lints that workspace."""
+def planned_forms(tree, spaces, root: str, keys: Iterable[str], lint: bool) -> dict[str, list[Form]]:
+    """The configurations Layer C1bf clippies each package of `keys` in beside its plain build, as that lane's planner
+    deals them (`form_coverage_gate.planned`): the largest sets of features it can hold at once, and its library alone. A
+    package whose manifest does not say them is asked for every feature, which it then has to compile with."""
+    import form_coverage_gate as coverage  # noqa: PLC0415 -- read where forms are asked for alone
+    from no_allocator_link_gate import ZEPHYR_BUILD_VALUES  # noqa: PLC0415
+
+    space = spaces[root]
+    if root != coverage.PLAN_ROOT:
+        return {}
+    readers = [(lane_graph.reverse_closure(space, set(space.find(name))), read) for name, read in VALUE_READERS.items()]
+    out: dict[str, list[Form]] = {}
+    for key in sorted(set(keys) & set(space.members)):
+        p = space.packages[key]
+        got = coverage.planned(tree, p)
+        given = {name for above, read in readers if key in above for name in read}
+        env = tuple(f"@env:{name}={value}" for name, value in ZEPHYR_BUILD_VALUES if name in given)
+        for label, words in got.clippied or [("all", ["--all-targets", "--all-features"])]:
+            if label == coverage.DEFAULT_LABEL or not got.features and "--all-features" in words and got.clippied:
+                continue
+            named = next((w.split("=", 1)[1].split(",") for w in words if w.startswith("--features=")), [])
+            on = got.features if "--all-features" in words else [f for f in named if f]
+            bare = {"--all-features", "--no-default-features"} & set(words)
+            out.setdefault(key, []).append(Form(root, key, p.name, (*env, *(["-default"] if bare else []), *on), (), lint,
+                                                label, tuple(words)))
+    return out
+
+
+def forms_of(tree, spaces, root: str, keys: Iterable[str], listed, lint: bool
+             ) -> tuple[dict[str, Form], dict[str, list[Form]], list[Form]]:
+    """The plain build of each package of `keys` in the workspace `root`, its configurations of Layer C1bf
+    (`planned_forms`), and all its forms: those and one for each feature set its legs name; `lint` says whether a lane
+    lints that workspace."""
     packages, keys = spaces[root].packages, set(keys)
     plain = {k: Form(root, k, packages[k].name, (), (), lint) for k in sorted(keys)}
     legs_of: dict[tuple[str, tuple[str, ...]], list[str]] = {}
@@ -1741,8 +1803,10 @@ def forms_of(spaces, root: str, keys: Iterable[str], listed, lint: bool) -> tupl
         for r, k in lane_graph.resolve(spaces, leg.package):
             if r == root and k in keys and leg.tokens:
                 legs_of.setdefault((k, leg.tokens), []).append(leg.name)
-    return plain, list(plain.values()) + [Form(root, k, packages[k].name, tokens, tuple(legs), lint)
-                                          for (k, tokens), legs in legs_of.items()]
+    largest = planned_forms(tree, spaces, root, keys, lint)
+    return plain, largest, [*plain.values(), *itertools.chain(*largest.values()),
+                            *(Form(root, k, packages[k].name, tokens, tuple(legs), lint)
+                              for (k, tokens), legs in legs_of.items())]
 
 
 def every_form(tree) -> list[Form]:
@@ -1755,7 +1819,7 @@ def every_form(tree) -> list[Form]:
     out: dict[str, Form] = {}
     for root, space in sorted(spaces.items()):
         keys = {k for k, p in space.packages.items() if p.member and len(p.dirs) == 1 and p.dirs[0] not in images}
-        for form in forms_of(spaces, root, keys, listed, root in lints)[1]:
+        for form in forms_of(tree, spaces, root, keys, listed, root in lints)[2]:
             out.setdefault(form.unit_id(), form)
     return list(out.values())
 
@@ -1847,7 +1911,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             for c in asked:
                 by_dir.setdefault(c.package, set()).add(c)
             held = {k: by_dir[d] for k, d in local.items() if d in by_dir}
-            plain, every = forms_of(spaces, root, set(local) | keys, listed, root in lints)
+            plain, largest, every = forms_of(tip, spaces, root, set(local) | keys, listed, root in lints)
             place = {c: n for n, c in enumerate(asked)}
             every_one, asked_early = bits(asked, place), [bits(turned, place), bits(apart, place)]
             answers: dict[Form, int] = {}
@@ -1873,8 +1937,9 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                 still = set(left)
                 left = ask(beyond, {k: conds & still for k, conds in held.items()})
                 tried += beyond
-            firsts |= {plain[k] for k in keys}
-            taken = cover(every_one, answers, [plain[k] for k in sorted(keys)], *asked_early)
+            always = [form for k in sorted(keys) for form in (plain[k], *largest.get(k, ()))]
+            firsts |= set(always)
+            taken = cover(every_one, answers, always, *asked_early)
             for form, _ in taken:
                 for n, part in enumerate(asked_early):
                     if answers.get(form, 0) & part:
@@ -2411,6 +2476,51 @@ def selftest() -> None:
                 except Unread as err:
                     refused.append(f"{d}/build.rs: {err}")
     assert asked_of > 5 and not refused, (asked_of, refused)
+    # Red if a package comes to read a stand-in, or stops: its configurations are then built without it, or beside one.
+    from no_allocator_link_gate import ZEPHYR_BUILD_VALUES  # noqa: PLC0415
+    quoted = re.compile(rf'(?m)^(?!\s*//).*"({"|".join(name for name, _ in ZEPHYR_BUILD_VALUES)})"')
+    members = {p.dirs[0]: p.name for p in lane_graph.workspaces(ours)[""].packages.values() if p.member and len(p.dirs) == 1}
+    read_by: dict[str, set[str]] = {}
+    for d, name in members.items():
+        for path in ours.under(d):
+            if path.endswith(".rs"):
+                for value in quoted.findall(ours.text(path) or ""):
+                    read_by.setdefault(name, set()).add(value)
+    assert read_by == {name: set(values) for name, values in VALUE_READERS.items()}, read_by
+
+    # The configurations Layer C1bf clippies, of the workspace it reads, which is the root's. Red if a set, a member's
+    # every feature or a library alone is no form, if one that builds the library alone answers for a test, if a landing
+    # does not ask for those of a package it changes, or if a manifest that states no set that reads is passed over.
+    sets_of = ('\n[lib]\ncrate-type = ["cdylib"]\n\n[package.metadata.wz-docs]\nfeature-sets = [\n'
+               '    { name = "most", except = ["lone"] },\n    { name = "image", except = ["std"], clippy-targets = ["--lib"] },\n]\n')
+    at_root = {**{path.removeprefix("w/"): text for path, text in FIXTURE.items()}, row_table.LEGS_TABLE: legs}
+    at_root["engine/Cargo.toml"] += sets_of
+    rooted = MemoryTree(at_root)
+
+    def largest_of(tree: MemoryTree) -> dict[tuple[str, str], str]:
+        return {(f.package, f.label): " ".join(f.cargo()[f.cargo().index("-p") + 2:]) for f in every_form(tree) if f.label}
+
+    assert largest_of(rooted) == {
+        ("core", "all"): "--all-targets --all-features -- -D warnings", ("tool", "all"): "--all-targets --all-features -- -D warnings",
+        ("engine", "most"): "--all-targets --no-default-features --features=default,std,group,team,spare -- -D warnings",
+        ("engine", "image"): "--lib --no-default-features --features=group,team,spare,lone -- -D warnings",
+        ("engine", "library"): "--lib -- -D warnings"}, largest_of(rooted)
+    at_reader = "engine/src/reader.rs"
+    test_line = len(at_root[at_reader].split("\n"))
+    grown = MemoryTree({**at_root, at_reader: at_root[at_reader] + '#[cfg(all(test, feature = "spare", feature = "lone"))]\nfn t() {}\n'})
+    both = at_root[at_reader].split("\n").index("fn both() {}") + 1
+    root_legs = row_table.legs_text(["engine|hook|group||"])
+    report = forms(grown, rooted, {at_reader: Change(frozenset(), frozenset({both, test_line + 1}))}, root_legs)
+    first = [(f.package, f.label or f.tokens) for f, _ in report.forms][:4]
+    assert first == [("engine", ()), ("engine", "most"), ("engine", "image"), ("engine", "library")], report.lines()
+    # `both` compiles in the image alone, and its test in none that is asked: the image builds no test.
+    assert [place for _, place, _ in report.open] == [f"{at_reader}:{test_line + 1}"], report.lines()
+    assert any("Layer C1bf's engine image" in x for x in report.lines()), report.lines()
+    holed = MemoryTree({**at_root, "engine/Cargo.toml": at_root["engine/Cargo.toml"].replace('["lone"]', '["lone", "group"]')
+                        .replace('["std"]', '["std", "group"]')})
+    assert largest_of(holed)[("engine", "all")] == "--all-targets --all-features -- -D warnings"
+    each = next(f for f in every_form(holed) if f.package == "engine" and f.label)
+    assert set(each.features) == {"default", "std", "group", "team", "spare", "lone"} and not each.default, each
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
         spaces = lane_graph.workspaces(before)
         key = spaces["w"].find("engine")[0]

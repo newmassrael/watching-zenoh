@@ -294,6 +294,11 @@ pub struct Tally {
     /// text that moves takes it from one holder to another. Otherwise each holder is what is owed,
     /// and one main does not have is refused though another went.
     pub summed: bool,
+    /// Why a holder is owed by nobody, where the tree says so (the `allow` of a census row). It
+    /// answers for a holder main does not have only in words main's tree does not say of it: what
+    /// main says already was said of places that went, and lets no others in. A summed count reads
+    /// none.
+    pub answers: BTreeMap<String, String>,
 }
 
 /// The counts of a gate by their names.
@@ -544,6 +549,14 @@ pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> R
         }
     }
     report
+}
+
+/// The arguments a lane runs `gate` with ([`Gate::check_args`]), as a command line gives them.
+pub fn default_args(gate: &dyn Gate) -> Vec<String> {
+    gate.check_args()
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect()
 }
 
 /// `gate.main` over `argv`, and what the run read.

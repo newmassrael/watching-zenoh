@@ -352,6 +352,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."cargo_locks.py"]
+mem_mb = 512
+where = "local"
+
+[tool."cargo_locks.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."cargo_workspaces.py"]
 mem_mb = 512
 where = "local"
@@ -760,6 +768,10 @@ where = "local"
 
 [tool."gate_reason_claims.py --selftest"]
 mem_mb = 1536
+where = "local"
+
+[tool."git_scratch.py"]
+mem_mb = 512
 where = "local"
 
 [tool."git_tree.py"]
@@ -1814,6 +1826,14 @@ mem_mb = 512
 where = "local"
 
 [tool."stream_fault.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."symbol_listing.py"]
+mem_mb = 512
+where = "local"
+
+[tool."symbol_listing.py --selftest"]
 mem_mb = 128
 where = "local"
 

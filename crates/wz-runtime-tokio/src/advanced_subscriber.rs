@@ -1484,27 +1484,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         )
     }
 
-    /// R2816 — [`Self::detect_publishers`] with the samples on a channel,
-    /// upstream's default-handler form; the counterpart of
-    /// `Session::declare_liveliness_subscriber_with_channel`, which it
-    /// delegates to.
-    #[allow(clippy::type_complexity)]
-    pub fn detect_publishers_with_channel(
-        &self,
-        options: crate::session::LivelinessSubscriberOptions,
-    ) -> Result<
-        (
-            crate::session::LivelinessSubscriber<R, T>,
-            tokio::sync::mpsc::UnboundedReceiver<crate::session::OwnedLivelinessSample>,
-        ),
-        crate::session::LivelinessSubscriberAliasError,
-    > {
-        self.session.declare_liveliness_subscriber_with_channel(
-            crate::advanced_ke::publisher_detection_ke(self.keyexpr()),
-            options,
-        )
-    }
-
     /// Declare a sample-miss listener: `callback` receives a [`Miss`] for every
     /// forward gap this subscriber detects on a sequenced source from now on.
     /// Upstream's `zenoh-ext/src/advanced_subscriber.rs` @ `pub fn sample_miss_listener(&self) -> SampleMissListenerBuilder<'_, DefaultHandler> {`
@@ -1565,8 +1544,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     /// as for the plain form.
     ///
     /// The receiver and drain handle are returned beside the subscriber, as
-    /// [`Self::detect_publishers_with_channel`] and the plain form return
-    /// theirs; upstream reaches its handler through the subscriber instead.
+    /// the plain form returns theirs; upstream reaches its handler through the subscriber instead.
     ///
     /// # Panics
     ///
@@ -2934,7 +2912,7 @@ mod tests {
         for sn in 0u8..5 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3056,7 +3034,7 @@ mod tests {
                     },
                     kind,
                 ),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3168,7 +3146,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3276,7 +3254,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3453,7 +3431,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3626,7 +3604,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3690,7 +3668,7 @@ mod tests {
         for sn in 0u8..5 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -3757,7 +3735,7 @@ mod tests {
         for (sn, &t) in times.iter().enumerate() {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn as u8], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(t, &pub_zid).unwrap(),
             );
         }
@@ -3863,7 +3841,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }
@@ -4168,7 +4146,7 @@ mod tests {
         .expect("advanced cache declares");
         cache.store().retain(
             SampleBody::of("demo/data", &[0x11], crate::sample::SampleKind::Put),
-            Some(&SourceInfo::new(&pub_zid, 4, 0)),
+            Some(SourceInfo::new(&pub_zid, 4, 0).view()),
             &TimestampHint::new(100, &pub_zid).unwrap(),
         );
 
@@ -5146,7 +5124,7 @@ mod tests {
         for sn in 0u8..3 {
             cache.store().retain(
                 SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
-                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32).view()),
                 &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
             );
         }

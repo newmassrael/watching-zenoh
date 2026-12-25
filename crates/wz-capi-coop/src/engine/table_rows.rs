@@ -159,9 +159,9 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     };
 
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
-    /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first and
-    /// the last two beside each other, as a subscriber's declaration writes a plan and the
-    /// lists.
+    /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.
+    /// The plans lie last, past the lists a subscriber's declaration writes: their slots are written
+    /// by a change told to a group alone.
     #[cfg(wz_rows_apart)]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
         let mut next = at;

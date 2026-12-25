@@ -16,7 +16,7 @@
 //!
 //! This file is that measurement. It exists because R311y435 widened
 //! `session_open` to take an offer SET
-//! (`initiate_and_open_session_with_offer`), which is exactly what R311y434
+//! (`initiate_and_open_session_with_staging`), which is exactly what R311y434
 //! named as the blocker: with one entrypoint per MODE, no caller — demo or
 //! deployment — could stage both offers at once.
 //!

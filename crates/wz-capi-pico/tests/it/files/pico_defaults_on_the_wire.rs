@@ -15,6 +15,8 @@
 //!   liveliness subscriber declare their whole key first (the policy `entity-key-declaration`),
 //!   where zenoh announces a subscriber on its own declaration and declares nothing for the two
 //!   others: a build that states zenoh's value sends zenoh's.
+//! - An idle link sends the keep-alives in a lease that zenoh-pico's lease task sends, where zenoh
+//!   sends one more: the conformance suite's PICS answers the number.
 //!
 //! The sessions are sessions of the simulated world (`crate::world`) over streams of the program's
 //! transport (`crate::streams`), so what a listener writes on a link is what its program is handed,
@@ -34,8 +36,11 @@ use wz_capi_pico::{
     Z_OK,
 };
 
+use wz_conformance_suite::upper::number_answered;
+
 use crate::streams::{Handed, Streams};
-use crate::world::World;
+use crate::wire::keep_alives;
+use crate::world::{World, TURN_MS};
 
 /// A peer's config that states nothing else.
 fn peer() -> z_owned_config_t {
@@ -84,10 +89,52 @@ fn a_connection_whose_handshake_fails_is_closed_with_nothing_written_on_it() {
     world.close(listener);
 }
 
+/// Each end of an idle link of sessions nobody configures sends a keep-alive each time the lease the
+/// PICS answers divided by the keep-alives it answers has passed. Turned red by a session that
+/// divides its lease by another number, or keeps another lease.
+#[test]
+fn an_idle_link_sends_the_keep_alives_in_a_lease_that_the_pics_answers() {
+    let _program = crate::programs::admit();
+    let answered = |item| number_answered("wz-pico", item).expect("a number");
+    let every_ms = answered("T-LEASE") / answered("T-KA-PER-LEASE");
+    let world = World::new();
+    let streams = Streams::new();
+    let ends = [Streams::open_listening, Streams::open_dialling].map(|open| {
+        let session = streams.next_session();
+        streams.record_next();
+        // SAFETY: a fresh config, which the open consumes.
+        (session, unsafe { open(&streams, &world, &mut peer()) })
+    });
+    // The interval a session opens in is one it spoke in, and sends none.
+    world.for_ms(answered("T-LEASE"));
+    for (session, _) in &ends {
+        let keep_alive_at = || {
+            let sent = || keep_alives(&streams.sent_by(*session).concat());
+            let before = sent();
+            world.until("the idle link's keep-alive", || sent() > before);
+            world.now_ms()
+        };
+        let mut last = keep_alive_at();
+        for _ in 0..2 {
+            let next = keep_alive_at();
+            // A tick is judged at the first turn past its end, and the next begins where it ended.
+            assert!(
+                (next - last).abs_diff(every_ms) <= TURN_MS,
+                "session {session} sent one after {} ms, not {every_ms}",
+                next - last
+            );
+            last = next;
+        }
+    }
+    for (_, node) in ends {
+        world.close(node);
+    }
+}
+
 /// A session told to listen on a group whose locator names no interface is refused with the code
 /// zenoh-pico's listen answers a locator it has no link for. The CONTROL is the same group with an
-/// interface named, which is past that judgement: its open asks the program for the link, which
-/// these streams refuse. Turned red by a library whose sessions open at zenoh's value, which asks
+/// interface named, which is past that judgement: its open asks the program for the link, and the
+/// program refuses every group. Turned red by a library whose sessions open at zenoh's value, which asks
 /// for a link of the first group too.
 #[cfg(feature = "multicast-transport")]
 #[test]
@@ -98,11 +145,12 @@ fn a_group_to_listen_on_that_names_no_interface_is_no_link() {
     let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
+    streams.refuse_groups();
     let refused = |group| {
         // SAFETY: a fresh config, which the open consumes.
         unsafe { streams.open_with(&world, &mut peer(), &[(Z_CONFIG_LISTEN_KEY, group)]) }
             .err()
-            .expect("no session of these streams joins a group")
+            .expect("the program refuses every group")
     };
     assert_eq!(
         refused(c"udp/224.0.0.224:7447"),
