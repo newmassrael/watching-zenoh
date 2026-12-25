@@ -1469,9 +1469,9 @@ mod tests {
                 "a/x.rs",
                 "absent",
                 "c/d.rs",
+                "the names under a",
                 "the names b/*.toml matches",
                 "the names c/**/*.rs matches",
-                "the names under a",
             ]
         );
         // Red when a file read from a listing is not recorded, or a listing of the whole tree is
@@ -1586,7 +1586,7 @@ mod tests {
             [
                 "crates/a/src/lib.rs",
                 "crates/a/src/tests.rs",
-                "the names under crates/a",
+                "the names crates/a/**/*.rs matches",
             ]
         );
     }
