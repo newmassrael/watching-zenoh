@@ -1627,9 +1627,8 @@ fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
 
 /// A pin reads the facts of its message's key where a row's answer needs them, and once: a row whose
 /// pattern is the key's text or holds a wildcard answers without them, whether the walk matches the
-/// rows or its key's plan names them. A key deeper than the fixed backing's bound reaches no row,
-/// the one of every key included. Turned red by a walk that reads the facts as it is made
-/// (`PinnedFanOut::from_origin`) or again for each row.
+/// rows or its key's plan names them. Turned red by
+/// a walk that reads the facts as it is made (`PinnedFanOut::from_origin`) or again for each row.
 #[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
 fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
@@ -1663,7 +1662,15 @@ fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
     let mut fan = PinnedFanOut::new("a/b", None);
     assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
     assert_eq!(read() - before, 1, "two rows needed them");
+}
 
+/// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
+/// included, as the match answers for it: a growable backing, which has no bound, pins that row.
+/// Turned red by a match that takes such a key.
+#[cfg(not(feature = "key-set-closed"))]
+#[test]
+fn a_key_deeper_than_the_bound_pins_no_row() {
+    let mut tables = latched_tables();
     let deep = "a/".repeat(crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) + "b";
     tables
         .declare_subscriber("**", Locality::Any, KeyForm::default(), latched(5))
