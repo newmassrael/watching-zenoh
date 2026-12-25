@@ -99,7 +99,26 @@ use wz_capi_coop::arena::ArenaMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
-use wz_platform::sync::Lock;
+#[cfg(not(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "message-payload",
+    feature = "segment-sender",
+    feature = "transfer-endpoint"
+)))]
+use wz_platform::sync::Lock as PoolsLock;
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "message-payload",
+    feature = "segment-sender",
+    feature = "transfer-endpoint"
+))]
+use wz_platform::sync::ThreadsLock as PoolsLock;
 use wz_session_core::caps;
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
@@ -1891,8 +1910,12 @@ unsafe impl Send for Reserved {}
 
 /// The library's context of the process: with the lock it is held behind, the one word the process
 /// writes for it. The lock is its once-word: the context is looked for and laid in one hold of it,
-/// so of two threads that make the first object at once one lays it and the other finds it laid.
-static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
+/// so of two threads that make the first object at once one lays it and the other finds it laid. In
+/// a library with a handle several of the program's threads may call, it keeps threads out in a build
+/// of one thread too: the text of such a call's refusal lies in a block of here, taken by that call
+/// and given back by the thread that read it. No other library's pools are reached by two threads
+/// there, and their lock is the build's own.
+static RESERVED: PoolsLock<Reserved> = PoolsLock::new(Reserved::NONE);
 
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
 /// first object reserves the region when none is ([`Reserved::region`]); when it cannot be
@@ -1915,7 +1938,7 @@ trait Holder {
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R;
 }
 
-impl Holder for Lock<Reserved> {
+impl Holder for PoolsLock<Reserved> {
     #[inline(always)]
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R {
         self.with(f)

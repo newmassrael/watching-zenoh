@@ -48,7 +48,7 @@ use core::ffi::c_void;
 // libraries that compile the doors link), with `std` or without.
 #[cfg(feature = "multi-thread")]
 use wz_host_sync::Condvar;
-use wz_host_sync::{Mutex, MutexGuard};
+use wz_host_sync::{ThreadsMutex, ThreadsMutexGuard};
 
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::stream_supervisor::{
@@ -241,7 +241,7 @@ type TaskThread = wz_host_sync::Thread;
 
 #[cfg(feature = "multi-thread")]
 struct Task {
-    stop: Arc<(Mutex<bool>, Condvar)>,
+    stop: Arc<(ThreadsMutex<bool>, Condvar)>,
     thread: TaskThread,
 }
 
@@ -266,20 +266,20 @@ fn join_task(thread: TaskThread) {
 
 /// Wait out one period, or less when told to stop: the stop flag after the wait.
 #[cfg(feature = "multi-thread")]
-fn wait_period(stopped: &Mutex<bool>, wake: &Condvar, period: core::time::Duration) -> bool {
+fn wait_period(stopped: &ThreadsMutex<bool>, wake: &Condvar, period: core::time::Duration) -> bool {
     let (guard, _) = wake.wait_timeout_while(locked(stopped), period, |stop| !*stop);
     *guard
 }
 
 struct Handle {
-    state: Arc<Mutex<State>>,
+    state: Arc<ThreadsMutex<State>>,
     #[cfg(feature = "multi-thread")]
-    task: Mutex<Option<Task>>,
+    task: ThreadsMutex<Option<Task>>,
 }
 
 /// The lock, taken as a panic left it: a panic inside a call was caught at the door, and the
 /// table is written a row at a time.
-fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+fn locked<T>(lock: &ThreadsMutex<T>) -> ThreadsMutexGuard<'_, T> {
     lock.lock()
 }
 
@@ -297,7 +297,7 @@ pub(crate) fn keeps_values() -> bool {
 }
 
 /// Poll the supervisor at its clock's time and tell the callback each loss. Returns how many.
-fn poll_state(state: &Mutex<State>) -> usize {
+fn poll_state(state: &ThreadsMutex<State>) -> usize {
     let mut state = locked(state);
     let now = state.clock.now();
     let State {
@@ -419,9 +419,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
             callback: None,
         };
         let handle = Handle {
-            state: Arc::new(Mutex::new(state)),
+            state: Arc::new(ThreadsMutex::for_threads(state)),
             #[cfg(feature = "multi-thread")]
-            task: Mutex::new(None),
+            task: ThreadsMutex::for_threads(None),
         };
         (*this_).handle = Box::into_raw(Box::new(handle)).cast::<c_void>();
         Z_OK
@@ -721,7 +721,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
         if task.is_some() {
             return Z_EINVAL;
         }
-        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let stop = Arc::new((ThreadsMutex::for_threads(false), Condvar::new()));
         let stop_of_task = Arc::clone(&stop);
         let state = Arc::clone(&handle.state);
         let period = core::time::Duration::from_millis(u64::from(period_ms));
@@ -888,7 +888,7 @@ mod tests {
     #[cfg(feature = "multi-thread")]
     #[test]
     fn the_polling_task_is_a_thread_of_the_host() {
-        let seen = Arc::new(Mutex::new(None::<usize>));
+        let seen = Arc::new(ThreadsMutex::for_threads(None::<usize>));
         let thread = {
             let seen = Arc::clone(&seen);
             spawn_task(move || *seen.lock() = Some(wz_host_sync::current_thread()))
@@ -923,7 +923,7 @@ mod tests {
             unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
             name
         }
-        let seen = Arc::new(Mutex::new([0u8; 16]));
+        let seen = Arc::new(ThreadsMutex::for_threads([0u8; 16]));
         let thread = {
             let seen = Arc::clone(&seen);
             spawn_task(move || *seen.lock() = own_name()).expect("a host gives a thread")
