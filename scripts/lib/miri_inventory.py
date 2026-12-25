@@ -253,6 +253,8 @@ SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
     # `owes_answers` in crates/wz-capi-coop/build.rs: not where each send waits in place, which `reader-never-waits` alone turns
     # off while the faces have locks of their own.
     ("wz-capi-coop", "wz_owes_answers"): ("all", [("feature", "queryable"), ("feature", "reader-never-waits")]),
+    # crates/wz-capi-coop/build.rs asks for a host of pages beside it, which the lane's host is.
+    ("wz-capi-coop", "wz_open_ahead"): ("feature", "host-pages"),
 }
 
 #: The members whose units run under permissive provenance, each with the library it links that

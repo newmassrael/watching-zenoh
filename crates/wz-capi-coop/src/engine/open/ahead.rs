@@ -80,3 +80,66 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ahead
     }
 }
+
+#[cfg(all(test, feature = "std", wz_open_ahead))]
+mod tests {
+    use super::*;
+    use crate::tests::client_config;
+    use crate::tests::region::{taken_ahead, Paged};
+
+    /// The addresses of the value at `place`.
+    fn span<T>(place: NonNull<T>) -> core::ops::Range<usize> {
+        let at = place.as_ptr().addr();
+        at..at + core::mem::size_of::<T>()
+    }
+
+    /// The bytes of the value at `place`, each written as `byte`.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `T`, whose bytes nothing else reads or writes.
+    unsafe fn fill<T>(place: NonNull<T>, byte: u8) {
+        // SAFETY: the caller's.
+        unsafe { place.as_ptr().write_bytes(byte, 1) };
+    }
+
+    /// Whether each byte of the value at `place` is `byte`.
+    ///
+    /// # Safety
+    /// `place` was filled ([`fill`]) and is written by nothing meanwhile.
+    unsafe fn holds<T>(place: NonNull<T>, byte: u8) -> bool {
+        let size = core::mem::size_of::<T>();
+        // SAFETY: the caller's: each byte of the place is written.
+        let bytes = unsafe { core::slice::from_raw_parts(place.as_ptr().cast::<u8>(), size) };
+        bytes.iter().all(|at| *at == byte)
+    }
+
+    /// The places an open reads its limits and its config to lie in the block taken for it, aligned
+    /// and apart, and each takes a whole value beside the block's count, which gives the block back
+    /// once. Turned red by a place past the block or not of its field, by one that lies on the other,
+    /// or by one that lies on the count.
+    #[test]
+    fn the_places_a_config_is_read_to_lie_in_the_block_apart() {
+        static PAGES: Paged = Paged::new();
+        let OpenAhead {
+            block,
+            limits,
+            config,
+        } = taken_ahead(&client_config(), &PAGES);
+        assert!(limits.as_ptr().is_aligned());
+        assert!(config.as_ptr().is_aligned());
+        let (one, other, of) = (span(limits), span(config), PAGES.block());
+        assert!(of.start <= one.start && one.end <= of.end);
+        assert!(of.start <= other.start && other.end <= of.end);
+        assert!(one.end <= other.start || other.end <= one.start);
+        // SAFETY: both places lie in the block, apart, and no session is assembled in it.
+        unsafe {
+            fill(limits, 0x5a);
+            fill(config, 0xa5);
+            assert!(holds(limits, 0x5a));
+            assert!(holds(config, 0xa5));
+        }
+        assert_eq!(PAGES.counts(), (1, 0));
+        drop(block);
+        assert_eq!(PAGES.counts(), (1, 1));
+    }
+}
