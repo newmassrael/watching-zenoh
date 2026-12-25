@@ -1316,6 +1316,14 @@ pub fn extract_source_info_in<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     read_source_info(ext.plain_zbuf_in()?).map(|(source, _)| source)
 }
 
+/// The source of the source-info extension a record's view kept (`entry`), known for it already: what
+/// [`extract_source_info_in`] answers of the chain it was kept out of, with nothing walked.
+pub fn source_info_of_entry<'c>(
+    entry: Option<&impl crate::ext_view::ExtEntryBytes<'c>>,
+) -> Option<SourceRef<'c>> {
+    read_source_info(entry?.plain_zbuf_in()?).map(|(source, _)| source)
+}
+
 /// The source the ZBuf payload of a source-info extension says, read where it lies, and the bytes
 /// left behind its number.
 // Out of line: each reader of a source info inlined the decode of its body.
