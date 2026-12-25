@@ -1280,7 +1280,8 @@ fn an_open_lays_out_the_rows_of_each_port_its_config_lists() {
 /// Where a session's transport is one group, as zenoh-pico's is, its plan lays out the group's one
 /// row, its receive buffer and the transmit ring its datagrams are written in, and nothing of a
 /// link beside it: no face beside the group's, whatever `max_faces` the config states, since the
-/// open refuses a link beside the group. Turned red by a plan that counts the config's `max_faces`
+/// open refuses a link beside the group. Its places are the group's and the first, which the groups
+/// lie past (`crate::arena::places_of`). Turned red by a plan that counts the config's `max_faces`
 /// beside a group (`crate::arena::faces_beside`), lays a link's place or receive buffer out for
 /// one, lays no ring for the group's link (`TransportRows::groups_from`), whose join would find
 /// none, or lays a row for each group the config names (`crate::arena::group_rows`).
@@ -1298,7 +1299,11 @@ fn a_group_session_lays_one_group_and_the_ring_it_sends_through() {
         .expect("lays an arena out");
     assert_eq!(plan.links(), 0, "no link beside the group");
     assert_eq!(alone.shape().links(), Some(0));
-    assert_eq!(plan.peers().tables, 1, "the group's face alone");
+    assert_eq!(
+        plan.peers().tables,
+        2,
+        "the group's face past the first place, which no face takes"
+    );
     // The group's row is laid out with the open's holds.
     let opened = sim_plan(&alone).expect("lays an arena out");
     assert_eq!(row(&opened, "group rows").count, 1);
@@ -1335,7 +1340,7 @@ fn a_group_session_lays_one_group_and_the_ring_it_sends_through() {
     let plan = two
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
-    assert_eq!(plan.peers().tables, 1);
+    assert_eq!(plan.peers().tables, 2);
     assert_eq!(
         row(&sim_plan(&two).expect("lays an arena out"), "group rows").count,
         1
@@ -1854,14 +1859,22 @@ fn a_plan_lays_out_a_place_for_the_dial_role_only_where_it_dials() {
 
 /// A session's groups lie past the first place whatever else it holds, so a session of groups alone
 /// lays out one place more than its groups, which no face takes; one that admits more faces than
-/// its groups lays out a place for each face and no more. Turned red by a count that leaves a
-/// group no place (`arena::places_of` answering the faces alone).
+/// its groups lays out a place for each face and no more. The groups are those the build counts
+/// (`arena::group_rows`): one, the session's transport, without `multicast-beside-unicast`. Turned
+/// red by a count that leaves a group no place (`arena::places_of` answering the faces alone), or by
+/// one that lays a place for a group the plan does not count.
+#[cfg(feature = "group")]
 #[test]
 fn a_session_of_groups_alone_lays_out_the_first_place_beside_them() {
-    use crate::arena::places_of;
+    use crate::arena::{group_rows, places_of};
     assert_eq!(places_of(1, 0), 1, "CONTROL: a session of one face");
     assert_eq!(places_of(1, 1), 2, "one group alone");
-    assert_eq!(places_of(2, 2), 3, "two groups alone");
+    let two = group_rows(2);
+    assert_eq!(
+        places_of(two, 2),
+        two + 1,
+        "a config of two groups alone: those the build counts"
+    );
     assert_eq!(places_of(3, 1), 3, "a group among three faces");
 }
 
