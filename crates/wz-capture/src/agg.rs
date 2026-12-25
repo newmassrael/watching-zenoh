@@ -972,7 +972,7 @@ impl KeyexprSpaces {
     }
 
     /// The bindings kept that others came after.
-    #[cfg(all(test, feature = "dissect"))]
+    #[cfg(all(test, feature = "network-codecs"))]
     pub(crate) fn superseded(&self) -> usize {
         self.superseded
     }
