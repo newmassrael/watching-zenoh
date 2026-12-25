@@ -4744,8 +4744,8 @@ def layout_line(said: dict) -> str:
         return "laid out by no plan (its first link)"
     own = said.get("own_functions")
     return (f"laid out by the {said['by']} {said['sha256'][:12]}: {said['held']} of its {said['lines']} line(s) name a "
-            f"function of the DLL" + ("" if own is None else f"; {own} function(s) of Windows' own stay in the "
-                                      "linker's order"))
+            f"function of the DLL" + ("" if own is None else f"; {own} function(s) the traced library has not, "
+                                      "Windows' own sockets and waits among them, stay in the linker's order"))
 
 
 def layout_findings(manifest: dict) -> list[str]:
@@ -11187,8 +11187,8 @@ def selftest() -> int:
                and said["list"][1] == {"by": "list", "sha256": digests[own_list], "lines": 1, "held": 1}
                and said["first"] == ((), {"by": "first-link"}) and said["plan"][0] == said["list"][0] != ()
                and "1 of its 1 line(s)" in layout_line(said["plan"][1])
-               and "1 function(s) of Windows' own" in layout_line(said["plan"][1])
-               and "own stay" not in layout_line(said["list"][1]) and "no plan" in layout_line(said["first"][1]))
+               and "1 function(s) the traced library has not" in layout_line(said["plan"][1])
+               and "traced library" not in layout_line(said["list"][1]) and "no plan" in layout_line(said["first"][1]))
         try:
             ordered_link(x64, dataclasses.replace(by_plan, lines=(door, "*(.text.gone)")), own_map, own_list.parent)
             expect("a plan half of whose functions the DLL has not is refused", False)

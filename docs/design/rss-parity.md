@@ -449,6 +449,21 @@ and limits, the crate, and every function of the traced library. `--build` on Wi
 (`--plan PLAN`) and orders its second link by it. One plan serves both widths: their build is one. The
 committed list and its reader are gone.
 
+**Readings** (`068a9a2093`, the DLLs a Linux host links, `--dll-check-release --plans`):
+
+| DLL | lines | name a function of it | share | functions the traced library has not |
+|---|---|---|---|---|
+| host-peer-ext-admin x64 | 1,048 | 1,010 | 96.37 % | 133 |
+| host-peer-ext-admin-st x64 | 990 | 954 | 96.36 % | 127 |
+| host-peer-ext-admin x86 | 1,048 | 1,009 | 96.28 % | 191 |
+| host-peer-ext-admin-st x86 | 990 | 953 | 96.26 % | 183 |
+
+By their names, 34 of the lines of each plan are code of a POSIX host alone, which is most of what is absent.
+Two traces of one build gave one plan, byte for byte. A trace runs by the clock all the same (two cells of the
+`-st` trace ended with no figure on a busy host, their functions counted), so the plan is an input of the DLL and not derived again
+from the commit. The two packages of zenoh-pico's preset were not read. What the layout does to a process's
+resident code is read on Windows.
+
 **What is refused.** A plan of another commit, build or crate; a plan or a list fewer of whose lines name a
 function of the DLL than `run_text.DLL_HELD_SHARE`, judged on the first link's map before the second
 link; a single-form package that names none of `--plan`, `--run-text LIST` (a pinning repository's own

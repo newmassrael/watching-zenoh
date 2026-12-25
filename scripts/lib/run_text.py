@@ -595,10 +595,11 @@ def run_text_held(lines: list[str], sizes: dict[str, int]) -> tuple[list[str], i
     return held, sum(placed[line] for line in held)
 
 
-#: The share of a list's lines that must name a function of the DLL whose second link it orders (`Placing`). It is
-#: under RUN_TEXT_HELD_SHARE because the lists are traced on Linux: a line may name a function of that host's own
-#: sockets and waits, or one the other target's compiler took inline, in a build that is otherwise the DLL's.
-DLL_HELD_SHARE = 0.9
+#: The share of a list's lines that must name a function of the DLL whose second link it orders (`Placing`): the
+#: round number under the least a plan of the DLL's own build held, 96.26 percent (docs/design/rss-parity.md section
+#: 7.7). What such a plan lacks is what its host alone has, the sockets and waits of Linux the trace ran, so a list
+#: that lacks more is of other code.
+DLL_HELD_SHARE = 0.95
 #: An output section's line of lld-link's map: its address, size and alignment, one space, and its name. The line of an
 #: input section or of a name is indented past those columns.
 MAP_OUTPUT_RE = re.compile(r"\s*[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+\d+ (\S+)\s*")
