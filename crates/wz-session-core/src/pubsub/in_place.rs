@@ -174,8 +174,8 @@ fn sample_of<'s, E>(
         payload_cell: None,
         qos,
         attachment: body.attachment,
-        encoding: body.encoding,
-        timestamp: body.timestamp.map(|ts| (ts.time, ts.zid)),
+        encoding: body.encoding(),
+        timestamp: body.timestamp().map(|ts| (ts.time, ts.zid)),
         source_info,
         // A message is read in place only off a link, so it was routed to this node.
         #[cfg(feature = "pubsub-ts-stack")]

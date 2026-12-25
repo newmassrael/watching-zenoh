@@ -1431,6 +1431,7 @@
 "wz-capi-coop:engine::replay::tests:::92baa355" = "wz-capi-coop|hook|engine::replay::tests::|"
 "wz-capi-coop:engine::replay::tests:::92baa355 link-sets" = ""
 "wz-capi-coop:engine::replay::tests:::92baa355 liveliness" = ""
+"wz-capi-coop:engine::replay::tests:::92baa355 liveliness-get" = ""
 
 # The replay's unit tests where groups are joined and the peers' Interests answered: what a plan's
 # entry tells the groups, and a link and a group member asked one Interest answered the same rows
@@ -1747,7 +1748,7 @@
 
 # A listener whose links are the program's and tell what they hold, with no QUIC: the one form in
 # which a step answers at its door and turns the rows a mark names (`Session::stands_quiet`,
-# `Session::turn_marked`). The leg of the thread that steps a session alone turns QUIC on, whose
+# `Session::pump`). The leg of the thread that steps a session alone turns QUIC on, whose
 # stack marks nothing, and the one-lock leg withholds the value locks. Scope `lane`: its tests ran
 # 69 s on a 32-core host (2026-12-24).
 "wz-capi-coop:tests:::3190dcc0" = "wz-capi-coop|lane|tests::|"
@@ -2555,6 +2556,23 @@
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d std" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d threads" = ""
 
+# A get that asks a session's own queryable and no group joined in zenoh's dialect
+# (`local-queryable` beside `group`), in the build of `searches::`.
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd" = "wz-capi-coop|hook|tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one|"
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd advanced" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd app-transport" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd connectivity" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd group" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd listen" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd liveliness" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd local-queryable" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd local-subscriber" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd model" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd query" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd queryable" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd replay-cache" = ""
+"wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd ticker" = ""
+
 # A get addressed to a member no link reaches falls back to the group that holds it and takes
 # that member's reply and Final alone (`tests::group::asked::`, with `get-to-peer`).
 "wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed" = "wz-capi-coop|hook|tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone|"
@@ -3049,6 +3067,13 @@
 "wz-capi-coop:tests::link_peer:::0a35d6ac local-queryable" = ""
 "wz-capi-coop:tests::link_peer:::0a35d6ac query" = ""
 "wz-capi-coop:tests::link_peer:::0a35d6ac queryable" = ""
+
+# A token, a liveliness subscriber and a liveliness get on a set of links (`tests::link_sets::`),
+# in the build of `engine::replay::tests::`, which holds `liveliness-get` for them.
+"wz-capi-coop:tests::link_sets:::76067d0d" = "wz-capi-coop|hook|tests::link_sets::|"
+"wz-capi-coop:tests::link_sets:::76067d0d link-sets" = ""
+"wz-capi-coop:tests::link_sets:::76067d0d liveliness" = ""
+"wz-capi-coop:tests::link_sets:::76067d0d liveliness-get" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e" = "wz-capi-coop|hook|tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy|"
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e accept-pending-close" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e query" = ""
@@ -3235,14 +3260,18 @@
 
 # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
 # the link whose settled band holds it, both ways, and each link's row says what it lost
-# (`link-facts`).
+# (`link-facts`), and a buffer of shared memory (`transport-shm`) is acknowledged to the peer of
+# the link it came in on, read off the links' handoffs (`router`, whose build lends a link's
+# session by its row).
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e gossip" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e link-facts" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e router" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e transport-shm" = ""
 
 # A face a blocking get past its wait takes out of the view while a link joined it, in the
 # forms that take a refused leg out under the session's lock (`Replays::exclude_refused_now`):
@@ -3855,6 +3884,15 @@
 "wz-capi-coop:tests::router_role::spans:::2e70d597" = "wz-capi-coop|hook|tests::router_role::spans::|"
 "wz-capi-coop:tests::router_role::spans:::2e70d597 queryable" = ""
 "wz-capi-coop:tests::router_role::spans:::2e70d597 tracing-spans" = ""
+
+# A peer linked to two gateways of its region (`gossip`), a session and a node (`router`), whose
+# older gateway reads late of the newer: each put is heard once, and the peer's declarations wait
+# for the older one's answer (`tests::router_role::two_gateways::`).
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf" = "wz-capi-coop|hook|tests::router_role::two_gateways::|"
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf gossip" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf query" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf queryable" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf router" = ""
 
 # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
 "wz-capi-coop:tests::rsa_identity:::adb02dca" = "wz-capi-coop|hook|tests::rsa_identity::|"
@@ -10478,6 +10516,19 @@
 "wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b transport-compression" = ""
 "wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b transport-qos" = ""
 "wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b tx-lend-only" = ""
+
+# A staged reply written from its parts, one that is a buffer of shared memory (`session-extshm`)
+# among them: counted on the link it leaves on, and answered with an Err (`query-reply-err`) where
+# it cannot be built. A build of lent sends alone (`tx-lend-only`), as one of every feature is,
+# holds none of these tests.
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91" = "wz-session-core|hook|session_actions::bundle_tests::staged_replies::|"
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 action-trace" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 pubsub-encoding" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 query-queryable" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 query-reply-err" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 session-extshm" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::staged_replies:::6932de91 storage-profile" = ""
 
 # A link that is the whole of an established session closes it link-scoped in the build of
 # zenoh's transport (`close-scope-link`); the bundle's tests compile with `codec-init-body` and the

@@ -705,6 +705,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."first_error.py"]
+mem_mb = 128
+where = "local"
+
+[tool."first_error.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."fixtures.py"]
 mem_mb = 512
 where = "local"

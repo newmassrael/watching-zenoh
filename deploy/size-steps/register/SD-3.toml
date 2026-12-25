@@ -9,5 +9,6 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["SD-10"]
 # A step for instructions: a build without declaration watches and without filters holds none of it but the compare.
+# Its images are read with SD-10, whose row holds them.
 estimate = [-64, 32]
 deletes = ["the second judging of a held event for each watch", "the count of the declarations a catch-up told, and its walk from the first", "iter_declared_held, in the three tables"]
