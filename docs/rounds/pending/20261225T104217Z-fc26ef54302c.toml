@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two items that share no path can leave a Cargo.lock behind: one takes a dependency out of a crate, the other brings a workspace that builds the crate, its lock as it was before. They merge without a word, and every branch that then merges main is refused at its next commit. It happened with the upper tester's workspace on 2026-12-25.
+
+The merge driver resolves a lock both sides moved, so it never saw this one. A lock is exposed exactly where its workspace reads a manifest outside its own directory, since a change of that manifest need not touch it. The landing now writes those locks on the candidate, as it writes the other files that follow from other files.
+
+A derive chooses no version. It resolves offline with the packages the lock pins and no others, by the body the merge driver resolves with, so a package no manifest asks for leaves and an edge comes or goes. A manifest that asks for a package the lock does not pin returns its item, which names the package.
+
+Its inputs are the manifests and no source, so an item that moves no manifest does not call it.
+'''
+changes = '''
+- cargo_locks.py writes the 24 locks whose workspace reads a manifest from elsewhere; bx.toml, [actions.cargo-locks], is a derive of the landing
+- derived_merge.py: CrateHost, the part of the lock resolution that asks nothing of git, which both use
+- derive_outputs_gate.py holds the action's outputs to those locks, each written in place
+- refresh-image-locks.sh is gone: tokio_exit_ratchet.py and the pre-commit hook name the one command
+- Layer C0 runs cargo_locks.py --selftest and --check
+'''
+verification = '''
+- On main as it was before the hand repair of the upper tester's lock, the derive writes the same bytes as that repair and moves no other of the 24 locks, in 4.4 s
+- cargo_locks.py --check judges in a copy of the action's declared inputs alone and passes; with one input taken out it fails and names the manifests
+- derived_merge.py --selftest: 162 cases pass, the replay of history's lock merges unchanged at 160 same, 2 differs, 0 refused
+- cargo_locks.py --selftest, derive_outputs_gate.py --selftest and --check, derived_merge.py --check, tokio_exit_ratchet.py --selftest and --check exit 0
+- wz-verify tests script_exercise_census and python_selftest_layer: 15 pass
+- land_preflight --tip exits 0 with every gate judged
+- Not run: the action under bx, Layer C0, clippy of wz-verify, where one table row was taken out
+'''
+carry = '''
+- The action has not run under bx yet: a machine that holds none of the crates a lock pins downloads them there
+- oracles/Cargo.lock, tools/wz-verify/Cargo.lock and the root's read no manifest from elsewhere and are left to the merge driver
+'''
