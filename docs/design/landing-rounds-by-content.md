@@ -56,7 +56,9 @@ One cause of a long derive is neither. The seven actions are one unit because `a
 `deploy/**`, into which the six others write. A landing with no ABI record needs none of that:
 `abi-file` has no work by its `when`. It ran all the same, at the end of its chain. In one judgment
 of a single item that chain held 47.8 s of work and took 401.8 s, to write the two files of
-`file-round`. bx has taken it up: an action with no work is to run no chain.
+`file-round`. bx has taken it up: an action with no work is to run no chain. The inputs are since
+2026-12-26 what a filing reads, among which the generated configuration is the only file another
+derive writes.
 
 ## 3. The forms: running side by side, not reuse
 
@@ -140,6 +142,7 @@ The run records of a round give the seconds of each unit; the round above is the
 - P7: `test_sets.py --selftest`: two writers of one growth write one file, byte for byte; a line that
   names the run makes it fail.
 - P2, this repository's half: `derive_outputs_gate.py` holds each action's outputs to its code, so a
-  wider output cannot join two chains unseen. It does not refuse an input wide enough to join them;
-  that check comes with `abi-file`'s inputs, which wait for a decision.
+  wider output cannot join two chains unseen. An input of `abi-file` wide enough to join them is
+  refused by `capi_abi_baseline_gate.py --check`, which reads what a filing opens; no other
+  action's inputs are held so.
 - P1, P3, P4 and P6 are tested where they are built, in bx.

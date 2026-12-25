@@ -108,7 +108,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   and bx decides how many run at once. Beside the forms a turn judges the
   lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine;
   C0s; C0wv, the tests of
-  `tools/wz-verify` and each gate held to its reads), each by what it reads, in the set
+  `tools/wz-verify` and each gate held to its reads; E, zenoh-pico's programs and the
+  conformance suite's upper tester against wz's pico library), each by what it reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate. `[checks.postsubmit-legs]`

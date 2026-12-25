@@ -206,8 +206,9 @@ crate's own, the heartbeat's and the history age's:
   as upstream's builder replaces the publisher's stamp with it
   (`zenoh-ext/src/advanced_publisher.rs` @ `builder = builder.timestamp(hlc.new_timestamp());`);
   the host hands it to the block (`AdvancedPutOptions::with_timestamp`, `PublisherBlock::delete_at`),
-  and a zenoh-pico host hands none, as `ze_advanced_publisher_put` overwrites the caller's
-  (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `opt.put_options.timestamp = &timestamp;`). A
+  and the zenoh-pico host too, where zenoh-pico writes its own over the caller's
+  (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `opt.put_options.timestamp = &timestamp;`), a
+  defect of the cell `ze_advanced_publisher_put 0 scene-timestamp`. A
   timestamp set to none sends the
   sample unstamped, as upstream's, and the cache, whose every sample is stamped, keeps it with the
   publisher's stamp, where upstream's keeps it unstamped.

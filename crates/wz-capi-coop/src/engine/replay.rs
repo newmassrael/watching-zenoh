@@ -105,6 +105,8 @@ use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
 #[cfg(wz_initial_final)]
 use wz_session_core::response_sink::DeclareReplySink;
+#[cfg(not(wz_told_at_once))]
+use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::session_actions::{DeclaredKind, InterestAsk, KeyBeside};
 use wz_session_core::session_tables::told::Telling;
 #[cfg(not(wz_told_at_once))]
@@ -219,13 +221,63 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             no_room: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(false),
         };
-        let took = match self {
-            Self::Held { tx, .. } => super::send_through(wire, *tx, &send),
-            #[cfg(all(wz_send_waits, wz_plans))]
-            Self::Lent(actions) => Some(SendTo::<C, SinkOf<L>>::send_to(&send, actions)),
-        };
+        let took = self.over(wire, &send);
         *ended |= send.ended.get();
         took.filter(|_| !send.no_room.get())
+    }
+
+    /// Hand the link of the face whose link is `wire` to `send`: what it answered, `None` while
+    /// the face holds no wire or its place is not lent.
+    fn over<Abi: EngineCallbacks>(
+        &self,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        send: &dyn SendTo<C, SinkOf<L>>,
+    ) -> Option<bool> {
+        match self {
+            Self::Held { tx, .. } => super::send_through(wire, *tx, send),
+            #[cfg(all(wz_send_waits, wz_plans))]
+            Self::Lent(actions) => Some(send.send_to(actions)),
+        }
+    }
+
+    /// Have what the face whose link is `wire` is sent from now on leave together, until
+    /// [`Self::scatter`]: whether this call opened the window it gathers in. The window of the
+    /// program, or of the link's writer, gathers it where one is open. None is opened where another
+    /// thread may take the face's place before the end, which would then not close it.
+    fn gather<Abi: EngineCallbacks>(&self, wire: &super::FaceLink<'_, C, L, Abi>) -> bool {
+        let keeps_place = match self {
+            Self::Held { tx, .. } => {
+                cfg!(any(
+                    not(feature = "threads"),
+                    wz_one_lock,
+                    wz_one_send_place
+                )) || tx.held_wire(wire).is_some()
+            }
+            #[cfg(all(wz_send_waits, wz_plans))]
+            Self::Lent(_) => true,
+        };
+        let open = |actions: &LinkActions<C, SinkOf<L>>| actions.begin_burst();
+        keeps_place && self.over(wire, &open) == Some(true)
+    }
+
+    /// Send what [`Self::gather`] gathered for the face whose link is `wire`: whether its link
+    /// took it, `ended` as [`Self::send`] sets it. What a frame the link failed held was answered
+    /// as taken by the send that joined it, and a link whose writer that frame found gone takes
+    /// no send after it, whatever the session answers a lost write.
+    fn scatter<Abi: EngineCallbacks>(
+        &self,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        ended: &mut bool,
+    ) -> bool {
+        let stream_ended = core::cell::Cell::new(false);
+        let close = |actions: &LinkActions<C, SinkOf<L>>| {
+            let took = actions.close_burst(true).is_ok() && actions.sends_open();
+            stream_ended.set(!took && ended_stream(actions));
+            took
+        };
+        let took = self.over(wire, &close) != Some(false);
+        *ended |= stream_ended.get();
+        took
     }
 
     /// Send the face `face`, whose link is `wire`, the topology list `gossip` owes it and, behind it,
@@ -1919,6 +1971,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             Telling::AsMade
         };
+        // The declarations of a replay of one turn, and its end, leave together: in as few frames
+        // as hold them, in the order they are told. A paced turn's leave one by one, as what its
+        // link refused is tried again and what a frame lost held was answered as taken.
+        let gathered = turn && pacing.is_none() && reach.gather(&wire);
         let ended = write_face(tables, at, link, telling, budget, None, sink);
         sends_ended = offer.sends_ended;
         #[cfg(not(wz_initial_final))]
@@ -1952,9 +2008,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         pacing,
                         &mut self.engine.replays_under_way,
                     );
-                    if out.end == TurnEnd::EndsLink {
-                        wz_runtime_coop::faces::FaceWire::abort(&wire);
-                    }
                 }
                 #[cfg(feature = "declaration-refusal-excludes")]
                 exclude_refusing(&face.replay, &wire);
@@ -1965,13 +2018,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
+        // A frame the link failed is a refusal of what it held, the operation's declaration too.
+        let lost = gathered && !reach.scatter(&wire, &mut sends_ended);
+        if lost && !sends_ended {
+            out.whole_refused |= whole.is_some_and(|row| tables.tells(row, link));
+            out.end = face
+                .replay
+                .refused(told, now_ms, pacing, &mut self.engine.replays_under_way);
+            #[cfg(feature = "declaration-refusal-excludes")]
+            exclude_refusing(&face.replay, &wire);
+        }
+        if out.end == TurnEnd::EndsLink {
+            wz_runtime_coop::faces::FaceWire::abort(&wire);
+        }
         // A stream whose sends ended under the write is told nothing more, and is not ended here: its
         // receive ends it once it has read what its peer sent before its end, which an end asked
         // of it now would lose. It refuses the declaration the operation fails whole with the
         // rest, whichever change it refused first.
         if sends_ended {
-            out.whole_refused =
-                whole.is_some_and(|row| tables.tells(row, link) && !tables.told_to(row).has(at));
+            out.whole_refused = whole.is_some_and(|row| {
+                tables.tells(row, link) && (lost || !tables.told_to(row).has(at))
+            });
             face.replay.discard(&mut self.engine.replays_under_way);
             tables.owes_nothing(at);
             return out;

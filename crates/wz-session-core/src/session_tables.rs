@@ -5106,15 +5106,16 @@ fn retraction_key(form: WireForm<'_>) -> RetractionKey {
 }
 
 /// One hold of the declaration `entry` found given back: what its retraction is told by once its
-/// last holder let go of it and its row went, which the caller owes the faces
+/// last holder let go of it and its row went, which the caller owes the faces `told` tells it to
 /// ([`SessionTables::owe_keyexpr_retraction`]). A told one `retires` keeps stays, `Retired`, and
 /// nothing is answered, as of one still held.
 // Out of line: an entity's going and a key's release give a hold back by this one body.
 #[inline(never)]
 fn give_back_hold<Key, Len: crate::bounded::KeyLength>(
     handle: KeyexprHandle,
-    entry: Entry<'_, kind::Keyexpr, KeyDeclarationRow<Key>, KeyexprHead<Len>>,
+    mut entry: Entry<'_, kind::Keyexpr, KeyDeclarationRow<Key>, KeyexprHead<Len>>,
     retires: bool,
+    told: &impl told::ToldState<Key>,
 ) -> Option<KeyexprGone> {
     let row = entry.declared()?;
     if !row.count().release() {
@@ -5130,6 +5131,7 @@ fn give_back_hold<Key, Len: crate::bounded::KeyLength>(
         row.stage.set(KeyexprStage::Retired);
         return None;
     }
+    told::keep_if_told(told, ToldTable::Keyexprs, handle, &mut entry);
     let _ = entry.discard();
     Some(gone)
 }
@@ -5177,13 +5179,13 @@ fn admit_key<P: Storage>(
             _ => Some((own.handle, keyexprs.declared(own.handle)?.held_at())),
         })
     });
-    // The declaration of the entity's own key keeps the text already, so its key is this row's too,
-    // with no search of the keys the session keeps.
-    let own = named.map(|(_, at)| KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast()));
-    let key = match own.filter(|own| own.key() == text) {
-        Some(own) => own.row().key.clone(),
-        None => KeyMaker::key(keys, text).map_err(unkept)?,
-    };
+    // The declaration of the entity's own key keeps the text already.
+    let own = named.map(|(_, at)| {
+        &KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast())
+            .row()
+            .key
+    });
+    let key = KeyMaker::key_beside(keys, text, own).map_err(unkept)?;
     let id = match ids.as_deref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
@@ -5778,8 +5780,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         goes: KeyGoes,
     ) -> Option<KeyexprGone> {
         let retires = goes == KeyGoes::AsRuled && self.retires_keyexprs();
-        let gone = match self.keyexprs_mut().into_entry(handle) {
-            Some(entry) => give_back_hold(handle, entry, retires)?,
+        let lend = self.keyexprs_lend();
+        let gone = match self.keyexprs.lend(lend).into_entry(handle) {
+            Some(entry) => give_back_hold(handle, entry, retires, &self.told)?,
             None => {
                 self.give_back_retracted(handle);
                 return None;
@@ -5915,7 +5918,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .keyexpr_rows()
             .find(|(_, row)| row.stage() == KeyexprStage::Retired)
             .map(|(handle, _)| handle)?;
-        let entry = self.keyexprs_mut().into_entry(handle)?;
+        let lend = self.keyexprs_lend();
+        let mut entry = self.keyexprs.lend(lend).into_entry(handle)?;
         let row = entry.declared()?;
         let gone = KeyexprGone {
             handle,
@@ -5923,6 +5927,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             links: row.links(),
             told: true,
         };
+        told::keep_if_told(&self.told, ToldTable::Keyexprs, handle, &mut entry);
         let _ = entry.discard();
         self.owe_keyexpr_retraction(&gone);
         Some(gone)
@@ -6032,7 +6037,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// key and length where the row lies, with no lock of the session, while no later declaration
     /// is put there. One no hold counts leaves its slot now.
     pub fn retract_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
-        let mut entry = self.keyexprs_mut().into_entry(handle)?;
+        let lend = self.keyexprs_lend();
+        let mut entry = self.keyexprs.lend(lend).into_entry(handle)?;
         let id = entry.declared().map(|row| row.told().then_some(row.id()))?;
         // The pin keeps the row in its slot once it is retired, until its last hold is given back.
         // Nothing else pins a declaration's row, so its pins are never at their end here.
@@ -6042,6 +6048,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // Marked first: a holder at the slot's address takes no more hold of it and reads no id of
         // it, whatever it reads before the row leaves the lookups.
         let held = entry.declared().is_some_and(|row| row.count().retract());
+        // Kept for the retraction owed below, and for nothing where none is.
+        if id.is_some() {
+            told::keep_if_told(&self.told, ToldTable::Keyexprs, handle, &mut entry);
+        }
         let _ = entry.discard();
         if !held {
             let _ = self.keyexprs_mut().release(handle);
@@ -6857,6 +6867,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .get_mut()
                 .map(|row| TakenRow::of_listener(row.callback.close()));
         }
+        told::keep_if_told(&self.told, ToldTable::Entities, handle, &mut entry);
         let key = match entry.remove()? {
             Removal::Taken(row) => {
                 gone.taken = Some(TakenRow::of_listener(row.callback.into_callback()));
@@ -6880,7 +6891,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A row the close keeps holds its declarations on, as its loan names them.
         gone.key = held
             .filter(|_| !keeps)
-            .and_then(|(held, entry)| give_back_hold(held, entry, retires));
+            .and_then(|(held, entry)| give_back_hold(held, entry, retires, &self.told));
         if let Some(retracted) = retracted.filter(|_| !keeps) {
             self.give_back_retracted(retracted);
         }
@@ -6932,7 +6943,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         generation: Option<u32>,
         gone: &mut RowGone<TakenRow<F>, P::Key>,
     ) -> Option<Result<(), MatchingListenerHandle>> {
-        let entry = self.kept_write_filters_mut()?.into_entry(filter)?;
+        let lend = self.write_filters_lend();
+        let mut entry =
+            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)?
+                .lend(lend)
+                .into_entry(filter)?;
         if generation.is_some_and(|named| named != entry.generation()) {
             return None;
         }
@@ -6949,6 +6964,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let holds = row.own;
         // Its key is the arena's and its drop no program's, so it goes where it lies, with no copy
         // of the row moved out to be dropped by the caller under the same lock.
+        told::keep_if_told(&self.told, ToldTable::Filters, filter, &mut entry);
         entry.discard()?;
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         self.filter_moves.moved();

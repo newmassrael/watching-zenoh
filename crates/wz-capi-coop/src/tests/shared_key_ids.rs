@@ -332,6 +332,9 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                 ),
             )
             .expect("the engine has queryables in this build");
+        sim.turns_until("the listener to hear of the queryable", || {
+            listener.peers_answering("lab/q/x") == 1
+        });
         let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
         let ended = Arc::new(Mutex::new(0usize));
         struct End(Arc<Mutex<usize>>);
@@ -402,7 +405,23 @@ mod shared_get_allocations {
                 "CONTROL: the link names the key by the dictionary's prefix and the rest"
             );
             let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
-            let _client = dialler(&sim, &listener, &endpoint);
+            let client = dialler(&sim, &listener, &endpoint);
+            client
+                .declare_entity_on_wire(
+                    "lab/q/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(client.holder(), |_query, _out| {}),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            sim.turns_until("the listener to hear of the queryable", || {
+                listener.peers_answering("lab/q/x") == 1
+            });
             let context = core::ptr::from_ref(&SHARED_GET_ENDS)
                 .cast_mut()
                 .cast::<core::ffi::c_void>();
@@ -1051,19 +1070,20 @@ fn names_what_it_is_handed() -> bool {
     kept
 }
 
-/// The retraction [`subscriber_named_under`] reads of a subscriber whose key goes by `id` and
-/// `suffix` on its link: beside that key, or beside none where the build keeps no such value.
-fn retracted(id: ExprId, suffix: Option<String>) -> (bool, ExprId, Option<String>) {
+/// What [`subscriber_named_under`] reads of a subscriber whose key goes by `id` and `suffix` on its
+/// link: its declaration beside that key and its retraction beside the same, or the declaration
+/// alone where the build keeps no such value, as a retraction by the id alone names no key.
+fn told_and_retracted(id: ExprId, suffix: Option<String>) -> Vec<(bool, ExprId, Option<String>)> {
+    let mut wire = vec![(true, id, suffix.clone())];
     if names_what_it_is_handed() {
-        (false, id, suffix)
-    } else {
-        (false, 0, None)
+        wire.push((false, id, suffix));
     }
+    wire
 }
 
 /// [`subscriber_named_under`] from a session whose retractions name what `naming` says
-/// (`retraction-naming`), a value of the build's domain. A retraction that names no key is recorded
-/// as none.
+/// (`retraction-naming`), a value of the build's domain. A retraction that names no key leaves
+/// no name in the record, though the stand-in was told it, which this waits for.
 fn subscriber_named_by(
     sim: &Sim,
     ids: Option<SharedKeyIds>,
@@ -1118,8 +1138,7 @@ fn a_subscribers_retraction_on_a_literal_link_names_its_key_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_, wire) = subscriber_named_under(&sim, None, KeyWireForm::Literal);
-        let whole = Some(ASKED.to_owned());
-        assert_eq!(wire, [(true, 0, whole.clone()), retracted(0, whole)]);
+        assert_eq!(wire, told_and_retracted(0, Some(ASKED.to_owned())));
     });
 }
 
@@ -1131,22 +1150,20 @@ fn a_subscribers_retraction_on_a_shared_link_names_the_dictionary_id() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_, wire) = subscriber_named_under(&sim, Some(dictionary()), KeyWireForm::Shared);
-        assert_eq!(wire, [(true, 41, None), retracted(41, None)]);
+        assert_eq!(wire, told_and_retracted(41, None));
     });
 }
 
-/// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber beside the
-/// empty key upstream's session writes, though the declaring ABI handed the key: the peer reads
-/// no key and no declaration in it. Turned red by a retraction that names the key it is handed
-/// whatever the session's value, or by one with no key extension, which upstream's session
-/// does not send for a subscriber.
+/// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber by its id
+/// alone, though the declaring ABI handed the key: the peer reads no key and no declaration in it.
+/// Turned red by a retraction that names the key it is handed whatever the session's value.
 #[test]
 fn under_none_a_subscribers_retraction_names_no_key() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (declared, wire) =
             subscriber_named_by(&sim, None, KeyWireForm::Declared, RetractionNaming::None);
-        assert_eq!(wire, [(true, declared, None), (false, 0, None)]);
+        assert_eq!(wire, [(true, declared, None)]);
     });
 }
 
@@ -1157,7 +1174,7 @@ fn a_subscribers_retraction_on_a_declared_link_names_the_declaration() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (declared, wire) = subscriber_named_under(&sim, None, KeyWireForm::Declared);
-        assert_eq!(wire, [(true, declared, None), retracted(declared, None)]);
+        assert_eq!(wire, told_and_retracted(declared, None));
     });
 }
 

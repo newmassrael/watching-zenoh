@@ -80,6 +80,10 @@ pub(crate) mod sample;
 // is used by the builder of `get`, slice Z3, so until then it has no caller.
 #[allow(dead_code)]
 pub(crate) mod key_expr;
+// The watch of the receive runtime, whose workers call the callbacks of the cooperative engine's
+// sessions on a POSIX host.
+#[cfg(all(unix, feature = "engine-coop", not(feature = "engine-tokio")))]
+pub(crate) mod receive_watch;
 pub(crate) mod scouting;
 #[cfg(feature = "shared-memory")]
 pub(crate) mod shm;

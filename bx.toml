@@ -1651,21 +1651,71 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 # C ABI, wz-capi-c's), the registers and the files generated from them are written, the token
 # `@abi-revision` is replaced, the pico baselines are written by the pinned compiler (`[tools.zig]`,
 # with the arms resolved by `[tools.kconfiglib]`) and the records deleted. A candidate with no record writes nothing and
-# runs no tool; one with a record installs nothing and reaches no network. The inputs are what the
-# baseline gate reads to resolve the arms and read the headers; the outputs are the register, the
+# runs no tool; one with a record installs nothing and reaches no network. The outputs are the register, the
 # records and baselines under docs/abi, the generated files and the tokens of each family.
+#
+# The inputs are what a filing reads and no more: capi_abi_baseline_gate.py --check runs one's reads
+# (`abi_register.py --filing-reads`) under an audit of what they open and refuses a path no input
+# names and an input that names nothing read. No Rust source of the library is among them but the one
+# that includes the revision.
+#
+# `cache = true`: a candidate made again on a main that moved none of these takes the filing it has.
 [actions.abi-file]
 run = "bash scripts/abi-file.sh"
 inputs = [
+    "configs/*_defconfig",
+    "configs/profiles/**",
+    "crates/wz-capi-c/include/**",
+    "crates/wz-capi-dissect/include/**",
+    "crates/wz-capi-pico/Cargo.toml",
+    "crates/wz-capi-pico/examples/c/**",
+    "crates/wz-capi-pico/src/lib.rs",
+    "crates/wz-capi-pico/src/revision_generated.rs",
+    "crates/wz-capi-port/include/**",
+    "crates/wz-capi-replay/include/**",
+    "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+    "deploy/Kconfig*",
+    "deploy/wz-config.toml",
     "docs/abi/**",
-    "deploy/**",
-    "config/**",
-    "crates/**",
-    "vendor/zenoh-pico/**",
     "scripts/abi-file.sh",
-    "scripts/provision-kconfiglib.sh",
+    "scripts/lib/abi_register.py",
+    "scripts/lib/abi_stamp_gate.py",
+    "scripts/lib/artifact_root.py",
+    "scripts/lib/build_inputs.py",
+    "scripts/lib/build_normalization.py",
+    "scripts/lib/capi_abi_baseline_gate.py",
+    "scripts/lib/capi_c_abi_pin.py",
+    "scripts/lib/capi_c_wz_door_header.py",
+    "scripts/lib/capi_headers.py",
+    "scripts/lib/capi_library_build.py",
+    "scripts/lib/drop_in_header_gate.py",
+    "scripts/lib/elf_facts.py",
+    "scripts/lib/gate_reason_claims.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/instrumentation.py",
+    "scripts/lib/jobs.py",
+    "scripts/lib/kit_compare.py",
+    "scripts/lib/no_heap_ratchet_gate.py",
+    "scripts/lib/nondefault_feature_legs_gate.py",
+    "scripts/lib/pe_facts.py",
+    "scripts/lib/pico_host_ceiling.py",
+    "scripts/lib/pico_windows_package.py",
+    "scripts/lib/profile_input.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/run_text.py",
+    "scripts/lib/rust_comments.py",
+    "scripts/lib/sce_feature_model.py",
+    "scripts/lib/shipped_names.py",
+    "scripts/lib/test_sources.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/upstream_citation_anchor_gate.py",
+    "scripts/lib/upstream_release_distance.py",
+    "scripts/lib/upstream_switch_map.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/zenoh_c_archive_arm.py",
     "scripts/requirements-kconfig.txt",
-    "scripts/lib/**",
+    "vendor/zenoh-pico/**",
 ]
 #
 # The outputs are what `abi_register.py file` writes and no more; scripts/lib/derive_outputs_gate.py
@@ -1687,6 +1737,7 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
+cache = true
 # The tool's own budget (scripts/lib/tool_budgets.toml) and the sixteenth bx's grant keeps back, by
 # which its probes run side by side; it held 1,071 MB with the compilers it runs (2026-12-10).
 memory = { floor_mb = 2560, want_mb = 2560 }
@@ -2027,6 +2078,7 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/run_text.py",
     "scripts/lib/rust_comments.py",
+    "scripts/lib/sce_feature_model.py",
     "scripts/lib/ship_image.py",
     "scripts/lib/shipped_names.py",
     "scripts/lib/stack_frame_gate.py",
@@ -2212,7 +2264,7 @@ cache = true
 # The inputs are the manifests, what cargo reads beside them, the locks and the scripts; no source, so
 # a candidate that moves none of them does not call it. `cargo_locks.py --check` judges in a copy that
 # holds them alone, and names one that a deeper manifest needs. A pattern has no `**`: it would meet the
-# outputs of `abi-file`, which reads `deploy/**` and so runs after this. Nor is one `deploy/*/...`: bx
+# outputs of `abi-file`, and every filing would call this. Nor is one `deploy/*/...`: bx
 # reads it as going below the files other derives write in deploy/, so every round called this, and
 # `regen-codegen` with it (derive_outputs_gate.py, `below_file_findings`). The locks are read as well
 # as written, so a merge still resolves one both sides moved ([land.merge.derived]).
@@ -2483,9 +2535,8 @@ priority = "measurement"
 # filed on the candidate, with the numbers the register and the store give them there, and the
 # derived commit carries the fixed message below. The message states no number because the register
 # and the store are the places that know them; nothing here reads a number from a commit subject.
-# The two write disjoint files. `file-round` writes `deploy/gate-landings.toml`, which
-# `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
-# `abi-file` writes, so the order has one direction. `regen-codegen` derives `out/**` from the SCXML
+# The two write disjoint files and neither reads what the other writes, so they have no order
+# (bx RFC 0029, 4.8). `regen-codegen` derives `out/**` from the SCXML
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
