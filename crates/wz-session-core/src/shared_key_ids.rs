@@ -419,11 +419,9 @@ fn key_place(text: &str, entries: &[Entry], by_key: &[u16], key: &str) -> Result
 #[cfg(feature = "shared-key-ids")]
 struct Placing<'a> {
     /// The document from its list's `[` on, while the entries placed lie in it; past it they lie in
-    /// `text`.
+    /// the dictionary's own text.
     list: Option<&'a str>,
-    text: String,
-    entries: Vec<Entry>,
-    by_key: Vec<u16>,
+    ids: KeyIds,
 }
 
 #[cfg(feature = "shared-key-ids")]
@@ -432,16 +430,23 @@ impl<'a> Placing<'a> {
     fn new(list: Option<&'a str>) -> Self {
         Self {
             list,
-            text: String::new(),
-            entries: Vec::new(),
-            by_key: Vec::new(),
+            ids: KeyIds {
+                text: String::new(),
+                entries: Vec::new(),
+                by_key: Vec::new(),
+            },
         }
     }
 
     /// Put `entry`, whose key lies in the text, at its place. `None` for an entry with a fault:
     /// [`dictionary_faults`] names it.
     fn place(&mut self, entry: Entry) -> Option<()> {
-        let text = self.list.unwrap_or(&self.text);
+        let KeyIds {
+            text,
+            entries,
+            by_key,
+        } = &mut self.ids;
+        let text = self.list.unwrap_or(text);
         let key = entry.key(text);
         if entry.id == 0
             || validate_keyexpr(key).is_err()
@@ -449,25 +454,24 @@ impl<'a> Placing<'a> {
         {
             return None;
         }
-        let rank = key_place(text, &self.entries, &self.by_key, key).err()?;
-        let at = match self.entries.last() {
+        let rank = key_place(text, entries, by_key, key).err()?;
+        let at = match entries.last() {
             // A list written in the order of its ids asks one comparison an entry.
             Some(last) if last.id >= entry.id => {
-                let at = self
-                    .entries
+                let at = entries
                     .binary_search_by_key(&entry.id, |placed| placed.id)
                     .err()?;
-                for place in &mut self.by_key {
+                for place in by_key.iter_mut() {
                     if usize::from(*place) >= at {
                         *place = place.checked_add(1)?;
                     }
                 }
                 at
             }
-            _ => self.entries.len(),
+            _ => entries.len(),
         };
-        self.by_key.insert(rank, u16::try_from(at).ok()?);
-        self.entries.insert(at, entry);
+        by_key.insert(rank, u16::try_from(at).ok()?);
+        entries.insert(at, entry);
         Some(())
     }
 
@@ -499,13 +503,15 @@ impl<'a> Placing<'a> {
 
     /// [`Self::place`] of an entry whose key `write` puts at the end of the text.
     fn place_key(&mut self, id: ExprId, write: impl FnOnce(&mut String) -> bool) -> Option<()> {
-        let at = self.text.len();
-        if !write(&mut self.text) {
+        let text = &mut self.ids.text;
+        let at = text.len();
+        if !write(text) {
             return None;
         }
+        let len = text.len().checked_sub(at)?;
         self.place(Entry {
             at: u32::try_from(at).ok()?,
-            len: u32::try_from(self.text.len().checked_sub(at)?).ok()?,
+            len: u32::try_from(len).ok()?,
             id,
             tail: 0,
         })
@@ -534,9 +540,9 @@ impl<'a> Placing<'a> {
         let Some(list) = self.list.take() else {
             return Some(());
         };
-        for entry in &mut self.entries {
-            let at = u32::try_from(self.text.len()).ok()?;
-            self.text.push_str(entry.key(list));
+        for entry in &mut self.ids.entries {
+            let at = u32::try_from(self.ids.text.len()).ok()?;
+            self.ids.text.push_str(entry.key(list));
             entry.at = at;
             entry.tail = 0;
         }
@@ -545,22 +551,20 @@ impl<'a> Placing<'a> {
 
     /// The dictionary, its list the first `read` bytes of the document's.
     fn made(mut self, read: usize) -> Option<KeyIds> {
-        let keys = self.entries.iter().fold(
-            self.entries.len().saturating_mul(BESIDE_A_KEY),
-            |sum, entry| sum.saturating_add(entry.len as usize),
-        );
+        let beside = self.ids.len().saturating_mul(BESIDE_A_KEY);
+        let widest = self
+            .ids
+            .entries
+            .iter()
+            .fold(beside, |sum, entry| sum.saturating_add(entry.len as usize));
         match self.list.and_then(|list| list.get(..read)) {
-            Some(list) if read <= keys => self.text = String::from(list),
+            Some(list) if read <= widest => self.ids.text = String::from(list),
             _ => self.keep_keys_alone()?,
         }
-        self.text.shrink_to_fit();
-        self.entries.shrink_to_fit();
-        self.by_key.shrink_to_fit();
-        Some(KeyIds {
-            text: self.text,
-            entries: self.entries,
-            by_key: self.by_key,
-        })
+        self.ids.text.shrink_to_fit();
+        self.ids.entries.shrink_to_fit();
+        self.ids.by_key.shrink_to_fit();
+        Some(self.ids)
     }
 }
 
