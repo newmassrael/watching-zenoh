@@ -6620,11 +6620,31 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
     return m.group(1) == "true", _GATE_PATH.findall(m.group(2)), _GATE_PATH.findall(m.group(3))
 
 
+class _Way(NamedTuple):
+    """One reading of a text by a walk, and the reading that led to it, None where the walk began:
+    `names` are the module's names or the shell's function this reading is of, none for a whole text."""
+    path: str
+    names: tuple[str, ...] = ()
+    before: _Way | None = None
+
+    def said(self) -> str:
+        """The readings up to the walk's start, each as its text and the names it was read for. A
+        text that led to itself (a function to another of one file) is said once, by the last."""
+        steps: list[_Way] = []
+        at: _Way | None = self
+        while at is not None:
+            if not steps or steps[-1].path != at.path:
+                steps.append(at)
+            at = at.before
+        return " <- ".join(s.path + (f" for {', '.join(s.names[:4])}" if s.names else "")
+                           + (f" and {len(s.names) - 4} more" if len(s.names) > 4 else "") for s in steps)
+
+
 class _Unread(NamedTuple):
-    """What a walk could not read: why, the text it stands in (a path of the tree, or a job's step)
-    and its words there, "" where the whole text is meant."""
+    """What a walk could not read: why, the reading of the text it stands in and its words there, ""
+    where the whole text is meant."""
     why: str
-    where: str
+    way: _Way
     said: str = ""
 
 
@@ -6646,15 +6666,17 @@ def _lines_said(text: str, said: str) -> list[int]:
 
 
 def _unread(tree, r: _Reach) -> list[str]:
-    """Each thing the walk could not read, with the file and the lines it is at and the texts by
-    which the walk came there (`_chain`): a reason that leaves them out sends its reader to look
-    for the one call among every script the unit reaches."""
+    """Each thing the walk could not read, with the file and the lines it is at and the way the walk
+    came there (`_Way`): a reason that leaves them out sends its reader to look for the one call
+    among every script the unit reaches. The way is that reading's own, not the first to reach the
+    text (`_Reach.via`): a module is read again for each name another importer uses."""
     out: list[str] = []
-    for why, where, said in r.unresolved:
+    for why, way, said in r.unresolved:
+        where = way.path
         lines = _lines_said(tree.text(where) or "", said) if where in tree.entries else []
         place = where + (":" + ",".join(map(str, lines[:3])) + (",..." if len(lines) > 3 else "") if lines
                          else f" ({' '.join(said.split())})" if said else "")
-        out.append(f"{why}, at {place}" + "".join(_chain(r, where).partition(" <- ")[1:]))
+        out.append(f"{why}, at {place}" + (f" <- {way.before.said()}" if way.before else ""))
     return out
 
 
@@ -6744,8 +6766,8 @@ class _Reach:
         self.libraries: dict[str, set[str]] = {}
         #: what a python text names that waits for another text's verdict (`_note_reads`): (the
         #: conditions, keyed as `_translated` keys them, or None when it is read; what it names;
-        #: the text; its path; its reading)
-        self.pending: list[tuple[frozenset | None, Named, str, str, tuple[str, str]]] = []
+        #: the text; its reading, as a step of the way and as `named_by` holds it)
+        self.pending: list[tuple[frozenset | None, Named, str, _Way, tuple[str, str]]] = []
         #: of each (module path, top-level name), each importer's verdict on it: None, read; else
         #: the conditions under which that importer reads it
         self.exports_in: dict[tuple[str, str], list[frozenset | None]] = {}
@@ -6976,8 +6998,9 @@ def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: 
 #: One reading of a text by `_walk`: (the text, the directory of its file, its kind for
 #: `names_in`, its path, the runs its call sites make (`call_modes`) or None for every mode, the names its
 #: importers use when it is imported and not run, the text whose reading queued this one or "", and
-#: for a shell text the path of the script whose shell runs it (`_Space`), "" for its own).
-_Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str, str]
+#: for a shell text the path of the script whose shell runs it (`_Space`), "" for its own, and this
+#: reading as a step of the way (`_Way`)).
+_Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str, str, _Way]
 
 
 def _forms_tables(tree: GitTree) -> dict[str, str]:
@@ -6992,7 +7015,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
     gitlinks = tree.gitlinks()
     forms_tables = _forms_tables(tree)
     while queue:
-        text, base, kind, where, modes, used, parent, shell = queue.pop()
+        text, base, kind, where, modes, used, parent, shell, way = queue.pop()
         reading = (where, parent)
         # The text a function's calls are read again in (`_given_calls`), before a form a word
         # decides is bound: the word each call gives is put in first.
@@ -7011,7 +7034,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
         if kind == "python":
             refs = python_runs_refs(text, modes, used)
             if refs is None:
-                r.unresolved.append(_Unread(f"{where} does not parse as python, so what it spawns is unknown", where))
+                r.unresolved.append(_Unread(f"{where} does not parse as python, so what it spawns is unknown", way))
             else:
                 for sub, words in refs.cargo:
                     if sub in CARGO_READS:
@@ -7040,7 +7063,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                         for link in built_links:
                             r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
-                r.unresolved.append(_Unread(f"{where} runs another lane of run-ci.sh", where))
+                r.unresolved.append(_Unread(f"{where} runs another lane of run-ci.sh", way))
             if refs is not None:
                 r.environ.extend(f"{where} {read}" for read in refs.environ)
         elif kind == "shell":
@@ -7049,9 +7072,9 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 raise DigestError(f"{where} violates its declaration of places outside the repository: "
                                   + "; ".join(violated))
             if _RUNS_LANE.search(body):
-                r.unresolved.append(_Unread("it runs another lane of run-ci.sh", where, _RUNS_LANE.search(body).group(0)))
+                r.unresolved.append(_Unread("it runs another lane of run-ci.sh", way, _RUNS_LANE.search(body).group(0)))
             if _SPAWNS_CARGO.search(body):
-                r.unresolved.append(_Unread("a text it runs spawns cargo from an argv list", where,
+                r.unresolved.append(_Unread("a text it runs spawns cargo from an argv list", way,
                                             _SPAWNS_CARGO.search(body).group(0)))
             shell = shell or where
             space = r.spaces.setdefault(shell, _Space(program=True))
@@ -7070,7 +7093,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                      for call, _, _, why in calls]
             given = bool(_PARAMETERS.search(body)) and any(waits)
             if given:
-                space.positional.append((given_text, where))
+                space.positional.append((given_text, way))
             for (call, got, call_links, why), wait in zip(calls, waits):
                 if why and call.sub in CARGO_FORMATS:
                     # A formatter in a workspace not seen reads the sources of whichever it is.
@@ -7087,36 +7110,37 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
-                    r.unresolved.append(_Unread(why, where, call.said))
+                    r.unresolved.append(_Unread(why, way, call.said))
             for gate, words in _GATE_RUN.findall(body + "\n"):
                 _reach_gate(tree, gate, r, reading, _selftest_alone(words.split()))
             if _GATE_COMPUTED.search(body):
-                r.unresolved.append(_Unread("it runs a gate through the wrapper whose name a word computes", where,
+                r.unresolved.append(_Unread("it runs a gate through the wrapper whose name a word computes", way,
                                             _GATE_COMPUTED.search(body).group(0)))
             sourced = {p for m in _SOURCES.finditer(body)
                        for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used, whole)
-        _apply_named(ctx, r, named, kind, text, where, reading, sourced, queue)
+        _apply_named(ctx, r, named, kind, text, way, reading, sourced, queue)
         if kind == "python":
-            _note_reads(tree, r, where, base, python_runs_refs(text, modes, used), named, text, reading)
+            _note_reads(tree, r, where, base, python_runs_refs(text, modes, used), named, text, reading, way)
         if kind == "shell":
-            _read_in_shell(ctx, r, shell, text, where, sourced, queue)
+            _read_in_shell(ctx, r, shell, text, way, sourced, queue)
         if not queue:
             # What waits for another text's verdict is decided once every text is read; what it
             # names then is read in turn, and may hand on more.
-            for named_then, text_then, where_then, reading_then in _resolve_reads(r):
-                _apply_named(ctx, r, named_then, "python", text_then, where_then, reading_then, set(), queue)
+            for named_then, text_then, way_then, reading_then in _resolve_reads(r):
+                _apply_named(ctx, r, named_then, "python", text_then, way_then, reading_then, set(), queue)
     for space in r.spaces.values():
-        for text, where in space.positional:
-            _given_calls(ctx, r, space, text, where)
+        for text, way in space.positional:
+            _given_calls(ctx, r, space, text, way)
         space.positional.clear()
 
 
-def _apply_named(ctx: Ctx, r: _Reach, named: Named, kind: str, text: str, where: str, reading: tuple,
+def _apply_named(ctx: Ctx, r: _Reach, named: Named, kind: str, text: str, way: _Way, reading: tuple,
                  sourced: set[str], queue: list[_Reading]) -> None:
-    """Into `r`, what a text read at `where` names: its files, directories and gitlinks, and the
+    """Into `r`, what a text names, read as `way`: its files, directories and gitlinks, and the
     scripts it runs and modules it imports, queued to be read in turn."""
     tree = ctx.tree
+    where = way.path
     gitlinks = tree.gitlinks()
     for link in named.links:
         r.links[link] = gitlinks[link]
@@ -7154,7 +7178,7 @@ def _apply_named(ctx: Ctx, r: _Reach, named: Named, kind: str, text: str, where:
         r.scripts[path] = tree.entries[path].oid
         if sub != "code":
             r.via.setdefault(path, where)
-        queue.append((script, posixpath.dirname(path), sub, path, mode, None, where, ""))
+        queue.append((script, posixpath.dirname(path), sub, path, mode, None, where, "", _Way(path, (), way)))
     for path, names in sorted(named.imported.items(), key=lambda item: item[0]):
         # A module the planner's code imports is code too: it names no input either.
         sub = "code" if kind == "code" else "python"
@@ -7164,13 +7188,14 @@ def _apply_named(ctx: Ctx, r: _Reach, named: Named, kind: str, text: str, where:
         before = r.names_read.get(key)
         if before is not None and names <= before:
             continue
+        new = tuple(sorted(names - (before or frozenset())))
         names = names if before is None else before | names
         r.names_read[key] = names
         r.scripts[path] = tree.entries[path].oid
         if sub != "code":
             r.via.setdefault(path, where)
         queue.append(((tree.read(path) or b"").decode("utf-8", "replace"), posixpath.dirname(path),
-                      sub, path, None, names, where, ""))
+                      sub, path, None, names, where, "", _Way(path, new, way)))
 
 
 def _translated(tree, where: str, base: str, conds: frozenset) -> frozenset | None:
@@ -7191,7 +7216,7 @@ def _translated(tree, where: str, base: str, conds: frozenset) -> frozenset | No
 
 
 def _note_reads(tree, r: _Reach, where: str, base: str, refs: PyRefs | None, named: Named, text: str,
-                reading: tuple) -> None:
+                reading: tuple, way: _Way) -> None:
     """The facts of a python text the walk decides its pending paths by (`_resolve_reads`): what it
     names under conditions, whether it reads the names it uses of the modules it imports, and
     whether its functions read what they are given."""
@@ -7199,7 +7224,7 @@ def _note_reads(tree, r: _Reach, where: str, base: str, refs: PyRefs | None, nam
         return
     for conds, part in named.pending:
         keyed = _translated(tree, where, base, conds)
-        r.pending.append((keyed, part, text, where, reading))
+        r.pending.append((keyed, part, text, way, reading))
     for mod, name, read, conds in refs.imports_read:
         keyed = None if read else _translated(tree, where, base, conds)
         for path in _module_paths(tree, base, mod):
@@ -7210,7 +7235,7 @@ def _note_reads(tree, r: _Reach, where: str, base: str, refs: PyRefs | None, nam
             r.params.setdefault((where, fn, slot), []).append(keyed)
 
 
-def _resolve_reads(r: _Reach) -> list[tuple[Named, str, str, tuple]]:
+def _resolve_reads(r: _Reach) -> list[tuple[Named, str, _Way, tuple]]:
     """The pending paths of `r` that are read, taken out of it: the least fixed point of the
     conditions every text of the walk gives (`_note_reads`). An export is read where an importer
     reads the name, or hands it on to what reads it; a value given to a function of another module
@@ -7241,23 +7266,24 @@ def _resolve_reads(r: _Reach) -> list[tuple[Named, str, str, tuple]]:
             if holds(facts(cond)):
                 read.add(cond)
                 changed = True
-    out: list[tuple[Named, str, str, tuple]] = []
+    out: list[tuple[Named, str, _Way, tuple]] = []
     kept = []
-    for keyed, part, text, where, reading in r.pending:
+    for keyed, part, text, way, reading in r.pending:
         if keyed is None or keyed & read:
-            out.append((part, text, where, reading))
+            out.append((part, text, way, reading))
         else:
-            kept.append((keyed, part, text, where, reading))
+            kept.append((keyed, part, text, way, reading))
     r.pending[:] = kept
     return out
 
 
-def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourced: set[str],
+def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, way: _Way, sourced: set[str],
                    queue: list[_Reading]) -> None:
     """Into the function table of `shell` (`_Space`), a text its shell runs: the libraries it
     sources, whose top runs here and whose functions join the table, and every function of the table
     the texts read so far name, queued to be read in turn."""
     tree = ctx.tree
+    where = way.path
     space = r.spaces[shell]
     space.texts.append(text)
     space.spelled |= spelled(text)
@@ -7274,12 +7300,12 @@ def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourc
             # A library this reader cannot split is read whole, as the shell runs it.
             r.modes_read[(path, False)] = None
             r.scripts[path] = tree.entries[path].oid
-            queue.append((lib_text, posixpath.dirname(path), "shell", path, None, None, where, shell))
+            queue.append((lib_text, posixpath.dirname(path), "shell", path, None, None, where, shell, _Way(path, (), way)))
             continue
         r.libraries.setdefault(path, set()).add("")
         for name, definition in parsed.funcs.items():
             space.defs.setdefault(name, []).append((path, definition))
-        queue.append((parsed.top, posixpath.dirname(path), "shell", path, None, None, where, shell))
+        queue.append((parsed.top, posixpath.dirname(path), "shell", path, None, None, where, shell, _Way(path, (), way)))
     prefixes = tuple(space.prefixes)
     names = (set(space.defs) if space.everything
              else {n for n in space.defs if n in space.spelled or n.startswith(prefixes)})
@@ -7288,7 +7314,8 @@ def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourc
         for path, definition in space.defs[name]:
             if path in r.libraries:
                 r.libraries[path].add(name)
-            queue.append((definition, posixpath.dirname(path), "shell", path, None, None, where, shell))
+            queue.append((definition, posixpath.dirname(path), "shell", path, None, None, where, shell,
+                          _Way(path, (name,), way)))
 
 
 def _may_call(space: _Space, name: str) -> bool:
@@ -7302,12 +7329,13 @@ def _may_call(space: _Space, name: str) -> bool:
     return any(name in called(own, {name}) for text in space.texts for held, own in units(text) if held != name)
 
 
-def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, where: str) -> None:
+def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, way: _Way) -> None:
     """The cargo calls of `text` that a function's parameters decide, read in each function it
     defines (`units`) as each call of the function runs them (`given_sites`, `given_texts`); a call
     that leaves one unread is unresolved, as the text alone would leave it. A forward of the words
     a wrapper of cargo itself is given is the call each cargo call makes where it stands."""
     gitlinks = ctx.tree.gitlinks()
+    where = way.path
     tables = list(_forms_tables(ctx.tree).values())
     # A function defined in the text runs where the text's own bindings are in scope.
     scope = text_constants(declared_form_values(text, tables))
@@ -7344,7 +7372,7 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, where: str) -> N
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
-                    r.unresolved.append(_Unread(why, where, call.said))
+                    r.unresolved.append(_Unread(why, way, call.said))
 
 
 class _Built(NamedTuple):
@@ -7441,7 +7469,7 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         for where, text in reached:
             for construct in computed_calls(text):
                 whole.append(f"{where} may call a function by a name it does not spell ({construct})")
-    texts = [ctx.text] if whole else [ctx.preamble] + [funcs[n] for n in functions]
+    texts = [(ctx.text, ())] if whole else [(ctx.preamble, ())] + [(funcs[n], (n,)) for n in functions]
     tree = ctx.tree
     gitlinks = tree.gitlinks()
     opaque: list[str] = []
@@ -7455,7 +7483,8 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     # sites pass or None for every mode, the names its importers use when it is imported and not
     # run); the dispatch script is in scripts/ and runs from the root, so a name in it is tried
     # against both.
-    queue: list[_Reading] = [(text, "scripts", "shell", RUNCI, None, None, "", RUNCI) for text in texts]
+    queue: list[_Reading] = [(text, "scripts", "shell", RUNCI, None, None, "", RUNCI, _Way(RUNCI, names))
+                             for text, names in texts]
     # Every unit runs through the planner; a tree without one (a selftest's) has nothing to add.
     for path in ([PLANNER] if PLANNER in tree.entries else []) + ([entry.legs] if entry.legs else []):
         if path not in tree.entries:
@@ -7470,7 +7499,7 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         mode = (call_modes(" ".join(runci_plan.unit(lane, runci_plan.Asks(), part)["argv"]), path,
                            py_options(text)) if kind == "code" else None)
         r.modes_read[(path, kind == "code")] = mode
-        queue.append((text, posixpath.dirname(path), kind, path, mode, None, "", ""))
+        queue.append((text, posixpath.dirname(path), kind, path, mode, None, "", "", _Way(path)))
     _walk(ctx, queue, r)
     if not unit_file and dispatch.everything:
         whole.append("a library it sources may call a function by a name it does not spell")
@@ -8486,7 +8515,7 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
                     continue
                 base = posixpath.normpath(base)
                 for once in _put_expressions(str(step["run"]), step_env, matrix, known):
-                    queue.append((once, base, "shell", name, None, None, "", ""))
+                    queue.append((once, base, "shell", name, None, None, "", "", _Way(name)))
             elif isinstance(step.get("uses"), str) and step["uses"].startswith("./"):
                 action = posixpath.normpath(step["uses"][2:])
                 found = next((f"{action}/{n}" for n in ("action.yml", "action.yaml") if f"{action}/{n}" in tree.entries),
@@ -8693,7 +8722,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         # The programs the wrapper runs before the gate find or make the binary, and print none of the
         # verdict: of the environment the run reads what the gate's port declares, no more.
         environ = list(r.environ)
-        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "", "")], r)
+        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "", "", _Way(path))], r)
         r.environ = environ
         # What the wrapper builds is the binary the gate runs in: its sources are read by the run.
         for space, keys in sorted(r.builds.items()):
@@ -8707,7 +8736,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     else:
         mode = call_modes(" ".join(argv), path, py_options(text))
         r.modes_read[(path, False)] = mode
-        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "", "")], r)
+        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "", "", _Way(path))], r)
         _narrow_scripts(tree, r)
     _key_libraries(tree, r)
     if r.unresolved or r.builds or r.runs_runci or r.environ:
@@ -8998,7 +9027,7 @@ def _explained_file(named: list | None, lane_id: str) -> Path | None:
     return EXPLAIN_STORE / _reader_version()[:16] / name[:2] / f"{name}.json"
 
 
-def _chain(a: Analysis | _Reach, text: str) -> str:
+def _chain(a: Analysis, text: str) -> str:
     """`text` and the texts that reached it, each the first to run, import or declare the one
     before it (`Analysis.via`), up to what started the walk."""
     seen = [text]
@@ -9835,7 +9864,19 @@ def selftest() -> int:
             why_far = record(fxj.root, far, job_unit("w.yml", "plain"))["opaque"]
             expect("a call a script of a script makes is named with its line and the way there",
                    len(why_far) == 1 and ", at scripts/far.sh:3 <- scripts/job.sh" in why_far[0], why_far)
-            fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None})
+            # Red if the way named is the first to reach a module and not the reading that spawns: a job
+            # that asks the module for a word, then for a build, is told of the importer of the build.
+            two = fxj.commit({"scripts/job.sh": "python3 scripts/word.py\npython3 scripts/build.py\n",
+                              "scripts/word.py": "import tool\n\nprint(tool.WORD)\n",
+                              "scripts/build.py": "import tool\n\ntool.build()\n",
+                              "scripts/tool.py": 'import subprocess\n\nWORD = "w"\n\n\ndef build():\n'
+                                                 '    subprocess.run(["bash", "scripts/far.sh"], check=True)\n'})
+            why_two = record(fxj.root, two, job_unit("w.yml", "plain"))["opaque"]
+            expect("the way named is the reading's own, with the names each module is read for",
+                   len(why_two) == 1
+                   and "far.sh:3 <- scripts/tool.py for build <- scripts/build.py <- scripts/job.sh" in why_two[0], why_two)
+            fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None, "scripts/word.py": None,
+                        "scripts/build.py": None, "scripts/tool.py": None})
             jobs_at = [job_unit("w.yml", j) for j in ("plain", "win", "computed")]
             found = job_findings(fxj.root, jaway, jobs_at)
             decl_text = ('schema = "wz-job-reads/1"\n\n[[job]]\nid = "w.yml:computed"\npackages = ["crates:core"]\n'
