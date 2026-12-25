@@ -10,6 +10,7 @@ use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{ScoutAsk, SessionDrive};
+use wz_host_test_support::stall::until;
 use wz_runtime_posix::host;
 use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 use wz_session_core::policy::MulticastLoopback;
@@ -97,16 +98,13 @@ fn found_by_scouts(
         finding.clone(),
     )
     .expect("a thread to scout on");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !(reaches(&finding, &[0xa2; 4]) && connecting.has_reached()) {
-        assert!(Instant::now() < deadline, "the found peer was not reached");
-        if by_tasks {
-            std::thread::sleep(Duration::from_millis(10));
-        } else {
+    until("the found peer to be reached", || {
+        if !by_tasks {
             step(&found);
             step(&finding);
         }
-    }
+        reaches(&finding, &[0xa2; 4]) && connecting.has_reached()
+    });
     (found, finding, connecting)
 }
 
@@ -156,11 +154,10 @@ fn a_peer_found_by_scouts_is_given_a_link_for_each_band_it_names() {
     );
     drop(connecting);
     assert_eq!((finding.faces_up(), finding.joined_links()), (1, 1));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while found.joined_links() != 1 {
-        assert!(Instant::now() < deadline, "the found peer joined no link");
+    until("the found peer to join the link", || {
         step(&found);
-    }
+        found.joined_links() == 1
+    });
     SessionDrive::close(&*finding);
     SessionDrive::close(&*found);
 }

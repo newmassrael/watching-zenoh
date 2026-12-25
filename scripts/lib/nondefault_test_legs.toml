@@ -3820,8 +3820,9 @@
 "wz-capi-coop:tests::sample_verdict:::d095c54c sample-verdict" = ""
 
 # A peer's autoconnect (`scout-autoconnect`): it scouts the group, finds the peer that answers
-# and opens a face to it (`tests::scout_autoconnect`).
-"wz-capi-coop:tests::scout_autoconnect:::336ea781" = "wz-capi-coop|hook|tests::scout_autoconnect::|"
+# and opens a face to it (`tests::scout_autoconnect`), and its walk of a Hello's locators
+# (`scout::autoconnect`).
+"wz-capi-coop:tests::scout_autoconnect:::336ea781" = "wz-capi-coop|hook|autoconnect|"
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 connectivity" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-answer" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-autoconnect" = ""
