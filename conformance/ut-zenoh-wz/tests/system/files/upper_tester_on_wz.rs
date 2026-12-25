@@ -4,12 +4,9 @@
 //! The upper tester of zenoh's Rust API above wz's crate, held to the
 //! suite's file of the upper testers.
 
-use std::path::Path;
-
 use super::upper_tester::holds;
 
 #[test]
 fn each_primitive_on_wz() {
-    let program = Path::new(env!("CARGO_BIN_EXE_ut-zenoh-wz"));
-    holds("wz-zenoh", program);
+    holds("wz-zenoh");
 }

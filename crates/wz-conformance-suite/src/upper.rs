@@ -72,6 +72,8 @@ pub struct UpperTester {
     pub abi: Option<String>,
     /// The library's answers to the PICS, where the suite has them.
     pub answers: Option<AnswersOf>,
+    /// The test fixture (`scripts/lib/fixtures.toml`) that builds the program, where it is written.
+    pub fixture: Option<String>,
     /// The kinds of library it answers as, the first a row has deciding; none when the upper
     /// tester is not written.
     pub reads: Vec<String>,
@@ -500,8 +502,8 @@ fn worded(name: &str) -> String {
 
 /// Every violation of the upper testers' file: a row asks for a name of the protocol, once, and
 /// says a result of it, a refusal of the library with its reason; what a tester reads some row
-/// says, and what a row says some tester reads; every library the suite has PICS answers of has a
-/// tester; and no upper tester refuses, as what its library has no place for, a request the PICS
+/// says, and what a row says some tester reads; a tester that is written names a fixture of its own
+/// and one that is not names none; every library the suite has PICS answers of has a tester; and no upper tester refuses, as what its library has no place for, a request the PICS
 /// answers say the library has.
 pub fn check_upper_testers(
     suite: &Suite,
@@ -558,9 +560,23 @@ pub fn check_upper_testers(
         out.push(format!("{kind}: a tester reads it, and no row says it"));
     }
     let mut ids = BTreeSet::new();
+    let mut fixtures = BTreeSet::new();
     for tester in &file.testers {
-        if !ids.insert(tester.id.as_str()) {
-            out.push(format!("{}: names two testers", tester.id));
+        let id = &tester.id;
+        if !ids.insert(id.as_str()) {
+            out.push(format!("{id}: names two testers"));
+        }
+        match &tester.fixture {
+            Some(_) if tester.reads.is_empty() => {
+                out.push(format!("{id}: names a fixture, and it is not written"));
+            }
+            Some(fixture) if !fixtures.insert(fixture.as_str()) => {
+                out.push(format!("{id}: {fixture} builds another tester"));
+            }
+            None if !tester.reads.is_empty() => {
+                out.push(format!("{id}: names no fixture that builds it"));
+            }
+            _ => {}
         }
     }
     let wz = AnswerFile::committed_wz()?;
@@ -641,12 +657,9 @@ mod tests {
 
     /// The file with the upper tester of wz's zenoh-c library not written.
     fn with_one_unwritten() -> String {
-        let answers = r#"answers = { file = "answers/wz.toml", abi = "c" }"#;
+        let fixture = r#"fixture = "upper-tester-wz-zenoh-c""#;
         let reads = r#"reads = ["zenoh-c", "c-api", "every"]"#;
-        edited(
-            &format!("{answers}\n{reads}"),
-            &format!("{answers}\nreads = []"),
-        )
+        edited(&format!("{fixture}\n{reads}"), "reads = []")
     }
 
     /// The one violation of the file with `from` made `to`.
@@ -722,6 +735,23 @@ mod tests {
             r#"reads = ["rust", "other", "every"]"#,
             "other: a tester reads it, and no row says it",
         );
+    }
+
+    #[test]
+    fn a_tester_that_is_written_names_a_fixture_of_its_own() {
+        let fixture = r#"fixture = "upper-tester-wz-pico""#;
+        refused(fixture, "", "wz-pico: names no fixture that builds it");
+        refused(
+            fixture,
+            r#"fixture = "upper-tester-zenoh""#,
+            "wz-pico: upper-tester-zenoh builds another tester",
+        );
+        refused(
+            r#"reads = ["zenoh-c", "c-api", "every"]"#,
+            "reads = []",
+            "zenoh-c: names a fixture, and it is not written",
+        );
+        assert!(violations(&with_one_unwritten()).is_empty());
     }
 
     #[test]

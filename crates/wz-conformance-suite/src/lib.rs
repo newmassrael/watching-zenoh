@@ -43,6 +43,7 @@ mod answer;
 pub mod ats;
 mod check;
 pub mod names;
+pub mod programs;
 mod selection;
 pub mod structure;
 pub mod tmp_codec;

@@ -24,8 +24,9 @@ wz-conformance-ut-c = { path = "../../crates/wz-conformance-ut-c" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-# The rows the program's answers are held to.
+# The rows the program's answers are held to, and the fixture that builds the program.
 wz-conformance-suite = { path = "../../crates/wz-conformance-suite" }
+wz-codegen-build = { path = "../../crates/wz-codegen-build" }
 wz-host-test-support = { path = "../../crates/wz-host-test-support" }
 socket2 = "0.6"
 
