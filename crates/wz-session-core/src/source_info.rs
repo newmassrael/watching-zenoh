@@ -151,12 +151,13 @@ struct Said<'a> {
 fn said(bytes: &[u8]) -> Said<'_> {
     let walk = || {
         let mut len = zid_len(*bytes.first()?).saturating_add(1);
-        let mut number = || {
-            let (number, width) = read_vle_u64(bytes.get(len..)?)?;
+        let mut numbers = [0; 2];
+        for number in &mut numbers {
+            let (read, width) = read_vle_u64(bytes.get(len..)?)?;
             len = len.saturating_add(width);
-            u32::try_from(number).ok()
-        };
-        let (eid, sn) = (number()?, number()?);
+            *number = u32::try_from(read).ok()?;
+        }
+        let [eid, sn] = numbers;
         let bytes = bytes.get(..len)?;
         Some((SourceRef { bytes }, eid, sn))
     };

@@ -167,11 +167,11 @@ fn door_answer<'a, R>(
     payload: &'a [u8],
     attachment: Option<&'a [u8]>,
     parts: &'a SendParts,
-    (timestamp, source_info): (
+    (timestamp, source_info, query_qos): (
         Option<&'a wz_session_core::sample::TimestampHint>,
         Option<wz_session_core::sample::SourceRef<'a>>,
+        wz_session_core::sample::QosLevel,
     ),
-    query_qos: wz_session_core::sample::QosLevel,
     hand: impl FnOnce(&QueryAnswer<'_>) -> R,
 ) -> R {
     let encoding = parts.encoding();
@@ -1735,8 +1735,8 @@ unsafe fn send_reply(
             (
                 timestamp.as_ref(),
                 source_info.as_ref().map(SourceInfo::view),
+                marshal.qos,
             ),
-            marshal.qos,
             |answer| marshal.reply(answer),
         )
     })
@@ -2022,8 +2022,8 @@ pub(crate) mod tests {
                     (
                         timestamp.as_ref(),
                         source_info.as_ref().map(SourceInfo::view),
+                        qos,
                     ),
-                    qos,
                     |answer| answer.write_to(&mut tap),
                 );
                 assert_eq!(staged, Ok(()));
@@ -2038,8 +2038,8 @@ pub(crate) mod tests {
                     (
                         timestamp.as_ref(),
                         source_info.as_ref().map(SourceInfo::view),
+                        qos,
                     ),
-                    qos,
                     |answer| answer.write_to(&mut tap),
                 );
                 assert_eq!(staged, Ok(()));
@@ -2055,8 +2055,8 @@ pub(crate) mod tests {
                 (
                     timestamp.as_ref(),
                     source_info.as_ref().map(SourceInfo::view),
+                    query_qos,
                 ),
-                query_qos,
                 |answer| answer.write_to(&mut tap),
             );
             assert_eq!(staged, Ok(()));
@@ -2116,8 +2116,8 @@ pub(crate) mod tests {
                 (
                     timestamp.as_ref(),
                     source_info.as_ref().map(SourceInfo::view),
+                    qos,
                 ),
-                qos,
                 |answer| answer.write_to(&mut tap),
             );
             assert_eq!(staged, Ok(()));
