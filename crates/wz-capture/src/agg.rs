@@ -972,7 +972,7 @@ impl KeyexprSpaces {
     }
 
     /// The bindings kept that others came after.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dissect"))]
     pub(crate) fn superseded(&self) -> usize {
         self.superseded
     }

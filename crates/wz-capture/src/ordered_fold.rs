@@ -1133,7 +1133,7 @@ impl CensusMemory {
     /// What the planes of every selector keep that grows with the messages
     /// taken: what a test reads to see that a census over its history is held
     /// near what the lists hold.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "network-codecs"))]
     pub(crate) fn kept_entries(&self) -> usize {
         self.planes
             .values()

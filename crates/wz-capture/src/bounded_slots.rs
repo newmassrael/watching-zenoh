@@ -158,7 +158,7 @@ impl<K: PartialEq, V> BoundedSlots<K, V> {
     }
 
     /// Every memory held, oldest first.
-    #[cfg(any(test, feature = "dissect"))]
+    #[cfg(any(all(test, feature = "network-codecs"), feature = "dissect"))]
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().map(|(_, v)| v)
     }
