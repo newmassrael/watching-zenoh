@@ -245,6 +245,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         let mut change: Option<Delta<'_>> = None;
         let Some(row) = tables(&core.app).next_declared(
             &mut past,
+            wz_session_core::session_tables::told::ToldPasses::EVERY,
             |links| links.admits(link),
             Telling::Again,
             |_, _| true,
