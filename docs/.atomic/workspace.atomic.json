@@ -7422,6 +7422,25 @@
       "carry_forward_bullets": [
         "A landing that changes a Rust source still holds 2.6 to 3.1 GB over the gates it asks"
       ]
+    },
+    "Round 7629": {
+      "decision_summary": "A build that reassembles messages and reads no Request did not compile: the check that leaves a long query in the stream named the Request's id, which only a build with the codec has. The body of the check now stands under the two features that read a Request, as the frame walk's own does. A build that reads none leaves none.",
+      "changes_bullets": [
+        "wz-session-core drive: leaves_long_request answers false in a build without codec-request and rx-request; its unit test stands under the same two and codec-push"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop --all-features, the form that failed: cargo check and clippy with -D warnings, all targets, both rc 0",
+        "wz-session-core clippy with -D warnings, all targets, default and all features: both rc 0",
+        "wz-session-core all features, a_host_is_asked_of_a_requests_last_fragment_alone: rc 0",
+        "The landing preflight of the tip passes",
+        "Not measured: the size of the images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
     }
   },
   "inventory_entries": {
