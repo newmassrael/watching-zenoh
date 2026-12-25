@@ -30097,9 +30097,9 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     # protocol, each answer held to its row and to what an upstream node saw.
     _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
         cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
-    # The same program above wz's crate of that API (`conformance/ut-zenoh-wz`), held to the same rows.
+    # The same program above wz's crate of that API (`conformance/ut-zenoh/wz`), held to the same rows.
     _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
-        cargo test --locked --manifest-path ../conformance/ut-zenoh-wz/Cargo.toml
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/wz/Cargo.toml
     _runci_legs_close
 }
 
