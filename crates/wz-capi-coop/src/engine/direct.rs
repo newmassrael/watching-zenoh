@@ -2437,7 +2437,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let key = room.news.sample().keyexpr;
                 self.engine.hand_token(held, face, (interest_id, get), key);
             }
-            TokenLent::News => {
+            TokenLent::News {
+                #[cfg(feature = "advanced")]
+                missed,
+            } => {
                 // Read under the hold that bound the token or let go of it, so of two faces' news
                 // on one key one alone is the first or the last.
                 #[cfg(feature = "liveliness-to-self")]
@@ -2447,11 +2450,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     &room.news,
                     #[cfg(feature = "liveliness-to-self")]
                     holders,
+                    #[cfg(feature = "advanced")]
+                    missed,
                     false,
                 );
             }
-            #[cfg(feature = "advanced")]
-            TokenLent::Missed => self.engine.hand_missed_token(held, &room.news),
             TokenLent::Nothing => {}
         }
     }

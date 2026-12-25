@@ -2111,9 +2111,9 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::Side(Side::Heartbeat, view) => unsafe { walk_heartbeat(shared, view, now) },
         Entry::Side(Side::LatePublishers, _) => {}
         // SAFETY: as above.
-        Entry::Token(token) => unsafe { walk_late_publisher(shared, token, now, false) },
-        // SAFETY: as above.
-        Entry::TokenMissed(token) => unsafe { walk_late_publisher(shared, token, now, true) },
+        Entry::Token(token) | Entry::TokenMissed(token) => unsafe {
+            walk_late_publisher(shared, token, now, matches!(entry, Entry::TokenMissed(_)));
+        },
         Entry::Reply { reply, .. } => {
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with.
