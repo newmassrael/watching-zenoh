@@ -16,5 +16,6 @@ owner = "one-declaration-1225"
 # declaration and the views: a let go that moved the deadline compared it once more before it wrote
 # it. This step takes that compare out: a let go asks once what of the deadline moved.
 estimate = [-200, 100]
+measured = ["nostd=-128", "pdef=-80", "api=-64", "ship=-128"]
 deletes = ["slot_map::add_free_span_slot"]
 after = ["ODT-2"]
