@@ -58,7 +58,6 @@ mod pico_pub_attachment_to_wz_sub;
 mod pico_put_options_and_delete_twice_and_diff;
 mod pico_raweth_on_wz_capi;
 mod pico_read_task_twice_and_diff;
-mod pico_refused_makers_leave_null;
 mod pico_reply_consolidation_twice_and_diff;
 mod pico_return_codes_twice_and_diff;
 mod pico_serial_link_to_wz_acceptor;

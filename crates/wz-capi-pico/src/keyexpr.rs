@@ -758,8 +758,7 @@ fn too_deep(form: &[u8]) -> bool {
 /// (`MAX_KEYEXPR_BYTES`) and for a key deeper than the build relates ([`too_deep`]); the
 /// canonizer's status for a text no canonizing makes a key of.
 /// An owned key is null and a view empty before anything is read, so a refusal leaves them so, where
-/// zenoh-pico leaves a checked view as it was (`vendor/zenoh-pico/src/api/api.c` @
-/// `if (_z_keyexpr_is_canon(name, len) != Z_KEYEXPR_CANON_SUCCESS) {`).
+/// zenoh-pico leaves a checked view as it was (cell `z_view_keyexpr_from_str 0 scene-refused`).
 ///
 /// # Safety
 /// `out` is null or a valid, writable object of the kind `flags` names; `text` is null or

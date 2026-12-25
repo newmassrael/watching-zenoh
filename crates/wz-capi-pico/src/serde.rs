@@ -788,7 +788,8 @@ enum RecordAs {
 /// `Z_ERR_DID_NOT_READ`, the reader moved past what was there, as pico's read of it moves; a body
 /// there was no room to keep answers the store's code, the reader past the length alone, as pico
 /// makes the slice before it reads the body. The destination is null before anything is read, so a
-/// refusal leaves it so, where zenoh-pico leaves it as it was.
+/// refusal leaves it so, where zenoh-pico leaves it as it was (cell
+/// `ze_deserialize_string 0 scene-refused`).
 ///
 /// # Safety
 /// `deserializer` must be null or valid; `out` is null or a writable slice, or string, as `kept`

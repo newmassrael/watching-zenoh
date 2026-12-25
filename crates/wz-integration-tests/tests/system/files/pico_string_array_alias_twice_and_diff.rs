@@ -20,7 +20,8 @@
 //!   an aliased one copies the bytes (`vendor/zenoh-pico/src/collections/slice.c`
 //!   @ `z_result_t _z_slice_move(_z_slice_t *dst, _z_slice_t *src) {`), so how
 //!   many strings the program pushed decides whether it reads the program's
-//!   bytes or a copy. That is a zenoh-pico defect, not followed: wz's entry is
+//!   bytes or a copy. That is a zenoh-pico defect (cell
+//!   `z_string_array_push_by_alias 0 scene-grown`), not followed: wz's entry is
 //!   an alias whatever is pushed after it.
 //!
 //! ## Why this cannot be a vacuous pass
@@ -47,7 +48,7 @@ use wz_integration_tests::common::{
     compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
     zenoh_pico_shared_library,
 };
-use wz_integration_tests::two_libraries::lines_agree;
+use wz_integration_tests::two_libraries::{each_its_own, lines_agree, Answer, JudgedCell};
 
 /// The probe.
 ///
@@ -199,8 +200,9 @@ fn run_both_arms() -> (String, String) {
 }
 
 /// THE GATE: a string pushed by alias is the program's own on both libraries,
-/// and stays it on wz where zenoh-pico's array copies it as it grows. Every
-/// other line of the probe is the same on both.
+/// and stays it on wz where zenoh-pico's array copies it as it grows (cell
+/// `z_string_array_push_by_alias 0 scene-grown`). Every other line of the probe
+/// is the same on both.
 ///
 /// Turned red by an aliasing push that copies on wz (`entry_of` keeping a copy
 /// for `Kept::Alias`), and by a zenoh-pico whose array grows without copying,
@@ -242,11 +244,18 @@ fn a_string_pushed_by_alias_stays_the_programs_where_zenoh_pico_copies_it_to_gro
         ("after.alias", "XAME", "SAME"),
     ];
     for (key, on_wz, on_reference) in parted {
-        assert_eq!(line_value(&wz_stdout, key), on_wz, "{key}, wz\n{wz_stdout}");
-        assert_eq!(
-            line_value(&ref_stdout, key),
-            on_reference,
-            "{key}, zenoh-pico\n{ref_stdout}"
+        each_its_own(
+            &[JudgedCell::named(
+                "z_string_array_push_by_alias 0 scene-grown",
+            )],
+            Answer {
+                said: line_value(&ref_stdout, key),
+                own: on_reference.to_owned(),
+            },
+            Answer {
+                said: line_value(&wz_stdout, key),
+                own: on_wz.to_owned(),
+            },
         );
     }
     for (key, value) in [
