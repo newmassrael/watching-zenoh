@@ -18720,8 +18720,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn wait_links_room(&self) -> FacesSpent {
         let mut spent = FacesSpent::NONE;
-        for at in 0..self.direct.len() {
-            if let Some(face) = self.direct.get(at) {
+        for (at, face) in self.direct.slots().enumerate() {
+            if let Some(face) = face {
                 if direct::DirectRow::lend_actions(face, |actions| room_waited(actions))
                     == Some(false)
                 {

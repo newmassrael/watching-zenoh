@@ -116,7 +116,11 @@ pub trait RowStore {
     /// The row of the place `at`; `None` past the rows, or for a row not made yet.
     fn row(&self, at: usize) -> Option<&Self::Row>;
 
-    /// Every row, in the order of the places, `None` for one not made yet.
+    /// How many rows the store holds, made or not.
+    fn count_rows(&self) -> usize;
+
+    /// The rows up to the last one made at least, in the order of the places, `None` for one not
+    /// made yet.
     fn slots(&self) -> impl DoubleEndedIterator<Item = Option<&Self::Row>> + ExactSizeIterator;
 
     /// The first `rows` of [`Self::slots`].
@@ -139,6 +143,10 @@ impl<R> RowStore for [R; 1] {
         self.get(at)
     }
 
+    fn count_rows(&self) -> usize {
+        1
+    }
+
     #[inline(always)]
     fn slots(&self) -> impl DoubleEndedIterator<Item = Option<&R>> + ExactSizeIterator {
         self.iter().map(Some)
@@ -157,6 +165,10 @@ impl<R, const N: usize> RowStore for BoundedVec<R, N, Lent> {
     #[inline(always)]
     fn row(&self, at: usize) -> Option<&R> {
         self.get(at)
+    }
+
+    fn count_rows(&self) -> usize {
+        self.iter().len()
     }
 
     #[inline(always)]
@@ -180,6 +192,10 @@ impl<R, const N: usize> RowStore for OnceRows<R, N> {
     #[inline(never)]
     fn row(&self, at: usize) -> Option<&R> {
         self.get(at)
+    }
+
+    fn count_rows(&self) -> usize {
+        self.rows().len()
     }
 
     #[inline(always)]
@@ -206,6 +222,10 @@ impl<R: crate::once_rows::MarkedRow, const N: usize> RowStore
     #[inline(never)]
     fn row(&self, at: usize) -> Option<&R> {
         self.get(at)
+    }
+
+    fn count_rows(&self) -> usize {
+        self.len()
     }
 
     #[inline(always)]
@@ -304,7 +324,8 @@ impl<S: RowStore> PumpRows<S> {
         self.rows.slots().flatten()
     }
 
-    /// Every row, made or not, in the order of the places: `None` for one not made yet.
+    /// The rows up to the last one made at least, in the order of the places: `None` for one not
+    /// made yet. A store that knows the last one made ends there (`once_rows::BlockRows`).
     #[inline(always)]
     pub fn slots(&self) -> impl DoubleEndedIterator<Item = Option<&S::Row>> + ExactSizeIterator {
         self.rows.slots()
@@ -312,7 +333,7 @@ impl<S: RowStore> PumpRows<S> {
 
     /// How many rows the table holds, made or not: one for each place of the face table.
     pub fn len(&self) -> usize {
-        self.rows.slots().len()
+        self.rows.count_rows()
     }
 
     /// Whether the table holds no row; never, as a session holds a place for one face at least.

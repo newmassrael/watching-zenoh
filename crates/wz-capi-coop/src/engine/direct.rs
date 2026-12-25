@@ -15999,8 +15999,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
         let owing = core.owing_faces();
         let mut now_us = None;
-        for at in 0..self.direct.len() {
-            let Some(face) = self.direct.get(at) else {
+        for (at, face) in self.direct.slots().enumerate() {
+            let Some(face) = face else {
                 continue;
             };
             if face.words.owes.tell_told(owing.has(at)) {
@@ -17763,7 +17763,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (now_us, begun)
         };
-        let given_up = (0..self.direct.len())
+        let given_up = (0..self.direct.slots().len())
             .filter(|&at| self.replay_face(at, now_us) == Some(TurnEnd::EndsLink))
             .count();
         Some(begun.saturating_sub(given_up))
