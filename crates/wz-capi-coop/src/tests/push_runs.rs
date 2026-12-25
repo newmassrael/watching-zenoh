@@ -494,8 +494,9 @@ fn texts(texts: impl IntoIterator<Item = String>) -> Vec<&'static str> {
 /// take of it, as many as the names a link's read keeps (`KeptNames`), where the links are read side by
 /// side; past those, a key whose name was put out is read under the lock again, as each is where the
 /// names' texts are longer than their room together. Every Push is heard on its own key whichever way it
-/// went. The CONTROL is that each was handed as a repeat. Red on a link that knows the last key alone, on
-/// a name read off another's place or text, and on a take for a key told.
+/// went. A session with no list, whose links keep no name of a declared id, asks for none. The CONTROL is
+/// that each was handed as a repeat. Red on a link that knows the last key alone, on a name read off
+/// another's place or text, on a take for a key told, and on a Push that asks a link that keeps no name.
 #[cfg(feature = "std")]
 #[test]
 fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
@@ -576,6 +577,9 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
                     .collect();
                 assert_eq!(heard.lock().unwrap()[before..], told, "{why}");
             }
+            // Names of the lists alone are kept of none of these: no Push asks for one.
+            #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
+            assert_eq!(engine.takes.names_asked.load(Ordering::SeqCst), 0);
         });
     }
 }

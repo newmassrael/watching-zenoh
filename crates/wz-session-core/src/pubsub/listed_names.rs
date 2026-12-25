@@ -116,6 +116,13 @@ impl ListedNames {
         self.places = [NONE; NAMES];
     }
 
+    /// Whether any name is kept, told in one pass with no branch: a session and a build of no list keep
+    /// none ever.
+    #[inline(always)]
+    pub fn any(&self) -> bool {
+        self.places.iter().fold(NONE, |all, at| all & at) != NONE
+    }
+
     /// Whether a name is kept where one of `id` would be: it may be another's, which [`Self::of`] tells
     /// with the lists at hand.
     #[inline(always)]
@@ -174,11 +181,13 @@ mod tests {
         let mut names = ListedNames::new();
         assert_eq!(ids.len(), NAMES, "CONTROL: a name for each place");
         assert_eq!(names.of(lists, 0), None);
+        assert!(!names.any());
         for (row, (id, key)) in ids.iter().enumerate() {
             assert_eq!(names.of(lists, *id), None);
             assert!(!names.may_hold(*id));
             names.keep(lists, *id, key, || Some(row));
             assert!(names.may_hold(*id));
+            assert!(names.any());
         }
         for (row, (id, key)) in ids.iter().enumerate() {
             assert_eq!(names.of(lists, *id), Some((*key, row)));
@@ -193,6 +202,13 @@ mod tests {
         names.forget();
         assert!(ids.iter().all(|(id, _)| names.of(lists, *id).is_none()));
         assert_eq!(names.of(lists, other), None);
+        assert!(!names.any());
+        // Whichever place it lies in, the first or the last.
+        for (id, key) in ids {
+            names.keep(lists, *id, key, || Some(1));
+            assert!(names.any());
+            names.forget();
+        }
     }
 
     /// An id on no list is not kept, nor one its peer gave another key, and the row of neither is asked

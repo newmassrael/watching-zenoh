@@ -810,6 +810,11 @@ figures below, which are not those of the places.
 | the same beside a wildcard | 46,838 | 14,412 | 21,140 |
 | gathered, L1 misses | 291 | 180 to 185 | 175.5, 176.9, 185.8, 197.8 |
 
+Whether a link keeps any name is read once a frame, off its sixteen places: a session with no list keeps none ever, and asked of each
+message it cost the default's gathered cells 557 instructions a turn of sixteen (**M**, 821b84416b7), two of which the default had won
+by 439. What is left to it is a test a message and one at each row told, about 70 a turn (**E**). A name learned in a frame is known
+from the next on.
+
 RAM, a link of one thread on 64 bits: what is kept of its Pushes was 120 B and is 160 (**M**): the names are 48, and the length of the
 kept Push's room, told by where its front ends, is 8 less, in every build that hands runs. A list laid in one block is to take 72 B
 less a session (**E**, another step's): 32 less in all with one link, 8 more with two, and 40 more with each link after. The count of the

@@ -337,6 +337,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let runs = runs && self.sample_judge.is_none();
         #[cfg(feature = "stamp-received")]
         let runs = runs && !self.node_clock.view().is_stamping();
+        // Where the names are of the lists alone, a link that keeps none is asked for none, which is every
+        // link of a session with no list: read here and not of each Push, so a name learned in this frame
+        // is known from the next on.
+        #[cfg(wz_pushes_apart)]
+        let named_before = runs;
+        #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
+        let named_before = runs && repeats.names.any();
         let mut run = PushRun::none(self);
         let mut left = rest;
         // The arms said cold (`cold_path`) lie behind the body, so that the lines a repeat passes hold
@@ -363,7 +370,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     break;
                 };
                 #[cfg(wz_names_kept)]
-                let known = runs && self.name_known(repeats, &mut run, &named);
+                let known = named_before && self.name_known(repeats, &mut run, &named);
                 #[cfg(not(wz_names_kept))]
                 let known = false;
                 if !known {
@@ -402,6 +409,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         run: &mut PushRun<'_, L, C, Abi>,
         (parts, front): &(ViewedParts<'_>, &[u8]),
     ) -> bool {
+        #[cfg(test)]
+        self.takes.names_asked.fetch_add(1, Ordering::Relaxed);
         if parts.suffix.is_some() {
             return false;
         }
