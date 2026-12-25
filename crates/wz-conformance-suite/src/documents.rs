@@ -292,7 +292,7 @@ pub fn imported(from: &str, src: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use super::*;
@@ -303,18 +303,25 @@ mod tests {
             let path = format!("{at}{}", entry.file_name().to_str().unwrap());
             if entry.file_type().unwrap().is_dir() {
                 below(&entry.path(), &format!("{path}/"), found);
-            } else if path.ends_with(".scxml") {
+            } else {
                 found.push(path);
             }
         }
     }
 
+    /// Every file committed under `conformance/suite/`, by its path there, in their order.
+    pub(crate) fn committed() -> Vec<String> {
+        let mut found = Vec::new();
+        let dir = wz_codegen_build::data_dir("conformance/suite");
+        below(&dir, "", &mut found);
+        found.sort_unstable();
+        found
+    }
+
     #[test]
     fn every_document_of_the_suite_is_carried_in_the_order_of_the_paths() {
-        let dir = wz_codegen_build::data_dir("conformance/suite");
-        let mut committed = Vec::new();
-        below(&dir, "", &mut committed);
-        committed.sort_unstable();
+        let mut committed = committed();
+        committed.retain(|path| path.ends_with(".scxml"));
         let carried: Vec<&str> = DOCUMENTS.iter().map(|(path, _)| *path).collect();
         assert_eq!(carried, committed);
         for (path, text) in DOCUMENTS {
