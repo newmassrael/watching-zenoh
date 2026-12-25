@@ -108,7 +108,8 @@ struct Asked<'t> {
     map: FormatMap<'t>,
     text: &'t str,
     ours: Readings,
-    again: Readings,
+    /// `None` where only the work of the kept one is asked.
+    again: Option<Readings>,
     cursor: u64,
     /// The rows a reader of the kept field document holds: each as it was last
     /// written.
@@ -117,8 +118,8 @@ struct Asked<'t> {
 
 impl<'t> Asked<'t> {
     /// Under the declarations `text`, a capture that held `before` messages when
-    /// its stream began.
-    fn after(before: usize, text: &'t str) -> Self {
+    /// its stream began, read by `again` too.
+    fn after(before: usize, text: &'t str, again: Option<Readings>) -> Self {
         let mut map = FormatMap::new();
         map.declare_all(text).expect("declarations install");
         let mut asked = Self {
@@ -126,7 +127,7 @@ impl<'t> Asked<'t> {
             map,
             text,
             ours: Readings::new(),
-            again: Readings::new(),
+            again,
             cursor: 0,
             held: BTreeMap::new(),
         };
@@ -149,15 +150,16 @@ impl<'t> Asked<'t> {
         self.c.raw(packet);
     }
 
-    /// Every document of both readings, which are the same, and the work of the
-    /// one that is kept.
+    /// Every document of the kept reading, which is the other's, and its work.
     fn step(&mut self, what: &str) -> Vec<(&'static str, u64)> {
         self.c.numbering.drain(&self.c.d);
         let was = work(&self.ours);
-        self.again.begin_again();
         let declared = (&self.map, self.text);
         let mine = self.ours.documents(&self.c, declared, self.cursor);
-        let theirs = self.again.documents(&self.c, declared, self.cursor);
+        let theirs = self.again.as_mut().map_or_else(Vec::new, |again| {
+            again.begin_again();
+            again.documents(&self.c, declared, self.cursor)
+        });
         for ((name, mine), (_, theirs)) in mine.iter().zip(&theirs) {
             if *name == "fields" {
                 // A reading that begins again has written no row before.
@@ -177,8 +179,11 @@ impl<'t> Asked<'t> {
     /// Every row the reader holds reads as a reading of the whole capture writes
     /// it now.
     fn holds_what_is_written_now(&mut self, what: &str) {
-        self.again.begin_again();
-        let whole = self.again.documents(&self.c, (&self.map, self.text), 0);
+        let Some(again) = self.again.as_mut() else {
+            return;
+        };
+        again.begin_again();
+        let whole = again.documents(&self.c, (&self.map, self.text), 0);
         let (_, fields) = whole
             .iter()
             .find(|(name, _)| *name == "fields")
@@ -203,9 +208,14 @@ fn split(origin: u16, step: usize, n: usize) -> Vec<u8> {
 }
 
 /// The most of [`work`] one step takes under the declarations `text`, over a
-/// capture that held `before` messages when its stream began.
-fn most_in_a_step(before: usize, kept: Kept, text: &str) -> Vec<(&'static str, u64)> {
-    let mut asked = Asked::after(before, text);
+/// capture that held `before` messages when its stream began, read by `again`
+/// too.
+fn most_in_a_step(
+    (before, again): (usize, Option<Readings>),
+    kept: Kept,
+    text: &str,
+) -> Vec<(&'static str, u64)> {
+    let mut asked = Asked::after(before, text, again);
     let mut most: Vec<(&'static str, u64)> = Vec::new();
     for step in 0..STEPS {
         for n in 0..A_STEP {
@@ -254,8 +264,9 @@ fn a_message_read_late_is_folded_with_what_followed_it_and_no_more() {
     let joining = alloc::format!("{plain}\n{}", segment_rules(""));
     for (what, text) in [("plain", &plain), ("joining pieces", &joining)] {
         for kept in [Kept::BehindALoss, Kept::ByItsLength] {
-            let long = most_in_a_step(800, kept, text);
-            assert_eq!(most_in_a_step(100, kept, text), long, "{what}, {kept:?}");
+            let long = most_in_a_step((800, None), kept, text);
+            let short = most_in_a_step((100, Some(Readings::new())), kept, text);
+            assert_eq!(short, long, "{what}, {kept:?}");
             let compared = long
                 .iter()
                 .find(|(name, _)| *name == "fields, every row compared");
@@ -274,7 +285,7 @@ fn a_message_read_late_is_folded_with_what_followed_it_and_no_more() {
 #[test]
 fn a_declaration_read_late_joins_the_pieces_that_followed_it_again() {
     let text = segment_rules("");
-    let mut asked = Asked::after(10, &text);
+    let mut asked = Asked::after(10, &text, Some(Readings::new()));
     let _ = asked.c.wire.packet(0, true, &put(0, 4));
     asked.send(0, true, &frame_carrying(&declare_kexpr(7, "demo/large")));
     let mut compared = 0;
