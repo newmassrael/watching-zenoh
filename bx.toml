@@ -1592,7 +1592,7 @@ inputs = [
 # (scripts/lib/capi_headers.py; docs/design/derived-values-in-derived-files.md).
 outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "docs/abi/capi-pico/*--*.json", "docs/abi/capi-c/register.toml",
-           "crates/wz-capi-core/include/zext/revision.h",
+           "crates/wz-capi-port/include/zext/revision.h",
            "crates/wz-capi-pico/src/revision_generated.rs",
            "crates/wz-capi-pico/src/capabilities_generated.rs",
            "crates/wz-capi-c/include/wz_capi_c_revision.h",
