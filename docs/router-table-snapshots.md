@@ -87,11 +87,11 @@ lock only so that a writer could reach them through `&self` (`advertised_tokens:
 `MeshHat::trees_dirty: PlainCell`); in a snapshot they are plain values written through `&mut`.
 
 **(b) Per-face runtime.** Written on the data path, under a lock of each face's own: the egress queues
-(`RouterFaceState::held`, `egress::Queues`), the gate's waker (`HolderMarks::gate`), the declaration numbering
+(`FaceRuntime::held`, `egress::Queues`), the gate's waker (`FaceMark::gate`), the declaration numbering
 (`declaration_ids`) and the session behind `actions`. These are not versions of anything: a face has one
 queue, whichever version of the tables routed the message into it. They move out of the routing state into
-one `Arc<FaceRuntime>` per face, created when the face registers, shared by every version that holds the
-face, and closed when it deregisters (section 5).
+one `FaceRuntime` per face, made when the face registers, in a seat every version that holds the face
+names, and taken out once `deregister` has waited for the versions before (section 5).
 
 **(c) Memos.** `MeshHat::{data_routes, query_routes}` and `BrokerHat::{client_routes,
 client_query_routes}` (`crates/wz-router-core/src/route_cache.rs`, `RouteCache`): a route is a function of
@@ -739,27 +739,27 @@ outlives the version it was computed from, and one of these rules has to say whe
   It moves the tier, or whatever else a delivery reads, out of the version.
 - (d) Keep ids, as now, if the lookups are measured to cost a delivery nothing a run tells.
 
-The reading below rules out (d), and (c) is built, in the form the code allows
-(`router_forward/held_route.rs`):
+The reading below rules out (d), and (c) was built. It is replaced by a rule that marks nothing and
+reads no mark: the route names each face by the seat its runtime lies in
+(`router_forward/face_seats.rs`), and a seat is no other face's until no read that began before the
+face left is held, which `deregister` waits for already. A route is then of the version it is read
+from and of no later one, 8 bytes a face, and there is no runtime to close
+(`docs/design/node-on-first-client.md`, section 5). What stands of (c):
 
-- The client leg's route holds a `HeldFace` for each face: its id, tier, routing zid and runtime,
-  each fixed from `register` to `deregister` (a face's tier is fixed when it is inserted, and a face
-  that changes tier is taken out and put in again with a runtime of its own). The route is computed
-  from the version's own face table, so it holds the runtime that version holds.
-- `deregister` closes the face's runtime (`FaceRuntime::close`), and so does a `register` that
-  replaces a face under its id. A delivery through a held route reads the mark and does not send to
-  a closed runtime, and counts it (`RouterForwarder::held_route_closed_skips`). The routes of the
-  version that took the face out do not name it: its declarations went with it, and the change of
-  their keys left out every route they reach (section 6.8).
+- What a delivery reads of a face, its id, tier, routing zid and session, is fixed from `register` to
+  `deregister` (a face that changes tier is taken out and put in again). The route is computed from
+  the version's own face table, so it names the seats that version names.
+- The routes of the version that took a face out do not name it: its declarations went with it, and
+  the change of their keys left out every route they reach (section 6.8). A `register` over an id that
+  is held takes the face before out first, for the same reason.
 - The one fact of a face a send could read that changes while the face is up is its aliases
   (`RouterFaceState::keyexpr_table`, moved by the face's own alias declarations), read only to
-  resolve the message's key for the egress interceptors and their verdict cache. The held route's
+  resolve the message's key for the egress interceptors and their verdict cache. The route's
   egress (`egress_held`) takes a `LiteralPush` and nothing else: a Put whose key expression is a
   literal by construction, made by the client leg (`client_carrier`) and refused for an aliased
   Put. Its interceptor context (`HeldFaceContext`) reads the key off the message and no alias table,
   and the verdict cache is keyed by the face's id and that key.
-- A send that reads only fixed facts takes `SendFace` (the runtime and the zid) rather than the
-  face's routing facts: `credited_send`, `hold` and the chain's send. Both doors, the one by id
+- A send that reads only fixed facts takes `FaceRuntime` rather than the face's routing facts: `credited_send`, `hold` and the chain's send. Both doors, the one by id
   (`egress_to_face`, which still numbers a declaration from the face's aliases) and the held one,
   go through one egress (`egress_through`), with the interceptor context each one has.
 
@@ -789,9 +789,9 @@ instrument in a process of its own, `uptime` recorded per run, two or three runs
   routing-router-hat --lib the_face_lookups_of_a_delivery_measured_against_the_faces_held --
   --ignored --nocapture`. 256 to 2,048 client faces, fan-outs 1 to 512; the lookups by id and the
   held faces take turns in one process. The reading below was taken of a held form that read the
-  tier of a held `RouterFaceState` (`held_state`); the instrument's held form is now the route as
-  the client leg keeps it (`held_face`), which reads the tier and the closed mark of a `HeldFace`,
-  read once more below. A `perf record --comm wz-publisher` of
+  tier of a held `RouterFaceState` (`held_state`); read once more below with the tier and a closed mark (`held_face`); the
+  instrument's form is now the route as the client leg keeps it (`seated`), which reads the tier in
+  the seat. A `perf record --comm wz-publisher` of
   `the_puts_routed_measured_against_the_faces_up` at 2,048 faces gives the share of a Put's cycles
   in `PersistentMap::get` beside it.
 
@@ -936,8 +936,8 @@ windows of the same runs (a fan-out of 4, a few faces up); at a fan-out of 512 i
 is ruled out: the lookups cost a delivery what a run tells. Rule (c) is built (above, after the
 rules).
 
-The same instrument with the built form (`held_face`, the tier and the closed mark of a
-`HeldFace`), in the run of the second reading of the routes a change reaches:
+The same instrument with the form rule (c) had (`held_face`, the tier and the closed mark of a face
+the route held), in the run of the second reading of the routes a change reaches:
 
 | Faces up | Fan-out | By id | Held face | By id over held |
 |---|---|---|---|---|
@@ -962,10 +962,9 @@ lookups by id of the same run: 0.5 to 0.8 ns a face, against 4.5 to 10.
   each message looks each one up; a route that held its faces' state would take the lookups off
   the message, but a route outlives the version it was computed from, so it would read a face's
   facts as they were. Section 6.9 measured the lookups at 7 to 15 times what reading held state
-  costs, and built rule (c) for the client leg: the route holds what is fixed while a face is up,
-  a closed mark that `deregister` sets stops a send through a route kept from before, and the face's
-  aliases, the one fact that moves while it is up, are kept out of the held route's egress by its
-  type (a literal Put, whose key needs no alias). What is not built: the mesh legs still name their
+  costs: the client leg's route names the seat of what is fixed while a face is up, and the face's
+  aliases, the one fact that moves while it is up, are kept out of the route's egress by its type (a
+  literal Put, whose key needs no alias). What is not built: the mesh legs still name their
   next hops by zid, and the query plane's client leg (`ClientQueryRoutes`) by face id.
 - **The memo of a route a writer reads.** A writer that routes through its own draft (a replay,
   an interest answered while it declares) reads at inputs no memo has yet, and computes its route

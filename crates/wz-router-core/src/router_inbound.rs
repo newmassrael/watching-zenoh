@@ -25,33 +25,45 @@ use wz_session_core::region_partition::SouthPartition;
 
 use crate::face::FaceId;
 use crate::face_io::FaceIo;
+use crate::face_marks::FaceMark;
 use crate::router_engine::RouterEngine;
 
 /// The wake of the engine an inbound router runs on.
 pub type WakeOf<R> = <<R as RouterInbound>::Engine as RouterEngine>::Wake;
 
-/// The gate of one face, held by the engine that waits at it: the engine's wake, in whatever the
-/// router keeps it in, which stands as long as the gate does whether or not the router still
-/// holds the face.
-pub struct SourceGate<W: ?Sized>(Arc<dyn AsRef<W> + Send + Sync>);
+/// The gate of one face, held by the engine that waits at it: the engine's wake, among the marks of
+/// the face's seat, which stand as long as the gate does whether or not the router still holds the
+/// face. The seat may be another face's by then, whose gate rings the same wake: a wake says that
+/// the gate is worth another look, and [`RouterInbound::read_gate`] says whose it is.
+pub struct SourceGate<W>(FaceMark<W>);
 
-impl<W: ?Sized> SourceGate<W> {
-    /// The gate whose wake `kept` holds.
-    pub fn new(kept: Arc<dyn AsRef<W> + Send + Sync>) -> Self {
-        Self(kept)
+impl<W> SourceGate<W> {
+    /// The gate of the face whose marks are `marks`.
+    pub fn new(marks: FaceMark<W>) -> Self {
+        Self(marks)
     }
 
-    /// What holds the wake, for an engine whose own seam names no type of the router's.
-    pub fn into_kept(self) -> Arc<dyn AsRef<W> + Send + Sync> {
-        self.0
+    /// The gate as what holds the wake, for an engine whose own seam names no type of the
+    /// router's.
+    pub fn into_kept(self) -> Arc<dyn AsRef<W> + Send + Sync>
+    where
+        W: Send + Sync + 'static,
+    {
+        Arc::new(self)
     }
 }
 
-impl<W: ?Sized> Deref for SourceGate<W> {
+impl<W> Deref for SourceGate<W> {
     type Target = W;
 
     fn deref(&self) -> &W {
-        (*self.0).as_ref()
+        self.0.gate()
+    }
+}
+
+impl<W> AsRef<W> for FaceGate<W> {
+    fn as_ref(&self) -> &W {
+        self
     }
 }
 
@@ -144,24 +156,18 @@ mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-
-    /// What a router keeps a face's wake in.
-    struct Kept(AtomicBool);
-
-    impl AsRef<AtomicBool> for Kept {
-        fn as_ref(&self) -> &AtomicBool {
-            &self.0
-        }
-    }
+    use crate::face_marks::MarkRun;
 
     /// The gate an engine waits at is the wake the router rings, and stands after the router let
     /// the face go. Turned red by a gate that copies the wake, or that borrows it.
     #[test]
     fn a_gate_is_the_routers_wake_and_outlives_the_face() {
-        let face = Arc::new(Kept(AtomicBool::new(false)));
-        let gate = SourceGate::new(Arc::clone(&face) as Arc<dyn AsRef<AtomicBool> + Send + Sync>);
-        face.0.store(true, Ordering::SeqCst);
-        drop(face);
+        let seats = MarkRun::new(1, || AtomicBool::new(false));
+        let face = seats.of(0);
+        let gate = SourceGate::new(face.clone());
+        let _next = face.leave();
+        face.gate().store(true, Ordering::SeqCst);
+        drop((face, seats));
         assert!(gate.load(Ordering::SeqCst), "through the gate");
         let kept = gate.into_kept();
         assert!((*kept).as_ref().load(Ordering::SeqCst), "and what keeps it");

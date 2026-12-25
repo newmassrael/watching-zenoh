@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The rows of the engine's own tables that no open writes: the periodic jobs, the queries waited
-//! for, the lists published and the operations' plans. Each table's head lies in the engine, among
+//! The rows of the engine's own tables that no open writes: the answers owed, the periodic jobs, the
+//! queries waited for, the lists published and the operations' plans. Each table's head lies in the engine, among
 //! the fields every open writes; its rows are written as they are first used.
 //!
 //! Where the session's block is the system's pages (`wz_rows_apart`) the rows are one row of the
@@ -96,6 +96,9 @@ impl<T, const N: usize> UnmadeRows<T, N> {
 
 /// The rows of every table of the engine's own, each handed to its table's maker once.
 pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
+    /// The answers' owed whose links had no room.
+    #[cfg(wz_owes_answers)]
+    pub(super) owed: super::owed::HeldRows,
     /// The periodic jobs'.
     #[cfg(feature = "ticker")]
     pub(super) jobs: super::TickerRows,
@@ -130,6 +133,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     #[cfg(wz_rows_apart)]
     pub(super) const BYTES: usize = {
         let spans: &[usize] = &[
+            #[cfg(wz_owes_answers)]
+            (super::owed::ReplyRows::SPAN + super::owed::ByteRows::SPAN),
             #[cfg(feature = "ticker")]
             super::TickerRows::SPAN,
             #[cfg(feature = "replay-cache")]
@@ -148,13 +153,18 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     };
 
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
-    /// [`Self::BYTES`] out for them: a table after another in the order a session is first to use
-    /// them, the last two beside each other, as a subscriber's declaration writes a plan and the
+    /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first and
+    /// the last two beside each other, as a subscriber's declaration writes a plan and the
     /// lists.
     #[cfg(wz_rows_apart)]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
         let mut next = at;
         Self {
+            #[cfg(wz_owes_answers)]
+            owed: super::owed::HeldRows {
+                rows: next_rows(laid, &mut next),
+                bytes: next_rows(laid, &mut next),
+            },
             #[cfg(feature = "ticker")]
             jobs: next_rows(laid, &mut next),
             #[cfg(feature = "replay-cache")]
@@ -172,6 +182,11 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     #[cfg(not(wz_rows_apart))]
     pub(super) const fn inline() -> Self {
         Self {
+            #[cfg(wz_owes_answers)]
+            owed: super::owed::HeldRows {
+                rows: TableRows::INLINE,
+                bytes: TableRows::INLINE,
+            },
             #[cfg(feature = "ticker")]
             jobs: UnmadeRows::INLINE,
             #[cfg(feature = "replay-cache")]
@@ -225,6 +240,8 @@ mod tests {
         let laid = unsafe { Laid::over(&arena, 0) };
         let rows = Rows::laid(&laid, At::BODY);
         let mut spans = std::vec::Vec::new();
+        #[cfg(wz_owes_answers)]
+        spans.extend([span(rows.owed.rows), span(rows.owed.bytes)]);
         #[cfg(feature = "ticker")]
         spans.push(span(rows.jobs));
         #[cfg(feature = "replay-cache")]

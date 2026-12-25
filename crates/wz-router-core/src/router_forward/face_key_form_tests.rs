@@ -856,7 +856,7 @@ fn replied_to_a_asking(asked: WireKey<'_>) -> Vec<Wire> {
 
 /// A reply on the key of a query that came by the dictionary's id is relayed under the same id
 /// with the `M` bit turned, the id being in the querier's space; a reply on another key goes
-/// whole. Turned red by a fan that keeps no key (`FaceKeyForm::asked_key`, `QueryFan::asked`),
+/// whole. Turned red by a fan that keeps no key (`FaceKeyForm::asked_key`, `PendingQueries::keep_asked`),
 /// a relay that skips the mirror (`FaceRouter::mirror_reply`), or a Response named as a Put is.
 #[test]
 fn a_reply_mirrors_a_query_that_came_by_a_dictionary_id() {

@@ -131,15 +131,53 @@ under the write guard, which no reader holds beside. A route is read, and its se
 the read guard. So a face's or a declaration's row is free for reuse as soon as the write that
 removed it ends, and the bound is one copy. A route
 row holds face places, and the memo is emptied of a face's bit by the write that removes the face,
-so no route keeps a row (`Arc<[HeldFace]>` goes). A face's row alone waits for more: four holders
+so no route keeps a row (the route's `Arc` of each face goes). A face's row alone waits for more: four holders
 outlive a guard under `rwlock` today, and step 1 has to give each an answer:
 
 | Holder outside the guard | Where | Answer |
 |---|---|---|
-| a chain of fragments sent off the router's threads, with the lane's mark | `router_forward/egress.rs` @ `fn send_chain_off_thread(` | the mark is a bit of the face row beside the row's generation. A row is given to a new face only once no lane is marked, so at most one row a face place waits |
+| a chain of fragments sent off the router's threads, with the lane's mark | `router_forward/egress.rs` @ `fn send_chain_off_thread(` | the mark is a bit of the face row's word, beside the count of the faces the row has held. The chain takes its mark away by one compare and exchange of that word, which does nothing once the row holds another face, so a chain does not keep the row |
 | a source that waits at its gate | `router_forward/egress.rs` @ `fn gate_of(` | the wait is on the face's place and generation; a face that leaves wakes it |
 | the waker a destination's link calls once it has room | `router_forward/egress.rs` @ `room_waker` | the same place and generation; one that names a past generation does nothing |
 | a reading of every face with the tables let go (counters, close, status) | `router_forward.rs` @ `fn with_links<R>(` | walks the places, taking one face's link at a time |
+
+**When a face's place is given to another face.** The faces lie in one span of as many places as
+the open lets the session have, and a route names a face by its place. A route used to hold the
+face's state by a count, and the count did one thing a place does not: it kept another face from
+being reached through the route once the first had left. The rule in its stead:
+
+- a face that leaves gives up its place in the write that takes it out of the tables, and the place
+  is *retired*, not free: no register takes it;
+- a retired place is free once no read of the tables that began before that write is still held.
+  Under `rwlock` that is so when the write ends, as a write starts after every read before it and a
+  delivery holds its read from the route it reads to its last send. Under `snapshot` it is so once
+  the versions published before the write are let go. `deregister` waits for that before it returns
+  (`TablesHold::synchronize`), and gives the place back then;
+- the write that retires a place takes it out of every route the tables keep, so a read that starts
+  after the write finds no route that names it. A leg kept for an alias is served only from the memo
+  the tables hold, and the write gives them another;
+- what holds a place outside a read (a chain sent off the router's threads, a source at its gate, a
+  link's waker) keeps beside it the count of the faces the place has held, and not the face's id: the
+  engine names a face by its session's row, which another link takes. The count and the marks are one
+  word, so a mark is made or taken away by one compare and exchange, and one of an earlier face
+  changes nothing. Nothing is sent on the strength of a mark.
+
+**Retired places do not pile up.** The session keeps a face's row until `deregister` has returned, so
+the places held and retired together are never more than the session's face rows, and there are as
+many places. A new face is then neither refused nor made to wait for a retired place: a link past
+`MAX_FACES` is closed unread, as it is without a router. What waits is the thread that takes the face
+out, as it does now, for the message each older read is routing.
+
+A generation compared at each send was weighed and is not the rule. The compare and the send are two
+steps: the face could leave and another take its place between them, and the message would go to the
+new one. It would also be paid by every send. The rule is paid by the faces that come and go, and a
+send reads nothing for it.
+
+Proof: every order of two threads, one that delivers through a route it has read and one that takes
+the route's face out and seats another. No message sent through the old route reaches the new face,
+under either sharing. Red with a retired place given out at once. A second scene has a chain end
+after its destination's place was given away, beside a chain of the new face on the same lane: the new
+face's mark stays. Red with the mark taken away without the count.
 
 **`snapshot` over planned rows: two copies, never more.** Today its retired versions are a list
 with no bound, freed as readers let them go. The choices:
@@ -175,26 +213,40 @@ a peer, and it listens (a client never accepts, so a peer that only dials meets 
 | face rows | F | 64 | 64,064 | 704 | 128 |
 | route rows | 2 R | 16 + a word a 64 faces | 2,304 | 384 | 384 |
 | router's key arena | 1 | K | 11,984 | 11,984 | 11,984 |
-| total (target) | | | 670,864 | 225,424 | 221,392 |
+| destinations' queues | F | 128 | 128,128 | 1,408 | 256 |
+| pending queries | Q = 8 F + 16 | 16 | 128,384 | 1,664 | 512 |
+| their branches | Q | 12 | 96,288 | 1,248 | 384 |
+| the branches' chains | Q | 2 | 16,048 | 208 | 64 |
+| total (target) | | | 1,039,712 | 229,952 | 222,608 |
 | session that cannot have a south | | | 0 | 0 | 0 |
 | build without `router` | | | 0 | 0 | 0 |
 
 K is the default 11,984 and R the default 8. In the small cases K decides the size: a build that
-states fewer key bytes reserves less in proportion. Pending queries, a destination's queue
-and a link-state region's graph are not in the total. A graph is reserved only for a config that has
-such a region. The other two are settled before step 3 is built, and a default peer whose sum passes
-1 MiB is asked about first:
+states fewer key bytes reserves less in proportion. A link-state region's graph is not in the
+total: it is reserved only for a config that has such a region. The default peer's sum is 8,864
+bytes under 1 MiB; one that passes it is asked about first. How two of the parts are held:
 
 - **A destination's queue cannot be reserved as it is.** It holds copies of messages, up to 256 KiB
   a destination and 64 MiB a node (`EgressBudget`), and gates the source once that is full. The
   form to reserve keeps no copy: a source is gated at the first destination with no room, its frame
   stays in the receive buffer the open gave its face, and what is kept is where the frame is read to
   and a bit a face still owed. Upstream parks the receive task of that link the same way. For the
-  default peer: 1,001 rows of 128 bytes, 128,128 bytes, a sum of 798,992. What a gated source can no
+  default peer: 1,001 rows of 128 bytes. What a gated source can no
   longer send past a slow destination is a cost to measure. A declaration owed to a face is not
   kept as a message either: its row says whether that face was told.
-- **Pending queries** leave 249,584 bytes under 1 MiB at the default. No limit the open reads
-  today counts the queries a node forwards; which one does is to be found, or asked.
+- **Pending queries** are counted by two limits the open reads now. `MAX_PENDING_FINALS` (8) is the
+  queries a session may owe the end of an answer, one more being refused and counted before
+  anything runs: a query forwarded for a face is one the node owes that face the end of, so it is
+  taken once a face. `MAX_PENDING_QUERIES` (16) is what the session's own gets may have waiting, and
+  is added once, so that a session asks as many as a node as it did before. The rows are one pool:
+  a face may hold more than 8 while others hold fewer.
+  A query's row is its asker's face, request id, QoS and deadline and the count of its branches; a
+  branch's is its query, the face it went out by, the id it was given there and the next of its
+  chain: an answer names its branch by face and id, and a face that serves many askers has as many
+  branches, so a list a face would be walked for each answer. A query whose branches do not all find a row is refused before any is sent, its end is sent
+  to the asker and it is counted. Upstream bounds neither, so this is a difference, and the test of
+  it states the count. A build with `shared-key-ids` keeps the key a query named beside its row, and
+  that is not in the total.
 
 **An image with no pages** pays the total as RAM, and only where it turns `router` on.
 
@@ -309,10 +361,11 @@ first client, as memory is taken at the open alone.
    | a. what outlives the face (its gate's wake, its chains, its room) in one block | 6 | 568 |
    | b. its facts in the table's own entry, its tier a bit in a word for 64 ids | 4 | 512 |
 
-   The four left are the table's entry, `FaceRuntime`, its marks and `AliasRoutes`. A kept route
-   holds the runtime by `Arc`, and a face's alias routes hold other faces' runtimes, so neither can
-   move into the row before step 3 has routes name faces by place: moved now, two faces whose
-   aliases route to each other would keep each other.
+   | step 3: a route names its faces by their seats | 1 | 64 |
+
+   The four after part b were the table's entry, `FaceRuntime`, its marks and `AliasRoutes`. A kept
+   route held the runtime by `Arc`, and a face's alias routes other faces' runtimes, so neither could
+   move into a row before routes named faces by place. The one left is `AliasRoutes`.
 2. Declarations: the pools pass to the router, the index, the router's key arena; the old stores go.
    In parts, by the same reading:
 
@@ -361,8 +414,44 @@ first client, as memory is taken at the open alone.
    once, where rows without the route would be read in more steps than the map of now. The pools
    and the key arena pass to the router in step 4: nothing is reserved for a router before it.
 3. Aliases, routes, pending queries and the destinations' queues in rows, their sum settled first.
-   Routes name faces by place, so this step deletes `FaceRuntime`, `HolderMarks` and `AliasRoutes` as
-   blocks of their own. Finished is no block of the heap a face.
+   Routes name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as
+   blocks of their own. Finished is no block of the heap a face, and a key found or missed by its
+   text at no more instructions than the map before part 2a. That is met over the growing rows, and
+   not left to the span of step 4. By `crates/wz-router-core/tests/declaration_cost.rs`, on its
+   short key, the others apart by the same:
+
+   | Instructions of one | before 2a | 2a to 2c | 2d |
+   |---|---:|---:|---:|
+   | key found | 321.7 | 341.0 | 380.5 |
+   | key missed | 261.3 | 284.7 | 300.8 |
+   | value a face holds on a key | 602.9 | 561.0 | 583.5 |
+   | declaration made and withdrawn | 12,435 | 5,978 | 6,201 |
+
+   What part d added is the reading of whose heads a node has: 23 where a node is read for its head,
+   and 16 in a lookup by text before any head is read. The number of a store is not what costs, and
+   it cannot be a constant of its caller, as a region has stores of its own and a router as many
+   regions as its configuration says. The general reader is: each lookup made a head, with the walk
+   over the heads of several stores in its body. So a node says which store it heads for alone, and is
+   no store's once it heads nothing; a lookup compares that one number, and the several are read out
+   of line. With it, a key's text is compared as bytes, and the chains keep the mask every lookup
+   took from their count. It left 332.0 found, 289.2 missed, 533.0 a value and 5,995 a
+   declaration on the short key: 10.3 and 27.9 are owed, and a lookup that misses is its hash and one
+   head read.
+
+   What a face is at run time (`FaceRuntime`) lies in a seat (`router_forward/face_seats.rs`), and the
+   face's row of a version, a kept route and an alias's leg name the seat by where it is, 8 bytes, so
+   that a Put reads each destination in one load. A face is found by its id once a frame, and what
+   is kept to find it again (a frame's run, what is held, a gate) keeps where its row lies too. An
+   address of a seat stays good: a run of seats is made once and goes with the last version of the
+   tables. A put costs no more than before the seats: `router_hot_path_cost` 71,788 instructions
+   where it was 72,083, and `router_congested_fanout_cost` 217,482 where it was 219,272. A
+   seat is not one with the row: under `snapshot` a row has a copy a version, and what every version
+   writes has one. The seats are made in runs, each twice as long as the one before, so the first
+   eight faces take one block and nobody waits for a seat to move. Section 5 says when one is given
+   on: `deregister` gives it back after `TablesHold::synchronize`, and a register over an id that is
+   held lets the face before go first, as any face goes. What outlives a read (a chain, a link's
+   waker, a source at its gate) holds the seat's marks, not the seat, with the count of the faces it
+   had held (`face_marks.rs`).
 4. Together: the rows and the key texts over the reservation in the plan (the peers' pools and a key
    arena of the router's own) with the resident-page test, and the rule with its one
    critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of

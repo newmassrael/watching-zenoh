@@ -32,6 +32,8 @@ const DATA: &str = "demo/data";
 const STAYS: FaceId = FaceId(0);
 const PUBLISHES: FaceId = FaceId(1);
 const PASSES: FaceId = FaceId(100);
+/// A face that comes up after [`PASSES`] left, in the seat it had.
+const COMES: FaceId = FaceId(101);
 
 fn put(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Push(Box::new(
@@ -166,6 +168,102 @@ fn a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left_
     a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left(
         RoutingTableSharing::Snapshot,
     );
+}
+
+/// A face that leaves and one that comes up in the seat it had, while another face's thread fans
+/// out to the first by its seat (`docs/design/node-on-first-client.md`, section 5): the one that
+/// comes, which subscribed to nothing, is given nothing, and the face that stays is given the Put.
+/// A schedule in which the Put reached the leaving face and one in which it did not both ran.
+fn the_seat_of_a_face_that_left_takes_nothing_routed_to_it_before(sharing: RoutingTableSharing) {
+    let reached = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+    let seen = Arc::clone(&reached);
+    check(move || {
+        let (fwd, sink) = router_with_a_subscriber(sharing);
+        let seat = |id| {
+            let on = fwd.on_tables();
+            on.tables.faces.seat_of(&id).expect("the face is held")
+        };
+        let (leaving, left) = client(zid(0xE0));
+        let (coming, came) = client(zid(0xE1));
+        fwd.register(PASSES, &leaving);
+        bring(&fwd, PASSES, declare_sub(DATA));
+        let before = seat(PASSES);
+        sink.reset();
+        left.reset();
+        scope(|threads| {
+            threads.spawn(|| bring(&fwd, PUBLISHES, put(DATA)));
+            fwd.deregister(PASSES);
+            fwd.register(COMES, &coming);
+        });
+        assert_eq!(seat(COMES), before, "{sharing:?}: CONTROL: the seat");
+        seen[left.frame_count().min(1)].store(true, Ordering::Relaxed);
+        assert_eq!(came.frame_count(), 0, "{sharing:?}: the face that came");
+        assert_eq!(sink.frame_count(), 1, "{sharing:?}: the face that stayed");
+    });
+    for (given, reached) in reached.iter().enumerate() {
+        assert!(
+            reached.load(Ordering::Relaxed),
+            "{sharing:?}: CONTROL: no schedule gave the leaving face {given} frames"
+        );
+    }
+}
+
+/// Turned red by a `deregister` that takes the face out under a read of the tables.
+#[test]
+fn the_seat_of_a_face_that_left_takes_nothing_routed_to_it_before_rwlock() {
+    the_seat_of_a_face_that_left_takes_nothing_routed_to_it_before(RoutingTableSharing::Rwlock);
+}
+
+/// Turned red by a seat given back before the grace period.
+#[test]
+fn the_seat_of_a_face_that_left_takes_nothing_routed_to_it_before_snapshot() {
+    the_seat_of_a_face_that_left_takes_nothing_routed_to_it_before(RoutingTableSharing::Snapshot);
+}
+
+/// A chain of fragments to a face goes on while the face leaves and another comes up in its seat, to
+/// which a chain is sent in the same lane: the end of the first changes nothing of what is marked of
+/// the second, before which nothing else may pass. Turned red by an end that takes the seat's mark
+/// away without a look at whose it is.
+#[test]
+fn a_chain_that_ends_after_its_face_left_ends_no_chain_of_the_seats_next_face() {
+    for sharing in SHARINGS {
+        let ended_late = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+        let seen = Arc::clone(&ended_late);
+        check(move || {
+            let fwd = RouterForwarder::new(zid(0x01)).with_table_sharing(sharing);
+            let (leaving, _) = client(zid(0xE0));
+            let (coming, _) = client(zid(0xE1));
+            fwd.register(PASSES, &leaving);
+            let marks = |id| {
+                let on = fwd.on_tables();
+                on.tables.faces.held(id).runtime.marks.clone()
+            };
+            let chain = marks(PASSES);
+            chain.set_chain(0, true);
+            let next_goes = AtomicBool::new(false);
+            scope(|threads| {
+                threads.spawn(|| {
+                    switch_point();
+                    seen[usize::from(next_goes.load(Ordering::SeqCst))]
+                        .store(true, Ordering::Relaxed);
+                    chain.set_chain(0, false);
+                });
+                fwd.deregister(PASSES);
+                fwd.register(COMES, &coming);
+                marks(COMES).set_chain(0, true);
+                next_goes.store(true, Ordering::SeqCst);
+                switch_point();
+            });
+            assert!(
+                marks(COMES).chain_goes(0),
+                "{sharing:?}: the chain of the face that came goes still"
+            );
+        });
+        assert!(
+            ended_late.iter().all(|seen| seen.load(Ordering::Relaxed)),
+            "{sharing:?}: CONTROL: the chain ended only before the next began, or only after"
+        );
+    }
 }
 
 /// The multicast ingress beside a face's thread and the loop that moves the group's member set

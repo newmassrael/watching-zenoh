@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 410
-bytes = 241378
+items = 406
+bytes = 239105
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -116,7 +116,7 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:FaceTable"
 count = 2
-bytes = 435
+bytes = 251
 linked = { api = 3771, client = 1335, peer = 3095 }
 images = ["api", "client", "peer"]
 sites = [
@@ -623,7 +623,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-keyexpr-match/src/lib.rs:278",
-  "crates/wz-router-core/src/linkstate_pending.rs:121",
+  "crates/wz-router-core/src/linkstate_pending.rs:94",
 ]
 source = "crates/wz-keyexpr-match/src/lib.rs"
 register = []
@@ -1375,35 +1375,6 @@ sites = [
 ]
 source = "crates/wz-session-core/src/transport_compose.rs"
 register = ["codec-tx-S7a"]
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:HeldFace"
-count = 2
-bytes = 291
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["group"]
-sites = [
-  "crates/wz-capi-coop/src/engine/registry.rs:1495",
-  "crates/wz-router-core/src/router_forward/held_route.rs:37",
-]
-source = "crates/wz-router-core/src/router_forward/held_route.rs"
-register = []
-why = "one compound name in 2 crates, 1 member(s) in common"
-
-[[type_twin]]
-key = "name:HeldHead"
-count = 2
-bytes = 190
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-coop/src/engine/owed.rs:68",
-  "crates/wz-capture/src/fields_json.rs:552",
-]
-source = "crates/wz-capture/src/fields_json.rs"
-register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
@@ -6130,7 +6101,7 @@ why = "one compound name in 3 crates, 0 member(s) in common: the window as each 
 
 [totals.second_form]
 items = 238
-bytes = 339912
+bytes = 340083
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -8050,7 +8021,7 @@ bytes = 507
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-router-core/src/linkstate_pending.rs:121",
+  "crates/wz-router-core/src/linkstate_pending.rs:94",
   "crates/wz-session-core/src/shared_key_ids.rs:599",
 ]
 source = "crates/wz-router-core/src/linkstate_pending.rs"
@@ -8070,21 +8041,6 @@ sites = [
 source = "crates/wz-router-core/src/router_forward.rs"
 register = []
 why = "4 field(s) copied by facts"
-
-[[second_form]]
-key = "form:wz-router-core::router_forward::RouterFaceState~wz-router-core::router_forward::held_route::HeldFace"
-count = 2
-bytes = 291
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-folds = ["group"]
-sites = [
-  "crates/wz-router-core/src/router_forward.rs:2336",
-  "crates/wz-router-core/src/router_forward/held_route.rs:37",
-]
-source = "crates/wz-router-core/src/router_forward.rs"
-register = []
-why = "3 field(s) copied by of"
 
 [[second_form]]
 key = "form:wz-routing-graph::LocalLinkState~wz-routing-graph::Node"
