@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that eight listeners over a program's transport reserve no queue of a link not given reads the address space of its process. Under the address sanitizer the allocator is the sanitizer's own, which reserves addresses of its own and takes no count of arenas, so the figure is not the library's and the nightly lane was red on it. A build of a sanitizer now opens the eight sessions and reads nothing; every other build measures as before, to the same bound.
+'''
+changes = '''
+- wz-capi-pico, tests/app_transport_reserve.rs: the reading of the address space and its bound are left out of a build of a sanitizer; the opens are not
+'''
+verification = '''
+- The test in the default form with app-transport and peer: 1 passed
+- The same under the address sanitizer with the pinned nightly and the lane's ASAN_OPTIONS (leaks off): 1 passed, no report. With leaks on it reports the storage the test leaks on purpose
+- clippy of wz-capi-pico, all targets, 0: that form. The default and the threads' set were 0 one merge of main earlier
+- Not run: the lane Vasan itself, which builds the standard library under the sanitizer too
+'''
+carry = '''
+- None
+'''
