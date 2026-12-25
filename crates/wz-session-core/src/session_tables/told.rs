@@ -7,8 +7,7 @@
 //!
 //! Each row of the key expressions, of the one table of entities and of the write filters has a
 //! set of the faces its peer holds it on (`told`), one bit per place of the engine's face table,
-//! kept in a column of its table beside the rows and tagged with the generation of the row it is
-//! of, so a row that takes a slot again starts told to no face. A face is owed a declaration where
+//! kept in the row's slot past the row and tagged with the generation of the row it is of, so a row that takes a slot again starts told to no face. A face is owed a declaration where
 //! its row stands, its links admit the face, and the face's bit is clear; it is owed a retraction
 //! where the face's bit is set and the row stands no more. A row told to a face keeps its slot
 //! (`SlotMap::hold_slot`): it goes from every lookup as it goes, its callback let go of, but no row
@@ -228,9 +227,13 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// What the slot of an entity keeps past its row: its told set, and its retraction once it went.
     type Entity: SlotHead;
 
-    /// What the slot of a key expression or of a write filter keeps past its row: its told set, and
-    /// the id its retraction names, which is all it says.
-    type Named: SlotHead;
+    /// What the slot of a key expression keeps past its row: its told set. The id its retraction names,
+    /// which is all it says, is the one the slot's head keeps past the row's going ([`KeyexprHead`]).
+    type Keyexpr: SlotHead;
+
+    /// What the slot of a write filter keeps past its row: its told set, and the id its retraction
+    /// names, which is all it says.
+    type Filter: SlotHead;
 
     /// Whether the build keeps anything: `false` leaves every read and write of it out.
     const KEPT: bool;
@@ -239,7 +242,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// another generation, whose slot it took.
     fn told(
         &self,
-        rows: &impl ToldSlots<Self::Entity, Self::Named>,
+        rows: &impl ToldSlots<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -255,7 +258,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// [`Self::told`] would read it.
     fn tell(
         &mut self,
-        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Named>,
+        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -266,7 +269,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// still, as [`Self::told`] would read it.
     fn untell(
         &mut self,
-        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Named>,
+        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -276,7 +279,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// Every face is told the row anew: no face holds it.
     fn untell_all(
         &mut self,
-        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Named>,
+        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -336,7 +339,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// let go of.
     fn untell_face(
         &mut self,
-        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Named>,
+        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         at: usize,
@@ -349,7 +352,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The generation of the row the told set at `place` of `table` was last written for.
     fn generation(
         &self,
-        rows: &impl ToldSlots<Self::Entity, Self::Named>,
+        rows: &impl ToldSlots<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
     ) -> u16;
@@ -360,7 +363,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// no face holds; a row that owes its retraction already keeps that one, and `debt` is dropped.
     fn went(
         &mut self,
-        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Named>,
+        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -371,7 +374,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// How many slots of `table` are kept past rows that went whose bound `counts` admits.
     fn kept(
         &self,
-        rows: &impl ToldSlots<Self::Entity, Self::Named>,
+        rows: &impl ToldSlots<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         counts: impl Fn(Quota) -> bool,
     ) -> usize;
@@ -380,7 +383,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// says.
     fn gone<'t>(
         &self,
-        rows: &'t impl ToldSlots<Self::Entity, Self::Named>,
+        rows: &'t impl ToldSlots<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -390,7 +393,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// beside its id is what `facts` says: nothing for a row of another table, or one that stands.
     fn name_gone(
         &mut self,
-        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Named>,
+        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -401,7 +404,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// place and generation.
     fn first_gone(
         &self,
-        rows: &impl ToldSlots<Self::Entity, Self::Named>,
+        rows: &impl ToldSlots<Self::Entity, Self::Keyexpr, Self::Filter>,
         at: usize,
     ) -> Option<(ToldTable, usize, u16)>;
 
@@ -409,17 +412,18 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// at `at` is owed its retraction: its place and generation.
     fn key_gone_after(
         &self,
-        rows: &impl ToldSlots<Self::Entity, Self::Named>,
+        rows: &impl ToldSlots<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         at: usize,
     ) -> Option<(usize, u16)>;
 
-    /// Take out the retraction owed of the row at `place` of `table`, of `generation`, for the
-    /// caller to drop where the tables are held.
+    /// The row at `place` of `table`, of `generation`, owes its retraction no more: what an entity's
+    /// said, for the caller to drop where the tables are held, and nothing of a row whose retraction
+    /// says its id alone.
     fn take_gone(
         &mut self,
-        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Named>,
+        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -429,7 +433,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// [`Self::told`] would read it.
     fn tell_faces(
         &mut self,
-        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Named>,
+        rows: &mut impl ToldSlotsMut<Self::Entity, Self::Keyexpr, Self::Filter>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -442,21 +446,31 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
 
 /// The told parts of the slots of one session's tables, to read: each the part of a slot made, whatever
 /// row it holds or held.
-pub trait ToldSlots<Entity, Named> {
+pub trait ToldSlots<Entity, Keyexpr, Filter> {
     /// The part of the slot at `place` of the one table of entities.
     fn entity(&self, place: usize) -> Option<&Entity>;
 
-    /// The part of the slot at `place` of `table`, the key expressions' or the write filters'.
-    fn named(&self, table: ToldTable, place: usize) -> Option<&Named>;
+    /// The part of the slot at `place` of the key expressions.
+    fn keyexpr(&self, place: usize) -> Option<&Keyexpr>;
+
+    /// The id of the declaration last put in the slot at `place` of the key expressions, which stays
+    /// there past its row's going, until the slot is let go of and taken again.
+    fn keyexpr_id(&self, place: usize) -> Option<ExprId>;
+
+    /// The part of the slot at `place` of the write filters.
+    fn filter(&self, place: usize) -> Option<&Filter>;
 }
 
 /// The told parts of the slots of one session's tables ([`ToldSlots`]), to change.
-pub trait ToldSlotsMut<Entity, Named> {
+pub trait ToldSlotsMut<Entity, Keyexpr, Filter> {
     /// [`ToldSlots::entity`], to change.
     fn entity_mut(&mut self, place: usize) -> Option<&mut Entity>;
 
-    /// [`ToldSlots::named`], to change.
-    fn named_mut(&mut self, table: ToldTable, place: usize) -> Option<&mut Named>;
+    /// [`ToldSlots::keyexpr`], to change.
+    fn keyexpr_mut(&mut self, place: usize) -> Option<&mut Keyexpr>;
+
+    /// [`ToldSlots::filter`], to change.
+    fn filter_mut(&mut self, place: usize) -> Option<&mut Filter>;
 }
 
 /// The state of a build that keeps no told sets and owes no retraction: no bytes.
@@ -475,11 +489,12 @@ unsafe impl<K> ZeroEmpty for Untold<K> {}
 unsafe impl<K> ToldState<K> for Untold<K> {
     type Faces = FaceBits<0>;
     type Entity = ();
-    type Named = ();
+    type Keyexpr = ();
+    type Filter = ();
 
     const KEPT: bool = false;
 
-    fn told(&self, _: &impl ToldSlots<(), ()>, _: ToldTable, _: usize, _: u16) -> FaceBits<0> {
+    fn told(&self, _: &impl ToldSlots<(), (), ()>, _: ToldTable, _: usize, _: u16) -> FaceBits<0> {
         FaceBits::NONE
     }
 
@@ -493,7 +508,7 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn tell(
         &mut self,
-        _: &mut impl ToldSlotsMut<(), ()>,
+        _: &mut impl ToldSlotsMut<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: u16,
@@ -504,7 +519,7 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn untell(
         &mut self,
-        _: &mut impl ToldSlotsMut<(), ()>,
+        _: &mut impl ToldSlotsMut<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: u16,
@@ -513,7 +528,14 @@ unsafe impl<K> ToldState<K> for Untold<K> {
         false
     }
 
-    fn untell_all(&mut self, _: &mut impl ToldSlotsMut<(), ()>, _: ToldTable, _: usize, _: u16) {}
+    fn untell_all(
+        &mut self,
+        _: &mut impl ToldSlotsMut<(), (), ()>,
+        _: ToldTable,
+        _: usize,
+        _: u16,
+    ) {
+    }
 
     fn owes(&self, _: usize) -> bool {
         false
@@ -561,7 +583,7 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn untell_face(
         &mut self,
-        _: &mut impl ToldSlotsMut<(), ()>,
+        _: &mut impl ToldSlotsMut<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: usize,
@@ -571,13 +593,13 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn forget(&mut self, _: usize) {}
 
-    fn generation(&self, _: &impl ToldSlots<(), ()>, _: ToldTable, _: usize) -> u16 {
+    fn generation(&self, _: &impl ToldSlots<(), (), ()>, _: ToldTable, _: usize) -> u16 {
         0
     }
 
     fn went(
         &mut self,
-        _: &mut impl ToldSlotsMut<(), ()>,
+        _: &mut impl ToldSlotsMut<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: u16,
@@ -587,13 +609,18 @@ unsafe impl<K> ToldState<K> for Untold<K> {
         Err(debt)
     }
 
-    fn kept(&self, _: &impl ToldSlots<(), ()>, _: ToldTable, _: impl Fn(Quota) -> bool) -> usize {
+    fn kept(
+        &self,
+        _: &impl ToldSlots<(), (), ()>,
+        _: ToldTable,
+        _: impl Fn(Quota) -> bool,
+    ) -> usize {
         0
     }
 
     fn gone<'t>(
         &self,
-        _: &'t impl ToldSlots<(), ()>,
+        _: &'t impl ToldSlots<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: u16,
@@ -603,7 +630,7 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn name_gone(
         &mut self,
-        _: &mut impl ToldSlotsMut<(), ()>,
+        _: &mut impl ToldSlotsMut<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: u16,
@@ -611,13 +638,17 @@ unsafe impl<K> ToldState<K> for Untold<K> {
     ) {
     }
 
-    fn first_gone(&self, _: &impl ToldSlots<(), ()>, _: usize) -> Option<(ToldTable, usize, u16)> {
+    fn first_gone(
+        &self,
+        _: &impl ToldSlots<(), (), ()>,
+        _: usize,
+    ) -> Option<(ToldTable, usize, u16)> {
         None
     }
 
     fn key_gone_after(
         &self,
-        _: &impl ToldSlots<(), ()>,
+        _: &impl ToldSlots<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: usize,
@@ -627,7 +658,7 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn take_gone(
         &mut self,
-        _: &mut impl ToldSlotsMut<(), ()>,
+        _: &mut impl ToldSlotsMut<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: u16,
@@ -637,7 +668,7 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn tell_faces(
         &mut self,
-        _: &mut impl ToldSlotsMut<(), ()>,
+        _: &mut impl ToldSlotsMut<(), (), ()>,
         _: ToldTable,
         _: usize,
         _: u16,
@@ -701,7 +732,7 @@ impl Quota {
 /// row's going: `0` while the row stands, otherwise the count its going was given, which orders
 /// the retractions owed in the order the rows went, and the bound the slot it keeps counts under.
 #[derive(Clone, Copy)]
-struct Told<const WORDS: usize> {
+pub struct Told<const WORDS: usize> {
     generation: u16,
     went: u32,
     quota: Quota,
@@ -752,14 +783,20 @@ impl<K, const WORDS: usize> SlotHead for ToldEntity<K, WORDS> {
     }
 }
 
-/// What the slot of a key expression or of a write filter keeps past its row where the build keeps told
-/// sets: the row's told set, and the id its retraction names, written where the set is marked gone.
-pub struct ToldNamed<const WORDS: usize> {
+impl<const WORDS: usize> SlotHead for Told<WORDS> {
+    fn fresh() -> Self {
+        Self::NONE
+    }
+}
+
+/// What the slot of a write filter keeps past its row where the build keeps told sets: the row's told
+/// set, and the id its retraction names, written where the set is marked gone.
+pub struct ToldFilter<const WORDS: usize> {
     told: Told<WORDS>,
     id: EntityId,
 }
 
-impl<const WORDS: usize> SlotHead for ToldNamed<WORDS> {
+impl<const WORDS: usize> SlotHead for ToldFilter<WORDS> {
     fn fresh() -> Self {
         Self {
             told: Told::NONE,
@@ -768,23 +805,16 @@ impl<const WORDS: usize> SlotHead for ToldNamed<WORDS> {
     }
 }
 
-/// The table a retraction of a row of `table`, which keeps its id alone ([`ToldNamed`]), is told as.
-const fn named_table(table: ToldTable) -> DeclaredTable {
-    match table {
-        ToldTable::Keyexprs => DeclaredTable::Keyexprs,
-        _ => DeclaredTable::Interests,
-    }
-}
-
 /// The told set of the row at `place` of `table`.
 fn told_of<'r, K: 'r, const WORDS: usize>(
-    rows: &'r impl ToldSlots<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+    rows: &'r impl ToldSlots<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
     table: ToldTable,
     place: usize,
 ) -> Option<&'r Told<WORDS>> {
     match table {
         ToldTable::Entities => rows.entity(place).map(|slot| &slot.told),
-        _ => rows.named(table, place).map(|slot| &slot.told),
+        ToldTable::Keyexprs => rows.keyexpr(place),
+        ToldTable::Filters => rows.filter(place).map(|slot| &slot.told),
     }
 }
 
@@ -895,7 +925,7 @@ impl RowPlaces {
 
 /// What a build that keeps told sets reads over every row of its tables: which rows are told, which of
 /// them went, and what the faces may be owed. Each row's own set lies in its slot, past the row
-/// ([`ToldEntity`], [`ToldNamed`]), so a declaration's first told face writes no place its row does not
+/// ([`ToldEntity`], [`ToldFilter`]), so a declaration's first told face writes no place its row does not
 /// lie beside.
 pub struct ToldRows<K, const WORDS: usize> {
     /// The places of each table whose told set names a face: a forget walks these, the rows told, and
@@ -947,7 +977,7 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
     /// another generation is of a row whose slot was let go of, and names no face.
     fn entry<'r>(
         &mut self,
-        rows: &'r mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &'r mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -963,7 +993,8 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
                 }
                 &mut slot.told
             }
-            _ => &mut rows.named_mut(table, place)?.told,
+            ToldTable::Keyexprs => rows.keyexpr_mut(place)?,
+            ToldTable::Filters => &mut rows.filter_mut(place)?.told,
         };
         if told.generation != generation {
             *told = Told {
@@ -999,13 +1030,14 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
 unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     type Faces = FaceBits<WORDS>;
     type Entity = ToldEntity<K, WORDS>;
-    type Named = ToldNamed<WORDS>;
+    type Keyexpr = Told<WORDS>;
+    type Filter = ToldFilter<WORDS>;
 
     const KEPT: bool = WORDS > 0;
 
     fn told(
         &self,
-        rows: &impl ToldSlots<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &impl ToldSlots<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -1025,7 +1057,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn tell(
         &mut self,
-        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -1043,7 +1075,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn untell(
         &mut self,
-        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -1061,7 +1093,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn untell_all(
         &mut self,
-        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -1135,14 +1167,15 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn untell_face(
         &mut self,
-        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         at: usize,
     ) -> Option<u16> {
         let told = match table {
             ToldTable::Entities => &mut rows.entity_mut(place)?.told,
-            _ => &mut rows.named_mut(table, place)?.told,
+            ToldTable::Keyexprs => rows.keyexpr_mut(place)?,
+            ToldTable::Filters => &mut rows.filter_mut(place)?.told,
         };
         if !told.faces.clear(at) || !told.faces.is_empty() {
             return None;
@@ -1160,7 +1193,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn generation(
         &self,
-        rows: &impl ToldSlots<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &impl ToldSlots<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
     ) -> u16 {
@@ -1169,7 +1202,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn went(
         &mut self,
-        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -1193,9 +1226,21 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
                 slot.debt = Some(debt);
                 slot.told.goes(went, quota)
             }
-            ToldTable::Keyexprs | ToldTable::Filters => {
+            ToldTable::Keyexprs => {
+                let Some(told) = rows
+                    .keyexpr_mut(place)
+                    .filter(|told| told.holds(generation))
+                else {
+                    return Err(debt);
+                };
+                if told.went != 0 {
+                    return Ok(());
+                }
+                told.goes(went, quota)
+            }
+            ToldTable::Filters => {
                 let Some(slot) = rows
-                    .named_mut(table, place)
+                    .filter_mut(place)
                     .filter(|slot| slot.told.holds(generation))
                 else {
                     return Err(debt);
@@ -1216,7 +1261,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn kept(
         &self,
-        rows: &impl ToldSlots<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &impl ToldSlots<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         counts: impl Fn(Quota) -> bool,
     ) -> usize {
@@ -1229,16 +1274,25 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn gone<'t>(
         &self,
-        rows: &'t impl ToldSlots<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &'t impl ToldSlots<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
     ) -> Option<Gone<'t, K>> {
         match table {
-            ToldTable::Keyexprs | ToldTable::Filters => {
-                let slot = rows.named(table, place)?;
+            ToldTable::Keyexprs => {
+                rows.keyexpr(place)
+                    .filter(|told| told.is_gone(generation))?;
+                Some(Gone {
+                    table: DeclaredTable::Keyexprs,
+                    id: EntityId::from(rows.keyexpr_id(place)?),
+                    facts: None,
+                })
+            }
+            ToldTable::Filters => {
+                let slot = rows.filter(place)?;
                 slot.told.is_gone(generation).then_some(Gone {
-                    table: named_table(table),
+                    table: DeclaredTable::Interests,
                     id: slot.id,
                     facts: None,
                 })
@@ -1260,7 +1314,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn name_gone(
         &mut self,
-        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -1280,7 +1334,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn first_gone(
         &self,
-        rows: &impl ToldSlots<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &impl ToldSlots<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         at: usize,
     ) -> Option<(ToldTable, usize, u16)> {
         // The row that went first is the one whose count lies furthest behind the last given.
@@ -1302,7 +1356,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn key_gone_after(
         &self,
-        rows: &impl ToldSlots<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &impl ToldSlots<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         at: usize,
@@ -1321,7 +1375,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn take_gone(
         &mut self,
-        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -1334,16 +1388,19 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
                 slot.told.went = 0;
                 slot.debt.take()
             }
-            ToldTable::Keyexprs | ToldTable::Filters => {
+            ToldTable::Keyexprs => {
+                let told = rows
+                    .keyexpr_mut(place)
+                    .filter(|told| told.is_gone(generation))?;
+                told.went = 0;
+                None
+            }
+            ToldTable::Filters => {
                 let slot = rows
-                    .named_mut(table, place)
+                    .filter_mut(place)
                     .filter(|slot| slot.told.is_gone(generation))?;
                 slot.told.went = 0;
-                Some(Debt {
-                    table: named_table(table),
-                    id: slot.id,
-                    facts: None,
-                })
+                None
             }
         };
         self.gone.mark(table, place, false);
@@ -1352,7 +1409,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn tell_faces(
         &mut self,
-        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, ToldNamed<WORDS>>,
+        rows: &mut impl ToldSlotsMut<ToldEntity<K, WORDS>, Told<WORDS>, ToldFilter<WORDS>>,
         table: ToldTable,
         place: usize,
         generation: u16,
@@ -1465,10 +1522,13 @@ fn told_slot(row: DeclaredRow) -> Option<(ToldTable, usize, u16)> {
 pub type EntityTail<F, P> =
     <<F as RowCallbacks>::Told<<P as Storage>::Key> as ToldState<<P as Storage>::Key>>::Entity;
 
-/// What the slot of a key expression or of a write filter of a build's tables keeps past its row
-/// ([`ToldState::Named`]).
-pub type NamedTail<F, P> =
-    <<F as RowCallbacks>::Told<<P as Storage>::Key> as ToldState<<P as Storage>::Key>>::Named;
+/// What the slot of a key expression of a build's tables keeps past its row ([`ToldState::Keyexpr`]).
+pub type KeyexprTail<F, P> =
+    <<F as RowCallbacks>::Told<<P as Storage>::Key> as ToldState<<P as Storage>::Key>>::Keyexpr;
+
+/// What the slot of a write filter of a build's tables keeps past its row ([`ToldState::Filter`]).
+pub type FilterTail<F, P> =
+    <<F as RowCallbacks>::Told<<P as Storage>::Key> as ToldState<<P as Storage>::Key>>::Filter;
 
 /// The tables whose rows are told, borrowed apart from what is read over all of them
 /// ([`SessionTables::told_parts`]).
@@ -1479,43 +1539,46 @@ struct ToldParts<'a, F: RowCallbacks, P: Storage> {
     rows: P::Lend<SessionRows<F, P>>,
 }
 
-impl<F: RowCallbacks, P: Storage> ToldSlotsMut<EntityTail<F, P>, NamedTail<F, P>>
-    for ToldParts<'_, F, P>
+impl<F: RowCallbacks, P: Storage>
+    ToldSlotsMut<EntityTail<F, P>, KeyexprTail<F, P>, FilterTail<F, P>> for ToldParts<'_, F, P>
 {
     fn entity_mut(&mut self, place: usize) -> Option<&mut EntityTail<F, P>> {
         self.subscribers
             .tail_mut_in(SessionTables::<F, P>::lend_subscribers(self.rows), place)
     }
 
-    fn named_mut(&mut self, table: ToldTable, place: usize) -> Option<&mut NamedTail<F, P>> {
-        match table {
-            ToldTable::Keyexprs => self
-                .keyexprs
-                .tail_mut_in(SessionTables::<F, P>::lend_keyexprs(self.rows), place),
-            ToldTable::Filters => {
-                <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(self.write_filters)?
-                    .tail_mut_in(SessionTables::<F, P>::lend_write_filters(self.rows), place)
-            }
-            ToldTable::Entities => None,
-        }
+    fn keyexpr_mut(&mut self, place: usize) -> Option<&mut KeyexprTail<F, P>> {
+        self.keyexprs
+            .tail_mut_in(SessionTables::<F, P>::lend_keyexprs(self.rows), place)
+    }
+
+    fn filter_mut(&mut self, place: usize) -> Option<&mut FilterTail<F, P>> {
+        <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(self.write_filters)?
+            .tail_mut_in(SessionTables::<F, P>::lend_write_filters(self.rows), place)
     }
 }
 
-impl<F: RowCallbacks, P: Storage> ToldSlots<EntityTail<F, P>, NamedTail<F, P>>
+impl<F: RowCallbacks, P: Storage> ToldSlots<EntityTail<F, P>, KeyexprTail<F, P>, FilterTail<F, P>>
     for SessionTables<F, P>
 {
     fn entity(&self, place: usize) -> Option<&EntityTail<F, P>> {
         self.subscribers.tail_in(self.subscribers_lend(), place)
     }
 
-    fn named(&self, table: ToldTable, place: usize) -> Option<&NamedTail<F, P>> {
-        match table {
-            ToldTable::Keyexprs => self.keyexprs.tail_in(self.keyexprs_lend(), place),
-            ToldTable::Filters => self
-                .write_filters_table()?
-                .tail_in(self.write_filters_lend(), place),
-            ToldTable::Entities => None,
-        }
+    fn keyexpr(&self, place: usize) -> Option<&KeyexprTail<F, P>> {
+        self.keyexprs.tail_in(self.keyexprs_lend(), place)
+    }
+
+    fn keyexpr_id(&self, place: usize) -> Option<ExprId> {
+        let head = self.keyexprs.slot_head_in(self.keyexprs_lend(), place)?;
+        // SAFETY: the head of a slot made: its id is written only as a declaration is put in the
+        // slot, through the tables' mutable borrow, and its count is an atomic word.
+        Some(unsafe { head.as_ref() }.id)
+    }
+
+    fn filter(&self, place: usize) -> Option<&FilterTail<F, P>> {
+        self.write_filters_table()?
+            .tail_in(self.write_filters_lend(), place)
     }
 }
 
@@ -2270,9 +2333,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         for (table, place) in self.told.debts().places() {
             let generation = self.told.generation(self, table, place);
             let (told, mut rows) = self.told_parts();
-            let Some(debt) = told.take_gone(&mut rows, table, place, generation) else {
-                continue;
-            };
+            let debt = told.take_gone(&mut rows, table, place, generation);
             if let Some(handle) = RawHandle::at(place, generation) {
                 self.hold_slot(table, handle, false);
             }

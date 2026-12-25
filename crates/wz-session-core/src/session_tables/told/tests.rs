@@ -784,7 +784,7 @@ fn assert_gone_index(tables: &Tables, when: &str) {
 /// taken by the last, dropped by a forget and paid by the close; and they are owed in the order the
 /// rows went across the tables, not in the tables' order. The CONTROL is the filter's Interest end
 /// owed first, the first made. Turned red by `went` not marking the gone set (no retraction is
-/// owed), by `take_gone` or `drop_entity_gone` leaving a paid place in it, or by `first_gone`
+/// owed), by `take_gone` leaving a paid place in it, or by `first_gone`
 /// reading the set in the tables' order (the key's retraction first).
 #[cfg(feature = "declare-subscriber")]
 #[test]
@@ -1422,9 +1422,39 @@ fn the_state_of_the_rows_told_keeps_no_byte_a_row() {
         + 2 * size_of::<u64>();
     assert!(size_of::<ToldRows<u32, FACE_WORDS>>() <= most);
     assert!(
-        size_of::<ToldNamed<FACE_WORDS>>() >= size_of::<FaceBits<FACE_WORDS>>(),
+        size_of::<ToldFilter<FACE_WORDS>>() >= size_of::<FaceBits<FACE_WORDS>>(),
         "CONTROL"
     );
+}
+
+/// The id a key expression's retraction names is the one its slot's head keeps past the row's going,
+/// and no second copy lies with the told set: the retraction owed names it once the row left every
+/// lookup, a slot not made has none, and the set is no longer than its faces and its marks. The
+/// CONTROL is the declaration's own id, and the next one's, which differs. Turned red by a head that
+/// is written over as its row goes, or by an id kept in the slot's told part again.
+#[test]
+fn a_key_retraction_names_the_id_its_slots_head_keeps() {
+    use core::mem::size_of;
+    let mut tables = faces_up();
+    let first = tables.declare_keyexpr("demo/first").expect("a row");
+    let second = tables.declare_keyexpr("demo/second").expect("a row");
+    assert_ne!(first.id, second.id, "CONTROL");
+    let row = DeclaredRow::of(second.handle);
+    let (_, place, _) = told_slot(row).expect("a told row");
+    tables.tell_faces(row, {
+        let mut faces = FaceBits::<1>::NONE;
+        faces.set(0);
+        faces
+    });
+    assert_eq!(tables.retract_keyexpr(second.handle), Some(second.id));
+    assert!(tables.keyexpr(second.handle).is_none(), "the row went");
+    assert_eq!(ToldSlots::keyexpr_id(&tables, place), Some(second.id));
+    let gone = tables.owed_retraction(row).expect("its retraction is owed");
+    assert_eq!(gone.id, EntityId::from(second.id));
+    assert_eq!(gone.table, DeclaredTable::Keyexprs);
+    let past = ToldTable::Keyexprs.place_words() * 64;
+    assert_eq!(ToldSlots::keyexpr_id(&tables, past), None, "no slot");
+    assert!(size_of::<Told<3>>() < size_of::<ToldFilter<3>>());
 }
 
 /// Tables that owe no retraction answer none, and so do they again once the one owed was taken:

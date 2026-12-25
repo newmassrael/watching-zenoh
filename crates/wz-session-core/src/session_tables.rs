@@ -3369,7 +3369,7 @@ pub type Keyexprs<F, P> = SlotMap<
     { caps::MAX_DECLARED_KEYEXPRS },
     P,
     KeyexprHead<<P as Storage>::KeyLen>,
-    told::NamedTail<F, P>,
+    told::KeyexprTail<F, P>,
 >;
 /// The callback of a row of the one table of entities of a build's tables, the kind its variant.
 pub type ListenerCallback<F> = Listener<
@@ -3607,7 +3607,7 @@ pub type WriteFilters<F, P> = SlotMap<
     FILTER_ROWS,
     P,
     (),
-    told::NamedTail<F, P>,
+    told::FilterTail<F, P>,
 >;
 /// A matching listener's row of a build's tables.
 pub type Matching<F> = MatchingRow<<F as RowCallbacks>::Matching>;
@@ -3625,12 +3625,12 @@ type KeyexprRows<F, P> = SlotRows<
     KeyDeclarationRow<<P as Storage>::Key>,
     { caps::MAX_DECLARED_KEYEXPRS },
     KeyexprHead<<P as Storage>::KeyLen>,
-    told::NamedTail<F, P>,
+    told::KeyexprTail<F, P>,
 >;
 /// The rows of the one table of entities.
 type EntityRows<F, P> = SubscriberSlots<Subscriber<F, P>, told::EntityTail<F, P>>;
 /// The rows of the write filters' table.
-type FilterRows<F, P> = FilterSlots<WriteFilterRow<<P as Storage>::Key>, told::NamedTail<F, P>>;
+type FilterRows<F, P> = FilterSlots<WriteFilterRow<<P as Storage>::Key>, told::FilterTail<F, P>>;
 /// What the tables' set lends the key expression declarations their rows by.
 type KeyexprsLend<F, P> = <P as Storage>::Lend<KeyexprRows<F, P>>;
 /// What the tables' set lends the one table of entities its rows by.

@@ -2945,6 +2945,19 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead, E: SlotHead> SlotMap<K, T, N
         })
     }
 
+    /// The head of the slot at `place`, whatever row it holds or held, by a pointer as
+    /// [`Self::head_in`]'s, `lend` what the table's set lends it; `None` for a slot not made.
+    pub fn slot_head_in(&self, lend: SlotsLend<T, N, P, H, E>, place: usize) -> Option<NonNull<H>> {
+        let at = self.cols.at(lend);
+        if place >= at.marks.len() {
+            return None;
+        }
+        // SAFETY: a slot the table made, whose cell of `Self::STRIDE` bytes starts with its head.
+        Some(RowCell::<H, T>::head_at(unsafe {
+            at.rows.row(at.marks, place, Self::STRIDE)
+        }))
+    }
+
     /// What the slot at `place` keeps past its row, whatever row it holds or held ([`RowCell`]),
     /// `lend` what the table's set lends it; `None` for a slot not made.
     pub fn tail_in(&self, lend: SlotsLend<T, N, P, H, E>, place: usize) -> Option<&E> {
