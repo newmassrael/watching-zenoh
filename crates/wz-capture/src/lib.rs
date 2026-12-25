@@ -1566,6 +1566,12 @@ impl<'a> CaptureOrder<'a> {
         self.keys.len()
     }
 
+    /// The capture packet and the list of each message of the walk, in its order,
+    /// and no message read.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.keys.iter().map(|(packet, list, _)| (*packet, *list))
+    }
+
     /// The capture packet the first message among `taken` of the walk resolves
     /// to, and the last one's; `None` where there are none.
     pub(crate) fn packet_range(&self, taken: core::ops::Range<usize>) -> Option<(usize, usize)> {
@@ -9069,7 +9075,7 @@ impl Dissection {
     /// The packet a message resolves to is a function of the message and of its
     /// flow's run map, and a run map only extends over bytes that have arrived in
     /// order, so a message already folded does not change its key.
-    #[cfg(any(test, feature = "dissect"))]
+    #[cfg(any(all(test, feature = "network-codecs"), feature = "dissect"))]
     pub(crate) fn capture_order_since(
         &self,
         prev: Option<&OrderMarks>,

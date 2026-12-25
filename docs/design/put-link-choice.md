@@ -300,7 +300,7 @@ the step's code:
 | the read's step | `try_flush_open_batch`, `flush_express` | the keep-alive's judgement, an express send | as above | as above |
 | the read's step | `offer_kept` (`send_open_lent_batches`) | `offer_kept_under`, `carry_link_intents`, `end_link`; coop's `write_owed_now`, `close_turn` | the place where the face's wire says so; the read's otherwise | as above |
 | a link's life | `reset`, `start_at` | `reset_for_reopen`, the establishment | the session's owner, no sender live | the place's hold, taken |
-| a link's life | `abort_lent_batches`, `move_lent_batches_off`, `write_close_on_this_link` | `reset_for_reopen`, `vacate_link`, `del_link` | the session's owner | as above |
+| a link's life | `abort_lent_batches`, `move_lent_batches_off`, `close_here` | `reset_for_reopen`, `vacate_link`, `del_link` | the session's owner | as above |
 | the stats | `batch_lend_counts`, `fragment_lend_counts`, `frame_lend_counts`, `batch_staged_messages` | coop's stats read (`engine.rs` @ `(actions.batch_lend_counts(), actions.frame_lend_counts())`) | any | a try of the place, or the counts kept outside the conduit |
 
 Each way `wz-capi-coop` and `wz-runtime-coop` reach a taker, by the handle it goes through, and the

@@ -16,6 +16,7 @@ use super::egress::Queues;
 #[cfg(feature = "shared-key-ids")]
 use super::face_key_form::FaceKeyForm;
 use super::face_table::FaceRowRef;
+use super::held_route::AliasRoutes;
 use super::Zid;
 use crate::face::FaceId;
 use crate::face_io::FaceIo;
@@ -49,6 +50,9 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// The ids this node gave the declarations it sent to the face, when the face keeps them by
     /// id ([`declaration_ids`](super::declaration_ids)).
     pub(super) declaration_ids: L::Lock<DeclarationIds>,
+    /// The client legs of the routes of this face's Puts that named one of its aliases with no
+    /// suffix, by the alias.
+    pub(super) alias_routes: AliasRoutes<L>,
     /// What the node waits for of the face, a gateway ([`behind_gateways`](super::behind_gateways)).
     pub(super) behind_gateways: L::Lock<BehindGateways>,
     /// The key ids the face's link holds and how a key sent to the face is named, read once from
@@ -84,6 +88,7 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
             held: Queues::default(),
             marks,
             declaration_ids: L::mutex(DeclarationIds::default()),
+            alias_routes: AliasRoutes::default(),
             behind_gateways: L::mutex(BehindGateways::default()),
             #[cfg(feature = "shared-key-ids")]
             key_form,
