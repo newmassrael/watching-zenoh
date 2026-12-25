@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-RX3-14. The fan of every message, the pin of every query and the verdict of a put's own subscribers read the facts of the key as they were made, whether a row's answer needed them or not. They keep the key now and read its facts where an answer first asks for them: a pattern that is the key's text, one that holds a wildcard and a row a plan names answer without them. The match that was handed the facts of both keys is deleted, so one rule matches a message, a token and a query, asked once after each kind of walk has said who hears it. The replacement ST-RX3 stays open.
+'''
+changes = '''
+- wz-session-core session_tables.rs: PinnedFanOut keeps an AskedKey; PinReach::reaches asks each kind who hears it, then the one match (meets)
+- wz-session-core query.rs, query/pinned.rs, query/in_place.rs, pubsub.rs: QueryableRef::hears is the row's own part; no walk is handed a key's facts
+- wz-keyexpr-match lib.rs: keyexpr_intersects_text_with is deleted; keys_read counts the facts read, under walk-count
+- docs/size/steps/turn-work.md section 9.6 and the row ST-RX3-14 of deploy/size-steps
+'''
+verification = '''
+- at 89ae9874eb6 passed: 1 test of wz-keyexpr-match by the name asked, 316 of wz-session-core session_tables in the form that keeps plans
+- at 7dfdee86939, before main 74feb83c2f1 and a comment, passed: 92 tests of wz-session-core by the name quer in the default form, 342 of session_tables with the fixed backing, 24 of wz-capi-coop in_place in the wide form
+- clippy exit 0 at 7dfdee86939: wz-session-core in its default form and with --all-features, wz-keyexpr-match and wz-capi-coop with --all-features, and two forms the change reaches
+- the 18 static gates and the preflight of the tip exit 0 at 89ae9874eb6
+- images at 97e135b4a1d against main 16874c60cb5: nostd -32, pdef -80, api -128, RAM +0 in the three
+- not judged: wz-session-core session_tables with --all-features, which overflows a test thread's stack on main 16874c60cb5 too
+- not measured: the ship image, and the instructions of a receive at this tip
+- not run: the full suites
+'''
+carry = '''
+- A message on another key than the last still reads its Push whole: receive-keys and receive-gathered-keys lose in both forms until ST-RX3-15. A new key with threads still walks the whole relation of the two keys.
+'''
