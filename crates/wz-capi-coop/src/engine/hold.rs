@@ -127,6 +127,18 @@ impl<E> EngineWeak<E> {
         self.0.upgrade().map(EngineHold)
     }
 
+    /// What `read` reads of the engine while a holder of it is left, no count taken for it where
+    /// one thread runs the session (`SharedWeak::read`); `None` once its last holder let go.
+    ///
+    /// # Safety
+    /// `read` lets go of no holder of the engine, and runs nothing that may: no call of the
+    /// program's.
+    #[inline(always)]
+    pub unsafe fn read<R>(&self, read: impl FnOnce(&E) -> R) -> Option<R> {
+        // SAFETY: the caller's.
+        unsafe { self.0.read(read) }
+    }
+
     /// Where the engine lies, whether or not it still stands.
     pub fn as_ptr(this: &Self) -> *const E {
         SharedWeak::as_ptr(&this.0).as_ptr().cast_const()

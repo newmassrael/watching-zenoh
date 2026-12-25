@@ -680,25 +680,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .map(|(id, row)| (id, row.keyexpr.as_ref()))
     }
 
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn iter_declared_held<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-        kind: DeclKind,
-    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
-        Self::declared_ref(&self.declared, keys, kind)
-            .into_entries()
-            .map(|(id, row)| {
-                (
-                    id,
-                    row.keyexpr.as_ref(),
-                    crate::bounded::KeyBacking::held(&row.keyexpr),
-                )
-            })
-    }
-
     /// [`Self::iter_declared`] with each row's completeness, which a subscriber's leaves `false`.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn iter_declared_info<'a>(

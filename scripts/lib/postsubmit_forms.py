@@ -176,9 +176,11 @@ LEFT = {"Z8c": ["target/z8-suite-coop/report.tsv"]}
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
 WAITING_LANES = ("C1bzr",)
-#: The lanes of the hosted night that it gives no answer of: C1st's job, which holds the C ABI's lanes, reached GitHub's limit
-#: of 360 minutes before that lane's step.
-NIGHT_LEAVES = ("C1st",)
+#: The lanes of the hosted night that it gives no answer of, each with why.
+NIGHT_LEAVES = {
+    "C1st": "its job, which holds the C ABI's lanes, reached GitHub's limit of 360 minutes before the lane's step",
+    "C1cc": "the night of 2026-12-24 skipped its step, one before it having failed, and it failed in the four before that ran it",
+}
 #: The target directory of the repository's own workspace, by the name that keeps two units of a turn from running at once on
 #: a machine.
 ROOT_TARGET = preflight_shapes.target_key(".")
@@ -204,12 +206,19 @@ SHARES: dict[str, tuple[str, ...]] = {
     # configuration, which scouts: one such peer connects to every other it hears.
     "C1zen": (ROOT_TARGET, SCOUTING),
     "E": (ROOT_TARGET, SCOUTING),
+    "Z": (ROOT_TARGET, SCOUTING),
     # Its parts write one report and build one package.
     "Z8c": ("z8-suite-coop", SCOUTING),
 }
-#: Of the other lanes never judged here, the ones to begin with: the first two had no answer in the five newest nights of ci.yml
-#: that had ended on 2026-12-26, and the others none in the newest. It says nothing of a lane once it has an answer here.
-REST_FIRST = ("C1nh", "C1ns", "B2", "Bc", "C1ay", "C1ba", "C1bb", "C1bc", "C1m", "C1n", "E6c", "E6d")
+_NO_RECORD = "completeness_gate.py reads the tests it ran, and deploy/test-sets holds no record of it"
+_NO_ANSWER = "the newest night of ci.yml that had ended on 2026-12-26 gave no answer of it"
+#: Of the other lanes never judged here, the ones to begin with, each with why. It says nothing of a lane once it has an answer
+#: here.
+REST_FIRST = {
+    **dict.fromkeys(("Z", "C1cc"), _NO_RECORD),
+    **dict.fromkeys(("C1nh", "C1ns"), "none of the five newest nights of ci.yml that had ended on 2026-12-26 gave an answer of it"),
+    **dict.fromkeys(("B2", "Bc", "C1ay", "C1ba", "C1bb", "C1bc", "C1m", "C1n", "E6c", "E6d"), _NO_ANSWER),
+}
 #: How many units a turn of every other lane takes by day, and for each hour left of the night. A first value, to be moved by
 #: what its first turns take: the jobs of those lanes took some 17 hours of hosted machines together (2026-12-24), five
 #: minutes a unit, so eight are a turn of some twenty minutes on two machines.
