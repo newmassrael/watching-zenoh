@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put of a publisher declared for one node was decided anew every time, because its filter's row was refused a plain way: a plain write once went to every face. Who a put reaches is now read off the row's node as off a filter's match, and a kept put holds the faces its take found, so the reason is gone and the refusal had outlived it. The row keeps its plain way as every other row does. The one plan that does go to every face, the row's own in a build that keeps no put, is still made for no addressed row.
+'''
+changes = '''
+- wz-session-core session_tables: an addressed row keeps its plain way, at its declaration and as it is stated again; WriteFilterRow::keep_plan makes no plan for one
+- wz-session-core filter_verdicts: the bit that said a row is addressed is gone; judge_filter counts none of the session's own subscribers for such a row
+- wz-capi-pico tests: a publisher for one node sends its second put by the plan its first made, and still refuses a list of nodes
+- nondefault_test_legs: wz-capi-coop tests::filter_scope with listen and publish-target
+'''
+verification = '''
+- on 1eb93e8e5dd077f6573549c96b9a628f9916767f land_preflight.py --tip rc 0; on a6390023c51ddfef75dba1e0af38ef3851066d75 14 static gates and 4 wz-verify gates rc 0, each by its exit code
+- put-gathered-fan-publisher-to at 3e251007fc2 over f843e6a4197, instructions, threads: with neither profile 71,723 to 19,227, with a key-id dictionary and write-filter-scope = link 131,861 to 19,317, with each key declared and link 124,805 to 19,317; the reference 101,467
+- the same, one thread: 70,118 to 18,022, 130,253 to 18,109, 123,197 to 18,109; the reference 81,658
+- the other 336 values of the gathered puts are as they were
+- size at 3e251007fc2 over f843e6a4197: nostd -48, api -32, pdef -32, ship -80 bytes, RAM 0 in each
+- tests: wz-session-core 322, wz-capi-coop filter_scope 24 with every feature, 55 and 13 in the send-lock form, wz-capi-pico 35 and 98
+- clippy rc 0: wz-session-core default and every feature, wz-capi-coop every feature and the library's form, wz-capi-pico default
+'''
+carry = '''
+- The other conditions that turn a put away from the kept path are not yet read for a reason that still holds; a table of them is the next step.
+'''
