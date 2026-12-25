@@ -27,8 +27,8 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 
 **Who depends on the tokio crates** (`tokio_exit_ratchet.py --check` passes).
 
-- `wz-capi-core`: `zenoh` alone (`crates/wz-zenoh/Cargo.toml:494`).
-- `wz-runtime-tokio`: `zenoh` (`crates/wz-zenoh/Cargo.toml:522`), `wz` (`crates/wz/Cargo.toml:106`),
+- `wz-capi-core`: no crate.
+- `wz-runtime-tokio`: `wz` (`crates/wz/Cargo.toml:106`),
   `wz-capi-core` (`crates/wz-capi-core/Cargo.toml:1125`) and `wz-runtime-tokio-test-support`
   (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`).
 - Outside the manifests, no tool reads the capability model from `wz-capi-core` any more: the model is
@@ -41,7 +41,7 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 
 | criterion | holds | why |
 |---|---|---|
-| A1 | no | `zenoh` depends on `wz-capi-core` |
+| A1 | yes | no crate depends on `wz-capi-core` |
 | A2 | no | five members; the driver crate stands (`crates/wz-driver-tokio`) |
 | A3 | not for the Rust API | on the cooperative engine the nightly of `d930f3885dd` (run 51663364264) read liveliness 40 of 46 and regions 125 of 126, every other file whole, which `docs/z8-expected-coop.tsv` holds. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in the nightly of `34c7acac1c`, which `bf5bd6da44f` changes; no later run of it is read |
 | A4 | the pattern, yes | `TOKIO_ENGINE` is forbidden and required by no case (`scripts/lib/capability_cost_gate.py:762`, `:793`); the budgets are not judged here |
