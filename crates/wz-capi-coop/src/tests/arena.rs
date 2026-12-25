@@ -239,13 +239,13 @@ pub(super) fn plan_into<
     crate::engine::lay_out_open(plan, &holds, config.shape(), limits, &counts)
 }
 
-/// The open lays the links' wake out before the program's queues, which stay its last row: a
-/// memory that gives each link its own queues takes the arena's end off
-/// (`ArenaPlan::reserved_over`), and the wake stands inside what the open reserves. Turned red by
-/// a row laid out after the queues.
-#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+/// The open lays the queues of the program's links past the first out as its last row: a memory that
+/// gives each of them its own takes the arena's end off (`ArenaPlan::reserved_over`), and the first
+/// link's queue and the wake stand inside what the open reserves. Turned red by a row laid out after
+/// those queues.
+#[cfg(wz_queues_parted)]
 #[test]
-fn the_program_queues_stay_the_last_row_past_the_links_wake() {
+fn the_queues_of_the_further_links_stay_the_last_row() {
     let runtime = crate::engine::RuntimeTables
         .placed_bytes::<SetClock>()
         .expect("the build's runtime");
@@ -257,23 +257,31 @@ fn the_program_queues_stay_the_last_row_past_the_links_wake() {
         },
         runtime,
     );
-    let shape = crate::arena::PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
-    let limits = SessionLimits::defaults();
-    let limits = crate::arena::LaidLimits::of(&limits);
+    let config = client_config().with(|config| CoopConfig {
+        max_faces: BESIDE_DIAL,
+        ..config
+    });
+    let limits = crate::arena::LaidLimits::of(&config.limits);
     let counts = crate::arena::CountedRows::of(limits);
     let mut plan = ArenaPlan::vacant();
-    crate::engine::lay_out_open(&mut plan, &holds, shape, limits, &counts)
+    crate::engine::lay_out_open(&mut plan, &holds, config.shape(), limits, &counts)
         .expect("the holds lay out");
     assert!(
         plan.rows()
             .any(|row| row.name == crate::arena::ArenaPart::LinksWake),
         "the wake is a row"
     );
-    assert_eq!(
-        plan.rows().last().map(|row| row.name),
-        Some(crate::arena::ArenaPart::ProgramLinkQueues),
-        "the queues are the last row"
-    );
+    let last: Vec<_> = plan.rows().map(|row| row.name).collect();
+    // A build whose session takes no link beside the one it dials has no further link.
+    let queues: &[_] = if BESIDE_DIAL > 0 {
+        &[
+            crate::arena::ArenaPart::FirstLinkQueue,
+            crate::arena::ArenaPart::FurtherLinkQueues,
+        ]
+    } else {
+        &[crate::arena::ArenaPart::FirstLinkQueue]
+    };
+    assert!(last.ends_with(queues), "{last:?}");
 }
 
 /// An open lays out what the stack its config chose asks, by that stack's shape alone: the wake's
@@ -1931,15 +1939,16 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_receive_buffers(&plan(&nothing)), 1);
 }
 
-/// The plan reads the sets of its faces' tables once, as it lays its peers out: the count the open
-/// reads at each of its sites is the peers' own, one for each face's tables and one more for the
-/// dial role's face of a session that dials nothing. Turned red by a plan that does not keep the
-/// count as it lays the peers out (a vacant plan's one set) or keeps another.
+/// The plan lays out a place for each face the session admits, the dial role's among them only
+/// where it dials: a listener that dials nothing admits its clients from the first place on, and
+/// lays out none beside theirs. CONTROL: the same listener with an endpoint to dial lays out one
+/// more. Turned red by a place laid out for a dial role that dials nothing (`arena::places_of` read
+/// of anything but the faces and the groups).
 #[cfg(feature = "listen")]
 #[test]
-fn the_plans_face_sets_are_its_peers_sets_read_once() {
+fn a_plan_lays_out_a_place_for_the_dial_role_only_where_it_dials() {
     let handshakes = caps::MAX_ACCEPT_PENDING.min(2);
-    let listener = |endpoints: Vec<String>| {
+    let places = |endpoints: Vec<String>| {
         client_config()
             .with(|config| CoopConfig {
                 max_faces: 3,
@@ -1948,31 +1957,29 @@ fn the_plans_face_sets_are_its_peers_sets_read_once() {
             })
             .dial(endpoints)
             .listen(vec!["tcp/127.0.0.1:0".to_owned()])
-    };
-    let plan = |config: &super::Stated| {
-        config
             .plan(&SessionLimits::defaults())
             .expect("lays an arena out")
+            .face_sets()
     };
-    let only = plan(&listener(Vec::new()));
-    let dialling = plan(&listener(vec!["tcp/127.0.0.1:7447".to_owned()]));
+    assert_eq!(places(Vec::new()), 3, "a place for each client");
     assert_eq!(
-        (only.peers().tables, only.peers().dial),
-        (3, false),
-        "CONTROL: a listener that dials nothing counts three faces' tables"
-    );
-    assert_eq!(
-        only.face_sets(),
-        3 + 1,
-        "and a set for the dial role's face"
-    );
-    assert_eq!(
-        dialling.face_sets(),
+        places(vec!["tcp/127.0.0.1:7447".to_owned()]),
         1 + 3,
-        "the dial role's face is the first table's"
+        "CONTROL: and the dial role's of a session that dials"
     );
-    assert_eq!(only.face_sets(), only.peers().sets());
-    assert_eq!(dialling.face_sets(), dialling.peers().sets());
+}
+
+/// A session's groups lie past the first place whatever else it holds, so a session of groups alone
+/// lays out one place more than its groups, which no face takes; one that admits more faces than
+/// its groups lays out a place for each face and no more. Turned red by a count that leaves a
+/// group no place (`arena::places_of` answering the faces alone).
+#[test]
+fn a_session_of_groups_alone_lays_out_the_first_place_beside_them() {
+    use crate::arena::places_of;
+    assert_eq!(places_of(1, 0), 1, "CONTROL: a session of one face");
+    assert_eq!(places_of(1, 1), 2, "one group alone");
+    assert_eq!(places_of(2, 2), 3, "two groups alone");
+    assert_eq!(places_of(3, 1), 3, "a group among three faces");
 }
 
 /// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
@@ -2812,7 +2819,7 @@ fn a_session_that_only_dials_is_refused_a_face_beside_its_dial() {
         })
         .plan(&SessionLimits::defaults())
         .expect("CONTROL: the dial role's face alone lays an arena out");
-    assert_eq!((plan.peers().tables, plan.peers().sets()), (1, 1));
+    assert_eq!(plan.face_sets(), 1);
     assert!(plan.peers().dial, "the one face is the dial role's");
 }
 
@@ -3680,12 +3687,19 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_port_rows(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(plan.face_sets(), 64);
+    #[cfg(wz_rows_apart)]
+    plan.lay_engine_rows(64);
     // Links over a program's transport, which keep their queues in a table of the arena.
     // Their one wake, a place of the arena too.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(64);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_program_queues(true);
+    {
+        let queue = wz_session_core::limit_binding::Quota::at_most(64);
+        plan.lay_program_rows(crate::arena::ProgramLinks::of(2, 1, queue));
+    }
+    #[cfg(wz_queues_parted)]
+    plan.lay_program_queues();
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
@@ -5089,10 +5103,9 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
         ..config
     });
     let plan = sim_plan(&config).expect("lays an arena out");
-    let sets = plan.peers().sets();
     if crate::arena::TAKES_FACES {
         assert!(
-            sets > 1,
+            plan.face_sets() > 1,
             "CONTROL: the face table has places past the dial role's"
         );
     }
@@ -5119,7 +5132,7 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
         ..config
     });
     let plan = sim_plan(&config).expect("lays an arena out");
-    let sets = plan.peers().sets();
+    let sets = plan.face_sets();
     let places = row(&plan, "face rows");
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
@@ -5134,7 +5147,7 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 #[cfg(wz_face_spans)]
 #[test]
 fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
-    use crate::arena::ArenaPart;
+    use crate::arena::{ArenaPart, ArenaRun};
     let faces = crate::arena::admitted_faces(&SessionLimits::defaults()).expect("the build's");
     for max_faces in [0, faces] {
         let config = client_config().with(|config| CoopConfig {
@@ -5151,13 +5164,12 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             .iter()
             .position(|name| matches!(name, ArenaPart::FaceRows))
             .expect("CONTROL: the plan lays the faces' rows out");
+        let opened = |name: &ArenaPart| name.run() == ArenaRun::Opened;
         assert!(
-            body[..faces].iter().all(|name| match name {
-                ArenaPart::AbiPlaces(per) => per.with_the_open(),
-                name => matches!(name, ArenaPart::FaceClaims | ArenaPart::LinkAdmissionRows),
-            }),
-            "only what the open and the first link write lies ahead of the faces' rows"
+            body[..faces].iter().all(opened) && !body[faces..].iter().any(opened),
+            "what the open writes whole lies ahead of the faces' rows, and nothing else: {body:?}"
         );
+        assert_eq!(ArenaPart::FaceRows.run(), ArenaRun::Front);
         let session = plan.session();
         let (rows, _) = session.face_rows_at();
         assert!(rows.is_body());

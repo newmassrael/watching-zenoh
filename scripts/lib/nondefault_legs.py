@@ -38,7 +38,10 @@ never which legs run or how they are judged, and a shard dealt so much that it o
 fails by that. Every shard computes the same plan from the same records. A run given `--times`
 writes there each line it prints after a build and after a passed leg, the file a hosted shard
 keeps whatever its verdict, and `weights-from-log <log or times file>...` writes both tables from
-those lines. `--check` (`check_tables`) holds a commit to the same share of the leg table, and to no
+those lines. Given `--timed-tier`, as on a hosted machine, it says each passed leg's time as a line of
+`test_sets.py` too (its "Timings"), which a landing files into `deploy/test-sets/times/C1bnl.txt`:
+`weights-from-log` reads that record as it reads a log. The run and its plan do not read the record: a lane
+that did would run again after each landing that files one. `--check` (`check_tables`) holds a commit to the same share of the leg table, and to no
 row of a leg that is gone. It holds no new leg to a row: the time of a leg is known once the leg has
 run, which is after the commit that adds it has landed.
 
@@ -108,9 +111,8 @@ file to tell a run that judged its legs from one that stopped before them, which
 that compile every place the change reaches, ranked by the conditions each answers. No lane runs
 before a landing, so its author runs them. `--first N` and `--after N` cut the ranking, `--units`
 prints the forms as the units of bx.toml's `[checks.land-forms]`, whose plan is `form-units` (the
-units it is handed, printed back), and `--judge` compiles the first forms of a landing in the fleet:
-pre-push gate 1l, the integrator's compile of a candidate's forms. `leg_forms.py` says what is asked,
-what answers it and how a landing is judged.
+units it is handed, printed back). `leg_forms.py` says what is asked, what answers it and where a
+landing's forms are compiled.
 
 ## What `plan` refuses
 
@@ -503,6 +505,8 @@ def key_weights(keys: list[Key], leg_weights: dict[str, int],
 #: What the gate prints after a leg and after a build, read back from a run log (a hosted log
 #: prefixes each line with its time).
 LEG_TIME = re.compile(r"nondefault-tests: (.*) -> \d+ test\(s\) \[(\S+), (\d+)s\]\s*$")
+#: A row of the record a landing files the timed lines into (`test_sets.render_times`).
+RECORD_TIME = re.compile(r'"[^"/]+/(\S+)" = "(\S+) (\d+)(?:\.\d+)?"')
 #: What a run prints of each leg it planned before it builds (`run`), its label and its key: a leg
 #: a run planned and judged neither way was never reached, which a reader of the log tells apart
 #: from a leg another shard ran (scripts/lib/verdict_ledger.py).
@@ -510,6 +514,17 @@ PLANNED = re.compile(r"nondefault-tests: planned (.*) \[(\S+)\]\s*$")
 #: A build's line names its key and the id it was built at; a line of a log from before the keys had
 #: names gives the id alone.
 BUILD_TIME = re.compile(r"nondefault-tests: build (\S+)(?: (\S+))? -> (\d+)s\s*$")
+
+
+def timed_line(tier: str, key: str, seconds: int, at: float) -> str:
+    """A passed leg's time as `test_sets.times_from_log` reads it."""
+    return f"test-sets timed: C1bnl {tier} {key} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))} {seconds}\n"
+
+
+def record_times(lines) -> dict[str, int]:
+    """The seconds of each leg in the lines of a times record, the latest of the tiers that hold it."""
+    rows = sorted((m[2], m[1], int(m[3])) for m in map(RECORD_TIME.fullmatch, lines) if m)
+    return {key: seconds for _, key, seconds in rows}
 
 
 def log_times(lines) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str | None]]]:
@@ -941,7 +956,7 @@ class Slot:
     """One process's builds and runs in its target slot (the docstring's run)."""
 
     def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool,
-                 driver: str, facts: Facts | None, times: Path | None = None):
+                 driver: str, facts: Facts | None, times: Path | None = None, tier: str | None = None):
         self.here = repo / "scripts" / "lib"
         self.crates = repo / "crates"
         self.target = target
@@ -952,6 +967,7 @@ class Slot:
         self.driver = driver
         self.facts = facts
         self.times = times
+        self.tier = tier
         # The jobserver the environment names is handed on to every child, as cargo hands it on:
         # a child that reads `MAKEFLAGS` without its descriptors warns that it cannot reach it.
         self.pass_fds = open_fds(jobserver_fds(dict(os.environ)))
@@ -1152,7 +1168,11 @@ class Slot:
             reading = self.cargo_leg(leg, built)
             other = self.exec_leg(leg, built, manifest)
         reach(f"ran {leg.key}")
-        passed, out, err = judge(leg, reading, round(time.monotonic() - started))
+        self.settle(leg, reading, other, round(time.monotonic() - started), time.time())
+
+    def settle(self, leg: Leg, reading: Reading, other: Reading | None, seconds: int, at: float) -> None:
+        """Judges what a leg gave, says it and keeps its time, `at` being when it ended."""
+        passed, out, err = judge(leg, reading, seconds)
         why = disagreement(reading, other) if other is not None else None
         if why is not None and other is not None:
             passed = False
@@ -1160,6 +1180,8 @@ class Slot:
                     + other.output.rstrip("\n") + "\n")
         if passed:
             self.timed(out)
+            if self.tier is not None:
+                self.say(timed_line(self.tier, leg.key, seconds, at))
         else:
             self.say(out, err)
             self.fail()
@@ -1218,7 +1240,8 @@ def run(order: list[Key], drive: Callable[[list[Key]], int]) -> int:
     return drive(order)
 
 
-def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: Path | None = None) -> int:
+def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: Path | None = None,
+               tier: str | None = None) -> int:
     driver = os.environ.get("WZ_LEGS_DRIVER", "exec")
     if driver not in DRIVERS:
         print(f"nondefault-tests: FAIL -- WZ_LEGS_DRIVER={driver} is none of {', '.join(DRIVERS)}",
@@ -1258,7 +1281,7 @@ def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: P
     print(f"  legs: target slot {n} ({where}), {len(order)} build key(s), driver {driver}",
           flush=True)
     slot = Slot(repo, where, order, int(ahead), os.environ.get("WZ_KEEP_TEST_EXECUTABLES") == "1",
-                driver, facts, times)
+                driver, facts, times, tier)
     return 1 if slot.drive() != 0 or failed else 0
 
 
@@ -1455,6 +1478,33 @@ def selftest() -> int:
         assert log_times(times.read_text(encoding="utf-8").splitlines()) == (
             {"a:*:1": (7, "label a:*:1")}, {"a:*:1": (41, "a:0000000b")}), times.read_text()
         assert [p.name for p in Path(kept).iterdir()] == ["shard-0.log"]
+    # Red if a passed leg's time is not said as the record's own reader takes it, a failed leg's is, a run given no
+    # tier says one, or the record a landing writes of it does not read back.
+    import test_sets  # noqa: PLC0415 -- the record's reader, which a run does not need
+
+    for tier, status, want in (("hosted-ubuntu22", 0, {"hosted-ubuntu22/a:*:1"}), ("hosted-ubuntu22", 101, set()),
+                               (None, 0, set())):
+        with tempfile.TemporaryDirectory() as kept, contextlib.redirect_stdout(io.StringIO()) as told, \
+                contextlib.redirect_stderr(io.StringIO()):
+            slot = Slot(Path("."), Path(kept), [], 1, True, "exec", None, None, tier)
+            slot.settle(legs[0], Reading(status, "", [], ["a|lib|m::x"]), None, 0, 0.0)
+            shutil.rmtree(slot.tmp, ignore_errors=True)
+        rows = test_sets.times_from_log(told.getvalue()).get("C1bnl", {})
+        assert rows.keys() == want and told.getvalue().count(test_sets.TIMED) == len(want), (tier, status, told.getvalue())
+        assert record_times(test_sets.render_times(rows).splitlines()) == {k.partition("/")[2]: 0 for k in want}, rows
+    held = {"hosted-a/x:y/z:1": "2026-12-02T00:00:00Z 3", "hosted-b/x:y/z:1": "2026-12-01T00:00:00Z 9.5", "hosted-b/q:*:2":
+            "2026-12-01T00:00:00Z 9.5"}
+    assert record_times(test_sets.render_times(held).splitlines()) == {"x:y/z:1": 3, "q:*:2": 9}, held
+    # Red if the refresh does not take a record's rows, or takes the comment of a row with its seconds.
+    named_leg = row_table.legs(row_table.parse((HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8")))[0].name
+    with tempfile.TemporaryDirectory() as kept, contextlib.redirect_stdout(io.StringIO()):
+        record, weights_at, builds_at = (Path(kept) / name for name in ("C1bnl.txt", "legs.tsv", "builds.tsv"))
+        record.write_text(test_sets.render_times({f"hosted-a/{named_leg}": "2026-12-02T00:00:00Z 3"}), encoding="utf-8")
+        weights_at.write_text(f"{named_leg} 9  # its label\n", encoding="utf-8")
+        builds_at.write_text("a:0000000c 4\n", encoding="utf-8")
+        assert refresh([record], weights_at, builds_at) == 0
+        assert (weights_at.read_text(encoding="utf-8"), builds_at.read_text(encoding="utf-8")) == (
+            f"{named_leg} 3  # its label\n", "a:0000000c 4\n")
     # A run log refreshes the tables: a timestamped line reads, the later line of a name wins.
     log = ["2026-12-01T00:00:00Z   nondefault-tests: build a:0000000a -> 40s",
            "  nondefault-tests: build a:*:1 a:0000000b -> 41s",
@@ -1614,25 +1664,12 @@ def selftest() -> int:
         asked.append((span, paths, cut["first"], cut["after"], cut["units"]))
         return 2
 
-    def judged(_root: Path, span: str, first: int) -> int:
-        asked.append(("judge", span, first))
-        return 1
-
     for words in ([], ["--range", "a..b", "c.rs"], ["a.rs", "b.rs"], ["--range", "a..b", "--first", "3", "--units"],
                   ["--range", "a..b", "--after", "30"]):
-        assert forms_mode(arguments().parse_args(["forms", *words]), answer, judged) == 2, words
+        assert forms_mode(arguments().parse_args(["forms", *words]), answer) == 2, words
     assert asked == [(None, [], None, None, False), ("a..b", ["c.rs"], None, None, False),
                      (None, ["a.rs", "b.rs"], None, None, False), ("a..b", [], 3, None, True),
                      ("a..b", [], None, 30, False)], asked
-    # The landing's compile: the range and the cut reach the judge, which compiles LAND_FIRST forms
-    # when no cut is given, and a judge asked of files, of a cut past, or of units is refused.
-    asked.clear()
-    for words in (["--range", "a..b", "--judge"], ["--range", "a..b", "--judge", "--first", "5"]):
-        assert forms_mode(arguments().parse_args(["forms", *words]), answer, judged) == 1, words
-    assert asked == [("judge", "a..b", leg_forms.LAND_FIRST), ("judge", "a..b", 5)], asked
-    for words in (["--judge", "a.rs"], ["--range", "a..b", "--judge", "--after", "3"], ["--range", "a..b", "--judge", "--units"]):
-        with contextlib.redirect_stderr(io.StringIO()):
-            assert forms_mode(arguments().parse_args(["forms", *words]), answer, judged) == 2, words
     # The set's plan prints the units it is handed and refuses what is no unit of a form.
     unit_word = json.dumps({"name": "form:p.0a1b2c3d", "argv": ["python3", "x.py"]})
     out = io.StringIO()
@@ -1651,8 +1688,9 @@ def selftest() -> int:
 KEY_ID = re.compile(r"[^:\s]+:[0-9a-f]{8}")
 
 
-def current_times(legs_t: dict[str, tuple[int, str]], builds_t: dict[str, tuple[int, str | None]],
-                  names: set[str]) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str | None]], list[str]]:
+def current_times(legs_t: dict[str, tuple[int, str | None]], builds_t: dict[str, tuple[int, str | None]],
+                  names: set[str]
+                  ) -> tuple[dict[str, tuple[int, str | None]], dict[str, tuple[int, str | None]], list[str]]:
     """The times of a log that the tables can take now, and the names dropped: a leg's by a leg of
     the table, a build's by a leg's name or a key's id, as `check_tables` holds the rows. A log
     older than the table names legs since renamed or removed, and writing their rows would leave
@@ -1661,6 +1699,40 @@ def current_times(legs_t: dict[str, tuple[int, str]], builds_t: dict[str, tuple[
     builds = {k: v for k, v in builds_t.items() if k in names or KEY_ID.fullmatch(k)}
     dropped = sorted({*legs_t.keys() - legs.keys(), *builds_t.keys() - builds.keys()})
     return legs, builds, dropped
+
+
+def refresh(logs: list[Path], weights: Path, build_weights: Path) -> int:
+    """Writes the times of `logs` (a run's log, a shard's times file, or the record) over the rows of both tables."""
+    legs_t: dict[str, tuple[int, str | None]] = {}
+    builds_t: dict[str, tuple[int, str | None]] = {}
+    for log in logs:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        got_legs, got_builds = log_times(lines)
+        legs_t.update((key, (seconds, None)) for key, seconds in record_times(lines).items())
+        legs_t.update(got_legs)
+        builds_t.update(got_builds)
+    if not legs_t and not builds_t:
+        print("nondefault-legs: FAIL -- the logs print no leg and no build time", file=sys.stderr)
+        return 1
+    try:
+        legs_text = (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8")
+        names = {leg.name for leg in row_table.legs(row_table.parse(legs_text))}
+    except (OSError, ValueError, row_table.Malformed) as err:
+        print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
+        return 1
+    legs_t, builds_t, dropped = current_times(legs_t, builds_t, names)
+    if dropped:
+        print(f"nondefault-legs: {len(dropped)} time(s) dropped, their names no leg of the table "
+              f"now: {', '.join(dropped)}")
+    refreshed = merged_table(weights.read_text(encoding="utf-8"),
+                             {k: (s, label) for k, (s, label) in legs_t.items()})
+    weights.write_text(refreshed, encoding="utf-8")
+    build_weights.write_text(merged_table(
+        build_weights.read_text(encoding="utf-8"),
+        {k: (s, None) for k, (s, _) in builds_t.items()},
+        {k: built_at for k, (_, built_at) in builds_t.items()}), encoding="utf-8")
+    print(f"nondefault-legs: {len(legs_t)} leg and {len(builds_t)} build time(s) written")
+    return 0
 
 
 def check_tables(legs_text: str, leg_weights_text: str, build_text: str) -> tuple[list[str], str]:
@@ -1701,14 +1773,8 @@ def shard_run(keys: list[Key], owner: dict[str, int], shard: int, weights: dict[
     return status
 
 
-def forms_mode(args: argparse.Namespace, ask: Callable[..., int], judge: Callable[..., int]) -> int:
-    """The mode `forms` over this checkout, answered by `ask` (`leg_forms.main`), or with `--judge`
-    by `judge` (`leg_forms.land_judge`, pre-push gate 1l), which compiles the first forms in the fleet."""
-    if args.judge:
-        if args.range is None or args.files or args.after is not None or args.units:
-            print("nondefault-legs: forms --judge takes --range <base>..<tip> and --first N alone", file=sys.stderr)
-            return 2
-        return judge(HERE.parents[1], args.range, leg_forms.LAND_FIRST if args.first is None else args.first)
+def forms_mode(args: argparse.Namespace, ask: Callable[..., int]) -> int:
+    """The mode `forms` over this checkout, answered by `ask` (`leg_forms.main`)."""
     return ask(HERE.parents[1], args.range, args.files, first=args.first, after=args.after, units=args.units)
 
 
@@ -1747,6 +1813,8 @@ def arguments() -> argparse.ArgumentParser:
             p.add_argument("--slots", type=Path, required=True)
             p.add_argument("--times", type=Path, default=None,
                            help="write each build's and each passed leg's time line here too")
+            p.add_argument("--timed-tier", metavar="TIER", default=None,
+                           help="say each passed leg's time as measured on this tier of host, for the times record")
     lister = sub.add_parser("parts", help="print the parts of a lane that runs a table of legs, one a leg")
     lister.add_argument("--table", type=Path, required=True)
     refresh = sub.add_parser("weights-from-log")
@@ -1759,8 +1827,6 @@ def arguments() -> argparse.ArgumentParser:
     cut.add_argument("--first", type=int, metavar="N", help="the forms up to rank N")
     cut.add_argument("--after", type=int, metavar="N", help="the forms past rank N")
     reached.add_argument("--units", action="store_true", help="as the units of [checks.land-forms]")
-    reached.add_argument("--judge", action="store_true",
-                         help="compile the first forms (--first, default leg_forms.LAND_FIRST) in the fleet")
     reached.add_argument("files", nargs="*", help="sources, every line of them asked for")
     planned_units = sub.add_parser("form-units", help="the plan of [checks.land-forms]: the units it is given")
     planned_units.add_argument("units", nargs="+", help="a unit a form's leg_forms.unit printed, as JSON")
@@ -1790,8 +1856,8 @@ def main(argv: list[str]) -> int:
     if args.mode == "forms":
         import tool_memory
 
-        rc = forms_mode(args, leg_forms.main, leg_forms.land_judge)
-        # By how many items a landing holds, and a candidate past it is refused whatever its forms say.
+        rc = forms_mode(args, leg_forms.main)
+        # By how many items a landing holds: the turn after a landing derives the forms of all of them.
         if said := tool_memory.most_held():
             print(f"nondefault-legs: forms {said}", file=sys.stderr)
         return rc
@@ -1806,35 +1872,7 @@ def main(argv: list[str]) -> int:
         print("\n".join(names))
         return 0
     if args.mode == "weights-from-log":
-        legs_t: dict[str, tuple[int, str]] = {}
-        builds_t: dict[str, tuple[int, str | None]] = {}
-        for log in args.logs:
-            got_legs, got_builds = log_times(
-                log.read_text(encoding="utf-8", errors="replace").splitlines())
-            legs_t.update(got_legs)
-            builds_t.update(got_builds)
-        if not legs_t and not builds_t:
-            print("nondefault-legs: FAIL -- the logs print no leg and no build time", file=sys.stderr)
-            return 1
-        try:
-            legs_text = (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8")
-            names = {leg.name for leg in row_table.legs(row_table.parse(legs_text))}
-        except (OSError, ValueError, row_table.Malformed) as err:
-            print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
-            return 1
-        legs_t, builds_t, dropped = current_times(legs_t, builds_t, names)
-        if dropped:
-            print(f"nondefault-legs: {len(dropped)} time(s) dropped, their names no leg of the table "
-                  f"now: {', '.join(dropped)}")
-        refreshed = merged_table(args.weights.read_text(encoding="utf-8"),
-                                 {k: (s, label) for k, (s, label) in legs_t.items()})
-        args.weights.write_text(refreshed, encoding="utf-8")
-        args.build_weights.write_text(merged_table(
-            args.build_weights.read_text(encoding="utf-8"),
-            {k: (s, None) for k, (s, _) in builds_t.items()},
-            {k: built_at for k, (_, built_at) in builds_t.items()}), encoding="utf-8")
-        print(f"nondefault-legs: {len(legs_t)} leg and {len(builds_t)} build time(s) written")
-        return 0
+        return refresh(args.logs, args.weights, args.build_weights)
     if args.shards < 1 or not 0 <= args.shard < args.shards:
         print("nondefault-tests: FAIL -- the shard is not one of a positive count", file=sys.stderr)
         return 2
@@ -1854,7 +1892,7 @@ def main(argv: list[str]) -> int:
                 args.times.write_text("", encoding="utf-8")
             return shard_run(keys, owner, args.shard, weights, short,
                              lambda order: drive_keys(args.repo, args.target, args.slots, order,
-                                                      args.times))
+                                                      args.times, args.timed_tier))
         except (OSError, RuntimeError) as err:
             print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
             return 1

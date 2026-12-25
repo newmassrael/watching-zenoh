@@ -1332,6 +1332,8 @@ fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
                 compression: CompressionAcceptState(false),
                 patch: PatchAcceptState(None),
                 region: RegionAcceptState::default(),
+                #[cfg(feature = "static-key-ids")]
+                key_table: wz_session_core::accept_state::KeyTableAcceptState(false),
             },
             multilink: MultilinkAcceptState::default(),
         },

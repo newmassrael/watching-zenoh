@@ -354,7 +354,7 @@ change a site's size (2.4).
 
 **C6 RAM.**
 - Measurement: the 12-02 RAM ruler, static (`.data` + `.bss`) + peak heap + peak stack under the
-  parity workload, and `crates/wz-capi-pico/tests/region_pages.rs`'s `grown_kib` at `open`, at
+  parity workload, and `crates/wz-capi-pico/tests/system/files/region_pages.rs`'s `grown_kib` at `open`, at
   `one-face` and at `max-faces`, at the zenoh-pico preset's limits.
 - Pass, each step, at-open: `grown_kib` at `open` never rises.
 - Pass, each step, on-use: `grown_kib` at `open` stays at most 52, the reading of `786649378e`.

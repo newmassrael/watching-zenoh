@@ -7,9 +7,63 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::net::UdpSocket;
 
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
+use wz_host_test_support::stall::until;
+use wz_runtime_coop::udp_link::DatagramSocket;
+use wz_runtime_posix::host;
 use wz_runtime_posix::multicast::bind_scout_group;
-use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::scouting::ScoutMembers;
+
+/// The window of `group`'s socket on `port` alone, which asks.
+fn listening(group: IpAddr, port: u16) -> ScoutMembers<host::UdpSocket> {
+    let joined = bind_scout_group::<host::UdpSocket>(group, port).expect("the group's socket");
+    ScoutMembers::empty().listening_on_group(joined)
+}
+
+/// The next datagram `members` read.
+fn next(members: &mut ScoutMembers<host::UdpSocket>, what: &str) -> Vec<u8> {
+    until(what, || {
+        let mut seen = None;
+        members.drain(&mut [0u8; 64], |datagram| seen = Some(datagram.to_vec()));
+        seen
+    })
+}
+
+/// A window's group socket is handed the Scout the window itself sent and what a stranger sends to
+/// the group, and nothing of another group on the same port: the other group's socket has its
+/// datagram before the window asks, so a socket that hears both groups would read that one first.
+/// Turned red by a socket that joins another group than the one it is told, or that asks a group
+/// its own host does not hear.
+#[test]
+fn a_group_socket_hears_its_own_scout_and_a_stranger_and_no_other_group() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_group_socket_hears_its_own_scout_and_a_stranger_and_no_other_group),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let probe =
+        host::UdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).expect("a port");
+    let port = probe.local().port();
+    let asked = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 79));
+    let other = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 80));
+    let mut window = listening(asked, port);
+    let mut elsewhere = listening(other, port);
+    let stranger = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a sending socket");
+
+    stranger
+        .send_to(b"elsewhere", (other, port))
+        .expect("sent to the other group");
+    assert_eq!(next(&mut elsewhere, "the other group's"), b"elsewhere");
+
+    assert!(window.send(b"scout"), "the window asks its group");
+    assert_eq!(next(&mut window, "the window's own Scout"), b"scout");
+    stranger
+        .send_to(b"answer", (asked, port))
+        .expect("sent to the group");
+    assert_eq!(next(&mut window, "the stranger's answer"), b"answer");
+}
 
 /// A window's group socket reads its group and not a datagram sent to the host's address on its
 /// port, which a socket bound to its group is never handed. The host's address on that port is
@@ -17,6 +71,7 @@ use wz_runtime_posix::scouting::ScoutMembers;
 /// delivered before the second was sent: the group's socket, read after the second came, holds that
 /// one alone. Turned red by a group socket bound to the wildcard, whose bind the held port refuses.
 /// CONTROL: the datagram sent to the group is read.
+#[cfg(unix)]
 #[test]
 fn a_group_socket_reads_its_group_and_not_a_datagram_sent_to_the_host() {
     if enter_network(
@@ -30,8 +85,7 @@ fn a_group_socket_reads_its_group_and_not_a_datagram_sent_to_the_host() {
     let hosts = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("the host's address");
     let at = hosts.local_addr().expect("its port");
     let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78));
-    let joined = bind_scout_group::<PosixUdpSocket>(group, at.port()).expect("the group's socket");
-    let mut members = ScoutMembers::empty().listening_on_group(joined);
+    let mut members = listening(group, at.port());
     assert_eq!(members.askers(), 1, "the group's socket, alone, which asks");
 
     let sender = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a sending socket");

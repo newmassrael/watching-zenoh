@@ -21,7 +21,7 @@ again, or ran its interop lanes with no oracle.
 A store per machine holds what was built, keyed by what determines it:
 
     <store>/zenohd/<version>/src                      the clone of the pinned tag
-    <store>/zenohd/<version>/build/<oracle>           cargo's target dir, per oracle
+    <store>/zenohd/<version>/build/<oracle>           cargo's target dir, per oracle, until it is published
     <store>/zenohd/<version>/products/<oracle>-<recipe>  the installed oracle
 
 `<recipe>` is the digest of what decides the content of an oracle directory
@@ -53,6 +53,12 @@ under the same rule.
   so the store cannot hold what the gate would call STALE. A product is
   published by renaming a complete staging directory, so a reader sees a whole
   product or none.
+* A build directory is there only while its oracle has no product. The recipe
+  copies every file it names out of it, nothing kept points into it, and the
+  one use it has after that is another recipe's build, which a store makes once
+  in weeks; five of them held 6.7 GB beside 0.9 GB of products. A build that
+  failed keeps its own, and the next one goes on from it. Publishing removes
+  it, and materializing one that an earlier build left, when no build runs.
 * Materializing never builds and never reaches the network. It replaces each
   file with `os.replace`, so a process already running an oracle keeps the
   inode it opened, and it writes the key file last, so an interrupted copy is
@@ -183,18 +189,31 @@ def locked(path: pathlib.Path, said: str, log, wait):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+@contextlib.contextmanager
+def tried(path: pathlib.Path):
+    """Holds the lock of `path` if it is free now, and yields whether it does. A host without flock is
+    told that it is not free."""
+    with open(path, "a+", encoding="utf-8") as handle:
+        try:
+            if fcntl is not None:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield fcntl is not None
+        finally:
+            if fcntl is not None:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def lock_held(path: pathlib.Path) -> bool:
     """Whether another open of `path` holds its lock, asked by a selftest: flock's locks belong to an
     open file, so a second open in this process is refused while `locked` holds the first."""
     if not path.exists():
         return False
-    with open(path, "a+", encoding="utf-8") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(handle, fcntl.LOCK_UN)
-        return False
+    with tried(path) as free:
+        return not free
 
 
 def native_argv(argv: list[str], system: str, which) -> list[str]:
@@ -309,6 +328,28 @@ def _write_key(directory: pathlib.Path, key: str) -> None:
     os.replace(tmp, directory / KEY_FILE)
 
 
+def drop_build(layout: Layout, oracle: str) -> None:
+    """Remove the build directory of `oracle`, under the build's lock. It is renamed first, so one half
+    removed is never taken for cargo's by a later build, and is removed by the next call."""
+    place = layout.build(oracle)
+    retired = place.with_name(f".retired.{place.name}")
+    if place.is_dir():
+        shutil.rmtree(retired, ignore_errors=True)
+        os.replace(place, retired)
+    shutil.rmtree(retired, ignore_errors=True)
+
+
+def drop_left_build(layout: Layout, oracle: str) -> None:
+    """Remove the build directory an earlier build left of an `oracle` the store holds, unless a build
+    runs. A store that cannot be written keeps it."""
+    place = layout.build(oracle)
+    if not place.is_dir() and not place.with_name(f".retired.{place.name}").is_dir():
+        return
+    with contextlib.suppress(OSError), tried(layout.lock) as free:
+        if free:
+            drop_build(layout, oracle)
+
+
 def materialize_oracle(root: pathlib.Path, layout: Layout, oracle: str) -> str:
     """Make `root/oracle` the store's product. Returns CURRENT, COPIED, KEPT (the store holds none and
     the tree's own copy, whole at this key, answers at the pin) or ABSENT."""
@@ -319,6 +360,7 @@ def materialize_oracle(root: pathlib.Path, layout: Layout, oracle: str) -> str:
         # The binary is asked, and not the key alone: a cache keeps what it was given under any name.
         kept = _read(target / KEY_FILE) == key and g.inspect(root, oracle, layout.version).verdict == g.MATCH
         return "KEPT" if kept else "ABSENT"
+    drop_left_build(layout, oracle)
     wanted = _files(product)
     if (
         _read(target / KEY_FILE) == key
@@ -381,6 +423,7 @@ def publish(layout: Layout, oracle: str, staging: pathlib.Path) -> str:
         os.replace(product, retired)
         shutil.rmtree(retired, ignore_errors=True)
     os.replace(staging, product)
+    drop_build(layout, oracle)
     prune(layout, oracle)
     return ""
 
@@ -598,6 +641,34 @@ def selftest() -> int:
             "a file written in place at the same size was taken for current",
         )
         expect(damaged.read_text() == "so", "a damaged file was not restored")
+
+        # Red if a build directory outlives its product: published, or left by an earlier build, or half removed
+        # by a process that died. Red too if one is taken while a build runs, or while its oracle has no product.
+        def left(at: Layout, oracle: str = target) -> pathlib.Path:
+            made = at.build(oracle) / "release" / "zenohd"
+            made.parent.mkdir(parents=True)
+            made.write_text("built")
+            return at.build(oracle)
+
+        built = left(layout)
+        off = stage("zenohd v1211779c built with rustc 1.97.1")
+        publish(layout, target, off)
+        shutil.rmtree(off, ignore_errors=True)
+        expect(built.is_dir(), "a build whose oracle was refused lost what the next one goes on from")
+        beside = left(layout, "target/zenohd-shm")
+        publish(layout, target, stage("zenohd v9.9.9 built with rustc 1.97.1"))
+        expect(not built.exists() and beside.is_dir(), "publishing kept the build directory, or took another oracle's")
+        expect(materialize_oracle(root, layout, "target/zenohd-shm") == "ABSENT" and beside.is_dir(),
+               "the build directory of an oracle with no product was removed")
+        left(layout)
+        with locked(layout.lock, "", failures.append, failures.append):
+            materialize_oracle(root, layout, target)
+            expect(built.is_dir(), "a build directory was removed while a build held the lock")
+        materialize_oracle(root, layout, target)
+        expect(not built.exists() and not lock_held(layout.lock), "a build directory left by an earlier build was kept")
+        half = left(layout).rename(built.with_name(f".retired.{built.name}"))
+        materialize_oracle(root, layout, target)
+        expect(not half.exists(), "a build directory half removed was kept")
 
         # Another recipe is another key: the materialized copy is not current for it.
         other = keyed(store, "fedcba9876543210")
