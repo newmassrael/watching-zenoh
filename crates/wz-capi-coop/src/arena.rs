@@ -6705,7 +6705,7 @@ mod tests {
 
         let mut plan = empty_plan();
         plan.transport.links = Count(3);
-        plan.transport.udp_ports = 2;
+        plan.transport.udp_ports = Count(2);
         plan.holding_cells(48).expect("the cells fit");
         assert_eq!(plan.rows().next().map(|row| row.count), Some(5));
         let rows = plan.transport().link_rows();
@@ -6742,7 +6742,7 @@ mod tests {
     fn a_plan_whose_links_lie_in_their_rows_lays_out_the_ports_cells_alone() {
         let mut plan = empty_plan();
         plan.transport.links = Count(3);
-        plan.transport.udp_ports = 2;
+        plan.transport.udp_ports = Count(2);
         plan.lay_cells(48, true);
         assert_eq!(plan.rows().next().map(|row| row.count), Some(2));
         let rows = plan.transport().link_rows();
