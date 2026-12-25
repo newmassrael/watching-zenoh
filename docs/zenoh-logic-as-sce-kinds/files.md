@@ -37,6 +37,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ap-demo/src/coop_mesh.rs` | S10 | |
 | `crates/wz-ap-demo/src/coop_storage_host.rs` | S10 | |
 | `crates/wz-ap-demo/src/flags.rs` | S10 | |
+| `crates/wz-ap-demo/src/group_join.rs` | S10 | |
 | `crates/wz-ap-demo/src/main.rs` | S10 | |
 | `crates/wz-ap-demo/src/runner.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions.rs` | S10 | |

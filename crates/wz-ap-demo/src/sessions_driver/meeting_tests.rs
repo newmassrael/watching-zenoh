@@ -732,7 +732,8 @@ fn a_late_subscriber_is_given_the_cached_history() {
 }
 
 /// A session that views a group reports the member the other session joins it with, and the view
-/// that member makes. The group is the tokio engine's alone.
+/// that member makes. Turned red by a role that joins another group or as another member, or by a
+/// size that is reached and not said.
 #[cfg(feature = "group")]
 #[test]
 fn a_viewer_sees_the_member_another_session_joins() {
@@ -742,8 +743,9 @@ fn a_viewer_sees_the_member_another_session_joins() {
         r#"{ role: "group_member", group: "drv/g", member_id: "member-b", lease_ms: 60000,
              after_ms: 100 }"#,
     );
-    let met = on_tokio(&meeting);
-    judged("the tokio engine", &met, |met| {
+    on_each_engine(&meeting, |met| {
+        met.dialling
+            .said(1, "DRIVER group_member joined group=drv/g member=member-b");
         met.listening
             .said(1, "DRIVER group_view joined group=drv/g member=viewer");
         met.listening
@@ -752,6 +754,27 @@ fn a_viewer_sees_the_member_another_session_joins() {
             .said(1, "DRIVER group_view view size=2 members=member-b,viewer");
         met.listening
             .said(1, "DRIVER group_view view reached size=2");
+        met.listening.said(0, "DRIVER group_view view timed out");
+    });
+}
+
+/// A view no member brings to the size it waits for is said once to have stayed short, with what
+/// it holds, and a role that joins a group whose id is no plain key says so and joins none.
+#[cfg(feature = "group")]
+#[test]
+fn a_view_that_stays_short_and_a_join_that_is_refused_are_said() {
+    let meeting = Meeting::of(
+        r#"{ role: "group_view", group: "drv/g", member_id: "viewer", size: 2,
+             timeout_ms: 300 }"#,
+        r#"{ role: "group_member", group: "drv/*", member_id: "member-b" }"#,
+    );
+    on_each_engine(&meeting, |met| {
+        met.dialling
+            .said(1, "DRIVER group_member refused group=drv/*: ");
+        met.dialling.said(0, "DRIVER group_member joined");
+        met.listening
+            .said(1, "DRIVER group_view view timed out size=2 have=1");
+        met.listening.said(0, "DRIVER group_view view reached");
     });
 }
 

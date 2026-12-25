@@ -57,7 +57,7 @@ const ROLE_BITS: [(&str, u8); 3] = [("router", 0b001), ("peer", 0b010), ("client
 
 const WHAT_EXPECTED: &str = "expected a comma-separated list of router, peer or client";
 
-pub(crate) static ROLE: RoleDef = RoleDef::gated_played_by(
+pub(crate) static ROLE: RoleDef = RoleDef::gated(
     "scout",
     &[
         KeyDef::optional("what", KeyKind::Text),

@@ -225,12 +225,11 @@ impl BuildCapabilities {
         Self::of_this_build()
     }
 
-    /// The same build on the cooperative engine: the roles it plays there, and the links the
-    /// zenoh crate carries ([`coop_schemes`]).
+    /// The same build on the cooperative engine: the links are the zenoh crate's
+    /// ([`coop_schemes`]).
     #[cfg(feature = "engine-coop")]
     fn on_the_cooperative_engine(self) -> Self {
         BuildCapabilities {
-            driver_roles: crate::sessions_driver::coop_words(),
             schemes: coop_schemes(wz::zenoh_family::zenoh::FEATURES),
             coop_engine: true,
             ..self
@@ -478,11 +477,6 @@ impl SessionsPlan {
                 }
                 let role = crate::sessions_driver::find(entry.word);
                 let why = match role.and_then(|r| r.feature) {
-                    _ if caps.coop_engine && role.is_some_and(|r| r.available) => format!(
-                        "the `{}` role is not carried on the cooperative engine \
-                         (--coop-engine): it reaches past what the two engines share",
-                        entry.word
-                    ),
                     Some(feature) => format!(
                         "the `{}` role needs the `{feature}` build feature (build: cargo \
                          build -p wz-ap-demo --features {feature})",
@@ -1422,15 +1416,14 @@ mod reader_tests {
         assert!(judge_sessions_document("not json5 {", &everything).is_err());
     }
 
-    /// The sessions the tests below run on the cooperative engine: a client with a role the
-    /// engine is given and one it is not, a listener on port 0 that answers Scouts,
+    /// The sessions the tests below run on the cooperative engine: a client that plays a role, a
+    /// listener on port 0 that answers Scouts,
     /// a listener on a named port, and a group held to a policy.
     const ON_COOP: &str = r#"{
         sessions: [
             { name: "a", mode: "client", transport: "unicast",
               connect: { endpoints: ["tcp/127.0.0.1:7447"] },
-              driver: [ { role: "subscribe", key: "d/**" },
-                        { role: "pull", key: "d/p", period_ms: 10 } ] },
+              driver: [ { role: "pull", key: "d/p", period_ms: 10 } ] },
             { name: "b", mode: "peer", transport: "unicast",
               listen: { endpoints: ["tcp/127.0.0.1:0"] },
               scouting: { multicast: { listen: true } } },
@@ -1445,14 +1438,13 @@ mod reader_tests {
     fn coop_caps() -> BuildCapabilities {
         BuildCapabilities {
             coop_engine: true,
-            driver_roles: vec!["publish", "put", "delete", "subscribe", "get", "answer"],
             schemes: vec!["tcp"],
             ..caps(true, true)
         }
     }
 
     /// On the cooperative engine a document is refused, by key path, for each thing that engine
-    /// does not carry and for nothing else: a role it is not given, a group and its policy, each
+    /// does not carry and for nothing else: a group and its policy, each
     /// once and in the engine's words. Turned red by a refusal missing, one said twice (the tokio
     /// build's feature sentence beside the engine's), or a carried role, a named port, port 0 or
     /// answering Scouts refused: the engine lists the port the host chose and answers on the
@@ -1471,11 +1463,7 @@ mod reader_tests {
             .collect();
         assert_eq!(
             paths,
-            vec![
-                "sessions[0].driver[1].role",
-                "sessions[3].access",
-                "sessions[3].transport",
-            ],
+            vec!["sessions[3].access", "sessions[3].transport",],
             "{got:#?}"
         );
         assert!(

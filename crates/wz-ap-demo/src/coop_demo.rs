@@ -33,6 +33,8 @@ use zenoh::{Config, Session, Wait};
 use crate::advanced_lines::{self, SubscriberAsked};
 #[cfg(feature = "advanced")]
 use crate::args::AdvancedPublishSpec;
+#[cfg(feature = "group")]
+use crate::args::GroupJoinSpec;
 use crate::args::{
     DeclareEmitSpec, LivelinessGetSpec, NodeTimestamping, PublisherSpec, PushOperation,
     QueryEmitSpec, QueryRoleSpec, QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec,
@@ -118,13 +120,9 @@ impl CoopRun {
             .as_ref()
             .map(publisher_refused)
             .unwrap_or_default();
-        let mut refuse = |asked: bool, flag: &'static str| {
-            if asked {
-                refused.push(flag);
-            }
-        };
-        refuse(self.declare.group_join.is_some(), "--group-join");
-        refuse(!tuning_is_carried(&self.tuning), TUNING_NOT_CARRIED);
+        if !tuning_is_carried(&self.tuning) {
+            refused.push(TUNING_NOT_CARRIED);
+        }
         refused
     }
 }
@@ -570,10 +568,10 @@ impl<'a> RoleAsks<'a> {
         members.extend(scouting_members(self.answers, self.lookup));
         #[cfg(feature = "zenoh-config")]
         if let Some(south) = self.south {
-            members.push((
-                "gateway/south",
-                wz::runtime_tokio::zenoh_config::gateway_south_json(south),
-            ));
+            // Stated as the `gateway` block, which upstream's configuration reads whole: it has no
+            // key below it.
+            let south = wz::runtime_tokio::zenoh_config::gateway_south_json(south);
+            members.push(("gateway", format!("{{ south: {south} }}")));
         }
         if let Some(aggregation) = self.aggregation {
             members.extend(aggregation_members(aggregation));
@@ -963,6 +961,17 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         }
         None
     };
+    #[cfg(feature = "group")]
+    let group_joining = declare
+        .group_join
+        .map(|spec| ZRuntime::Application.spawn(join_group(session.clone(), spec)));
+    #[cfg(not(feature = "group"))]
+    let group_joining: Option<tokio::task::JoinHandle<()>> = {
+        if let Some(spec) = &declare.group_join {
+            log::warn!("{}", crate::group_join::inert(spec));
+        }
+        None
+    };
 
     let shutdown = crate::shutdown::shutdown_signal();
     tokio::pin!(shutdown);
@@ -1010,12 +1019,14 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             }
         }
     }
-    // The advanced publisher goes with its task, before the session it is declared on closes.
+    // The advanced publisher and the group's member go with their tasks, before the session they are
+    // declared on closes.
     for task in [
         publishing,
         asking,
         asking_liveliness,
         advanced_publishing,
+        group_joining,
         matching_polling,
         late_liveliness,
     ]
@@ -1494,6 +1505,20 @@ async fn publish(session: Arc<Session>, spec: PublisherSpec, long_lived: bool) {
         idx += 1;
         tokio::time::sleep(BURST_INTERVAL).await;
     }
+}
+
+/// Join the group of `spec` once the session reaches a node, and hold the membership until the run
+/// ends ([`crate::group_join`]).
+#[cfg(feature = "group")]
+async fn join_group(session: Arc<Session>, spec: GroupJoinSpec) {
+    if !reached(&session).await {
+        log::warn!(
+            "wz-ap-demo: group_join gave up waiting for the session to reach a node after {}ms",
+            REACH_TIMEOUT.as_millis()
+        );
+        return;
+    }
+    crate::group_join::group_join(session.as_ref(), &spec, crate::group_join::logged).await;
 }
 
 /// The advanced subscriber `--advanced-subscribe` asks, by zenoh-ext over the session, with the
@@ -2060,15 +2085,11 @@ mod tests {
     }
 
     /// The partition a dialler states reaches `gateway/south` as the reader of the key reads it
-    /// back, and one that states none keeps upstream's preset. Turned red by the flag not read
+    /// back, and one that states none keeps upstream's block. Turned red by the flag not read
     /// into `RoleAsks`, or written under another key.
     #[cfg(feature = "zenoh-config")]
     #[test]
     fn a_diallers_partition_reaches_the_configuration() {
-        let partition = |text: &str| {
-            let value = wz::runtime_tokio::json5::parse(text).expect("a JSON value");
-            wz::runtime_tokio::zenoh_config::gateway_south_of(&value).expect("a partition")
-        };
         let connect = ["tcp/127.0.0.1:7447".to_owned()];
         let south = |role: &Role| {
             let config = config_of(
@@ -2081,15 +2102,20 @@ mod tests {
                 None,
             )
             .expect("configures");
-            read(&config, "gateway/south")
+            let gateway = wz::runtime_tokio::json5::parse(&read(&config, "gateway"));
+            let gateway = gateway.expect("a JSON value");
+            wz::runtime_tokio::zenoh_config::gateway_south_of(gateway.get("south").expect("a key"))
+                .expect("a partition")
         };
-        let auto = dialler(None, false, false, false);
         assert_eq!(
-            south(&auto),
-            Config::default().get_json("gateway/south").expect("a key")
+            south(&dialler(None, false, false, false)),
+            SouthPartition::Auto
         );
 
-        let kept = partition(r#"[{ filters: [{ region_names: ["cell"] }] }]"#);
+        let kept =
+            wz::runtime_tokio::json5::parse(r#"[{ filters: [{ region_names: ["cell"] }] }]"#);
+        let kept = wz::runtime_tokio::zenoh_config::gateway_south_of(&kept.expect("JSON5"))
+            .expect("a partition");
         let mut parted = dialler(None, false, false, false);
         if let Role::Initiator {
             south_partition, ..
@@ -2097,7 +2123,7 @@ mod tests {
         {
             south_partition.clone_from(&kept);
         }
-        assert_eq!(partition(&south(&parted)), kept);
+        assert_eq!(south(&parted), kept);
     }
 
     /// The aggregates of each side reach the list of that side, and a side that names none keeps
@@ -2851,7 +2877,7 @@ mod tests {
     #[cfg(coop_sessions)]
     mod met {
         use super::*;
-        #[cfg(feature = "advanced")]
+        #[cfg(any(feature = "advanced", feature = "group"))]
         use std::cell::RefCell;
         use wz_runtime_tokio_test_support::seeds::each_seed;
         use zenoh::test_support::{Node, World};
@@ -2986,6 +3012,88 @@ mod tests {
                 ];
                 expected.extend((2..5).map(sample));
                 assert_eq!(*heard.lock().expect("no line was half said"), expected);
+            });
+        }
+
+        /// A run that joined a group prints the join with the view of its one member, and the view
+        /// a member that joins after it makes, its leader the greater of the two ids; one whose
+        /// group is no plain key prints the refusal and joins none. Turned red by a join on
+        /// another key, a change that is not printed, or a leader that is not the view's.
+        #[cfg(feature = "group")]
+        #[test]
+        fn a_member_that_joins_is_in_the_view_the_run_prints() {
+            let asks = |group: &str, member_id: &str| GroupJoinSpec {
+                group: group.to_owned(),
+                member_id: member_id.to_owned(),
+                lease_secs: None,
+            };
+            let time = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .expect("a runtime of this thread");
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let [listener, dialler] = listener_and_dialler(&world);
+                let [first, second, refused] = [(); 3].map(|()| RefCell::new(Vec::new()));
+                let says = |said: &RefCell<Vec<String>>, line: &str| {
+                    said.borrow_mut().push(line.to_owned());
+                };
+                time.block_on(async {
+                    let (first_ask, second_ask) = (asks("demo/g", "a"), asks("demo/g", "b"));
+                    let turned = async {
+                        for _ in 0..20 {
+                            world.turns_to_rest();
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    };
+                    let joins_after = async {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        crate::group_join::group_join(&*dialler, &second_ask, |_, line| {
+                            says(&second, line);
+                        })
+                        .await;
+                    };
+                    tokio::select! {
+                        () = crate::group_join::group_join(&*listener, &first_ask, |_, line| {
+                            says(&first, line);
+                        }) => panic!("the first membership ended"),
+                        () = joins_after => panic!("the second membership ended"),
+                        () = turned => {}
+                    }
+                    crate::group_join::group_join(
+                        &*listener,
+                        &asks("demo/*", "a"),
+                        |level, line| {
+                            assert_eq!(level, log::Level::Warn);
+                            says(&refused, line);
+                        },
+                    )
+                    .await;
+                });
+                assert_eq!(
+                    *first.borrow(),
+                    [
+                        "wz-ap-demo: JOINED GROUP group='demo/g' member_id='a' \
+                         lease_secs=None view_size=1",
+                        "wz-ap-demo: GROUP VIEW event=Join mid='b' size=2 leader='b' \
+                         members=[a,b]",
+                    ]
+                );
+                assert_eq!(
+                    second.borrow()[0],
+                    "wz-ap-demo: JOINED GROUP group='demo/g' member_id='b' lease_secs=None \
+                     view_size=1"
+                );
+                let refused = refused.borrow();
+                assert_eq!(refused.len(), 1);
+                assert!(
+                    refused[0].starts_with(
+                        "wz-ap-demo: GROUP JOIN rejected group='demo/*' member_id='a': "
+                    ),
+                    "{}",
+                    refused[0]
+                );
             });
         }
 
