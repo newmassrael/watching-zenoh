@@ -87,7 +87,8 @@ where the ratchet's rows are: a row `raised`, with its reason and owner, at a co
 unit red with the landing it came in by, found by halving the landings between, each reading a pair with the same
 tip; what that cell's functions moved by stands above the last line, the largest first (functions.tsv of the
 run). The unit says too how many lines the library is written in at both ends, tests and comments left out
-(`code_lines`), and its last line is the whole of it in one sentence.
+(`code_lines`), and its last line is the whole of it in one sentence: what that has no room for is left out whole, and it
+ends with the file that holds every function of the cells that rose (`RISEN`), which bx brings back with the run.
 
 ## Goals
 
@@ -133,6 +134,7 @@ import contextlib
 import fcntl
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -161,7 +163,7 @@ import postsubmit_forms as turns  # noqa: E402
 import rust_comments  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree  # noqa: E402
 from red_life import git  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
@@ -187,7 +189,7 @@ JOURNAL = "landings.jsonl"
 BUILT_FROM = (
     "crates/", "out/", "vendor/", "third-party/", "configs/", ".cargo/", "rust-toolchain.toml",
     "deploy/wz-config.toml", "scripts/lib/capability_cost_gate.py", "scripts/lib/build_normalization.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py",
 )
 #: How many landings a run looks back over.
 DEPTH = 400
@@ -206,9 +208,11 @@ COUNTS_RECIPE = tuple(path for path in BUILT_FROM if path not in ("crates/", "ou
 COUNTS_LAST = "target/pico-compare/opcount-last"
 #: The tools a run of the counts needs, as `[commands.pico-opcount]` of bx.toml names them.
 COUNTS_NEEDS = ("valgrind", "callgrind_annotate", "cmake", "cc")
-#: The most bytes of a unit's last line, which bx keeps with a verdict and the queue's table shows.
-SAID_MOST = 300
-#: How many functions that sentence names of a cell, and what of a function's path is not its own name.
+#: Where a unit leaves every function of the cells that rose, which its last line has no room for.
+RISEN = "target/pico-compare/{}.tsv"
+#: The most characters of a unit's last line, which bx keeps with a verdict and the queue's table shows.
+SAID_MOST = turns.gate_turn.SAID_CHARS
+#: The most functions that sentence names of a cell, and what of a function's path is not its own name.
 MOST_SAID = 4
 _GENERICS = re.compile(r"<[^<>]*>")
 _OWN_NAME = re.compile(r"(?!h[0-9a-f]{16}$)[A-Za-z_]\w*")
@@ -1419,7 +1423,7 @@ def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
             continue
         out.append({"name": unit, "stamp": stamp, "commit": True, "cache": False, "needs": list(COUNTS_NEEDS),
                     "argv": ["python3", "scripts/lib/perf_landings.py", "--count-unit", unit, "--since", base],
-                    "parallelism": 8, "mem_gb": 8, "secs": 900, "unmeasured_status": [EXIT_USAGE, EXIT_UNREAD],
+                    "artifacts": [RISEN.format(unit)], "parallelism": 8, "mem_gb": 8, "secs": 900, "unmeasured_status": [EXIT_USAGE, EXIT_UNREAD],
                     "broke": "an operation of the pico C library executes more instructions, and no row says why"})
     return out
 
@@ -1517,8 +1521,8 @@ def by_function(key: str, moves: dict[str, tuple[float, float]]) -> list[str]:
     return out + ([f"{key} {rest:+10.1f}  in the {len(order) - FUNCTIONS_NAMED} others"] if len(order) > FUNCTIONS_NAMED else [])
 
 
-def moved_most(moves: dict[str, tuple[float, float]]) -> str:
-    """The functions a cell moved most by, for its one sentence: each by its own name, and the others' sum. A cell's rise is no
+def moved_most(moves: dict[str, tuple[float, float]], most: int = MOST_SAID) -> str:
+    """The `most` functions a cell moved most by, for its one sentence: each by its own name, and the others' sum. A cell's rise is no
     landing's where the functions that wait are all that rose, and the queue keeps of a red unit its last line alone."""
     sums: dict[str, float] = {}
     for name, (was, now) in moves.items():
@@ -1528,8 +1532,8 @@ def moved_most(moves: dict[str, tuple[float, float]]) -> str:
     order = sorted((own for own, by in sums.items() if abs(by) >= opcount_waits.LEAST_OWN), key=lambda own: (-abs(sums[own]), own))
     if not order:
         return " (no count by function)"
-    named = [f"{own} {sums[own]:+.1f}" for own in order[:MOST_SAID]]
-    rest = order[MOST_SAID:]
+    named = [f"{own} {sums[own]:+.1f}" for own in order[:most]]
+    rest = order[most:]
     return f" ({', '.join(named + ([f'{len(rest)} others {sum(sums[own] for own in rest):+.1f}'] if rest else []))})"
 
 
@@ -1549,14 +1553,63 @@ def landing_said(root: Path, landing: str, paths: tuple[str, ...]) -> str:
     return f'{landing[:12]}{item} "{subject_of(root, landing, paths)}"'
 
 
+class Rise(NamedTuple):
+    """A cell that rose: by how much, what its functions took before and after, and the landings it came in by, as whoever
+    owes for one knows it and by their commits alone."""
+
+    cell: str
+    by: float
+    moves: dict[str, tuple[float, float]]
+    landings: str
+    commits: str
+
+
+def sentence(head: str, rises: list[Rise], most: int | None = None) -> str:
+    """`head` and the cells that rose, in `most` characters. What has no room is left out whole and never cut: the words of
+    the landings, then their commits, then functions, which the others' sum takes in, and cells last, which are counted."""
+    def of(cells: list[Rise], functions: int, landings: Callable[[Rise], str]) -> str:
+        said = "; ".join(f"{rise.cell} {rise.by:+.1f}{moved_most(rise.moves, functions) if functions else ''}" for rise in cells)
+        # Every cell with its functions before any landing.
+        by = [(rise.cell, landings(rise)) for rise in cells if landings(rise)]
+        said += "".join(f"; {cell} by {words}" for cell, words in by) if len(cells) > 1 else "".join(f" by {words}" for _, words in by)
+        return "; ".join(part for part in (said, f"+{len(rises) - len(cells)} more cell(s)" if len(cells) < len(rises) else "") if part)
+
+    ways = itertools.chain(((rises, MOST_SAID, lambda rise: rise.landings), (rises, MOST_SAID, lambda rise: rise.commits)),
+                           ((rises, functions, lambda _: "") for functions in range(MOST_SAID, -1, -1)),
+                           ((rises[:cells], 0, lambda _: "") for cells in range(len(rises) - 1, -1, -1)))
+    line = head
+    for cells, functions, landings in ways if rises else ():
+        line = f"{head}: {of(cells, functions, landings)}"
+        if most is None or len(line) <= most:
+            break
+    return line
+
+
+def risen(rises: list[Rise]) -> str:
+    """Every function of the cells that rose, the largest move first, as the file `RISEN` holds them."""
+    out = ["cell\tbefore\tafter\tmove\tfunction\n"]
+    for rise in rises:
+        out.append(f"# {rise.cell} {rise.by:+.1f} by {rise.landings}\n")
+        for name, (was, now) in sorted(rise.moves.items(), key=lambda one: (-abs(one[1][1] - one[1][0]), one[0])):
+            if abs(now - was) >= opcount_waits.LEAST_OWN:
+                out.append(f"{rise.cell}\t{was:.1f}\t{now:.1f}\t{now - was:+.1f}\t{name}\n")
+    return "".join(out)
+
+
 class Counted(NamedTuple):
-    """What a pair said: the unit's exit status, a line for each cell that moved or was not read, what the functions of
-    the worse cells moved by, and the sentence of the cells."""
+    """What a pair said: the unit's exit status, a line for each cell that moved or was not read, the counts of the cells, what the
+    functions of the worse ones moved by, and those cells."""
 
     rc: int
     lines: list[str]
-    said: str
+    head: str
     functions: list[str] = []
+    rises: list[Rise] = []
+
+    @property
+    def said(self) -> str:
+        """The sentence of the cells, whole."""
+        return sentence(self.head, self.rises)
 
 
 def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[str, dict], paths: set[str]) -> Counted:
@@ -1588,7 +1641,7 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
             raise Unread(f"the pair of {commit[:12]} and {tip[:12]} did not measure {key}")
         return row(got[key].base_ir)
 
-    unread, rose, why_rose, functions = len(cells) - len(states), 0, [], []
+    unread, rises, functions = len(cells) - len(states), [], []
     for key in worse:
         start, before, after = base, row(cells[key].base_ir), row(cells[key].ir)
         at = explained_from(root, rows.get(key, {}), base, tip)
@@ -1603,7 +1656,6 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
             if moved(before, after) != WORSE:
                 lines.append(f"{said}: {rows[key]['raised']['reason']} ({rows[key]['raised']['owner']})")
                 continue
-        rose += 1
         landings = [c for c in git(root, "rev-list", "--first-parent", "--reverse", f"{start}..{tip}").split()
                     if any(path in paths for path in changed(root, c))]
         steps = [step for step in stretches([start, *landings], before, after, lambda c, key=key: figure(key, c))
@@ -1611,20 +1663,12 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
         by = [(landing_said(root, step.end, tuple(sorted(paths))) if step.whole
                else f"a landing after {step.start[:12]}, up to {step.end[:12]}") for step in steps]
         by = by or [f"no landing after {start[:12]}"]
-        why_rose.append((key, f"{after.point - before.point:+.1f}{moved_most(moves.get(key, {}))}", ", ".join(by)))
+        commits = [step.end[:12] if step.whole else f"{step.start[:12]}..{step.end[:12]}" for step in steps]
+        rises.append(Rise(key, after.point - before.point, moves.get(key, {}), ", ".join(by), ", ".join(commits)))
         lines.append(f"{said}: more, by {', '.join(by)}")
         functions += by_function(key, moves.get(key, {}))
-    # Every cell with its functions before any landing, whose words are long: the sentence is cut at its end.
-    said = "; ".join(f"{key} {rise}" for key, rise, _ in why_rose)
-    said += "".join(f"; {key} by {by}" for key, _, by in why_rose) if len(why_rose) > 1 else "".join(f" by {by}" for _, _, by in why_rose)
-    said = f"{rose} cell(s) worse, {len(better)} better, {unread} not measured" + (f": {said}" if said else "")
-    return Counted(EXIT_ROSE if rose else EXIT_UNREAD if unread else EXIT_OK, lines, said, functions)
-
-
-def cut(text: str, most: int) -> str:
-    """`text` in at most `most` bytes, with dots where it was longer."""
-    raw = text.encode()
-    return text if len(raw) <= most else raw[:most - 3].decode("utf-8", "ignore") + "..."
+    head = f"{len(rises)} cell(s) worse, {len(better)} better, {unread} not measured"
+    return Counted(EXIT_ROSE if rises else EXIT_UNREAD if unread else EXIT_OK, lines, head, functions, rises)
 
 
 def cmd_count_unit(root: Path, unit: str, since: str, read_pair: Callable[[Path, str], CountPair]) -> int:
@@ -1649,7 +1693,15 @@ def cmd_count_unit(root: Path, unit: str, since: str, read_pair: Callable[[Path,
     # Last but the sentence: of a red unit the queue keeps the end of what it printed.
     for line in got.functions:
         print(f"  {line}")
-    print(cut(f"{unit} since {base[:12]}: {got.said}", SAID_MOST))
+    head = f"{unit} since {base[:12]}: {got.head}"
+    if not got.rises:
+        print(head)
+        return got.rc
+    place = root / RISEN.format(unit)
+    place.parent.mkdir(parents=True, exist_ok=True)
+    place.write_text(risen(got.rises), encoding="utf-8")
+    end = f"; all in {RISEN.format(unit)}"
+    print(sentence(head, got.rises, SAID_MOST - len(end)) + end)
     return got.rc
 
 
@@ -2067,7 +2119,8 @@ def counts_selftest(expect: Callable[..., None]) -> None:
 
         code, said = unit(pair_of_tip)
         expect("a unit ends with one line of the whole of it, that a verdict can hold", code == EXIT_ROSE and len(said) > 1
-               and said[-1].startswith(f"{COUNT_UNITS[0]} since {first[:12]}: 1 cell(s) worse") and len(said[-1].encode()) <= SAID_MOST
+               and said[-1].startswith(f"{COUNT_UNITS[0]} since {first[:12]}: 1 cell(s) worse") and len(said[-1]) <= SAID_MOST
+               and said[-1].endswith(f"; all in {RISEN.format(COUNT_UNITS[0])}")
                and f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1" in said and said[-2].endswith("  send"), said)
         # Red if a cell's sentence names a function by its path, gives two of one name two places, or says nothing of the rest.
         expect("a cell's sentence names the functions that moved most, by their own names",
@@ -2097,7 +2150,24 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         fx.commit({"docs/x.md": "words again\n"})
         code, said = unit(pair_of_tip, after)
         expect("a pair of one library passes and is not run", code == EXIT_OK and pairs == [] and len(said) == 1 and "the same files" in said[0], said)
-        expect("a line too long is cut at a whole character", cut("\uac00" * 40, 32) == "\uac00" * 9 + "..." and cut("ab", 2) == "ab")
+        # Red if a name, a figure or a commit is cut in two, or what is left out is not the least of it first.
+        two = [Rise("a/op", 9.0, {"m::one": (0.0, 6.0), "m::the_second": (0.0, 3.0)}, 'c1 (item i1) "Why"', "c1"),
+               Rise("the_other/op", 4.0, {"m::six": (1.0, 5.0), "m::near": (1.0, 1.01)}, "c2", "c2")]
+        whole = 'H: a/op +9.0 (one +6.0, the_second +3.0); the_other/op +4.0 (six +4.0); a/op by c1 (item i1) "Why"; the_other/op by c2'
+        lines = [whole, "H: a/op +9.0 (one +6.0, the_second +3.0); the_other/op +4.0 (six +4.0); a/op by c1; the_other/op by c2",
+                 "H: a/op +9.0 (one +6.0, the_second +3.0); the_other/op +4.0 (six +4.0)",
+                 "H: a/op +9.0 (one +6.0, 1 others +3.0); the_other/op +4.0 (six +4.0)",
+                 "H: a/op +9.0; the_other/op +4.0", "H: a/op +9.0; +1 more cell(s)", "H: +2 more cell(s)"]
+        fits = [line for line, longer in zip(lines[1:], lines) if len(line) < len(longer)]
+        expect("a sentence with no room leaves out whole parts, the words of the landings first and cells last",
+               sentence("H", two) == whole and [sentence("H", two, len(line)) for line in fits] == fits and len(fits) == 6
+               and sentence("H", []) == "H", [sentence("H", two, len(line)) for line in fits])
+        expect("the file has every function that moved of every cell that rose", risen(two).splitlines()
+               == ["cell\tbefore\tafter\tmove\tfunction", '# a/op +9.0 by c1 (item i1) "Why"', "a/op\t0.0\t6.0\t+6.0\tm::one",
+                   "a/op\t0.0\t3.0\t+3.0\tm::the_second", "# the_other/op +4.0 by c2", "the_other/op\t1.0\t5.0\t+4.0\tm::six"], risen(two))
+        left = (root / RISEN.format(COUNT_UNITS[0])).read_text(encoding="utf-8").splitlines()
+        expect("a unit that is red leaves that file, and its plan brings it back",
+               left[1].startswith("# put/op +") and left[2].endswith("\tsend") and asked[0]["artifacts"] == [RISEN.format(COUNT_UNITS[0])], (left, asked))
 
         run = Path(tmp) / COUNTS_LAST / "h"
         run.mkdir(parents=True)

@@ -161,6 +161,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402 -- after the path insert
 import platform_surface_matrix as surface  # noqa: E402 -- the reader of cfg attributes and modules
 import row_table  # noqa: E402 -- the table of legs
+from first_error import first_error  # noqa: E402
 import shape_runner  # noqa: E402 -- the runner of a form's unit, and how it says a first error
 from git_tree import Entry, Fixture, GitError, GitTree, MemoryTree, git  # noqa: E402 -- the trees of commits
 
@@ -2268,10 +2269,6 @@ class Ran(NamedTuple):
     logs: dict[str, str]
 
 
-#: The compiler's first error: rustc's `error` or `error[E....]` line, and the line that places it.
-FIRST_ERROR = re.compile(r"^(error(?:\[E\d{4}\])?: .*)$", re.M)
-
-
 def unit_words(units: list[dict]) -> list[str]:
     """The arguments that hand `units` to the set's plan (`plan_units`): a JSON object each, or where those
     would not fit a command line (`WORDS_MAX`) all of them packed, in words the kernel takes (`WORD_MAX`). Few are
@@ -2299,16 +2296,6 @@ def plan_units(words: list[str]) -> list[dict]:
                 and str(got["name"]).startswith(f"{FORM_UNIT}:") and isinstance(got.get("argv"), list)):
             raise ValueError(f"{json.dumps(got)[:80]!r} is no unit of a form")
     return told
-
-
-def first_error(log: str) -> str:
-    """The compiler's first error of a unit's output and the place it names, or "" when it has none."""
-    m = FIRST_ERROR.search(log)
-    if not m:
-        return ""
-    after = log[m.end():].lstrip("\n").splitlines()
-    place = after[0].strip() if after and after[0].strip().startswith("-->") else ""
-    return m.group(1).strip() + (f" {place}" if place else "")
 
 
 def log_of(name: str, logs: dict[str, str]) -> str:

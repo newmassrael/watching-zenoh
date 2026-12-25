@@ -1256,6 +1256,16 @@ impl ShmReceiveState {
         self.negotiated
     }
 
+    /// Whether the peer's slices are acknowledged through `handoff`, or through none where it is
+    /// none.
+    pub fn acknowledges_through(&self, handoff: Option<&alloc::sync::Arc<dyn ShmHandoff>>) -> bool {
+        match (self.handoff.as_ref(), handoff) {
+            (Some(held), Some(handoff)) => alloc::sync::Arc::ptr_eq(held, handoff),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// Whether a handoff is installed.
     pub fn has_handoff(&self) -> bool {
         self.handoff.is_some()
@@ -1489,10 +1499,10 @@ pub struct ShmAuthDispatch {
 #[cfg(feature = "session-extshm")]
 #[derive(Default)]
 pub struct ShmRxSlot {
-    handoff: Option<alloc::boxed::Box<dyn ShmHandoff>>,
-    /// Whether `handoff` has changed since the registry last took it, a change being a new one OR
-    /// the loss of the last. The holder that acts on it takes it once per establishment rather
-    /// than asking every message.
+    handoff: Option<alloc::sync::Arc<dyn ShmHandoff>>,
+    /// Whether `handoff` has changed since it was last taken ([`Self::take_update`]), a change
+    /// being a new one OR the loss of the last. A holder that takes it does so once per
+    /// establishment rather than asking every message.
     changed: bool,
 }
 
@@ -1508,7 +1518,7 @@ impl ShmRxSlot {
     /// old one first, so a registry never writes the counters of a peer this link has moved on
     /// from.
     pub fn set(&mut self, handoff: Option<alloc::boxed::Box<dyn ShmHandoff>>) {
-        self.handoff = handoff;
+        self.handoff = handoff.map(alloc::sync::Arc::from);
         self.changed = true;
     }
 
@@ -1524,8 +1534,8 @@ impl ShmRxSlot {
     /// `None` when nothing changed. `Some(Some(h))` is a new handoff, to be put where the received
     /// slices are counted, and `Some(None)` is the loss of the old one, to be taken away from
     /// there, so a registry never keeps writing the counters of a peer this link has moved on
-    /// from. Taking it moves the handoff out: there is one holder.
-    pub fn take_update(&mut self) -> Option<Option<alloc::boxed::Box<dyn ShmHandoff>>> {
+    /// from. Taking it moves the handoff out: the link acknowledges nothing after it.
+    pub fn take_update(&mut self) -> Option<Option<alloc::sync::Arc<dyn ShmHandoff>>> {
         if !self.changed {
             return None;
         }
@@ -1533,13 +1543,19 @@ impl ShmRxSlot {
         Some(self.handoff.take())
     }
 
+    /// The handoff this link holds, shared with the caller and left with the link: what a face's
+    /// tables acknowledge the slices they read through, while the slices of the same link that a
+    /// forwarder reads are acknowledged through the link's own ([`Self::acknowledge`]).
+    pub fn handoff(&self) -> Option<alloc::sync::Arc<dyn ShmHandoff>> {
+        self.handoff.clone()
+    }
+
     /// Acknowledge ONE received shared-memory slice of priority `band` through the handoff this
-    /// link still holds, and do nothing when it holds none.
+    /// link holds, and do nothing when it holds none.
     ///
-    /// A forwarder is the caller: it has no registry to take the handoff
-    /// ([`Self::take_update`] moves it out, so there is one holder), and the slices it routes are
-    /// still owed their acknowledgement. When a registry HAS taken it the link holds none, and
-    /// this writes nothing, so a slice is never acknowledged twice.
+    /// A forwarder is the caller, for a slice of a message it reads itself: a message a registry
+    /// reads is acknowledged by the registry, so each slice is acknowledged by the one reader of
+    /// its message. A link whose handoff was taken ([`Self::take_update`]) holds none.
     pub fn acknowledge(&self, band: usize) {
         if let Some(handoff) = self.handoff.as_deref() {
             handoff.on_rx(band);
@@ -2630,6 +2646,45 @@ mod tests {
             handoff.on_rx(5);
             assert_eq!(*bands.lock().expect("bands"), [5], "it is the one opened");
             assert!(rx.take_update().is_none(), "taken once");
+        }
+
+        /// The handoff a face's tables share is the one the link goes on acknowledging through, for
+        /// the slices of the messages a forwarder reads; one taken is the link's no more. Turned red
+        /// by a `handoff` that takes what the link holds: the slice the link acknowledges after
+        /// it is told to nobody.
+        #[test]
+        fn a_handoff_shared_with_a_registry_stays_the_links_to_acknowledge_through() {
+            let (mut bob, _opened, bands) =
+                handoff_node(BOB_ID, BOB_CHALLENGE, (ALICE_ID, ALICE_CHALLENGE));
+            accept_init_syn(&mut bob);
+            let open_syn = encode_shm_zbuf_ext(&encode_shm_open_syn_body(
+                BOB_CHALLENGE,
+                ShmHandoffCounters::PerPriority(COUNTERS),
+            ))
+            .expect("fits");
+            let mut rx = ShmRxSlot::default();
+            assert!(rx.handoff().is_none(), "no link opened one yet");
+            assert!(received(&mut rx, bob.recv_open_syn(&[open_syn])));
+
+            let shared = rx.handoff().expect("the link holds one");
+            let mut tables = ShmReceiveState::default();
+            assert!(tables.acknowledges_through(None), "none installed");
+            assert!(!tables.acknowledges_through(Some(&shared)));
+            tables.set_handoff(Some(shared.clone()));
+            assert!(tables.acknowledges_through(rx.handoff().as_ref()));
+            assert!(!tables.acknowledges_through(None));
+
+            shared.on_rx(1);
+            rx.acknowledge(2);
+            assert_eq!(
+                *bands.lock().expect("bands"),
+                [1, 2],
+                "one handoff, told both"
+            );
+            assert!(matches!(rx.take_update(), Some(Some(_))));
+            rx.acknowledge(3);
+            assert!(rx.handoff().is_none(), "taken");
+            assert_eq!(*bands.lock().expect("bands"), [1, 2], "the link's no more");
         }
 
         /// R3040 -- an echo of the WRONG challenge opens nothing: the peer has not

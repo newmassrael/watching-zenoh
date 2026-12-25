@@ -3396,7 +3396,7 @@ fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
 
 /// Whether a link of this thread's world is lending a datagram now: what a callback asks to know
 /// that it runs under its link's receive.
-#[cfg(all(feature = "push", feature = "queryable"))]
+#[cfg(all(feature = "queryable", any(feature = "push", feature = "query")))]
 pub(super) fn link_lends() -> bool {
     WORLD.with(|world| world.lending.get())
 }

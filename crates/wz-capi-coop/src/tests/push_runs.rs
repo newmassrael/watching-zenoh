@@ -1233,7 +1233,7 @@ fn a_machine_taken_up_during_a_run_is_walked_with_the_pushes_after_it() {
             .expect("the session declares the subscriber");
         *row.lock().unwrap() = Some(declared.id);
         router.send(Command::PushBatch("demo/x", 8));
-        let handed = || machine.handed.lock().unwrap().len();
+        let handed = || machine.handed.lock().len();
         sim.reads_until(&engine, "the frame's Pushes", || {
             calls.load(Ordering::SeqCst) + handed() >= 8
         });

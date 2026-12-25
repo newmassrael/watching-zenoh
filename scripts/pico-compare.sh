@@ -59,7 +59,7 @@
 #                                             opprofile's counts on a machine shared with other work: the same runs,
 #                                             with a run whose count ended past its time tried again and never
 #                                             taken (THE COUNT ON ANY MACHINE, opprofile below); the run's record,
-#                                             per-op.tsv, waits.tsv, functions.tsv and report also left under
+#                                             per-op.tsv, waits.tsv, functions.tsv, parts.tsv and report also left under
 #                                             target/pico-compare/opcount-last/<host>/, which
 #                                             scripts/host-bench/opcount_agree.py reads two of
 #   scripts/pico-compare.sh opcount-pair <commit> [ops] [size]
@@ -2657,6 +2657,14 @@ subprofile_c() {
 # hold every answer to one write is NOT-MEASURED) and the querier's socket reads per get (1 through the relay), the
 # turns the line was made of, apart from its instructions. The queryable's sends and its count are unchanged.
 #
+# THE READER AT REST. How often the op role's own read task turned was the host's too: an open's session was closed
+# before that task's first turn or after it, and a burst of declarations was read in the pieces the peer's sends made
+# of it. So over tcp both are bounded by events (op_probe.c): an open reads each answer of its handshake past one look
+# and one wait, there early or not (THE ANSWERS OF A HANDSHAKE), and closes its session once the read task came to its
+# first wait; declare-recv's peer is behind the relay, which holds the burst until it is whole and writes it in one
+# send when op_probe asks, its read task at rest. What is counted of the two is a window (bench_window.h,
+# opprofile_window): the opens, and from the ask to the read task's rest past the last declaration.
+#
 # THE DECLARATIONS. What a session does with a declaration it is told is a cost apart from the operations that
 # make one, and it was mixed into the open: a peer that declared a subscriber told each opened session of it, and
 # whether the session read that before it closed was how the host scheduled the two processes, so the open's line
@@ -2705,6 +2713,12 @@ subprofile_c() {
 # same library. The smaller count of the get is 400 for that, a get every 50 ms, so that no wait of its span ends by
 # its time.
 #
+# THE PARTS OF AN OPEN. An open's line holds the call, the close, and what the session's read task did beside them, so
+# a close that costs more moved the figure of the open. Beside the line each arm's is cut in the three
+# (opprofile_parts): the call and the close are what the program's thread executed inside the one function of
+# op_probe.c each is, read from the same two callgrind files, and `beside` is the rest, the read task and the loop. The
+# parts add up to the line. Left as parts.tsv and in report.txt.
+#
 # THE COUNT ON ANY MACHINE (opcount). callgrind counts the instructions a program executed and not the time they
 # took: valgrind runs the program's threads one at a time and gives it a CPUID of its own, one of a few fixed tables
 # chosen by flags of the host (valgrind_cpuid in record.txt), so a neighbour on the machine moves no count by being
@@ -2722,7 +2736,7 @@ subprofile_c() {
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
 # machines, against each other cell by cell. record.txt names the instrument a count depends on besides the tree:
 # the C library, valgrind, the CPUID class, the compilers and each counted binary's SHA-256. opcount leaves the
-# run's record.txt, per-op.tsv, waits.tsv, functions.tsv and report.txt under target/pico-compare/opcount-last/<host>/,
+# run's record.txt, per-op.tsv, waits.tsv, functions.tsv, parts.tsv and report.txt under target/pico-compare/opcount-last/<host>/,
 # emptied at its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
 #
 # THE PAIR OF COUNTS (opcount-pair). A count says what a change cost only beside one read with the same instrument, and
@@ -2777,6 +2791,12 @@ opprofile_takes() {
 # (THE GET'S LINK IS A RELAY), so its querier runs under no callgrind and has no line.
 opprofile_queryable_alone() {
     [ "$1" = get ] && [ "$bench_transport" = multicast ]
+}
+
+# opprofile_relayed <op>: whether get_relay lies between <op>'s two processes: over tcp, for the two whose line would
+# otherwise hold how the host split what the peer sends (THE GET'S LINK IS A RELAY, THE READER AT REST).
+opprofile_relayed() {
+    [ "$bench_transport" != multicast ] && { [ "$1" = get ] || [ "$1" = declare-recv ]; }
 }
 
 # opprofile_get_link: what lies between a get's querier and its queryable, as record.txt says it.
@@ -2968,17 +2988,20 @@ opprofile_seconds() {
 # say it is ready in PICO_CMP_OPPROF_READY_S (60) seconds (op_probe 30 more, for its open and its wait for the
 # peer), ends the attempt with what each process said, each attempt a line of the report, and the trial starts
 # again on another port, up to PICO_CMP_OPPROF_TRIES (3) times; after the last it adds to <stem>.op why it did not
-# run, and returns 3. Leaves <stem>.op, <stem>.callgrind (none of a get over a group, opprofile_queryable_alone),
-# <stem>.peer and, for get, <stem>.relay (over tcp) and the queryable's <stem>.peer.callgrind.<part> (the window) and
+# run, and returns 3. Leaves <stem>.op, <stem>.callgrind (of open and declare-recv the window, opprofile_window; none of
+# a get over a group, opprofile_queryable_alone), <stem>.peer, for get and declare-recv over tcp <stem>.relay and, for
+# get, the queryable's <stem>.peer.callgrind.<part> (the window) and
 # <stem>.peer.callgrind (what followed it).
 opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
     local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate overrun
-    local send_end=() counted=() peer_args=() op_args=()
+    local send_end=() counted=() peer_args=() op_args=() relay_args=() relay_op=()
     if ! opprofile_queryable_alone "$op"; then
         counted=(valgrind --tool=callgrind "--callgrind-out-file=$stem.callgrind")
         opprofile_separate && counted+=(--separate-threads=yes)
+        opprofile_windowed "$op" \
+            && counted+=("--zero-before=bench_window_open*" "--dump-before=bench_window_close*")
     fi
     case "$op" in
         open) peer_args=(-N 0) ;;
@@ -2990,7 +3013,7 @@ opprofile_trial() {
     for try in $(seq 1 "$tries"); do
         port="$(bench_port)"
         bench_ends "$port"
-        rm -f "$stem".peer.callgrind* "$stem.relay" "$stem.op" "$stem.callgrind" "$stem".callgrind-[0-9]*
+        rm -f "$stem".peer.callgrind* "$stem.relay" "$stem.op" "$stem.callgrind" "$stem".callgrind[-.][0-9]*
         why=""
         probe=""
         probe_gate=""
@@ -3010,18 +3033,22 @@ opprofile_trial() {
         peer="$BENCH_PID"
         peer_gate="$BENCH_GATE_FD"
         send_end=("${SEND_END[@]}")
-        if [ -z "$why" ] && [ "$op" = get ] && ! opprofile_queryable_alone "$op"; then
-            if opprofile_relay "$port" "$life" "$stem"; then
+        relay_op=()
+        if [ -z "$why" ] && opprofile_relayed "$op"; then
+            relay_args=()
+            [ "$op" = get ] || relay_args=(-u /done)
+            if opprofile_relay "$port" "$life" "$stem" ${relay_args[@]+"${relay_args[@]}"}; then
                 send_end=(-e "tcp/127.0.0.1:$OPPROF_RELAY_PORT")
+                [ "$op" = get ] || relay_op=(-u "$OPPROF_RELAY_PORT")
             else
-                why="the get's relay did not listen"
+                why="the relay did not listen"
             fi
         fi
         if [ -z "$why" ]; then
             compose "$variant" "$pub_cpus" timeout "$life" ${counted[@]+"${counted[@]}"} \
                 "$out/bin/op_probe_$variant" -o "$op" -m peer "${send_end[@]}" -n "$count" -t "$seconds" -a - \
                 -r "$ready" -g $((2 * guard)) -s "$size" \
-                ${op_args[@]+"${op_args[@]}"}
+                ${op_args[@]+"${op_args[@]}"} ${relay_op[@]+"${relay_op[@]}"}
             bench_launch_ready op_probe "$stem.op" $((ready + 30)) || why="$BENCH_WHY"
             probe="$BENCH_PID"
             probe_gate="$BENCH_GATE_FD"
@@ -3048,6 +3075,7 @@ opprofile_trial() {
                     | tee -a "${stem%/*}/report.txt"
                 continue
             fi
+            opprofile_windowed "$op" && opprofile_window "$stem"
             return 0
         fi
         bench_stop "$probe" "$OPPROF_RELAY_PID" "$peer"
@@ -3059,6 +3087,28 @@ opprofile_trial() {
     done
     echo "pico-compare: op_probe not run, $why in $tries tries (see ${stem##*/}.peer and the report)" >>"$stem.op"
     return 3
+}
+
+# opprofile_windowed <op>: whether what is counted of <op>'s op role is a window (THE READER AT REST).
+opprofile_windowed() {
+    [ "$1" = open ] || { [ "$1" = declare-recv ] && opprofile_relayed "$1"; }
+}
+
+# opprofile_window <stem>: the op role's window put where its readers look for the run: <stem>.callgrind.<part>, or the
+# threads' <stem>.callgrind.<part>-<T>, in place of <stem>.callgrind or <stem>.callgrind-<T>, which hold what the process
+# did after it. A run that left no window, or two, has no file of it, so it is not measured.
+opprofile_window() {
+    local stem="$1" glob part named number files=()
+    glob="$(shopt -p nullglob)"
+    shopt -s nullglob
+    files=("$stem".callgrind.[0-9]*)
+    eval "$glob"
+    rm -f "$stem.callgrind" "$stem".callgrind-[0-9]*
+    for part in ${files[@]+"${files[@]}"}; do
+        named="${part#"$stem".callgrind.}"
+        [ "${named%%-*}" = "${number:=${named%%-*}}" ] || { rm -f "$stem".callgrind*; return 0; }
+        mv -f "$part" "$stem.callgrind${named#"$number"}"
+    done
 }
 
 # opprofile_trials <jobs> <size> <guard> <run> <trial>...: each trial, "<op> <variant> <count>", in the order given, <jobs>
@@ -3083,7 +3133,7 @@ opprofile_trials() {
     wait
 }
 
-# opprofile_relay <queryable port> <life seconds> <stem>: get_relay between the querier and the queryable on
+# opprofile_relay <queryable port> <life seconds> <stem> [<get_relay's own options>]: get_relay between the querier and the queryable on
 # <queryable port>, listening on a port the system gives it, its output in <stem>.relay; its pid and port in
 # OPPROF_RELAY_PID and OPPROF_RELAY_PORT, the port read off its "get_relay listening port=" line once that line is
 # whole, so that no port is chosen before it is held and none can be another run's. The relay holds what the
@@ -3096,7 +3146,8 @@ OPPROF_RELAY_PID=""
 OPPROF_RELAY_PORT=""
 opprofile_relay() {
     local port="$1" life="$2" stem="$3"
-    taskset -c "$sub_cpus" timeout "$life" "$out/bin/get_relay" -l 0 -c "$port" >"$stem.relay" 2>&1 &
+    shift 3
+    taskset -c "$sub_cpus" timeout "$life" "$out/bin/get_relay" -l 0 -c "$port" "$@" >"$stem.relay" 2>&1 &
     OPPROF_RELAY_PID=$!
     OPPROF_RELAY_PORT=""
     for _ in $(seq 1 "${PICO_CMP_OPPROF_RELAY_TRIES:-50}"); do
@@ -3148,6 +3199,7 @@ opprofile_role() {
         return 0
     fi
     opprofile_waits "$op" "$variant" op "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
+    [ "$op" != open ] || opprofile_parts "$op" "$variant" "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
     echo "  op=$op arm=$variant role=op: top 20 functions by Ir per operation, self (inclusive=no):"
     opprofile_tables "$ops" "$lo" "$hi" "$lo.callgrind" "$hi.callgrind"
     return 0
@@ -3164,6 +3216,16 @@ opprofile_waits() {
     python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
         --role "$role" --tsv "$run/waits.tsv" --functions "$run/functions.tsv" 2>&1 \
         || echo "  op=$op arm=$variant role=$role: its waits were not read, so it has no row in waits.tsv"
+}
+
+# opprofile_parts <op> <variant> <ops> <lo file> <hi file> <run>: the op role's line of one arm, any of them, by part
+# (THE PARTS OF AN OPEN above), appended to <run>/parts.tsv. A reading aid beside the line, which is the parts' sum: a
+# read the reader refuses is said and changes no exit status.
+opprofile_parts() {
+    local op="$1" variant="$2" ops="$3" lo="$4" hi="$5" run="$6"
+    python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
+        --parts "$run/parts.tsv" 2>&1 \
+        || echo "  op=$op arm=$variant role=op: its parts were not read, so it has no row in parts.tsv"
 }
 
 # opprofile_threads <op> <variant> <lo stem> <hi stem> <ops> <base> <count> <run>: the op role's line of one arm by
@@ -3265,20 +3327,20 @@ opprofile_peer() {
     return 0
 }
 
-# opprofile_relay_ok <variant> <stem> <n> <done>: the relay's line of one get run, and whether it held every get's
-# answer to one write: a Request seen for each get done, as many released runs as Requests, none written early
+# opprofile_relay_ok <op> <variant> <stem> <n> <done>: the relay's line of one run, and whether it held every answer to
+# one write, a get's or, of declare-recv, the one burst: a Request seen for each get done, as many released runs as Requests, none written early
 # because it outgrew the relay's room and no Request left untracked. A run where that does not hold read a get's
 # answer as the host scheduled it, and is not measured.
 opprofile_relay_ok() {
-    local variant="$1" stem="$2" n="$3" done="$4" requests releases overflows untracked
+    local op="$1" variant="$2" stem="$3" n="$4" done="$5" requests releases overflows untracked
     requests="$(subprofile_number "$stem.relay" requests)"
     releases="$(subprofile_number "$stem.relay" releases)"
     overflows="$(subprofile_number "$stem.relay" overflows)"
     untracked="$(subprofile_number "$stem.relay" untracked)"
-    echo "  op=get arm=$variant n=$n: $(grep '^get_relay requests=' "$stem.relay" 2>/dev/null | tail -n 1)"
+    echo "  op=$op arm=$variant n=$n: $(grep '^get_relay requests=' "$stem.relay" 2>/dev/null | tail -n 1)"
     if [ -z "$requests" ] || [ "$requests" -lt "$done" ] || [ "$releases" != "$requests" ] \
         || [ "${overflows:-1}" != 0 ] || [ "${untracked:-1}" != 0 ]; then
-        echo "  op=get arm=$variant: NOT-MEASURED, the relay of n=$n released ${releases:-?} answers in one write for ${requests:-?} Requests and $done gets (see ${stem##*/}.relay)"
+        echo "  op=$op arm=$variant: NOT-MEASURED, the relay of n=$n released ${releases:-?} answers in one write for ${requests:-?} asked of it and $done made (see ${stem##*/}.relay)"
         return 1
     fi
     return 0
@@ -3332,9 +3394,10 @@ opprofile_arm() {
         || [ "$(subprofile_number "$hi.op" replies)" != "$done_hi" ]; }; then
         echo "  op=$op arm=$variant: a get finished without its reply; the costs below are over the gets done"
     fi
-    if [ "$op" = get ] && ! opprofile_queryable_alone "$op"; then
-        opprofile_relay_ok "$variant" "$lo" "$base" "$done_lo" || return 2
-        opprofile_relay_ok "$variant" "$hi" "$count" "$done_hi" || return 2
+    if opprofile_relayed "$op"; then
+        # Of declare-recv the relay is asked one thing, the whole burst.
+        opprofile_relay_ok "$op" "$variant" "$lo" "$base" "$([ "$op" = get ] && echo "$done_lo" || echo 1)" || return 2
+        opprofile_relay_ok "$op" "$variant" "$hi" "$count" "$([ "$op" = get ] && echo "$done_hi" || echo 1)" || return 2
     fi
     if [ "$op" = open ] || [ "$op" = declare-recv ]; then
         opprofile_declares "$op" "$variant" "$base" "$count" "$run" || return 2
@@ -3490,6 +3553,7 @@ opprofile() {
     : >"$run/per-op.tsv"
     : >"$run/waits.tsv"
     : >"$run/functions.tsv"
+    : >"$run/parts.tsv"
     last="$WZ_ARTIFACTS/target/pico-compare/opcount-last/$(hostname)"
     if opprofile_count_only; then
         rm -rf "$last"
@@ -3569,10 +3633,10 @@ opprofile() {
         fi
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
-    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, functions.tsv, each run's files)"
+    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, functions.tsv, parts.tsv, each run's files)"
     if opprofile_count_only; then
-        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/functions.tsv" "$run/report.txt" "$last/"
-        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv, functions.tsv and report.txt also in $last"
+        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/functions.tsv" "$run/parts.tsv" "$run/report.txt" "$last/"
+        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv, functions.tsv, parts.tsv and report.txt also in $last"
     fi
     return "$status"
 }
@@ -5147,6 +5211,30 @@ selftest() {
     held="$(PICO_CMP_SEPARATE_THREADS=1 opprofile_ir "$dir/threads")/$(PICO_CMP_SEPARATE_THREADS=0 opprofile_ir "$dir/threads")"
     selftest_check "opprofile_ir: the totals of a run's threads kept apart are summed, a run of one file is read alone" \
         "$held" "42/"
+    held="$(for n in tcp multicast; do
+        for op in get declare-recv open put; do
+            bench_transport="$n" opprofile_relayed "$op" && printf 'relayed '
+            bench_transport="$n" opprofile_windowed "$op" && printf 'windowed '
+            printf '%s/' "$op"
+        done
+    done)"
+    selftest_check "opprofile_relayed and opprofile_windowed: what a transport's operations are read through" "$held" \
+        "relayed get/relayed windowed declare-recv/windowed open/put/get/declare-recv/windowed open/put/"
+    mkdir -p "$dir/window"
+    for n in one threads two; do
+        printf 'after\n' >"$dir/window/$n.callgrind"
+        printf 'after\n' >"$dir/window/$n.callgrind-01"
+    done
+    printf 'window\n' >"$dir/window/one.callgrind.1"
+    printf 'first\n' >"$dir/window/threads.callgrind.1-01"
+    printf 'second\n' >"$dir/window/threads.callgrind.1-02"
+    printf 'window\n' >"$dir/window/two.callgrind.1"
+    printf 'window\n' >"$dir/window/two.callgrind.2"
+    : >"$dir/window/none.callgrind"
+    for n in one threads two none; do opprofile_window "$dir/window/$n"; done
+    held="$(cd "$dir/window" && grep -H . ./* | tr '\n' ' ')"
+    selftest_check "opprofile_window: a run's file is its window, thread by thread, and a run of none or two has no file" \
+        "$held" "./one.callgrind:window ./threads.callgrind-01:first ./threads.callgrind-02:second "
     selftest_check "opprofile_calls: a function's calls are summed over a run's threads kept apart" \
         "$(PICO_CMP_SEPARATE_THREADS=1 opprofile_calls "$dir/threads" recv)" 3
     for n in 10 14; do
@@ -5164,6 +5252,17 @@ selftest() {
     held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
     selftest_check "opprofile_waits: a run that does not read is said and leaves no row" \
         "$held/$(wc -l <"$dir/waits.tsv")" "  op=get arm=W role=op: its waits were not read, so it has no row in waits.tsv/1"
+    for n in 2 4; do
+        printf '%s\n' 'events: Ir' "summary: $((100 * n))" 'fn=(1) op_open' "0 $((5 * n))" 'cfn=(2) opens_session' \
+            "calls=$n 0" "0 $((60 * n))" 'cfn=(3) closes_session' "calls=$n 0" "0 $((25 * n))" 'fn=(2)' "0 $((60 * n))" \
+            'fn=(3)' "0 $((25 * n))" 'fn=(4) read_task' "0 $((10 * n))" >"$dir/parts-$n.callgrind"
+    done
+    held="$(opprofile_parts open P 2 "$dir/parts-2.callgrind" "$dir/parts-4.callgrind" "$dir")"
+    selftest_check "opprofile_parts: an open's call, its close and what lies beside them, of any arm" \
+        "$(tr '\t\n' ' /' <"$dir/parts.tsv")" "open P call 60.0/open P close 25.0/open P beside 15.0/"
+    held="$(opprofile_parts open W 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
+    selftest_check "opprofile_parts: a run that entered no part of it is said and leaves no row" \
+        "$held/$(wc -l <"$dir/parts.tsv")" "  op=open arm=W role=op: its parts were not read, so it has no row in parts.tsv/3"
     printf '%s\n' 'op_probe: ready' 'op_probe op=get done=3' '==7== I   refs:      12' >"$dir/said"
     selftest_check "bench_said reads a program's own last line past valgrind's" \
         "$(bench_said "$dir/said")" "op_probe op=get done=3"

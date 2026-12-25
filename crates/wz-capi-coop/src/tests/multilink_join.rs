@@ -349,8 +349,17 @@ fn carried(stream: &[u8], bytes: &[u8]) -> bool {
 /// ports are. What crosses the second port is tapped.
 #[cfg(feature = "session-extqos")]
 fn banded(sim: &Sim) -> (HandedSession, HandedSession, [SocketAddr; 2]) {
+    banded_of(sim, |stated| stated)
+}
+
+/// [`banded`], each end opened with what `adjust` makes of its config.
+#[cfg(feature = "session-extqos")]
+fn banded_of(
+    sim: &Sim,
+    adjust: impl Fn(crate::tests::Stated) -> crate::tests::Stated,
+) -> (HandedSession, HandedSession, [SocketAddr; 2]) {
     let qos = || {
-        holding(2).with(|config| CoopConfig {
+        adjust(holding(2)).with(|config| CoopConfig {
             transport_mode: Some(crate::SessionTransport::Qos),
             // A put past a full link is dropped after one tick of the world's clock, not after the
             // seconds zenoh-pico's queue waits.
@@ -450,6 +459,83 @@ fn a_send_at_a_priority_rides_the_link_whose_band_holds_it() {
                 && !carried(&tapped.from, b"data-band-back"),
             "a put the band does not hold rides the first link"
         );
+    });
+}
+
+/// A slice of shared memory is acknowledged to the peer of the link it came in on, by the counters
+/// that peer named in the Open message of that link, as upstream's handoff is a link's
+/// (`io/zenoh-transport/src/common/shm/interop.rs` @ `pub struct LinkShmHandoffConfig {`): of two
+/// links of one face, a buffer that crosses the second, whose band holds its priority, leaves the
+/// sender owed nothing on either once it is read, and so does one that crosses the first, turn
+/// after turn and both ways. The CONTROL is the count before the peer reads: one slice, on the link
+/// the put took. Turned red by a face's tables that acknowledge every slice by one link's counters,
+/// the link that stamped them last (`Dispatch::acknowledge_by`): the other link's sender is owed the
+/// slice for the life of the link, and keeps the buffer it names.
+#[cfg(all(
+    feature = "transport-shm",
+    feature = "session-extqos",
+    feature = "router"
+))]
+#[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
+fn a_slice_is_acknowledged_to_the_peer_of_the_link_it_came_in_on() {
+    use wz_session_core::qos::Priority;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _) = banded_of(&sim, |stated| {
+            stated.with(|config| CoopConfig {
+                shared_memory: Some(crate::SessionShm::of_process()),
+                ..config
+            })
+        });
+        let heard = hear(&listener, "shm/out");
+        let back = hear(&client, "shm/back");
+        sim.turns_to_rest();
+        let mut expected = [0, 0];
+        for priority in [
+            Priority::Data,
+            Priority::Background,
+            Priority::Data,
+            Priority::Background,
+        ] {
+            let first = priority == Priority::Data;
+            for (at, from, key, to) in [
+                (0, &client, "shm/out", &heard),
+                (1, &listener, "shm/back", &back),
+            ] {
+                let mut issued = wz_shm_host::shm_buffer::IssuedBuffer::alloc(4)
+                    .expect("the host gives a buffer");
+                issued.write(b"held");
+                let remote = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_priority(priority);
+                from.publish_shm_on_wire_all(
+                    key,
+                    &WireKey::literal(),
+                    Arc::new(issued).send_handle(),
+                    &remote,
+                )
+                .expect("the buffer is put");
+                assert_eq!(
+                    from.links_owed_shm(),
+                    if first { [1, 0] } else { [0, 1] },
+                    "CONTROL: {key} at {priority:?} is counted on the link it took, once"
+                );
+                expected[at] += 1;
+                sim.turns_until("the buffer to be heard", || {
+                    to.lock().unwrap().len() == expected[at]
+                });
+                sim.turns_to_rest();
+                assert_eq!(
+                    from.links_owed_shm(),
+                    [0, 0],
+                    "{key} at {priority:?} is acknowledged by the peer of the link it took"
+                );
+            }
+        }
     });
 }
 

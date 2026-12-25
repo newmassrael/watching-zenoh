@@ -1577,21 +1577,17 @@ pub unsafe extern "C" fn z_config_clone(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
+        *dst = z_owned_config_t::null_value();
         if src.is_null() {
             return Z_ERR_NULL;
         }
         let Some(state) = handle_ref::<z_loaned_config_t, ConfigState>(src) else {
-            *dst = z_owned_config_t::null_value();
             return Z_OK;
         };
         let Some(cloned) = ConfigState::place(Some(state)) else {
-            *dst = z_owned_config_t::null_value();
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
-        *dst = z_owned_config_t {
-            handle: cloned as *mut c_void,
-            _pad: [core::ptr::null_mut(); 3],
-        };
+        (*dst).handle = cloned as *mut c_void;
         Z_OK
     })
 }
