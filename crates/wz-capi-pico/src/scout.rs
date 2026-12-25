@@ -60,11 +60,12 @@ use crate::lent::{Lent, Unfit};
 use core::ffi::c_void;
 use wz_capi_port::ScoutAsk;
 
+#[cfg(test)]
 use crate::prelude::*;
 
 use wz_session_core::caps;
 use wz_session_core::group_locator::{read_udp_endpoint, PairRule, UdpEndpoint};
-use wz_session_core::integer_text::read_u32;
+use wz_session_core::integer_text::read_c_u32;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 use wz_session_core::scouting_host::{
     MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
@@ -80,7 +81,7 @@ use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::PolicyStatements;
 use crate::result::ZResult;
 #[cfg(test)]
-use crate::string_array::OwnedStringArray;
+use crate::string_array::HeldArray;
 use crate::string_array::{z_loaned_string_array_t, z_owned_string_array_t, StringArrayState};
 use crate::whatami::z_whatami_t;
 use crate::zid::z_id_t;
@@ -275,23 +276,22 @@ pub(crate) struct HelloState {
     locators_loan: z_loaned_string_array_t,
 }
 
-/// A hello that owns its locators: the hello, and the array its loan names, boxed so its address
-/// is stable when this moves. A hello the tokio engine hands its callback, or that a build without
+/// A hello that owns its locators: the hello, and the array its loan names, which lies in a block
+/// of its own, so its address is stable when this moves. A hello the tokio engine hands its callback, or that a build without
 /// the process pools keeps (`z_hello_clone`). `repr(C)` with the hello first, so a handle to it is
 /// a handle to the hello.
 #[cfg(test)]
 #[repr(C)]
 pub(crate) struct OwnedHello {
     hello: HelloState,
-    /// The box of the array, held by its place: a box moved in would end the pointer the hello
-    /// lends. Let go at the drop.
-    locators: core::ptr::NonNull<OwnedStringArray>,
+    /// Held for the hello, which reads it through its loan.
+    _locators: HeldArray,
 }
 
 #[cfg(test)]
 impl OwnedHello {
     /// A hello that owns copies of `locators`, at most `count` of them, or [`NoRoom`] with
-    /// nothing kept when the heap refuses a copy or the hello.
+    /// nothing kept when there is no room for a copy or the hello.
     #[cfg(test)]
     fn new<'a>(
         zid: z_id_t,
@@ -299,27 +299,16 @@ impl OwnedHello {
         count: usize,
         locators: impl Iterator<Item = &'a [u8]>,
     ) -> Result<Box<Self>, NoRoom> {
-        Self::owning(zid, whatami, OwnedStringArray::of_copies(count, locators)?)
+        Self::owning(zid, whatami, HeldArray::of_copies(count, locators)?)
     }
 
     /// A hello that owns `locators`, or [`NoRoom`] when the heap refuses its box.
-    fn owning(
-        zid: z_id_t,
-        whatami: z_whatami_t,
-        locators: Box<OwnedStringArray>,
-    ) -> Result<Box<Self>, NoRoom> {
-        let locators = core::ptr::NonNull::from(Box::leak(locators));
-        // SAFETY: the array just let go of by its box, which the hello holds until its drop.
-        let hello = HelloState::lent(zid, whatami, unsafe { locators.as_ref() });
-        try_box(Self { hello, locators })
-    }
-}
-
-#[cfg(test)]
-impl Drop for OwnedHello {
-    fn drop(&mut self) {
-        // SAFETY: the box `Self::owning` let go of, taken back once.
-        drop(unsafe { Box::from_raw(self.locators.as_ptr()) });
+    fn owning(zid: z_id_t, whatami: z_whatami_t, locators: HeldArray) -> Result<Box<Self>, NoRoom> {
+        let hello = HelloState::lent(zid, whatami, &locators);
+        try_box(Self {
+            hello,
+            _locators: locators,
+        })
     }
 }
 
@@ -527,14 +516,7 @@ pub unsafe extern "C" fn z_hello_locators(
         return;
     }
     let items = hello_state(hello).map_or_else(StringArrayState::empty, |s| s.locators().copied());
-    // A full heap leaves `out` null, the one answer a call with no result has.
-    *out = match items {
-        Ok(items) => z_owned_string_array_t {
-            handle: Box::into_raw(items) as *mut c_void,
-            _pad: [core::ptr::null_mut(); 3],
-        },
-        Err(_) => z_owned_string_array_t::null_value(),
-    };
+    *out = z_owned_string_array_t::or_null(items);
 }
 
 /// Keep a copy of the loaned hello at `src` and write its handle at `dst`, as
@@ -734,29 +716,76 @@ struct ScoutConfig<'a> {
 }
 
 impl<'a> ScoutConfig<'a> {
-    /// The config's scouting keys, or `Z_EINVAL` when it states an id `z_open` refuses: a
-    /// caller that named an identity and scouted as another, or as nobody, would not know it.
-    /// pico reads whatever its fixed indexes land on there (`vendor/zenoh-pico/src/api/api.c` @
+    /// The config's scouting keys, or `Z_EINVAL` when it states an id `z_open` refuses or a number
+    /// that is none ([`config_number`]): a caller that named an identity and scouted as another,
+    /// or a budget and scouted for another, would not know it. pico reads whatever its fixed
+    /// indexes land on for an id (`vendor/zenoh-pico/src/api/api.c` @
     /// `_z_uuid_to_bytes(zid.id, zid_str);`), which is no id the caller named.
-    fn read(cfg: Option<&'a ConfigState>) -> Result<Self, ZResult> {
-        let get = |key: u8| config_text(cfg, key);
+    ///
+    /// `asked` is the `what` and the budget the program's options name, which the config's two
+    /// keys are not read beside, as pico's `z_scout` does not read them
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `what = options->what;` and
+    /// `timeout = options->timeout_ms;`).
+    fn read(cfg: Option<&'a ConfigState>, asked: Option<(u8, u32)>) -> Result<Self, ZResult> {
+        let (what, budget_ms) = match asked {
+            Some(asked) => asked,
+            // The budget is a `u32` because it is one in zenoh-pico's options and its config read is
+            // cast to one (`vendor/zenoh-pico/src/api/api.c` @
+            // `timeout = (uint32_t)strtoul(opt_as_str, NULL, 10);`).
+            None => (
+                config_number(
+                    cfg,
+                    Z_CONFIG_SCOUTING_WHAT_KEY,
+                    u32::from(SCOUTING_WHAT_DEFAULT),
+                    u32::from(u8::MAX),
+                )? as u8,
+                config_number(
+                    cfg,
+                    Z_CONFIG_SCOUTING_TIMEOUT_KEY,
+                    SCOUTING_TIMEOUT_DEFAULT_MS_U32,
+                    u32::MAX,
+                )?,
+            ),
+        };
         Ok(Self {
-            // A number past a byte states no mask, as `u8`'s own reader refuses it.
-            what: get(Z_CONFIG_SCOUTING_WHAT_KEY)
-                .and_then(read_u32)
-                .and_then(|n| u8::try_from(n).ok())
-                .unwrap_or(SCOUTING_WHAT_DEFAULT),
-            // A `u32` because the budget is one in zenoh-pico's options (`z_scout_options_t`'s
-            // `timeout_ms`) and its config read is cast to one (`vendor/zenoh-pico/src/api/api.c` @
-            // `timeout = (uint32_t)strtoul(opt_as_str, NULL, 10);`). A value past it states none
-            // and leaves the default, where zenoh-pico's cast would wrap it to another budget.
-            budget_ms: get(Z_CONFIG_SCOUTING_TIMEOUT_KEY)
-                .and_then(read_u32)
-                .map_or(SCOUTING_TIMEOUT_DEFAULT_MS, u64::from),
-            locator: get(Z_CONFIG_MULTICAST_LOCATOR_KEY).unwrap_or(MULTICAST_LOCATOR_DEFAULT),
+            what,
+            budget_ms: u64::from(budget_ms),
+            locator: config_text(cfg, Z_CONFIG_MULTICAST_LOCATOR_KEY)
+                .unwrap_or(MULTICAST_LOCATOR_DEFAULT),
             zid: crate::session::stated_zid(cfg.and_then(|c| c.get(Z_CONFIG_SESSION_ZID_KEY)))?,
         })
     }
+}
+
+/// The number `cfg` states for the scout's `key`, `unstated` where it states none, and
+/// `Z_EINVAL`, named in the log, for text that is no whole number or is one past `most`.
+///
+/// The text zenoh-pico's `strtoul` reads whole is read as it reads it. Text it stops inside
+/// (`250ms`, `3x`) or a number its cast wraps is no value its header takes, an integer in
+/// milliseconds and a mask of the three roles
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_SCOUTING_TIMEOUT_KEY 0x47`), and is refused here: the cell
+/// `z_scout 0 scene-unreadable-number` and the cell `z_open 0 scene-unreadable-number`.
+#[inline(never)]
+fn config_number(
+    cfg: Option<&ConfigState>,
+    key: u8,
+    unstated: u32,
+    most: u32,
+) -> Result<u32, ZResult> {
+    let Some(text) = config_text(cfg, key) else {
+        return Ok(unstated);
+    };
+    read_c_u32(text).filter(|n| *n <= most).ok_or_else(|| {
+        let name = if key == Z_CONFIG_SCOUTING_WHAT_KEY {
+            "Z_CONFIG_SCOUTING_WHAT_KEY"
+        } else {
+            "Z_CONFIG_SCOUTING_TIMEOUT_KEY"
+        };
+        let shown = text.as_bytes().escape_ascii();
+        wz_session_core::diag_warn!("scout: {name} is refused, it states no number: {shown}");
+        crate::result::Z_EINVAL
+    })
 }
 
 /// The text `cfg` states for the scout's `key`, ASCII whitespace taken off as the config's other
@@ -825,7 +854,7 @@ pub(crate) fn look_ask(
     cfg: &ConfigState,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
-    let read = ScoutConfig::read(Some(cfg))?;
+    let read = ScoutConfig::read(Some(cfg), None)?;
     let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     // A test that stands up a scouting group of its own looks there.
     #[cfg(test)]
@@ -870,7 +899,8 @@ pub(crate) fn look_ask(
 ///
 /// The Scout names the id `Z_CONFIG_SESSION_ZID_KEY` states, and no asker when
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
-/// would refuse is refused here with the same `Z_EINVAL`.
+/// would refuse is refused here with the same `Z_EINVAL`, and so is a config key read for the
+/// `what` or the `timeout_ms` whose text is no number (`config_number`).
 ///
 /// The window's table of Hellos, which it reads each datagram into, lies in
 /// this call's frame (`WindowFrame`), where zenoh-pico keeps its Hellos on the
@@ -1018,7 +1048,16 @@ unsafe fn scout_for(
     storage: Option<Lent<'_>>,
     closure: &HelloCall,
 ) -> ZResult {
-    let read = match ScoutConfig::read(cfg) {
+    // Widened first: `what` is one byte on a bare Arm core and a word elsewhere.
+    let asked = options
+        .as_ref()
+        .map(|o| (i64::from(o.what) as u8, o.timeout_ms));
+    let ScoutConfig {
+        what,
+        budget_ms,
+        locator,
+        zid,
+    } = match ScoutConfig::read(cfg, asked) {
         Ok(read) => read,
         Err(code) => return code,
     };
@@ -1039,15 +1078,6 @@ unsafe fn scout_for(
         Err(Unfit::Misaligned) => return crate::result::Z_EINVAL,
         Err(Unfit::Short) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
-    // The program's options name the roles the Scout asks for and the window's budget, over the
-    // config's, as pico's `z_scout` reads them (`vendor/zenoh-pico/src/api/api.c` @
-    // `what = options->what;` and `timeout = options->timeout_ms;`).
-    let (what, budget_ms) = match options.as_ref() {
-        // Widened first: the field is one byte on a bare Arm core and a word elsewhere.
-        Some(o) => (i64::from(o.what) as u8, u64::from(o.timeout_ms)),
-        None => (read.what, read.budget_ms),
-    };
-    let ScoutConfig { locator, zid, .. } = read;
     // zenoh-pico's `z_scout` answers `Z_OK` whatever its scout found, a scout whose locator opens
     // no link included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`), and returns at
     // once, its window never opened.
@@ -1281,10 +1311,10 @@ mod tests {
             if let Some(text) = text {
                 cfg.insert(Z_CONFIG_SESSION_ZID_KEY, text);
             }
-            ScoutConfig::read(Some(&cfg)).map(|read| read.zid)
+            ScoutConfig::read(Some(&cfg), None).map(|read| read.zid)
         };
         assert_eq!(stated(None), Ok(None), "no id stated: no asker");
-        assert_eq!(ScoutConfig::read(None).map(|read| read.zid), Ok(None));
+        assert_eq!(ScoutConfig::read(None, None).map(|read| read.zid), Ok(None));
         assert_eq!(
             stated(Some("01020304-0506-0708-090a-0b0c0d0e0f10")),
             Ok(Some(SessionZid::from([
@@ -1310,14 +1340,14 @@ mod tests {
     }
 
     /// A scout's config values are read with the ASCII whitespace around them taken off, as the
-    /// config's other readers take it, and a non-ASCII space is part of the value, which then
-    /// states nothing and leaves pico's default. Turned red by a Unicode trim, or by none.
+    /// config's other readers take it, and a non-ASCII space is part of the value, which is then no
+    /// number. Turned red by a Unicode trim, or by none.
     #[test]
     fn a_scout_config_value_is_trimmed_of_ascii_whitespace_alone() {
         let read = |key: u8, text: &str| {
             let mut cfg = ConfigState::default();
             cfg.insert(key, text);
-            ScoutConfig::read(Some(&cfg)).map(|read| (read.what, read.budget_ms))
+            ScoutConfig::read(Some(&cfg), None).map(|read| (read.what, read.budget_ms))
         };
         assert_eq!(
             read(Z_CONFIG_SCOUTING_WHAT_KEY, " \t1\n"),
@@ -1329,43 +1359,79 @@ mod tests {
         );
         assert_eq!(
             read(Z_CONFIG_SCOUTING_TIMEOUT_KEY, "\u{a0}250"),
-            Ok((SCOUTING_WHAT_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS)),
+            Err(crate::result::Z_EINVAL),
             "a no-break space is no ASCII whitespace"
         );
     }
 
     /// The scout's budget is read at the width zenoh-pico's options give it: the most a `u32`
-    /// holds is taken, and a number past it states none and leaves the default. Turned red by a
-    /// budget read at another width, which takes a number past it or refuses one within it.
+    /// holds is taken, and a number past it, or text that is none, is refused. Turned red by a
+    /// budget read at another width, which takes a number past it or refuses one within it, and by
+    /// a default taken for text that states another.
     #[test]
     fn a_scout_budget_is_read_at_the_width_of_picos_options() {
         let budget = |text: &str| {
             let mut cfg = ConfigState::default();
             cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, text);
-            ScoutConfig::read(Some(&cfg)).map(|read| read.budget_ms)
+            ScoutConfig::read(Some(&cfg), None).map(|read| read.budget_ms)
         };
         assert_eq!(budget("4294967295"), Ok(u64::from(u32::MAX)));
-        assert_eq!(budget("4294967296"), Ok(SCOUTING_TIMEOUT_DEFAULT_MS));
         assert_eq!(budget("0"), Ok(0));
+        assert_eq!(budget(""), Ok(0), "as strtoul reads no text");
+        for refused in ["4294967296", "250ms", "-1", "ms"] {
+            assert_eq!(budget(refused), Err(crate::result::Z_EINVAL), "{refused}");
+        }
     }
 
-    /// The scout's `what` is the number its value names when it fits a byte, read as `u8`'s own
-    /// reader reads it (leading zeros and a `+` taken), and a number past a byte states none and
-    /// leaves pico's default. Turned red by a mask cut to its low byte, which would scout for
-    /// another set of roles than none.
+    /// The scout's `what` is the number its value names when it fits a byte (leading zeros and a
+    /// `+` taken), and a number past a byte, or text that is none, is refused. Turned red by a
+    /// mask cut to its low byte or left the default, which would scout for a set of roles the
+    /// caller did not name.
     #[test]
     fn a_scout_mask_is_its_number_when_it_fits_a_byte() {
         let what = |text: &str| {
             let mut cfg = ConfigState::default();
             cfg.insert(Z_CONFIG_SCOUTING_WHAT_KEY, text);
-            ScoutConfig::read(Some(&cfg)).map(|read| read.what)
+            ScoutConfig::read(Some(&cfg), None).map(|read| read.what)
         };
         assert_eq!(what("0003"), Ok(3));
         assert_eq!(what("+3"), Ok(3));
         assert_eq!(what("255"), Ok(255));
-        assert_eq!(what("256"), Ok(SCOUTING_WHAT_DEFAULT));
-        assert_eq!(what("-1"), Ok(SCOUTING_WHAT_DEFAULT));
-        assert_eq!(what(""), Ok(SCOUTING_WHAT_DEFAULT));
+        assert_eq!(what(""), Ok(0), "as strtol reads no text");
+        for refused in ["256", "-1", "3x", "router"] {
+            assert_eq!(what(refused), Err(crate::result::Z_EINVAL), "{refused}");
+        }
+    }
+
+    /// The options a program hands `z_scout` name its roles and its budget, and the config's two
+    /// keys are not read beside them: text the config's reading refuses refuses no such scout.
+    /// Turned red by a config read whatever the options.
+    #[test]
+    fn a_scout_of_the_options_reads_neither_number_of_the_config() {
+        let mut cfg = ConfigState::default();
+        cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, "250ms");
+        cfg.insert(Z_CONFIG_SCOUTING_WHAT_KEY, "3x");
+        assert_eq!(
+            ScoutConfig::read(Some(&cfg), Some((1, 70))).map(|read| (read.what, read.budget_ms)),
+            Ok((1, 70))
+        );
+        assert_eq!(
+            ScoutConfig::read(Some(&cfg), None).map(|read| read.what),
+            Err(crate::result::Z_EINVAL),
+            "the control: with no options they are read"
+        );
+    }
+
+    /// An open whose lookup reads a number that is none is refused before it looks up. Turned red
+    /// by a lookup for the default budget.
+    #[test]
+    fn a_lookup_for_a_budget_that_is_no_number_is_refused() {
+        let mut cfg = ConfigState::default();
+        cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, "250ms");
+        assert_eq!(
+            look_ask(&cfg, &SessionPolicy::defaults()).err(),
+            Some(crate::result::Z_EINVAL)
+        );
     }
 
     /// A scout reads the scouting group's own socket only under the session's

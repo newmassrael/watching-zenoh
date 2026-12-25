@@ -612,6 +612,10 @@ pub struct PlaceMessage {
     /// what its loss is told apart by ([`LostMessages::framed_data`]).
     #[cfg(feature = "link-loss-detail")]
     pub control: bool,
+    /// Whether its body lays out two messages, both lost with the frame it joins
+    /// ([`LostMessages::all`]).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    pub pair: bool,
 }
 
 #[cfg(wz_data_send)]
@@ -625,6 +629,8 @@ impl PlaceMessage {
             droppable: outbound.droppable(queue),
             #[cfg(feature = "link-loss-detail")]
             control: outbound.conduit.priority == Priority::Control,
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            pair: false,
         }
     }
 }
@@ -752,6 +758,9 @@ struct BatchLoss {
     /// What the message being written adds to `data`: one, or nothing for a control message.
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     writes: u32,
+    /// Whether the message being written lays out two (`PlaceMessage::pair`).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    pair: bool,
     /// How many data messages the batch's frame holds, or the chain being sent carries.
     #[cfg(feature = "link-loss-detail")]
     data: u32,
@@ -760,9 +769,29 @@ struct BatchLoss {
 #[cfg(wz_place_loss)]
 impl BatchLoss {
     /// The message that is written from here on is `message`.
-    #[cfg(all(feature = "link-loss-detail", wz_data_send))]
+    #[cfg(all(feature = "link-loss-count", wz_data_send))]
+    #[inline]
     fn writes(&mut self, message: &PlaceMessage) {
-        self.writes = u32::from(!message.control);
+        #[cfg(feature = "link-loss-detail")]
+        {
+            self.writes = u32::from(!message.control);
+        }
+        #[cfg(wz_key_beside)]
+        {
+            self.pair = message.pair;
+        }
+        let _ = message;
+    }
+
+    /// How many messages the one being written adds to its frame.
+    #[cfg(wz_data_send)]
+    #[inline]
+    fn adds(&self) -> u32 {
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+        if self.pair {
+            return 2;
+        }
+        1
     }
 
     /// The batch is a frame.
@@ -814,7 +843,7 @@ impl BatchLoss {
         {
             self.data = self.data.saturating_sub(self.writes);
         }
-        messages.saturating_sub(1)
+        messages.saturating_sub(self.adds())
     }
 
     /// The batch left (`sent`) or was given up, its frame holding `messages`: how many messages
@@ -1677,10 +1706,8 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(feature = "link-loss-detail")]
-        {
-            self.loss.writes(&message);
-        }
+        #[cfg(feature = "link-loss-count")]
+        self.loss.writes(&message);
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         if KEEPS {
             if let Some(answer) = self.resume_chain(io, sns, lane, ride, deadline, body) {
@@ -1699,9 +1726,13 @@ impl PlaceState {
             match self.write_message(io, at, None, body) {
                 Ok(written) => {
                     self.len = at.saturating_add(written);
-                    #[cfg(any(feature = "transport-batching", wz_place_loss))]
+                    #[cfg(all(feature = "transport-batching", not(wz_place_loss)))]
                     {
                         self.messages = self.messages.saturating_add(1);
+                    }
+                    #[cfg(wz_place_loss)]
+                    {
+                        self.messages = self.messages.saturating_add(self.loss.adds());
                     }
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
@@ -1736,7 +1767,8 @@ impl PlaceState {
                 #[cfg(wz_place_loss)]
                 {
                     self.loss.opened();
-                    self.settle_loss(io, lane, PlaceOffer::Failed, 1);
+                    let messages = self.loss.adds();
+                    self.settle_loss(io, lane, PlaceOffer::Failed, messages);
                 }
                 return Ok(PushOutcome::Lost);
             }
@@ -1886,7 +1918,10 @@ impl PlaceState {
         #[cfg(wz_place_loss)]
         {
             self.loss.opened();
-            let messages = if given_up { self.loss.answered(1) } else { 1 };
+            let mut messages = self.loss.adds();
+            if given_up {
+                messages = self.loss.answered(messages);
+            }
             self.settle_loss(io, lane, offered, messages);
         }
         #[cfg(not(wz_place_loss))]
@@ -2017,10 +2052,8 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(feature = "link-loss-detail")]
-        {
-            self.loss.writes(&message);
-        }
+        #[cfg(feature = "link-loss-count")]
+        self.loss.writes(&message);
         // What the place holds leaves first: a kept batch, then an open one.
         if !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
@@ -2065,12 +2098,15 @@ impl PlaceState {
 
     /// The batch is a frame opened with one message.
     fn opened(&mut self) {
-        #[cfg(any(feature = "transport-batching", wz_place_loss))]
+        #[cfg(all(feature = "transport-batching", not(wz_place_loss)))]
         {
             self.messages = 1;
         }
         #[cfg(wz_place_loss)]
-        self.loss.opened();
+        {
+            self.messages = self.loss.adds();
+            self.loss.opened();
+        }
     }
 
     /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
@@ -2963,6 +2999,8 @@ mod tests {
             droppable,
             #[cfg(feature = "link-loss-detail")]
             control: false,
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            pair: false,
         }
     }
 
@@ -5990,6 +6028,56 @@ mod tests {
         );
         assert_eq!(socket.seen().len(), 1, "CONTROL: the next batch left");
         assert_eq!(socket.lost.get(), 1, "a batch that left loses nothing");
+    }
+
+    /// A message whose body lays out two is two messages of its frame: two lost with the frame it
+    /// is alone in, the frame it joins and the frame before its own that failed, and none of them
+    /// where its push is answered the room it lacked, which its sender counts. The CONTROL is the
+    /// message of one. Turned red by a pair counted as one where the frame is opened, joined or
+    /// answered (`BatchLoss::adds`).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    #[test]
+    fn lost_messages_of_a_pair_are_two() {
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let one = message(true, false);
+        let pair = PlaceMessage { pair: true, ..one };
+        for (batch, held) in [
+            (&[one, one][..], 2),
+            (&[pair], 2),
+            (&[one, pair], 3),
+            (&[pair, one, pair], 5),
+        ] {
+            let socket = Socket::with_room(8);
+            let mut window = place(64, false);
+            for message in batch {
+                assert_eq!(
+                    ride(&mut window, &socket, *message, b"a", windowed),
+                    Ok(PushOutcome::Pushed)
+                );
+            }
+            socket.fail.set(true);
+            assert!(window.flush(&socket));
+            assert_eq!(socket.lost.get(), held);
+            assert_eq!(
+                ride(&mut window, &socket, pair, b"d", ALONE),
+                Ok(PushOutcome::Lost)
+            );
+            assert_eq!(socket.lost.get(), held + 2, "alone in its frame");
+        }
+        let socket = Socket::with_room(8);
+        socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
+        let droppable = PlaceMessage {
+            pair: true,
+            ..message(true, true)
+        };
+        assert_eq!(
+            push(&mut place(64, false), &socket, droppable, b"a"),
+            PushOutcome::Congested
+        );
+        assert_eq!(socket.lost.get(), 0, "its sender's to count");
     }
 
     /// A message sent as a chain of fragments is lost once a fragment of it is, and counted once
