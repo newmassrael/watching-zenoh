@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The turn that judges main's forms and lanes after a landing runs the code of the commit it judges. Until now it ran the working tree that submitted an item, which the next submission moves: on 2026-12-25 two turns judged none of the lanes E19, C0, C0s and C0wv, as the planner that ran named a lane the tip did not have, and a call that said what is known ended for a module the tree no longer held.
+'''
+changes = '''
+- The process that waits for its turn fetches main, moves a worktree of the tier's own to that tip (.claude/worktrees/postsubmit-forms, detached, locked, its submodules moved with it) and starts the copy's postsubmit_forms.py --judge. A copy git cannot move is made again.
+- scripts/postsubmit.sh --only takes --tip, so the lanes are judged at the turn's commit and not at whatever main is by then.
+- scripts/land.sh asks the copy what is known of main's forms, and its own tree before a turn made one.
+- A judging that ends with nothing kept is said as a turn with no answer.
+'''
+verification = '''
+- postsubmit_forms.py --selftest (149 cases) passes, seven of them turns over a fixture repository: the tip's own program is asked, the caller's tree is not moved, and a copy left dirty, locked or gone is judged from all the same.
+- land_preflight.py --selftest passes, with land.sh asking the copy. shellcheck is clean on both scripts.
+- Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.
+- Not run: a turn on the repository itself, so neither bx-wt moving the copy's submodules nor the turn's time is measured.
+'''
+carry = '''
+- The compile of the queue's open items (queue_forms.py) still runs from the tree that submitted.
+'''
