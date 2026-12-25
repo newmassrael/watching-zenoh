@@ -225,7 +225,9 @@ importers call (`_lib_reached`): its top-level statements but its `__main__` gua
 inert values no reached code names (a table of literals, a path `ROOT / "crates"`:
 `_inert_bindings`), the functions a standard wrapper decorates that no reached code names
 (`_WRAPPERS`), and the definitions and values its importers use (`mod.name`, `from mod import
-name`) and those name, transitively.
+name`) and those name, transitively. A name a function, a lambda or a comprehension binds itself (an
+argument, a loop's variable, an assignment) is that scope's and names no definition of the module
+(`_own_names`): in both, a variable spelled as a function reaches nothing of it.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
@@ -2124,6 +2126,89 @@ def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     return out
 
 
+#: `_own_names` of each module some reader still holds.
+_OWN: "weakref.WeakKeyDictionary[ast.Module, frozenset[int]]" = weakref.WeakKeyDictionary()
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _bound_by(body: list[ast.AST]) -> tuple[set[str], set[str]]:
+    """The names the statements of a scope bind there, and those they declare `global`: not what a
+    function, a class or a comprehension in them binds in its own, but a `:=` in a comprehension."""
+    bound: set[str] = set()
+    declared: set[str] = set()
+    stack: list[tuple[ast.AST, bool]] = [(n, False) for n in body]
+    while stack:
+        node, inner = stack.pop()
+        if isinstance(node, ast.NamedExpr):
+            bound.add(node.target.id)
+        elif isinstance(node, ast.Name) and not inner and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, ast.Global):
+            declared.update(node.names)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound.update(a.asname or a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            continue
+        elif isinstance(node, ast.Lambda):
+            continue
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)
+        inner = inner or isinstance(node, _COMPREHENSIONS)
+        stack.extend((c, inner) for c in ast.iter_child_nodes(node))
+    return bound - declared, declared
+
+
+def _own_names(module: ast.Module) -> frozenset[int]:
+    """The ids of the names in a module that a function, a lambda or a comprehension around them
+    binds, once while the module lives: none of them is the module's name of the same spelling, as
+    the compiler decides it. A name whose scope this does not decide (a type parameter, a `:=` in a
+    default) is left out, and so read as the module's."""
+    if module in _OWN:
+        return _OWN[module]
+    own: set[int] = set()
+    # (a node, the names bound around it, those a function in it sees: a class's body binds names
+    # no function of it sees, and may read one it binds from the module).
+    stack: list[tuple[ast.AST, frozenset[str], frozenset[str]]] = [(s, frozenset(), frozenset()) for s in module.body]
+    while stack:
+        node, here, seen = stack.pop()
+        if isinstance(node, ast.Name):
+            if node.id in here:
+                own.add(id(node))
+        elif isinstance(node, _FUNCTIONS):
+            a = node.args
+            args = [*a.posonlyargs, *a.args, *a.kwonlyargs, *(x for x in (a.vararg, a.kwarg) if x)]
+            body = [node.body] if isinstance(node, ast.Lambda) else node.body
+            bound, declared = _bound_by(body)
+            within = (seen - declared) | bound | {x.arg for x in args}
+            stack.extend((b, within, within) for b in body)
+            outside = [*a.defaults, *(d for d in a.kw_defaults if d), *(x.annotation for x in args if x.annotation)]
+            if not isinstance(node, ast.Lambda):
+                outside += [*node.decorator_list, *([node.returns] if node.returns else [])]
+            stack.extend((x, here, seen) for x in outside)
+        elif isinstance(node, ast.ClassDef):
+            bound, declared = _bound_by(node.body)
+            stack.extend((b, here - bound - declared, seen) for b in node.body)
+            stack.extend((x, here, seen) for x in [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)])
+        elif isinstance(node, _COMPREHENSIONS):
+            targets = {n.id for g in node.generators for n in ast.walk(g.target)
+                       if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+            within = seen | targets
+            # The first iterable is evaluated around the comprehension, the rest of it inside.
+            stack.append((node.generators[0].iter, here, seen))
+            stack.extend((c, within, within) for g in node.generators for c in [g.target, *g.ifs])
+            stack.extend((g.iter, within, within) for g in node.generators[1:])
+            made = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            stack.extend((c, within, within) for c in made)
+        else:
+            stack.extend((c, here, seen) for c in ast.iter_child_nodes(node))
+    _OWN[module] = frozenset(own)
+    return _OWN[module]
+
+
 def _postpones_annotations(module: ast.Module) -> bool:
     """Whether the module imports `annotations` from `__future__`: its annotations stay strings,
     so loading it evaluates none and names nothing they spell."""
@@ -2189,6 +2274,7 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             roots.append(stmt)
     for name in sorted(used):
         enter(name)
+    own = _own_names(module)
     out: list[ast.AST] = []
     while roots:
         node = roots.pop()
@@ -2199,7 +2285,8 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             n = getattr(node, "lineno", 0)
             if node.id == "__file__" and 0 < n <= len(lines) and _PY_SPAWN.search(lines[n - 1]):
                 return None
-            enter(node.id)
+            if id(node) not in own:
+                enter(node.id)
         roots.extend(ast.iter_child_nodes(node))
     return out
 
@@ -3640,6 +3727,7 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     # are; unless a reached node can name it by a computed name.
     values = _inert_bindings(module)
     deferred = {id(s) for stmts in values.values() for s in stmts}
+    own_names = _own_names(module)
     # While no reached code runs the script again with other options, the run is this one alone:
     # an option it is given holds, so the `else` of a test of it is not reached.
     alone = True
@@ -3714,7 +3802,7 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             out.append(node)
             dynamic = dynamic or _dynamic(node)
             if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in values
-                    and node.id not in valued):
+                    and node.id not in valued and id(node) not in own_names):
                 valued.add(node.id)
                 roots.extend(s.value for s in values[node.id] if s.value is not None)
             test = node.test if isinstance(node, ast.If) else None
@@ -3737,7 +3825,8 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 roots.append(test)
                 roots.extend(block(node.body))
                 continue
-            if isinstance(node, ast.Name) and node.id in defs and node.id not in named:
+            if (isinstance(node, ast.Name) and node.id in defs and node.id not in named
+                    and id(node) not in own_names):
                 enter(defs[node.id])
             elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
                   and id(node) not in declared):
@@ -12168,6 +12257,61 @@ def selftest() -> int:
     expect("loading wz_package.py reaches no packaging rule",
            loaded is not None and not any(isinstance(n, ast.Attribute) and n.attr == "ship_remap" for n in loaded),
            "the whole text" if loaded is None else "ship_remap")
+    # A name a function binds itself is not the module's: `tool` runs a program, `f` binds or calls
+    # its name. Each form is asked of a module's import (for `f`) and of a script's run.
+    def reaches_tool(body: str) -> tuple[bool, bool]:
+        module = ast.parse('import subprocess\n\n\ndef tool():\n    subprocess.run(["make-it"])\n\n\n' + body)
+        lines_of = ast.unparse(module).splitlines()
+
+        def made(nodes: list[ast.AST] | None) -> bool:
+            return nodes is None or any(isinstance(n, ast.Constant) and n.value == "make-it" for n in nodes)
+
+        opts = py_options(body)
+        assert opts is not None
+        run = ast.parse(ast.unparse(module) + "\n\nf(())\n")
+        return made(_lib_reached(module, frozenset({"f"}), lines_of)), made(_py_reached(run, opts, frozenset()))
+
+    # Red if any of these reads as a call of the module's function.
+    bound_forms = {
+        "a for's variable": "def f(xs):\n    for tool in xs:\n        print(tool)\n",
+        "an argument": "def f(tool):\n    print(tool)\n",
+        "a keyword argument and the rest": "def f(*tool, **kw):\n    print(tool, kw)\n",
+        "an assignment after the read": "def f(xs):\n    while xs:\n        print(tool)\n        tool = xs\n",
+        "a with": "def f(x):\n    with x as tool:\n        print(tool)\n",
+        "an except": "def f(x):\n    try:\n        x()\n    except OSError as tool:\n        print(tool)\n",
+        "a list comprehension": "def f(xs):\n    return [tool for tool in xs if tool]\n",
+        "a set comprehension": "def f(xs):\n    return {tool for tool in xs}\n",
+        "a dict comprehension": "def f(xs):\n    return {tool: tool for tool in xs}\n",
+        "a generator's second loop": "def f(xs):\n    return sorted(y for tool in xs for y in tool)\n",
+        "a lambda's argument": "def f(xs):\n    return sorted(xs, key=lambda tool: tool)\n",
+        "a := in a comprehension": "def f(xs):\n    return [y for y in xs if (tool := y)], tool\n",
+        "an import": "def f(x):\n    import json as tool\n    return tool\n",
+        "a function inside": "def f(x):\n    def tool():\n        return x\n    return tool\n",
+        "a function around it": "def f(tool):\n    def g():\n        return tool\n    return g\n",
+        "a nonlocal": "def f(tool):\n    def g():\n        nonlocal tool\n        tool = 1\n    return g\n",
+        "a match": "def f(x):\n    match x:\n        case [tool, *_]:\n            print(tool)\n",
+    }
+    got = {form: reaches_tool(body) for form, body in bound_forms.items()}
+    for form, reached_ in got.items():
+        expect(f"a name {form} binds is not the module's", reached_ == (False, False), reached_)
+    # Red if a name that is the module's is taken for one a function binds: its build would be in no key.
+    module_forms = {
+        "a call": "def f(x):\n    tool()\n",
+        "one declared global": "def f(x):\n    global tool\n    tool()\n    tool = x\n",
+        "one declared global inside a function that binds it":
+            "def f(tool):\n    def g():\n        global tool\n        tool()\n    return g\n",
+        "a comprehension's first iterable": "def f(x):\n    return [tool for tool in tool()]\n",
+        "an argument's default": "def f(x):\n    def g(tool=tool):\n        return tool\n    return g\n",
+        "a read beside another function's binding": "def f(x):\n    g(x)\n    tool()\n\n\ndef g(tool):\n    return tool\n",
+        "a method's call beside a method of its name":
+            "def f(x):\n    class C:\n        def tool(self):\n            return 1\n\n"
+            "        def g(self):\n            return tool()\n    return C\n",
+        "a class's own read of a name it binds": "def f(x):\n    class C:\n        tool = tool()\n    return C\n",
+        "a read after a comprehension bound it": "def f(xs):\n    ys = [tool for tool in xs]\n    return tool(), ys\n",
+    }
+    got = {form: reaches_tool(body) for form, body in module_forms.items()}
+    for form, reached_ in got.items():
+        expect(f"the module's name is read as its own: {form}", reached_ == (True, True), reached_)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
