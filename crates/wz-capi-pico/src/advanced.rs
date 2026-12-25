@@ -313,6 +313,21 @@ pub(crate) struct AdvBlock<T> {
     engine: crate::session::EngineWeak,
 }
 
+/// An advanced publisher's owned block: [`AdvBlock`] and, in a word of what pico's block is longer
+/// than it by, the loan of the key of the publisher inside, which a door lends as long as the
+/// block stands, as pico's block holds that publisher and its key: null in a null block.
+#[repr(C)]
+struct AdvPubBlock {
+    block: AdvBlock<AdvPubState>,
+    key: *const crate::abi::z_loaned_keyexpr_t,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<AdvPubBlock>() <= core::mem::size_of::<ze_owned_advanced_publisher_t>()
+        && core::mem::align_of::<AdvPubBlock>()
+            <= core::mem::align_of::<ze_owned_advanced_publisher_t>()
+);
+
 /// An advanced entity a loaned block names, reached for one call.
 pub(crate) enum Reached<T> {
     /// A null pointer, or a block its undeclaration or its drop left null.
@@ -730,7 +745,10 @@ pub(crate) unsafe fn declare_advanced_publisher(
             storage,
         ) {
             Ok(state) => {
-                write_block(pub_.cast(), state, EngineHold::weak(engine_held(handle)));
+                let engine = EngineHold::weak(engine_held(handle));
+                write_block(pub_.cast(), state, engine);
+                let block = pub_.cast::<AdvPubBlock>();
+                core::ptr::addr_of_mut!((*block).key).write((*state).publisher.lend());
                 Z_OK
             }
             Err(code) => code,
@@ -2599,20 +2617,19 @@ pub(crate) unsafe fn advanced_publisher_identity(
 /// The loan of the key of the publisher a loaned advanced publisher wraps, in the words of its
 /// filter's row ([`crate::write_filter::WriteFilter::lend`]): the wrapped publisher's own key,
 /// declaration and all, as pico's `z_publisher_keyexpr(&pub->_publisher)` is, so a put made on
-/// the loan aliases.
+/// the loan aliases; lent past its session, as that is.
 ///
 /// # Safety
 /// As [`advanced_publisher_identity`].
 pub(crate) unsafe fn advanced_publisher_keyexpr(
     pub_: *const ze_loaned_advanced_publisher_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
-    // SAFETY: the caller's.
-    let Reached::Live(state, engine) = (unsafe { reach_block::<AdvPubState>(pub_.cast()) }) else {
+    if pub_.is_null() {
         return core::ptr::null();
-    };
-    // SAFETY: the engine held keeps the state's place standing for the call; the loan lies in
-    // the filter's row, which stands while the publisher does.
-    unsafe { &(*state).publisher }.lend(&engine)
+    }
+    // SAFETY: the caller's: a publisher's block, its loan written with it, or a null one. The loan
+    // lies in the memory of the session, which the block's weak hold keeps.
+    unsafe { core::ptr::addr_of!((*pub_.cast::<AdvPubBlock>()).key).read() }
 }
 
 /// The `eid` of a loaned advanced subscriber and the engine whose session's zid it is said of, for
@@ -4856,7 +4873,7 @@ mod tests {
     /// its session weakly: the session's drop drops the engine, whose last holder retires the
     /// publisher's place first, its cache's key and its beacon with it, and then every door
     /// answers what pico's does with no session: a put and a delete `Z_ERR_SESSION_CLOSED`, a
-    /// matching status `Z_ERR_SESSION_CLOSED`, a matching listener `Z_ERR_GENERIC`, no key and
+    /// matching status `Z_ERR_SESSION_CLOSED`, a matching listener `Z_ERR_GENERIC`, its key and
     /// the empty id, and the undeclaration `Z_OK`, leaving the block null.
     ///
     /// # Control
@@ -4959,9 +4976,10 @@ mod tests {
                 ),
                 crate::result::Z_ERR_GENERIC
             );
-            assert!(
-                ze_advanced_publisher_keyexpr(loaned_pub).is_null(),
-                "no key is lent"
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(ze_advanced_publisher_keyexpr(loaned_pub)),
+                Some("demo/adv/past"),
+                "the publisher's key is its own"
             );
             let id = ze_advanced_publisher_id(loaned_pub);
             assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "the empty id");

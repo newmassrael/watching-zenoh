@@ -549,6 +549,15 @@ fn selftest_alone(argv: &[String]) -> bool {
 /// over that argv reads ([`declared_reads`]), held to the declaration: each read it does not
 /// cover is a line `gate <name> read <what> outside its READS` on stderr, and fails the run.
 pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
+    held_run(gate, cx, argv).0
+}
+
+/// [`held_main`], and what the run read.
+pub fn held_run<G: Gate + ?Sized>(
+    gate: &G,
+    cx: &Context,
+    argv: &[String],
+) -> (Report, BTreeSet<Read>) {
     let (mut report, reads) = traced_main(gate, cx, argv);
     let which = if selftest_alone(argv) && gate.selftest_reads() != gate.reads() {
         "SELFTEST_READS"
@@ -564,7 +573,7 @@ pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> R
             report.code = report.code.max(1);
         }
     }
-    report
+    (report, reads)
 }
 
 /// The arguments a lane runs `gate` with ([`Gate::check_args`]), as a command line gives them.

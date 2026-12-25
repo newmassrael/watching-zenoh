@@ -48,7 +48,7 @@ impl Zid {
 pub type ZidOrder = fn(&Zid, &Zid) -> Ordering;
 
 /// The kind of an entity a session retracts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RetractedEntity {
     /// A subscriber.
     Subscriber,

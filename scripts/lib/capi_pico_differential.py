@@ -57,7 +57,8 @@ parameter counted from 1 (0 for `call`). The verdicts:
                                   the stronger guarantee of the design's section 4.3
     pico-defect `vendor/zenoh-pico/<path>` @ `<text>` against `<path>` @ `<text>`
         by <path>::<test>         zenoh-pico is the defective side, at that place, and breaks that
-                                  promise
+                                  promise; and where a session's policy decides it, then
+        switched by `<policy>` = `<value>`   that policy and the value that keeps the promise
     exempt <reason>               not compared, and why
 
 A test's file is a path of this tree that names the test and the function. A zenoh-pico place is
@@ -72,6 +73,11 @@ looked up in the pinned checkouts by the gate that resolves every such citation 
 (`wz-verify.sh upstream_citation_anchor_gate`), and this one holds the form it resolves. With no
 promise to cite, the row is no `pico-defect`: zenoh-pico's answer is wz's, or the input is one its
 documents leave undefined.
+
+A `pico-defect` row that a policy switches (`switched by`) states the policy's default, what upstream
+runs: `--check` holds the policy's `default` in deploy/wz-config.toml to it, and the policy's `defect`
+to the row, both ways, so no policy defaults to a judged defect and none departs from zenoh-pico's own
+value unjudged (`wz_config.py` refuses the latter for want of a `defect`).
 
 ## The scenes
 
@@ -128,7 +134,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
@@ -173,6 +179,7 @@ VERDICTS = {
     "pico-defect": re.compile(
         rf"pico-defect \x60(?P<place>{re.escape(PICO_ROOT)}[\w./-]+)\x60 @ \x60(?P<text>[^\x60]+)\x60 "
         rf"against (?P<promise>\x60(?P<source>[\w./-]+)\x60 @ \x60(?P<promised>[^\x60]+)\x60) by {_EVIDENCE}"
+        r"(?: switched by \x60(?P<policy>[a-z0-9-]+)\x60 = \x60(?P<value>[a-z0-9-]+)\x60)?"
     ),
     "exempt": re.compile(r"exempt (?P<reason>\S+(?: \S+){2,})"),
 }
@@ -208,8 +215,8 @@ _JUDGES = re.compile(r'\btwo_libraries::|"--compare"')
 @dataclass(frozen=True)
 class Inputs:
     """What the check judges: the inventory (name to prototype), the three tables' rows, the
-    functions of the inventory wz's library does not export, and the values of the options' enums
-    (value to its enum)."""
+    functions of the inventory wz's library does not export, the values of the options' enums
+    (value to its enum), and the declared policies (id to its default and the cell its `defect` names)."""
 
     inventory: dict[str, str]
     families: dict[str, str]
@@ -217,6 +224,7 @@ class Inputs:
     not_compared: dict[str, str]
     lacks: frozenset[str] = frozenset()
     values: dict[str, str] = field(default_factory=dict)
+    policies: dict[str, tuple[str, "str | None"]] = field(default_factory=dict)
 
 
 def reference_findings(doc: object, version: int = REFERENCE_VERSION) -> list[str]:
@@ -562,8 +570,41 @@ def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
         else:
             findings.append(f"NEW: {fn} is exported and compared with zenoh-pico nowhere: give each of its cells a row "
                             f"in {CELLS}, or, when the drawn list gained it in the same commit, a line in {NOT_COMPARED}")
+    findings.extend(policy_findings(inputs.cells, inputs.policies))
     not_compared = sum(1 for fn in subjects if fn not in rowed and fn not in inputs.lacks)
     return findings, not_compared
+
+
+def policy_findings(cells: dict[str, str], policies: dict[str, tuple[str, str | None]]) -> list[str]:
+    """Where a policy and the cell that judges zenoh-pico's value of it a defect do not name each other,
+    or the policy's default is not the value the cell says keeps the promise."""
+    found, switched = [], {}
+    for key, value in sorted(cells.items()):
+        m = VERDICTS["pico-defect"].fullmatch(value)
+        if m is None or m["policy"] is None:
+            continue
+        switched[key] = m["policy"]
+        if m["policy"] not in policies:
+            found.append(f"{CELLS}: {key}: the policy {m['policy']} is not declared")
+            continue
+        default, defect = policies[m["policy"]]
+        if default != m["value"]:
+            found.append(f"{CELLS}: {key}: the policy {m['policy']} defaults to {default!r}, and the row says "
+                         f"{m['value']!r} keeps the promise zenoh-pico breaks: the default is the row's")
+        if defect != key:
+            found.append(f"{CELLS}: {key}: the policy {m['policy']} names {defect or 'no cell'} as its defect")
+    found.extend(f"{CELLS}: the policy {pid} names the cell {defect!r} as its defect, and no pico-defect row "
+                 f"of that key is switched by it"
+                 for pid, (_, defect) in sorted(policies.items()) if defect is not None and switched.get(defect) != pid)
+    return found
+
+
+def declared_policies(root: pathlib.Path) -> dict[str, tuple[str, str | None]]:
+    """The policies the declaration of the tree at `root` has: each one's default and its defect's cell."""
+    import wz_config
+
+    decl = wz_config.load_decl(root / "deploy" / "wz-config.toml")
+    return {pol["id"]: (pol["default"], pol.get(wz_config.DEFECT_KEY)) for pol in decl["policies"]}
 
 
 def table_rows(text: str, path: str) -> dict[str, str]:
@@ -760,6 +801,7 @@ def run_added(root: pathlib.Path, range_: str) -> int:
 def run_check(root: pathlib.Path) -> int:
     try:
         inputs, findings = load(root, tree_pin)
+        inputs = replace(inputs, policies=declared_policies(root))
     except (OSError, ValueError) as err:
         print(f"capi-pico-differential: FAIL: {err}")
         return 1
@@ -2287,6 +2329,20 @@ def selftest() -> int:
            _with(base, cells={**base.cells, "z_bytes_len 1 typical": "pico-defect \x60" + fixture_place
                               + "\x60 @ \x60size_t z_bytes_len(\x60 by t/bytes.rs::bytes_len_cells"}),
            "not in the form of a pico-defect row")
+
+    # A defect a policy switches: the row and the policy name each other, and the default keeps the promise.
+    def switched(policies: dict[str, tuple[str, str | None]], says: str = "on") -> Inputs:
+        row = "pico-defect " + place("size_t z_bytes_len(") + f" switched by \x60told\x60 = \x60{says}\x60"
+        return _with(base, cells={**base.cells, "z_bytes_len 1 typical": row}, policies=policies)
+
+    expect("a defect and the policy that switches it", switched({"told": ("on", "z_bytes_len 1 typical")}), None, 1)
+    expect("a policy that defaults to a judged defect", switched({"told": ("off", "z_bytes_len 1 typical")}),
+           "the default is the row's")
+    expect("a judged defect its policy does not name", switched({"told": ("on", None)}), "names no cell as its defect")
+    expect("a defect switched by a policy no one declared", switched({}), "the policy told is not declared")
+    expect("a policy whose defect no row judges", _with(base, policies={"told": ("on", "z_bytes_len 1 typical")}),
+           "no pico-defect row of that key is switched by it")
+    expect("a policy of no defect", _with(base, policies={"told": ("off", None)}), None, 1)
 
     # The scenes: the one cell of an option's value, and those a function has beside its cells.
     expect("a value of an option in neither table", _with(base, cells=_drop(base.cells, "Z_MODE_LATEST 0 scene")),

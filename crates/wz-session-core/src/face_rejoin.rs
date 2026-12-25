@@ -360,6 +360,14 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
         self.peer.holds(reliable)
     }
 
+    /// The bytes of the message under way on the channel of `reliable`, none where none is. Gated as
+    /// its reader, the unicast receive (`drive`), is.
+    #[cfg(feature = "session-unicast")]
+    pub(crate) fn staged(&self, reliable: bool) -> &[u8] {
+        let chain = self.peer.channel(reliable).chain.as_ref();
+        chain.map_or(&[], |chain| self.staging.bytes(chain))
+    }
+
     /// The channel's gate dropped a `Frame` or a `Fragment` of `priority`: its partial message, where
     /// one of that priority is under way, is dropped and its buffer given back, as zenoh-pico
     /// clears its buffer on a message out of order.

@@ -811,6 +811,26 @@ fn answered(store: &CacheStore, params: Option<&'static [u8]>) -> Vec<u32> {
     sns(&replies)
 }
 
+/// A cache stated with no depth keeps its newest sample alone, as upstream's does, and each put comes
+/// back from it: the ring is emptied by one before each push, never until it is under its depth.
+/// Turned red by a depth of 0 that grows without a bound, or that keeps nothing.
+#[test]
+fn a_cache_of_no_depth_keeps_its_newest_sample_alone() {
+    let store = CacheStore::new(CacheConfig {
+        max_samples: 0,
+        ..CacheConfig::default()
+    });
+    assert_eq!(
+        answered(&store, None),
+        Vec::<u32>::new(),
+        "CONTROL: nothing put"
+    );
+    for sn in 0..3 {
+        keep_plain(&store, sn);
+        assert_eq!(answered(&store, None), [sn], "after the put of {sn}");
+    }
+}
+
 /// The sequence numbers of `replies`, in the order they were sent.
 fn sns(replies: &Rec) -> Vec<u32> {
     replies

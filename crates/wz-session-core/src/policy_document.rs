@@ -219,7 +219,15 @@ pub struct PolicySet {
     /// One more than the place of each policy's value among its values; `0` where the set states
     /// none.
     values: [u8; POLICY_COUNT],
+    /// One more than the place of the last policy the set states, `0` where it states none: where a
+    /// walk of it ends.
+    past: u8,
 }
+
+const _: () = assert!(
+    POLICY_COUNT <= u8::MAX as usize,
+    "a place past the last policy is past what a byte holds"
+);
 
 impl Default for PolicySet {
     fn default() -> Self {
@@ -232,6 +240,19 @@ impl PolicySet {
     pub const fn new() -> Self {
         Self {
             values: [0; POLICY_COUNT],
+            past: 0,
+        }
+    }
+
+    /// `byte`, one more than a value's place among its policy's, held for the policy at `place`.
+    const fn hold(&mut self, place: usize, byte: u8) {
+        if let Some((_, [held, ..])) = self.values.split_at_mut_checked(place) {
+            *held = byte;
+            // Under the count of policies, which a byte holds.
+            let past = (place as u8).saturating_add(1);
+            if past > self.past {
+                self.past = past;
+            }
         }
     }
 
@@ -241,12 +262,12 @@ impl PolicySet {
     /// holds the value, the resolution judges, as it judges a statement of a slice.
     pub fn state<'a>(&mut self, statement: Statement<'a>) -> Result<(), Reason<'a>> {
         let (policy, value) = (statement.policy, statement.value);
-        let Some((entry, held)) = self.row_of(policy) else {
+        let Some((entry, place)) = row_of(policy) else {
             return Err(Reason::UnknownPolicy { policy, value });
         };
         match byte_of(entry, value) {
             Some(byte) => {
-                *held = byte;
+                self.hold(place, byte);
                 Ok(())
             }
             None => Err(Reason::UnknownValue {
@@ -262,25 +283,19 @@ impl PolicySet {
     /// what [`Self::state`] refuses. One search of the build's policies finds the policy, whether
     /// it is stated and where it is held.
     pub fn state_once(&mut self, policy: &str, value: &str) -> bool {
-        let Some((entry, held)) = self.row_of(policy) else {
+        let Some((entry, place)) = row_of(policy) else {
             return false;
         };
-        if *held != 0 {
+        if self.values.get(place) != Some(&0) {
             return false;
         }
         match byte_of(entry, value) {
             Some(byte) => {
-                *held = byte;
+                self.hold(place, byte);
                 true
             }
             None => false,
         }
-    }
-
-    /// The build's policy whose id is `policy`, and the byte the set holds its value in.
-    fn row_of(&mut self, policy: &str) -> Option<(&'static PolicyEntry, &mut u8)> {
-        let place = BUILD_POLICIES.place(policy)?;
-        Some((POLICIES.get(place)?, self.values.get_mut(place)?))
     }
 
     /// The id of the value the set states for the policy whose id is `policy`, which is the
@@ -293,11 +308,19 @@ impl PolicySet {
 
     /// The first policy at or after `from` in [`POLICIES`] the set states, by its place there, and
     /// the byte the set holds for it. The bytes of policies it does not state are passed over a
-    /// word at a time, so a walk of the set is of what it states, not of the build's table.
+    /// word at a time and none past the last it states is read, so a walk of the set is of what it
+    /// states, not of the build's table.
     fn next_stated(&self, from: usize) -> Option<(usize, u8)> {
         const WORD: usize = size_of::<usize>();
         let mut at = from;
-        while let Some(whole) = self.values.get(at..).and_then(<[u8]>::first_chunk::<WORD>) {
+        while at < usize::from(self.past) {
+            let rest = self.values.get(at..)?;
+            let Some(whole) = rest.first_chunk::<WORD>() else {
+                // The bytes short of a word, a byte each: gathered into one, they were a second
+                // loop whose counts every word before them kept.
+                let place = rest.iter().position(|byte| *byte != 0)?;
+                return Some((at.checked_add(place)?, *rest.get(place)?));
+            };
             let word = usize::from_le_bytes(*whole);
             if word != 0 {
                 // The first byte that is not zero is the lowest such of the word.
@@ -307,16 +330,12 @@ impl PolicySet {
             }
             at = at.saturating_add(WORD);
         }
-        // The bytes short of a word, a byte each: gathered into one, they were a second loop whose
-        // counts every word before them kept.
-        let rest = self.values.get(at..)?;
-        let place = rest.iter().position(|byte| *byte != 0)?;
-        Some((at.checked_add(place)?, *rest.get(place)?))
+        None
     }
 
     /// Whether the set states nothing.
-    pub fn is_empty(&self) -> bool {
-        self.next_stated(0).is_none()
+    pub const fn is_empty(&self) -> bool {
+        self.past == 0
     }
 
     /// How many policies the set states.
@@ -352,16 +371,18 @@ impl PolicySet {
     /// the policy yet.
     const fn declare(&mut self, statement: &Statement<'_>) {
         let mut entries: &[PolicyEntry] = &POLICIES;
-        let mut held: &mut [u8] = &mut self.values;
+        let mut held: &[u8] = &self.values;
+        let mut place = 0usize;
         while let ([entry, entries_rest @ ..], [byte, held_rest @ ..]) = (entries, held) {
             if entry.is_named(statement.policy) {
-                if let (0, Some(place)) = (*byte, held_place(entry.values(), statement.value)) {
-                    *byte = place;
+                if let (0, Some(value)) = (*byte, held_place(entry.values(), statement.value)) {
+                    self.hold(place, value);
                 }
                 return;
             }
             entries = entries_rest;
             held = held_rest;
+            place = place.saturating_add(1);
         }
     }
 
@@ -372,6 +393,12 @@ impl PolicySet {
             next: 0,
         }
     }
+}
+
+/// The build's policy whose id is `policy`, and its place in [`POLICIES`].
+fn row_of(policy: &str) -> Option<(&'static PolicyEntry, usize)> {
+    let place = BUILD_POLICIES.place(policy)?;
+    Some((POLICIES.get(place)?, place))
 }
 
 /// The byte a [`PolicySet`] holds for `value` of the policy `entry`: one more than its place among
@@ -519,19 +546,24 @@ impl LimitSet {
     fn stated(
         &self,
     ) -> impl Iterator<Item = (usize, &'static LimitEntry<SessionLimits>, LimitValue)> + '_ {
-        self.stated
-            .iter()
-            .enumerate()
-            .flat_map(|(word, bits)| {
-                let mut left = *bits;
-                core::iter::from_fn(move || {
-                    let lowest = left.trailing_zeros() as usize;
-                    // The word without its lowest bit, none once it holds none.
-                    left &= left.checked_sub(1)?;
-                    word.checked_mul(usize::BITS as usize)?.checked_add(lowest)
-                })
-            })
-            .filter_map(|index| Some((index, SESSION_LIMITS.get(index)?, self.held(index)?)))
+        let mut left = self.stated;
+        let mut word = 0usize;
+        core::iter::from_fn(move || {
+            // The next word that holds a bit: the last, once each of its bits was read, ends the
+            // walk.
+            let bits = loop {
+                match left.get_mut(word)? {
+                    0 => word = word.saturating_add(1),
+                    bits => break bits,
+                }
+            };
+            let lowest = bits.trailing_zeros() as usize;
+            *bits &= bits.saturating_sub(1);
+            let index = word
+                .checked_mul(usize::BITS as usize)?
+                .checked_add(lowest)?;
+            Some((index, SESSION_LIMITS.get(index)?, self.held(index)?))
+        })
     }
 
     /// `statement` held in the set: refused, the set left as it was, for an id that is no limit of
@@ -3001,8 +3033,8 @@ mod tests {
         for first in 0..POLICY_COUNT {
             for second in first..POLICY_COUNT {
                 let mut set = PolicySet::new();
-                set.values[first] = 1;
-                set.values[second] = 1;
+                set.hold(first, 1);
+                set.hold(second, 1);
                 let mut stated = std::vec![first];
                 if second != first {
                     stated.push(second);
@@ -3013,8 +3045,8 @@ mod tests {
                 assert_eq!(set.iter().count(), stated.len());
                 assert!(!set.is_empty());
                 // The byte handed is the policy's own, not a neighbour's of its word.
-                set.values[second] = 0x82;
-                set.values[first] = 0x81;
+                set.hold(second, 0x82);
+                set.hold(first, 0x81);
                 assert_eq!(set.next_stated(0), Some((first, 0x81)));
                 let after = (second != first).then_some((second, 0x82));
                 assert_eq!(set.next_stated(first + 1), after);

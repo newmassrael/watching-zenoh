@@ -19,7 +19,7 @@ handler	pass	2	yes	all of it
 interceptors	pass	7	yes	all of it
 interest_undeclare	pass	1	yes	all of it
 keyexpr	pass	16	yes	all of it
-liveliness	fail	40	yes	40 of 46: the six are the subscriber_double_clientviapeer family, a client's liveliness subscriber whose only link is to a peer, which is told nothing of the tokens beyond that peer; owed; 4 tests are ignored upstream
+liveliness	pass	46	yes	all of it; 4 tests are ignored upstream
 low_pass	pass	4	yes	all of it
 matching	pass	24	yes	all of it
 namespace	pass	12	yes	all of it
