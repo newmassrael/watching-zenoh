@@ -111,7 +111,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   `tools/wz-verify` and each gate held to its reads), each by what it reads; one
   main already knows is red is run once when that moves and not confirmed. `scripts/land.sh` starts a turn
   after each submission, one at a time in a clone, and prints what is known,
-  as `--status` does: each red form with the landing it starts failing at,
+  as `--status` does: each red form with the landings that may have broken it,
   each red lane with the landing that turned it red, how old the oldest
   answer is, and RED where main got no answer. The postsubmit sheriff's clone keeps a
   red form as a row of `deploy/red-lanes.json` (`source: land`). Changes of

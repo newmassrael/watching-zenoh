@@ -17,6 +17,8 @@
 //! | a row gone while a run is on it | `a_subscriber_undeclared_during_a_run_is_called_no_more` |
 //! | the session closed | `a_session_closed_hands_no_push_of_a_run` |
 //! | a let-go owed to the run's callback | `a_let_go_deferred_during_a_run_runs_before_the_next_push` |
+//! | a let-go owed as the run begins | `a_run_begun_while_a_let_go_is_owed_hands_each_push_in_a_delivery_of_its_own` |
+//! | a machine the run's subscriber takes up | `a_machine_taken_up_during_a_run_is_walked_with_the_pushes_after_it` |
 //! | an answer the link comes to owe, which no Push waits for | `a_run_goes_on_past_the_push_whose_callback_left_its_link_owing` |
 //! | the link | `listen_host::a_new_links_pushes_are_read_by_its_own_declarations` |
 //! | a second link of the peer's, standing or gone again | `multilink_join`'s tests of a face two links carry |
@@ -25,6 +27,8 @@
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list, the
 //! engine's own IP links over the world's sockets.
 
+#[cfg(feature = "advanced")]
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -1020,6 +1024,94 @@ fn a_let_go_deferred_during_a_run_runs_before_the_next_push() {
             7,
             "CONTROL: all but the first are repeats"
         );
+        drop(engine);
+    });
+}
+
+/// While a let-go is owed as a run begins, deferred under another thread's delivery, each Push is a
+/// delivery of its own, so the let-go waits for one callback of this thread's at most; once it ran, a
+/// frame is one delivery again. Turned red by a run that asks what is owed of nothing but its count
+/// (`Session::hand_stretch`).
+#[cfg(all(feature = "threads", wz_owed_let_go))]
+#[test]
+fn a_run_begun_while_a_let_go_is_owed_hands_each_push_in_a_delivery_of_its_own() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let count = || heard.lock().unwrap().len();
+        let deliveries = || engine.takes.repeat_deliveries.load(Ordering::SeqCst);
+        router.send(Command::Push("demo/x", b"v"));
+        sim.reads_until(&engine, "the first", || count() == 1);
+        let owed = engine.owe_let_go();
+        router.send(Command::PushBatch("demo/x", 8));
+        sim.reads_until(&engine, "a frame while it is owed", || count() == 9);
+        assert_eq!(repeats(&engine), 8, "CONTROL: each is a repeat");
+        assert_eq!(deliveries(), 8);
+        drop(owed);
+        router.send(Command::PushBatch("demo/x", 8));
+        sim.reads_until(&engine, "a frame after it", || count() == 17);
+        assert_eq!(repeats(&engine), 16, "CONTROL: each is a repeat");
+        assert_eq!(deliveries(), 9);
+    });
+}
+
+/// A subscriber whose callback takes up a machine during a run is called no more: the Pushes after
+/// that call are walked through the machine, as each repeat of the run. Turned red by a run that
+/// asks for the machine as it begins alone (`FrameStretch::next`).
+#[cfg(feature = "advanced")]
+#[test]
+fn a_machine_taken_up_during_a_run_is_walked_with_the_pushes_after_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let row = Arc::new(Mutex::new(None));
+        let (machine, column) = super::column::leaked_machine();
+        let (life, _) = super::column::counted_life();
+        let life = AtomicPtr::new(life.as_ptr());
+        let (count, own, session) = (
+            calls.clone(),
+            row.clone(),
+            crate::EngineHold::downgrade(&engine),
+        );
+        let declared = engine
+            .declare_entity_on_wire(
+                "demo/x",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
+                            let engine = session.upgrade().expect("the session is open");
+                            let own = own.lock().unwrap().expect("the row is declared");
+                            let life = core::ptr::NonNull::new(life.load(Ordering::SeqCst))
+                                .expect("a life");
+                            // SAFETY: the machine and the life are leaked, and attached this once.
+                            unsafe { engine.attach_column(own, column, life) }
+                                .expect("the subscriber holds a column");
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        *row.lock().unwrap() = Some(declared.id);
+        router.send(Command::PushBatch("demo/x", 8));
+        let handed = || machine.handed.lock().unwrap().len();
+        sim.reads_until(&engine, "the frame's Pushes", || {
+            calls.load(Ordering::SeqCst) + handed() >= 8
+        });
+        assert_eq!(
+            repeats(&engine),
+            7,
+            "CONTROL: all but the first are repeats"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(handed(), 5);
         drop(engine);
     });
 }

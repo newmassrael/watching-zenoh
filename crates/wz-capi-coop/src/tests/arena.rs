@@ -1177,6 +1177,14 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
+/// The bytes a join's parameters take in this build: their own, and a byte for each policy whose
+/// domain holds more than one value. A program of this form widens no domain, and holds the
+/// policies in no byte; the features this crate's own tests bring widen them, so a policy that is
+/// added is no byte of the group's row and is read here, in no line below.
+#[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
+const JOIN_PARAMETERS: usize =
+    (799 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
+
 /// The rows of a session's arena that hold its group, and their bytes, in the one form
 /// `--no-default-features --features std,group-host,connectivity` (`wz_group_bytes`): one thread
 /// that reads its faces' changes, with no `group-join-retry`, where each change of the declarations is told at once: the line the group's rows, held in one row,
@@ -1195,14 +1203,18 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
-            ("group rows", 1, 11_224),
+            ("group rows", 1, 10_352 + JOIN_PARAMETERS),
             ("link group receive buffers", 1, 2_048),
             ("link group transmit slots", 1, 1_450),
         ],
         "the rows that hold the group"
     );
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
-    assert_eq!(bytes, 14_722, "the bytes of the group's rows");
+    assert_eq!(
+        bytes,
+        13_850 + JOIN_PARAMETERS,
+        "the bytes of the group's rows"
+    );
 }
 
 /// The bytes each holder of a group's state takes over the simulated world's links, in the form of
@@ -1216,13 +1228,13 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         held,
         [
-            ("group row", 11_224),
+            ("group row", 10_352 + JOIN_PARAMETERS),
             ("read slot", 64),
             ("send part", 24),
             ("join", 8),
             ("session place", 136),
-            ("join row", 1_016),
-            ("join parameters", 872),
+            ("join row", 144 + JOIN_PARAMETERS),
+            ("join parameters", JOIN_PARAMETERS),
             ("join facts", 64),
             ("row cells", 80),
             ("member table", 9_600),
@@ -1231,7 +1243,7 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
-    assert_eq!(apart, 11_312, "the three held apart");
+    assert_eq!(apart, 10_440 + JOIN_PARAMETERS, "the three held apart");
 }
 
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds
@@ -3464,7 +3476,10 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.holding_runtime(64)
         .expect("the build's limits lay the runtime's span out");
     #[cfg(feature = "link-admission")]
-    plan.lay_admission(64);
+    {
+        plan.lay_admission(64);
+        plan.lay_admission_rows(plan.links());
+    }
     plan.lay_entropy(64);
     #[cfg(wz_leaders)]
     plan.lay_claims(plan.face_sets(), 64);
@@ -3492,7 +3507,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     let laid = plan.rows().count();
     // The room beside the links' buffers is a session's of one face, which these are not.
     let of_one_face = usize::from(crate::arena::ROWS_BESIDE && plan.peers().tables > 1);
-    assert_eq!(laid + of_one_face, crate::arena::ARENA_ROWS);
+    assert_eq!(
+        laid + of_one_face,
+        crate::arena::ARENA_ROWS,
+        "the rows laid out: {:?}",
+        plan.rows().map(|row| row.part()).collect::<Vec<_>>()
+    );
     // The ABI's tables are named by what counts them, which its rows may share.
     let own =
         |row: &crate::arena::ArenaRow| !matches!(row.name, crate::arena::ArenaPart::AbiPlaces(_));

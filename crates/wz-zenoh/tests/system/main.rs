@@ -19,15 +19,14 @@
 // upstream has no file of them, and none of them is upstream's.
 
 //! The tests of this crate whose subject is the host itself, as one executable: the sockets, the
-//! threads and the interfaces the cooperative engine's sessions run on. Each waits for what the
+//! threads and the interfaces the sessions of either engine run on. Each waits for what the
 //! sessions tell, through `wz_host_test_support::stall::until` alone, and judges no time. A test of a
 //! file is `files::<name>::<test>`.
 
 #![cfg(all(
-    feature = "engine-coop",
+    any(feature = "engine-coop", feature = "engine-tokio"),
     feature = "unstable",
-    feature = "transport_tcp",
-    not(feature = "engine-tokio")
+    feature = "transport_tcp"
 ))]
 
 mod files;

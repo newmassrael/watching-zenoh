@@ -1327,11 +1327,12 @@ capabilities = ["multicast-loopback"]
 # (`wz-runtime-posix`'s `vsock::`) and a session of the cooperative engine that reaches a peer over
 # one (`wz-capi-c`'s `a_client_reaches_a_peer_over_vsock`, and the zenoh crate's
 # `a_put_crosses_a_vsock_link_each_way`). A machine without the module refuses
-# every vsock socket and fails these by name, so they run only where it is loaded, and are no leg of
-# the gate the other machines run. A command table states no kernel module, so the run names it:
+# every vsock socket and fails these by name, so they run only where it is loaded: no leg of the gate
+# the other machines run selects the first two, and the third is ignored there and asked for here by
+# `--include-ignored`. A command table states no kernel module, so the run names it:
 # `bx --require module:vsock_loopback --command vsock-loopback`.
 [commands.vsock-loopback]
-run = "cargo test --manifest-path Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path Cargo.toml -p wz-capi-c --no-default-features --features os-host,peer,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock a_put_crosses_a_vsock_link_each_way"
+run = "cargo test --manifest-path Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path Cargo.toml -p wz-capi-c --no-default-features --features os-host,peer,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock,unstable a_put_crosses_a_vsock_link_each_way -- --include-ignored"
 
 [commands.upstream-traces]
 run = "python3 scripts/formal/upstream_traces.py"
@@ -2135,19 +2136,21 @@ when = ["crates/wz-integration-tests/tests/**"]
 cache = true
 
 # THE TESTS OWED A LEG (scripts/lib/leg_filter_gate.py, "Who answers for one"): docs/test-legs/owed.toml
-# names each test only a feature build compiles that no leg runs, read from the sources of the tree the
+# names each test that no leg runs, read from the sources of the tree the
 # landing made, and no item writes it. It refuses no candidate: whether an item leaves a test without a
 # leg is asked of the item before it is submitted, and what two items make together is a row. The rows
 # another landing wrote merge by row where an item's branch holds an older table, and it is written whole.
 #
 # Nothing reads the table but this action, so it runs before none. It runs after the two that write a
 # generated source under crates/*/src: abi-file, which does nothing without a pending record, and
-# wz-config-write. The inputs are the workspace's manifests and those its path dependencies name, the
-# sources, the legs with the scripts that run some or excuse some, and what the reader is made of.
+# wz-config-write. This file is one for its commands, which a test may say runs it. The inputs are the workspace's manifests and those its path dependencies name, the
+# sources, the legs with the scripts that run some or excuse some, the tables of lane forms those
+# scripts name, and what the reader is made of, the lanes' own reader (lane_digest.py) with it.
 [actions.test-legs-owed]
 run = "python3 -I scripts/lib/leg_filter_gate.py --file"
 inputs = [
     ".gitmodules",
+    "bx.toml",
     "Cargo.toml",
     "Cargo.lock",
     "crates/*/*.rs",
@@ -2160,19 +2163,36 @@ inputs = [
     "crates/wz-fuzz/*/**",
     "docs/test-legs/owed.toml",
     "scripts/run-ci.sh",
+    "scripts/lib/armed_oracle_census.py",
     "scripts/lib/artifact_root.py",
+    "scripts/lib/doc_part_sources.py",
+    "scripts/lib/ensure_zenohd_at_pin.py",
+    "scripts/lib/fixtures.py",
+    "scripts/lib/formal_units.py",
     "scripts/lib/git_tree.py",
     "scripts/lib/jobs.py",
+    "scripts/lib/lane_decl.py",
+    "scripts/lib/lane_digest.py",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
     "scripts/lib/lane_graph.py",
     "scripts/lib/leg_filter_gate.py",
+    "scripts/lib/leg_words.py",
     "scripts/lib/nondefault-features-gate.sh",
     "scripts/lib/nondefault-tests-gate.sh",
     "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/oracle_pin_gate.py",
+    "scripts/lib/oracle_store.py",
     "scripts/lib/pinning_layout.py",
     "scripts/lib/plan_store.py",
     "scripts/lib/row_table.py",
+    "scripts/lib/runci_plan.py",
+    "scripts/lib/test_sources.py",
     "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/zenohd_recipe.py",
+    "tools/wz-verify/wz-verify/src/gates/nostd_workspace_members.rs",
     "third-party/*/Cargo.toml",
 ]
 outputs = ["docs/test-legs/owed.toml"]
@@ -2538,6 +2558,7 @@ paths  = [
     "conformance/differential/Cargo.lock",
     "conformance/patch-control/Cargo.lock",
     "conformance/patch-scenario/Cargo.lock",
+    "conformance/ut-zenoh/Cargo.lock",
     "crates/wz-conformance-build/src/items_generated.rs",
     "crates/wz-fuzz/Cargo.lock",
     "crates/wz-msvc-asan-probe/Cargo.lock",

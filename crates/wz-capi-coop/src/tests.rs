@@ -24,11 +24,12 @@ use wz_capi_port::{
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
+use wz_runtime_coop::session_drive::{
+    AfterUnit, OnUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks,
+    SessionRole, SharedPump,
+};
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-use wz_runtime_coop::session_drive::{
-    OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
-};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::sync::Shared;
 #[cfg(all(feature = "push", feature = "threads"))]
@@ -1394,7 +1395,7 @@ fn first_datagram(
 ) -> bool {
     loop {
         link.service();
-        if link.recv_with(&mut |_| link.keep()) {
+        if link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)) {
             return true;
         }
         loop {
@@ -2948,7 +2949,7 @@ trait DoorPut: SessionApi {
             let kept = if own.is_none() {
                 self.publish_kept(filter, payload, facts)
             } else {
-                self.publish_kept_own(filter, &payload.into(), facts, &own)
+                self.publish_kept_own(filter, &payload.into(), facts, &own.kept())
             };
             if let Some(sent) = kept {
                 return FilteredPut::Sent(sent);
@@ -7808,6 +7809,9 @@ mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod listener_heap;
+// What a listening peer allocates as it becomes a node after its open.
+#[cfg(all(feature = "router", feature = "host-pages"))]
+mod node_heap;
 // What a put sent under promises of its faces' room allocates.
 #[cfg(wz_promises)]
 mod promised_put_heap;

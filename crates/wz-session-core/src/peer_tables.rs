@@ -2461,6 +2461,7 @@ mod lent_tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "declare-subscriber",
+        feature = "declaration-repeats-once",
         feature = "peer-row-pools"
     ))]
     #[test]

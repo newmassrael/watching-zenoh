@@ -266,9 +266,7 @@ impl AdvPubKept {
         };
         let mut options = beacon_options();
         // A failed send is not the job's end: the next run sends again.
-        let _ = beacon
-            .publisher
-            .publish(&engine, &payload, Some(&mut options));
+        let _ = beacon.publisher.publish(&engine, &payload, &mut options);
         beacon.sent.store(next, Ordering::Relaxed);
         true
     }
@@ -1022,7 +1020,7 @@ pub(crate) unsafe fn send_on_advanced(
             if let Some(cache) = &block.cache {
                 cache.key_cached.store(true, Ordering::Relaxed);
             }
-            sent = publisher.publish(engine, payload, Some(options));
+            sent = publisher.publish(engine, payload, options);
             // The cause is what `sent` keeps.
             if sent == Z_OK {
                 Ok(payload.len())
