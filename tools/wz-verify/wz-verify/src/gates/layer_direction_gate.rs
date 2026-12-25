@@ -139,10 +139,11 @@ const EXTENSION_INTERFACE: &str = "ext_interface";
 /// that lays a row's bytes when the library is compiled (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
 /// whose file also gives a row the program's size), the runtime's rows and the program's time base
 /// held as a clock, each read through the interface (`door_reads`), the slot a door writes the reason
-/// of its refusal in through the core's own string doors (`refusal_slot`), a judge's verdict as C
+/// of its refusal in through the core's own string doors (`refusal_slot`), the directory of the
+/// doors' headers, which their tests read (`zext_headers`), a judge's verdict as C
 /// reads it with its writer (`e2e_verdict`), and memory a program lends with what hands it back
 /// (`lent`).
-const BOUNDARY_TOOLKIT: [(&str, &[&str]); 9] = [
+const BOUNDARY_TOOLKIT: [(&str, &[&str]); 10] = [
     ("ffi", &["catch", "guarded", "guard_val", "SendPtr"]),
     (
         "sized",
@@ -158,7 +159,11 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 9] = [
         &["the_default_writes_no_further_than_its_size"],
     ),
     ("door_reads", &["Clock", "TimeBaseLoan", "runtime_facts"]),
-    ("refusal_slot", &["clear_refusal", "write_refusal"]),
+    (
+        "refusal_slot",
+        &["clear_refusal", "tell_refusal", "write_refusal"],
+    ),
+    ("zext_headers", &["include"]),
     ("lent", &["Lent", "Unfit", "GiveBack"]),
     (
         "e2e_verdict",

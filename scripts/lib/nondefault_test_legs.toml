@@ -1246,6 +1246,7 @@
 "wz-capi-coop:engine::gossip:::00bb9cbb" = "wz-capi-coop|hook|engine::gossip::|"
 "wz-capi-coop:engine::gossip:::00bb9cbb gossip" = ""
 "wz-capi-coop:engine::gossip:::00bb9cbb router" = ""
+"wz-capi-coop:engine::gossip:::00bb9cbb transport-multilink" = ""
 
 # The tests of a group in the form whose read steps each face's link session itself
 # (`direct`), compiled in every build of the tests, the one-lock form's among them: the
@@ -1701,10 +1702,12 @@
 # group socket asking where no other member can (`scout-group-socket`), each datagram the
 # window does not take counted under its own verdict (`scout-rx-verdicts`), and zenoh's scout
 # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
-# above scout without them, so the one-count arm runs there.
-"wz-capi-coop:scout::tests:::9cdf9a9d" = "wz-capi-coop|hook|scout::tests::|"
+# above scout without them, so the one-count arm runs there. The walk of a Hello's locators
+# (`scout::autoconnect`) runs here too, on a dialler of the tests' own.
+"wz-capi-coop:scout::tests:::9cdf9a9d" = "wz-capi-coop|hook|scout::|"
 "wz-capi-coop:scout::tests:::9cdf9a9d open-plan" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout" = ""
+"wz-capi-coop:scout::tests:::9cdf9a9d scout-autoconnect" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-group-socket" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-rx-verdicts" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-survey" = ""
@@ -3228,6 +3231,7 @@
 # (`link-facts`).
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e gossip" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e link-facts" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
@@ -3863,9 +3867,12 @@
 # A peer's autoconnect (`scout-autoconnect`): it scouts the group, finds the peer that answers
 # and opens a face to it (`tests::scout_autoconnect`).
 "wz-capi-coop:tests::scout_autoconnect:::336ea781" = "wz-capi-coop|hook|tests::scout_autoconnect::|"
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 connectivity" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-answer" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-autoconnect" = ""
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 session-extqos" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 threads" = ""
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 transport-multilink" = ""
 
 # The clock and the start window of an open that scouts (`tests::scouting_clock`): the window held
 # on the session's clock, a session nobody reads yet stepped by its open until its link is up, and
@@ -11704,6 +11711,15 @@
 "zenoh:api::plugins:::93a970d0 plugin-dynamic-loading" = ""
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
+
+# The watch that keeps the receive runtime reading beside a callback that blocks, which the
+# cooperative engine's sessions start and a build that also names `engine-tokio` does not compile:
+# its judging of the workers and what the callbacks say to it. The filter is the module, so a test
+# added there is run.
+"zenoh:api::receive_watch:::d3b899f3" = "zenoh|hook|api::receive_watch::|"
+"zenoh:api::receive_watch:::d3b899f3 -default" = ""
+"zenoh:api::receive_watch:::d3b899f3 engine-coop" = ""
+"zenoh:api::receive_watch:::d3b899f3 transport_tcp" = ""
 
 # What a session lends `zenoh-ext` (`advanced-host`, wz's own addition, which `WZ_EXTENSION` in
 # `feature_public_surface_census.py` holds to this table): a closed session refused, a peer and

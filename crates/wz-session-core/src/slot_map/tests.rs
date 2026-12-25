@@ -516,16 +516,12 @@ fn a_kept_slot_is_taken_by_no_row_until_it_is_let_go_of() {
     let mut map = Map::<2>::new();
     map.limit_to(1);
     let h = map.insert(7).unwrap();
-    assert!(map.raw().keep(h.erase()));
+    map.entry(h).expect("the row").keep();
     assert_eq!(map.remove(h), Some(Removal::Taken(7)), "CONTROL");
     assert_eq!(map.get(h), None);
     assert!(!map.holds_slot(h), "no row is in it");
     assert_eq!(map.len(), 1, "the table counts it");
     assert!(map.insert(8).is_err(), "the table is full to the next row");
-    assert!(
-        !map.raw().keep(h.erase()),
-        "a slot with no row is kept already"
-    );
     assert!(map.raw().let_go_kept(h.erase()));
     assert!(!map.raw().let_go_kept(h.erase()), "let go of once");
     assert_eq!(map.len(), 0);
@@ -534,10 +530,7 @@ fn a_kept_slot_is_taken_by_no_row_until_it_is_let_go_of() {
     assert_ne!(next, h, "a new generation");
 
     let pinned = map.pin(next).unwrap();
-    assert!(
-        map.raw().keep(next.erase()),
-        "a pinned row's slot is kept too"
-    );
+    map.entry(next).expect("the row").keep();
     assert_eq!(map.remove(next), Some(Removal::AfterCalls));
     assert_eq!(map.unpin(pinned), Some(8), "its last unpin hands it back");
     assert!(map.insert(9).is_err(), "its slot is kept");
@@ -545,18 +538,18 @@ fn a_kept_slot_is_taken_by_no_row_until_it_is_let_go_of() {
     assert!(map.insert(9).is_ok());
 }
 
-/// A table keeps and lets go of a slot in one call as its raw slots do, where its set lends it its
-/// rows and where it keeps them itself. The CONTROL is the slot freed with nothing kept. Turned red
-/// by a hold that keeps no slot, or by a let-go that leaves it kept.
+/// A table lets go of a kept slot in one call as its raw slots do, where its set lends it its rows
+/// and where it keeps them itself. The CONTROL is the slot freed with nothing kept. Turned red by an
+/// entry that keeps no slot, or by a let-go that leaves it kept.
 #[test]
 fn a_slot_is_held_in_one_call_of_its_table() {
     let mut lent: RegionMap<u32, 2> = placed();
     let h = lent.insert(7).expect("room");
-    let lend = lent.lend();
-    lent.table_mut().hold_slot(lend, h.erase(), true);
+    lent.entry(h).expect("the row").keep();
     assert_eq!(lent.remove(h), Some(Removal::Taken(7)));
     assert_eq!(lent.len(), 1, "the slot is kept");
-    lent.table_mut().hold_slot(lend, h.erase(), false);
+    let lend = lent.lend();
+    lent.table_mut().let_go_kept(lend, h.erase());
     assert_eq!(lent.len(), 0, "and let go of");
     let next = lent.insert(8).expect("room");
     assert_eq!(lent.remove(next), Some(Removal::Taken(8)));
@@ -564,10 +557,10 @@ fn a_slot_is_held_in_one_call_of_its_table() {
 
     let mut own = Map::<2>::new();
     let h = own.insert(7).expect("room");
-    own.hold_slot((), h.erase(), true);
+    own.entry(h).expect("the row").keep();
     assert_eq!(own.remove(h), Some(Removal::Taken(7)));
     assert_eq!(own.len(), 1, "the slot is kept");
-    own.hold_slot((), h.erase(), false);
+    own.let_go_kept((), h.erase());
     assert_eq!(own.len(), 0, "and let go of");
 }
 
@@ -579,8 +572,8 @@ fn a_slot_let_go_of_while_its_row_stands_is_freed_by_its_removal() {
     let mut map = Map::<2>::new();
     map.limit_to(1);
     let h = map.insert(7).unwrap();
-    assert!(map.raw().keep(h.erase()), "CONTROL");
-    assert!(map.raw().let_go_kept(h.erase()));
+    map.entry(h).expect("the row").keep();
+    assert!(map.raw().let_go_kept(h.erase()), "CONTROL");
     assert_eq!(map.get(h), Some(&7), "the row stands");
     assert_eq!(map.remove(h), Some(Removal::Taken(7)));
     assert_eq!(map.len(), 0);
@@ -2196,8 +2189,11 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
     };
     let (first, second) = (chain.take(ROW).unwrap(), chain.take(ROW).unwrap());
     chain.set_next(first, Some(second));
-    chain.rerun(first, |run| run + 7);
-    assert_eq!((chain.run(first), chain.run(second)), (7, 0));
+    // SAFETY: the slot is held whenever this is asked.
+    let run = |at| unsafe { chain.run(at) };
+    assert_eq!(run(first), 0, "taken with none");
+    chain.set_run(first, 7);
+    assert_eq!((run(first), run(second)), (7, 0));
     assert_eq!(
         (chain.next(first), chain.next(second)),
         (Some(second), None)
@@ -2205,7 +2201,7 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
     // SAFETY: the row is held, holds no item, and no chain links to it.
     unsafe { chain.release(first) };
     assert_eq!(chain.take(ROW), Some(first), "the one free slot");
-    assert_eq!((chain.run(first), chain.next(first)), (0, None));
+    assert_eq!((run(first), chain.next(first)), (0, None));
 }
 
 /// A chain table that holds no row hands its slots out from the first again, in order, whatever

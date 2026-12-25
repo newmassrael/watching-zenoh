@@ -59,6 +59,8 @@ use crate::reassembly_rx::{
 };
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
+#[cfg(feature = "listen")]
+use crate::session_drive::PortLocator;
 use crate::session_drive::{
     DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody, PumpFields,
     SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
@@ -1101,6 +1103,15 @@ impl<T: TransportFaces> TransportState<T> {
         }
         #[cfg(not(feature = "link-settings"))]
         self.links.listen(at, endpoint, row, named)
+    }
+
+    /// Where each port that listens is reached, as another node is told it
+    /// (`LinkSupervisor::listening`): the end it is bound to with what its endpoint states.
+    #[cfg(feature = "listen")]
+    pub fn port_locators(&self) -> impl Iterator<Item = PortLocator<'_>> + '_ {
+        self.links
+            .listening_rows()
+            .map(|(row, at)| PortLocator::of(at, self.endpoints.listen_text(row)))
     }
 
     /// End the handshake of the face at `at` that is over, and say why: the Close this end staged

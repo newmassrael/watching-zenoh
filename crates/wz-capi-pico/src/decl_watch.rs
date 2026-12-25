@@ -463,7 +463,7 @@ pub unsafe extern "C" fn zext_declare_declaration_listener(
                 // The block holds an entity's handle, its facts holding its size to one.
                 listener
                     .cast::<EntityHandle>()
-                    .write(EntityHandle::keyless(engine, row));
+                    .write(EntityHandle::declared(engine, row));
                 Z_OK
             }
             // The refusal let go of the callback, and so of the closure.

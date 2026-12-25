@@ -10,7 +10,7 @@
 //! kept in the row's slot past the row and tagged with the generation of the row it is of, so a row that takes a slot again starts told to no face. A face is owed a declaration where
 //! its row stands, its links admit the face, and the face's bit is clear; it is owed a retraction
 //! where the face's bit is set and the row stands no more. A row told to a face keeps its slot
-//! (`SlotMap::hold_slot`): it goes from every lookup as it goes, its callback let go of, but no row
+//! (`Entry::keep`): it goes from every lookup as it goes, its callback let go of, but no row
 //! takes its slot and its generation stays, so its told set names the faces its retraction is owed
 //! to, and what that retraction says is kept beside the set, until every one of them took it and
 //! the slot is let go of. So the retractions owed are as many as the tables' rows at most, and a
@@ -51,7 +51,7 @@ use crate::bounded::Storage;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 use crate::row_callback::ListenerKind;
-use crate::slot_map::{RawHandle, SlotHead};
+use crate::slot_map::{Entry, Handle, RawHandle, SlotHead};
 
 use super::{
     DeclaredRow, DeclaredTable, FilterInterest, Keyexprs, Plane, Presence, Retracting,
@@ -1530,6 +1530,23 @@ const fn entity_pass(table: DeclaredTable) -> Option<usize> {
     }
 }
 
+/// Keep the slot of the row `entry` found, `handle` of `table`, past the row's going where `told`
+/// tells it to a face, whose retraction it then holds ([`SessionTables::owe_retraction`]) until
+/// every such face took it. Asked as the row goes and not as each face is told it: what a face was
+/// told is in the told set alone, and a slot is kept for nothing else.
+#[inline(always)]
+pub(super) fn keep_if_told<J, T, H, K, S: ToldState<K>>(
+    told: &S,
+    table: ToldTable,
+    handle: Handle<J>,
+    entry: &mut Entry<'_, J, T, H>,
+) {
+    let handle = handle.erase();
+    if S::KEPT && !S::none(&told.told(table, handle.place(), handle.generation())) {
+        entry.keep();
+    }
+}
+
 /// The told table, place and generation of the row `row` names: `None` for a table no row of
 /// which is told.
 fn told_slot(row: DeclaredRow) -> Option<(ToldTable, usize, u16)> {
@@ -2248,11 +2265,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return;
         };
         let (told, mut rows) = self.told_parts();
-        let held = match owed {
-            Owed::Retraction(_) => told.untell(&mut rows, table, place, generation, at),
-            Owed::Declared(_) => told.tell(&mut rows, table, place, generation, at),
-        };
-        self.hold_told_slot(table, place, generation, held);
+        match owed {
+            Owed::Retraction(_) => {
+                if !told.untell(&mut rows, table, place, generation, at) {
+                    self.pay_debt(table, place, generation);
+                }
+            }
+            Owed::Declared(_) => {
+                told.tell(&mut rows, table, place, generation, at);
+            }
+        }
     }
 
     /// The declaration `row` names is held as told to no face, so whoever tells it next tells it
@@ -2268,7 +2290,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some((table, place, generation)) = told_slot(row) {
             let (told, mut rows) = self.told_parts();
             told.untell_all(&mut rows, table, place, generation);
-            self.hold_told_slot(table, place, generation, false);
+            self.pay_debt(table, place, generation);
         }
     }
 
@@ -2286,7 +2308,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         for (table, place) in named.places() {
             let (told, mut rows) = self.told_parts();
             if let Some(generation) = told.untell_face(&mut rows, table, place, at) {
-                self.hold_told_slot(table, place, generation, false);
+                self.pay_debt(table, place, generation);
             }
         }
         self.told.forget(at);
@@ -2311,15 +2333,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         if let Some((table, place, generation)) = told_slot(row) {
             let (told, mut rows) = self.told_parts();
-            let held = told.tell_faces(&mut rows, table, place, generation, faces);
-            self.hold_told_slot(table, place, generation, held);
+            told.tell_faces(&mut rows, table, place, generation, faces);
         }
     }
 
-    /// The row `row` names went: where it was told to a face, its slot, which it kept, holds its
-    /// retraction, under `id`, owed to those faces from here on, and counts under `quota`, the
-    /// row's bound, until it is let go of. Called as the row goes, before anything else changes
-    /// the tables.
+    /// The row `row` names went: where it was told to a face, its slot, which it kept
+    /// ([`keep_if_told`]), holds its retraction, under `id`, owed to those faces from here on, and
+    /// counts under `quota`, the row's bound, until it is let go of. Called as the row goes, before
+    /// anything else changes the tables.
     pub(super) fn owe_retraction(&mut self, row: DeclaredRow, id: EntityId, quota: Quota) {
         if !Self::TOLD_KEPT {
             return;
@@ -2333,13 +2354,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             facts: None,
         };
         let (told, mut rows) = self.told_parts();
-        if told
-            .went(&mut rows, table, place, generation, debt, quota)
-            .is_err()
-        {
-            // Told to no face: its slot, kept by none, is free already.
-            self.hold_told_slot(table, place, generation, false);
-        }
+        // Handed back where it was told to no face, whose slot is free already.
+        let _ = told.went(&mut rows, table, place, generation, debt, quota);
     }
 
     /// How many slots of `table` are kept past rows that went counting under `quota`, each until
@@ -2364,36 +2380,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Err(RegisterError::TableFull)
     }
 
-    /// Hold the slot of the row at `place` of `table`, of `generation`, for as long as a face is
-    /// told the row, which `held` says: past the row's going, until every face it was told to
-    /// took its retraction, when the retraction is dropped and the slot let go of.
-    // Out of line: every write of a told set ends here, and a forget calls it in its loop. The
-    // write says whether the row is told to a face, so the set is not read again here.
+    /// The row at `place` of `table`, of `generation`, is told to no face any more: where it went,
+    /// its retraction is dropped and the slot that held it let go of. Nothing for a row that
+    /// stands, whose slot none keeps.
+    // Out of line: a forget calls it in its loop.
     #[inline(never)]
-    fn hold_told_slot(&mut self, table: ToldTable, place: usize, generation: u16, held: bool) {
-        let Some(handle) = RawHandle::at(place, generation) else {
+    fn pay_debt(&mut self, table: ToldTable, place: usize, generation: u16) {
+        let Some(paid) = self.told.take_gone(table, place, generation) else {
             return;
         };
-        let paid = if held {
-            None
-        } else {
-            let (told, mut rows) = self.told_parts();
-            told.take_gone(&mut rows, table, place, generation)
-        };
-        self.hold_slot(table, handle, held);
+        if let Some(handle) = RawHandle::at(place, generation) {
+            self.let_go_of_slot(table, handle);
+        }
         drop(paid);
     }
 
-    /// [`SlotMap::hold_slot`] of `table`, where the tables keep the table.
-    fn hold_slot(&mut self, table: ToldTable, handle: RawHandle, held: bool) {
+    /// [`SlotMap::let_go_kept`] of `table`, where the tables keep the table.
+    fn let_go_of_slot(&mut self, table: ToldTable, handle: RawHandle) {
         match table {
             ToldTable::Keyexprs => {
                 let lend = self.keyexprs_lend();
-                self.keyexprs.hold_slot(lend, handle, held);
+                self.keyexprs.let_go_kept(lend, handle);
             }
             ToldTable::Entities => {
                 let lend = self.subscribers_lend();
-                self.subscribers.hold_slot(lend, handle, held);
+                self.subscribers.let_go_kept(lend, handle);
             }
             ToldTable::Filters => {
                 let lend = self.write_filters_lend();
@@ -2401,7 +2412,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     &mut self.write_filters,
                 );
                 if let Some(filters) = filters {
-                    filters.hold_slot(lend, handle, held);
+                    filters.let_go_kept(lend, handle);
                 }
             }
         }
@@ -2415,12 +2426,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         for (table, place) in self.told.debts().places() {
             let generation = self.told.generation(self, table, place);
+            // Told to no face from here on, as the row that takes the slot next is.
             let (told, mut rows) = self.told_parts();
-            let debt = told.take_gone(&mut rows, table, place, generation);
-            if let Some(handle) = RawHandle::at(place, generation) {
-                self.hold_slot(table, handle, false);
-            }
-            drop(debt);
+            told.untell_all(&mut rows, table, place, generation);
+            self.pay_debt(table, place, generation);
         }
     }
 }
