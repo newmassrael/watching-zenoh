@@ -53,6 +53,24 @@ impl<T> Mutex<T> {
     }
 }
 
+/// A [`Mutex`] that keeps threads out in every build, one of one thread too, whose own lock is a flag
+/// ([`HostLock`]): what a value several of the program's threads may call at once is held behind.
+#[cfg(any(unix, windows))]
+pub type ThreadsMutex<T> = Mutex<T, crate::RawLock>;
+
+/// The guard of a [`ThreadsMutex`].
+#[cfg(any(unix, windows))]
+pub type ThreadsMutexGuard<'a, T> = MutexGuard<'a, T, crate::RawLock>;
+
+#[cfg(any(unix, windows))]
+impl<T> Mutex<T, crate::RawLock> {
+    /// `value`, behind a lock of threads no thread holds. Named apart from [`Mutex::new`], which in
+    /// a build of one thread makes the flag, so the caller that needs threads kept out says so.
+    pub const fn for_threads(value: T) -> Self {
+        Self::const_new(crate::RawLock::new(), value)
+    }
+}
+
 impl<T, R: RawMutex> Mutex<T, R> {
     /// `value`, behind `raw`, which no thread holds: the lock over a raw lock the caller names. A
     /// raw lock that is not a [`ConstRawMutex`] is handed in only by the module that makes it, to

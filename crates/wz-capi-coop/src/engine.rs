@@ -585,7 +585,7 @@ type Tickers =
     wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold, JobMoves, table_rows::RowsHeld>;
 /// Their rows, which the open hands their maker.
 #[cfg(feature = "ticker")]
-type TickerRows = table_rows::TableRows<
+type TickerRows = table_rows::UnmadeRows<
     wz_session_core::periodic_jobs::JobRow<Tick, JobHold>,
     { caps::MAX_TICKERS },
 >;
@@ -11480,7 +11480,7 @@ pub(crate) struct OpenHolds {
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     pub(crate) claim: usize,
     /// The bytes of the rows of the engine's own tables, where they lie apart from their heads
-    /// (`table_rows::EngineRows::BYTES`).
+    /// (`table_rows::EngineTableRows::BYTES`).
     #[cfg(wz_rows_apart)]
     pub(crate) engine_rows: usize,
     /// The cell of the session's entropy source (`SessionEntropy::placed_by`), where the arena
@@ -15028,7 +15028,7 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     #[cfg(wz_leaders)]
     claim_room: direct::ClaimRoom<L, C, Abi>,
     #[cfg(wz_owes_answers)]
-    owed: owed::HeldRows,
+    owed: owed::OwedRows,
     #[cfg(feature = "replay-cache")]
     waited: answered::WaitedRows,
     #[cfg(wz_pushes_apart)]
@@ -15262,7 +15262,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_leaders, not(wz_on_use)))]
             claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
             #[cfg(wz_rows_apart)]
-            engine_rows: table_rows::EngineRows::<Abi>::BYTES,
+            engine_rows: table_rows::EngineTableRows::<Abi>::BYTES,
             #[cfg(not(wz_on_use))]
             entropy: entropy_cell_bytes::<L>(),
             #[cfg(all(feature = "group", not(wz_on_use)))]
@@ -18900,8 +18900,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn wait_links_room(&self) -> FacesSpent {
         let mut spent = FacesSpent::NONE;
-        for at in 0..self.direct.len() {
-            if let Some(face) = self.direct.get(at) {
+        for (at, face) in self.direct.slots().enumerate() {
+            if let Some(face) = face {
                 if direct::DirectRow::lend_actions(face, |actions| room_waited(actions))
                     == Some(false)
                 {

@@ -5,6 +5,7 @@
 
     postsubmit_forms.py --start          take a turn apart from the caller, and end
     postsubmit_forms.py --ask            take a turn now, in this process
+    postsubmit_forms.py --judge <commit> the turn's judging, asked of that commit's own copy by --ask
     postsubmit_forms.py --show           what the tier knows, a hole or a red in it said as red
     postsubmit_forms.py --rows <file>    write the red forms as rows of that copy of deploy/red-lanes.json
     postsubmit_forms.py --plan           print the units a turn of bx's after-landing set judges
@@ -39,6 +40,15 @@ A turn has no count and no clock. How many units run at once is what bx finds fr
 units ask for the fleet's lowest band (`queue_forms.BAND`), of which bx starts none that would delay a waiting run of a
 higher one, and it takes the place back between two units when such a run waits (bx RFC 0114, 4.2; 0090, 4.6). Main
 moves faster than its forms compile, so what is said of a tip is how old the oldest answer is and how many forms have none.
+
+## Whose code judges a tip
+
+The tip's own. A turn may wait an hour behind another in a worktree whose session or landing moves it to another
+commit meanwhile, and a tree older than main refuses main's lanes (on 2026-12-25 two turns judged none of `LANES`: the
+planner that ran named a lane the tip did not have) or loses a module it was to import. So the process that waits
+holds all it needs (`queue_forms.started`), and when its turn comes it moves the tier's own worktree of the clone
+to main's tip (`queue_forms.own_copy`, `COPY`, locked so that no sweep takes it) and has that copy's `--judge` do
+the rest. bx is asked from it too.
 
 ## The lanes of a turn
 
@@ -107,6 +117,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -161,6 +172,8 @@ MEMORY_UNIT, MEMORY_TOOL = "postsubmit-forms:memory", "nondefault_legs.py"
 GRACE_SECS = 3600
 #: How many tips' results are kept, and how far back on main's first parents they are looked for.
 TIPS_KEPT = 200
+#: The tier's own worktree (`queue_forms.COPIES`). scripts/land.sh asks its `--show`, which no session moves.
+COPY = "postsubmit-forms"
 #: How many of the landings that may have broken a form are said, the newest.
 SUSPECTS_NAMED = 5
 #: What separates a row's command from the compiler's error in its note.
@@ -643,8 +656,8 @@ def ended(doc: dict, tip: str, got: dict) -> None:
     doc["tips"] = {t: doc["tips"][t] for t in newest}
 
 
-def lanes_argv(outcomes: Path) -> list[str]:
-    return ["bash", "scripts/postsubmit.sh", "--only", ",".join(LANES), "--outcomes", str(outcomes)]
+def lanes_argv(tip: str, outcomes: Path) -> list[str]:
+    return ["bash", "scripts/postsubmit.sh", "--only", ",".join(LANES), "--tip", tip, "--outcomes", str(outcomes)]
 
 
 def lanes_said(root: Path, code: int, outcomes: Path, now: float) -> dict[str, dict]:
@@ -670,7 +683,18 @@ def lanes_said(root: Path, code: int, outcomes: Path, now: float) -> dict[str, d
     return out
 
 
-def ask(root: Path) -> int:
+def hole(at: Path, tip: str, now: float, why: str) -> int:
+    """A turn that ended with nothing is kept as one: it is what `--show` says."""
+    doc = read(at)
+    ended(doc, tip, {"at": int(now), "kept": 0, "passed": 0, "failed": 0, "unmeasured": 0, "why": why})
+    keep(at, doc)
+    print(f"postsubmit-forms: no form was answered at {tip[:12]}: {why}", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def ask(root: Path, submodules: Callable[[Path], None] = queue_forms.submodules_of,
+        clock: Callable[[], float] = time.time) -> int:
+    """Wait for the turn, and have main's newest tip judged by its own copy ("Whose code judges a tip")."""
     at = home(root)
     at.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("BX_PRIORITY", queue_forms.BAND)
@@ -678,46 +702,53 @@ def ask(root: Path) -> int:
         if not mine:
             print("postsubmit-forms: one turn runs and one waits for it, which reads main then")
             return EXIT_OK
-        with tempfile.TemporaryDirectory(prefix="wz-postsubmit-lanes-") as work:
-            outcomes = Path(work) / "outcomes.json"
-            lanes = subprocess.Popen(lanes_argv(outcomes), cwd=root, stdin=subprocess.DEVNULL)
-            try:
-                return ask_forms(root, at)
-            finally:
-                code = lanes.wait()
-                doc = read(at)
-                doc["lanes"] = lanes_said(root, code, outcomes, time.time())
-                keep(at, doc)
+        try:
+            tip = queue_forms.fetched_main(root, MAIN_REF)
+        except GitError as err:
+            print(f"postsubmit-forms: main could not be fetched: {err}", file=sys.stderr)
+            return EXIT_USAGE
+        try:
+            copy = queue_forms.own_copy(root, COPY, tip, submodules)
+        except (GitError, OSError) as err:
+            return hole(at, tip, clock(), f"its own copy could not be laid out: {err}")
+        before = read(at)["tips"].get(tip)
+        code = subprocess.run([sys.executable, "-I", "-B", str(copy / "scripts/lib/postsubmit_forms.py"), "--judge", tip],
+                              cwd=copy, stdin=subprocess.DEVNULL, check=False).returncode
+        if code != EXIT_OK and read(at)["tips"].get(tip) == before:
+            return hole(at, tip, clock(), f"the judging of its own copy ended {code}")
+        return code
 
 
-def ask_forms(root: Path, at: Path) -> int:
-    doc = read(at)
+def judge_tip(root: Path, tip: str) -> int:
+    """The lanes and the forms of `tip`, whose copy `root` is."""
+    at = home(root)
+    with tempfile.TemporaryDirectory(prefix="wz-postsubmit-lanes-") as work:
+        outcomes = Path(work) / "outcomes.json"
+        lanes = subprocess.Popen(lanes_argv(tip, outcomes), cwd=root, stdin=subprocess.DEVNULL)
+        try:
+            return judge_forms(root, at, tip)
+        finally:
+            code = lanes.wait()
+            doc = read(at)
+            doc["lanes"] = lanes_said(root, code, outcomes, time.time())
+            keep(at, doc)
+
+
+def judge_forms(root: Path, at: Path, tip: str) -> int:
     try:
-        git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
-            f"+refs/heads/{preflight.TARGET}:{MAIN_REF}")
-        tip = git(root, "rev-parse", MAIN_REF).decode().strip()
-    except GitError as err:
-        print(f"postsubmit-forms: main could not be fetched: {err}", file=sys.stderr)
-        return EXIT_USAGE
-    try:
-        keep(at, judge(root, tip, doc, time.time(), save=lambda d: keep(at, d)))
+        keep(at, judge(root, tip, read(at), time.time(), save=lambda d: keep(at, d)))
         return EXIT_OK
     except (GitError, leg_forms.Unread, ValueError) as err:
-        why = f"the forms could not be read or judged: {err}"
-        doc = read(at)
-    # A turn that ended with nothing is kept as one: the hole is what `--show` says.
-    ended(doc, tip, {"at": int(time.time()), "kept": 0, "passed": 0, "failed": 0, "unmeasured": 0, "why": why})
-    keep(at, doc)
-    print(f"postsubmit-forms: no form was answered at {tip[:12]}: {why}", file=sys.stderr)
-    return EXIT_USAGE
+        return hole(at, tip, time.time(), f"the forms could not be read or judged: {err}")
 
 
 def start(root: Path) -> int:
     at = home(root)
     at.mkdir(parents=True, exist_ok=True)
-    with open(at / LOG, "a", encoding="utf-8") as said:
-        subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--ask"], cwd=root,
-                         stdin=subprocess.DEVNULL, stdout=said, stderr=said, start_new_session=True)
+    why = queue_forms.started([str(Path(__file__).resolve()), "--ask"], root, at / LOG)
+    if why:
+        print(f"postsubmit-forms: the compile of main's forms was started and {why}; the log is {at / LOG}", file=sys.stderr)
+        return EXIT_USAGE
     print(f"postsubmit-forms: main's forms are compiled apart from this call; the log is {at / LOG}")
     return EXIT_OK
 
@@ -1059,8 +1090,8 @@ def selftest() -> int:
 
         # The lanes. Red if the turn hands the script a word it refuses: no lane is then judged.
         script = (Path(__file__).resolve().parents[1] / "postsubmit.sh").read_text(encoding="utf-8")
-        flags = [word for word in lanes_argv(Path("o")) if word.startswith("--")]
-        expect("the script that judges the lanes reads every flag it is given", len(flags) == 2
+        flags = [word for word in lanes_argv(later, Path("o")) if word.startswith("--")]
+        expect("the script that judges the lanes reads every flag it is given", len(flags) == 3
                and all(re.search(rf"^\s*(?:\S+\|)?{flag}\)", script, re.M) for flag in flags), flags)
         out = at / "outcomes.json"
         lane = LANES[0]
@@ -1102,6 +1133,54 @@ def selftest() -> int:
                    len(lines) == len(LANES) and all(x.startswith("RED") and "and said nothing of it" in x for x in lines), lines)
         expect("a lane no turn judged is red", lane_lines(fresh(), 1.0)
                == [f"RED: no turn has judged the lane {x} in this clone" for x in LANES])
+
+        # Whose code judges. A tip whose own program says what it was asked, asked from a tree that has another.
+        says = ("import pathlib, sys\nat = pathlib.Path.cwd()\n"
+                "print(*sys.argv[1:], pathlib.Path(__file__).resolve() == at / 'scripts/lib/postsubmit_forms.py',\n"
+                "      (at / 'sub').read_text(), file=open(at.parents[2] / '.git/said', 'a'))\nsys.exit(STATUS)\n")
+        git(root, "remote", "add", preflight.REMOTE, str(root))
+        git(root, "config", "commit.gpgsign", "false")
+        moved_with: list[Path] = []
+
+        def laid(copy: Path) -> None:
+            moved_with.append(copy)
+            (copy / "sub").write_text("laid", encoding="utf-8")
+
+        def asked_at(status: int) -> tuple[str, int, dict, list[str]]:
+            """A turn at a main whose program ends `status`, while the caller's tree stands elsewhere."""
+            tip = fx.commit({"scripts/lib/postsubmit_forms.py": says.replace("STATUS", str(status))})
+            git(root, "branch", "-f", preflight.TARGET, tip)
+            git(root, "checkout", "-q", "--detach", later)
+            (root / ".git" / "said").unlink(missing_ok=True)
+            code = ask(root, laid, lambda: 5000.0)
+            return tip, code, read(home(root)), (root / ".git" / "said").read_text(encoding="utf-8").splitlines()
+
+        tip, code, doc, words_said = asked_at(0)
+        copy = root.joinpath(*queue_forms.COPIES, COPY)
+        expect("a tip is judged by its own program, in the tier's copy of it, with its submodules",
+               (code, words_said) == (EXIT_OK, [f"--judge {tip} True laid"]) and moved_with == [copy]
+               and git(copy, "rev-parse", "HEAD").decode().strip() == tip and doc["tips"] == {}, (code, words_said, doc))
+        expect("and the caller's tree is not moved", git(root, "rev-parse", "HEAD").decode().strip() == later
+               and "locked" in git(root, "worktree", "list", "--porcelain").decode())
+        # Red if a copy left with a file changed, or by a move that was ended, is judged by or ends every turn after it.
+        (copy / "scripts/lib/postsubmit_forms.py").write_text("raise SystemExit(7)\n", encoding="utf-8")
+        tip, code, doc, words_said = asked_at(3)
+        expect("a copy moves to the next tip whatever it was left with", words_said == [f"--judge {tip} True laid"], words_said)
+        expect("a judging that ended with nothing kept is a hole", code == EXIT_USAGE and doc["last"] == tip
+               and "its own copy ended 3" in doc["tips"][tip]["why"], (code, doc))
+        (Path(git(copy, "rev-parse", "--absolute-git-dir").decode().strip()) / "index.lock").write_text("", encoding="utf-8")
+        tip, code, _, words_said = asked_at(0)
+        expect("one git cannot move is made again", (code, words_said) == (EXIT_OK, [f"--judge {tip} True laid"]), (code, words_said))
+        shutil.rmtree(copy)
+        tip, code, _, words_said = asked_at(0)
+        expect("and so is one that is gone", (code, words_said) == (EXIT_OK, [f"--judge {tip} True laid"]), (code, words_said))
+
+        def no_submodule(_copy: Path) -> None:
+            raise GitError("no bx-wt")
+
+        code, doc = ask(root, no_submodule, lambda: 5000.0), read(home(root))
+        expect("a copy that could not be laid out is a hole", code == EXIT_USAGE and "no bx-wt" in doc["tips"][tip]["why"], doc)
+        git(root, "checkout", "-q", "-B", "master", later)
 
         # The plan of a turn bx takes. Three packages wait: `b` longest, one of its units never answered.
         def line(unit: str, **more: object) -> str:
@@ -1343,6 +1422,7 @@ def main(argv: list[str]) -> int:
     for flag in ("--start", "--ask", "--show", "--plan", "--selftest"):
         what.add_argument(flag, action="store_true")
     what.add_argument("--rows", metavar="FILE", type=Path)
+    what.add_argument("--judge", metavar="COMMIT")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -1352,6 +1432,8 @@ def main(argv: list[str]) -> int:
         return start(ROOT)
     if args.ask:
         return ask(ROOT)
+    if args.judge:
+        return judge_tip(ROOT, args.judge)
     if args.rows:
         return rows(ROOT, args.rows)
     try:
@@ -1372,4 +1454,5 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     tool_memory.hold(__file__)
+    queue_forms.loaded()
     sys.exit(main(sys.argv[1:]))

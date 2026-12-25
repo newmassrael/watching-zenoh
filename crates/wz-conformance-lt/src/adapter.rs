@@ -21,27 +21,135 @@
 //! it stands for, within a tick.
 //!
 //! What the adapter cannot carry out, or a link that fails, is no message of any port. Each such
-//! event is written to the adapter's faults ([`LiveAdapter::faults`]), which the executor reads
-//! beside the test case's result.
+//! event is a [`Fault`] in the adapter's faults ([`LiveAdapter::faults`]), which the executor
+//! reads beside the test case's result.
+//!
+//! Nothing the adapter waits on outlasts a cancel of its run ([`Cancel`]): the wait for an input,
+//! a dial, the gap of a split and a write the other end does not read each end at once. A
+//! cancelled adapter hands no input and carries no send.
 
 use std::cell::RefCell;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::ops::RangeInclusive;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sce_rust_runtime::test::{Crossing, Instant, Message, SystemAdapter};
 use socket2::{Domain, Protocol, Socket, Type};
 
+use crate::cancel::{Cancel, Wake};
 use crate::clock::{instant_of, Clock};
+use crate::fault::{Ended, Fault, Faults, HostError, Opening, Unmade, Unopened, Unsent};
 use crate::pixit::{ComponentEnd, TestLinkPixit};
-use crate::stream_link::{Arrival, Closed, Framing, LinkEvent, Split, StreamLink, WriteRefused};
-use crate::tap::{LinkTap, Tap};
+use crate::stream_link::{Arrival, Closed, Framing, Heard, LinkEvent, Split, StreamLink};
+use crate::tap::{Crossed, Crossings, Direction, LinkTap, Tap, TapSpan};
 
-/// What the adapter could not carry out, in the order it happened.
-pub type Faults = Arc<Mutex<Vec<String>>>;
+/// How long a dial waits on the host before it looks at its clock and its cancel again.
+const DIAL_STEP: Duration = Duration::from_millis(5);
+
+/// What an adapter runs in: its clock, its tap, its cancel and the bounds of its waits.
+#[derive(Clone)]
+pub struct Environment {
+    /// The clock the run is timed by.
+    pub clock: Arc<dyn Clock>,
+    /// What is told of the octets of every link and channel.
+    pub tap: Option<Arc<dyn Tap>>,
+    /// What cancels the run.
+    pub cancel: Cancel,
+    /// How long the adapter waits for an input, on the host's clock, before it answers the run
+    /// with the clock's instant.
+    pub tick: Duration,
+    /// How long a dial may take, on `clock`.
+    pub dial_within: Duration,
+}
+
+impl Environment {
+    /// An environment on `clock` with no tap, and a cancel of its own.
+    pub fn on(clock: impl Clock + 'static, tick: Duration, dial_within: Duration) -> Self {
+        Environment {
+            clock: Arc::new(clock),
+            tap: None,
+            cancel: Cancel::default(),
+            tick,
+            dial_within,
+        }
+    }
+
+    /// The tap of a link on `port` over `interface`, if there is a tap.
+    fn link_tap(&self, port: &str, interface: Option<&str>) -> Option<LinkTap> {
+        self.tap.as_ref().map(|tap| LinkTap {
+            tap: Arc::clone(tap),
+            port: port.to_string(),
+            interface: interface.map(str::to_string),
+        })
+    }
+
+    /// A connection to `to`, from `from` if it is given.
+    fn dial(&self, to: SocketAddr, from: Option<SocketAddr>) -> Result<TcpStream, Unmade> {
+        let since = self.clock.elapsed();
+        let undialled = |error: io::Error| Unmade::Undialled {
+            to,
+            from,
+            error: HostError::from(error),
+        };
+        let socket = Socket::new(Domain::for_address(to), Type::STREAM, Some(Protocol::TCP))
+            .map_err(undialled)?;
+        if let Some(from) = from {
+            socket.bind(&from.into()).map_err(undialled)?;
+        }
+        match socket.connect_timeout(&to.into(), DIAL_STEP) {
+            Ok(()) => return Ok(socket.into()),
+            // socket2 says its own time is over by a bare kind; a time-out of the host's has the
+            // host's number, and the dial has failed.
+            Err(error)
+                if error.kind() == io::ErrorKind::TimedOut && error.raw_os_error().is_none() => {}
+            Err(error) => return Err(undialled(error)),
+        }
+        let connected = || match socket.take_error()? {
+            Some(error) => Err(error),
+            None => Ok(socket.peer_addr().is_ok()),
+        };
+        match self.await_dial(since, connected) {
+            Ok(()) => Ok(socket.into()),
+            Err(Undone::Failed(error)) => Err(undialled(error)),
+            Err(Undone::Unanswered) => Err(Unmade::Unanswered {
+                to,
+                within: self.dial_within,
+            }),
+            Err(Undone::Cancelled) => Err(Unmade::Cancelled { to }),
+        }
+    }
+
+    /// Wait until `connected` says a dial begun at `since` is done.
+    fn await_dial(
+        &self,
+        since: Duration,
+        mut connected: impl FnMut() -> io::Result<bool>,
+    ) -> Result<(), Undone> {
+        loop {
+            if connected().map_err(Undone::Failed)? {
+                return Ok(());
+            }
+            if self.cancel.wait(DIAL_STEP) {
+                return Err(Undone::Cancelled);
+            }
+            if self.clock.elapsed().saturating_sub(since) >= self.dial_within {
+                return Err(Undone::Unanswered);
+            }
+        }
+    }
+}
+
+/// Why a dial's wait ended with no connection.
+#[derive(Debug)]
+enum Undone {
+    Failed(io::Error),
+    Unanswered,
+    Cancelled,
+}
 
 /// How the lower tester's end of a test link is made.
 pub enum LinkEnd {
@@ -65,10 +173,19 @@ impl LinkEnd {
     ///
     /// Refused: the locator the end needs not stated or not read ([`TestLinkPixit::address`]),
     /// and a bind the host refuses.
-    pub fn of_pixit(end: ComponentEnd, pixit: &TestLinkPixit) -> io::Result<LinkEnd> {
-        let address = pixit.address(end)?;
+    pub fn of_pixit(end: ComponentEnd, pixit: &TestLinkPixit) -> Result<LinkEnd, Unmade> {
+        let address = pixit
+            .address(end)
+            .map_err(|error| Unmade::Unplaced(error.to_string()))?;
         match end {
-            ComponentEnd::Accepts => TcpListener::bind(address).map(LinkEnd::Accept),
+            ComponentEnd::Accepts => {
+                TcpListener::bind(address)
+                    .map(LinkEnd::Accept)
+                    .map_err(|error| Unmade::Unbound {
+                        at: address,
+                        error: HostError::from(error),
+                    })
+            }
             ComponentEnd::Dials => Ok(LinkEnd::Dial {
                 to: address,
                 from: pixit.source,
@@ -77,28 +194,9 @@ impl LinkEnd {
     }
 }
 
-/// A connection to `to`, from `from` if it is given.
-fn dial(to: SocketAddr, from: Option<SocketAddr>) -> io::Result<TcpStream> {
-    let Some(from) = from else {
-        return TcpStream::connect(to);
-    };
-    let socket = Socket::new(Domain::for_address(to), Type::STREAM, Some(Protocol::TCP))?;
-    socket.bind(&from.into())?;
-    socket.connect(&to.into())?;
-    Ok(socket.into())
-}
-
-/// The tap of a link on `port` over `interface`, if the adapter has a tap.
-fn link_tap(tap: Option<&Arc<dyn Tap>>, port: &str, interface: Option<&str>) -> Option<LinkTap> {
-    tap.map(|tap| LinkTap {
-        tap: Arc::clone(tap),
-        port: port.to_string(),
-        interface: interface.map(str::to_string),
-    })
-}
-
 /// The adapter control port of a test link, and the readers and makers of its values, which
 /// the SCE units of `conformance/suite/ac/` declare.
+#[derive(Clone)]
 pub struct AdapterControl {
     /// The system port's name.
     pub port: String,
@@ -113,7 +211,7 @@ enum Connection {
     /// The implementation has not dialled yet: the thread that waits for it, which hands the link
     /// it made, and the address that wakes it.
     Accepting {
-        link: Receiver<io::Result<StreamLink>>,
+        link: Receiver<StreamLink>,
         waker: SocketAddr,
         thread: Option<JoinHandle<()>>,
     },
@@ -133,6 +231,8 @@ enum Connection {
 /// One system port of a link or of the TMP channel.
 struct Slot {
     name: String,
+    /// What the connection is, where it cannot be made.
+    what: Opening,
     /// The implementation's interface the link runs over, a label for the tap.
     interface: Option<String>,
     framing: Framing,
@@ -146,48 +246,49 @@ struct Slot {
 
 /// The lower tester's system adapter on a live run.
 pub struct LiveAdapter {
-    clock: Arc<dyn Clock>,
-    tick: Duration,
-    tap: Option<Arc<dyn Tap>>,
-    events: Sender<Arrival>,
-    arrivals: Receiver<Arrival>,
+    environment: Environment,
+    events: Sender<Heard>,
+    arrivals: Receiver<Heard>,
     /// What the links saw and the run has not taken; behind a cell because the run asks for the
     /// next instant through a shared reference.
     held: RefCell<Vec<Arrival>>,
     slots: Vec<Slot>,
     faults: Faults,
+    crossings: Crossings,
+    _heard_by_cancel: Wake,
 }
 
 impl LiveAdapter {
-    /// An adapter of no port, on `clock`, that waits at most `tick` for an input before it
-    /// answers the run with the clock's instant.
-    pub fn new(clock: impl Clock + 'static, tick: Duration) -> Self {
-        Self::on(Arc::new(clock), tick, None)
-    }
-
-    /// [`Self::new`], with `tap` told of the octets of every link and channel it holds.
-    pub fn with_tap(clock: impl Clock + 'static, tick: Duration, tap: impl Tap + 'static) -> Self {
-        Self::on(Arc::new(clock), tick, Some(Arc::new(tap)))
-    }
-
-    fn on(clock: Arc<dyn Clock>, tick: Duration, tap: Option<Arc<dyn Tap>>) -> Self {
+    /// An adapter of no port, in `environment`.
+    pub fn new(environment: Environment) -> Self {
         let (events, arrivals) = mpsc::channel();
+        let woken = events.clone();
+        let heard_by_cancel = environment.cancel.on_cancel(move || {
+            let _ = woken.send(Heard::Cancelled);
+        });
         LiveAdapter {
-            clock,
-            tick,
-            tap,
+            environment,
             events,
             arrivals,
             held: RefCell::new(Vec::new()),
             slots: Vec::new(),
             faults: Faults::default(),
+            crossings: Crossings::default(),
+            _heard_by_cancel: heard_by_cancel,
         }
     }
 
     /// What the adapter could not carry out: a handle that outlives the run, which owns the
-    /// adapter.
+    /// adapter. What a link's threads saw last is in it once the adapter is dropped.
     pub fn faults(&self) -> Faults {
         Arc::clone(&self.faults)
+    }
+
+    /// The messages that crossed the adapter, each with the reads or writes of its link it
+    /// crossed as: one per send the run made on a system port, carried or not, and one per input
+    /// the run took. A handle that outlives the run.
+    pub fn crossings(&self) -> Crossings {
+        Arc::clone(&self.crossings)
     }
 
     /// The test link on the system port `port`, made as `end` says, whose batches are of the
@@ -198,7 +299,7 @@ impl LiveAdapter {
         end: LinkEnd,
         inbound: impl Into<String>,
         control: Option<AdapterControl>,
-    ) -> io::Result<()> {
+    ) -> Result<(), Unopened> {
         self.add_link(port.into(), end, None, inbound.into(), control)
     }
 
@@ -212,10 +313,15 @@ impl LiveAdapter {
         pixit: &TestLinkPixit,
         inbound: impl Into<String>,
         control: Option<AdapterControl>,
-    ) -> io::Result<()> {
+    ) -> Result<(), Unopened> {
         let port = port.into();
-        self.not_held(&port)?;
-        let link_end = LinkEnd::of_pixit(end, pixit)?;
+        let link_end = self
+            .not_held(&port)
+            .and_then(|()| LinkEnd::of_pixit(end, pixit))
+            .map_err(|why| Unopened {
+                what: Opening::Link(port.clone()),
+                why,
+            })?;
         self.add_link(
             port,
             link_end,
@@ -232,17 +338,23 @@ impl LiveAdapter {
         interface: Option<String>,
         inbound: String,
         control: Option<AdapterControl>,
-    ) -> io::Result<()> {
-        self.not_held(&port)?;
-        if let Some(control) = &control {
-            self.not_held(&control.port)?;
-        }
-        let connection = match end {
-            LinkEnd::Dial { to, from } => Connection::Dial { to, from },
-            LinkEnd::Accept(listener) => self.accepting(listener, &port, interface.as_deref())?,
-        };
+    ) -> Result<(), Unopened> {
+        let what = Opening::Link(port.clone());
+        let held = self.not_held(&port).and_then(|()| match &control {
+            Some(control) => self.not_held(&control.port),
+            None => Ok(()),
+        });
+        let connection = held.and_then(|()| match end {
+            LinkEnd::Dial { to, from } => Ok(Connection::Dial { to, from }),
+            LinkEnd::Accept(listener) => self.accepting(listener, &port, interface.as_deref()),
+        });
+        let connection = connection.map_err(|why| Unopened {
+            what: what.clone(),
+            why,
+        })?;
         self.slots.push(Slot {
             name: port,
+            what,
             interface,
             framing: Framing::Batch,
             inbound,
@@ -253,29 +365,59 @@ impl LiveAdapter {
         Ok(())
     }
 
-    /// The channel of the test management protocol on the system port `port`, over the
-    /// connected `stream`, whose messages are of the codec type `inbound` and at most `max`
-    /// octets.
+    /// The channel of the test management protocol on the system port `port`, to the upper tester
+    /// that listens at `to`, whose messages are of the codec type `inbound` and at most `max`
+    /// octets. The upper tester is dialled once.
+    pub fn dial_tmp(
+        &mut self,
+        port: impl Into<String>,
+        to: SocketAddr,
+        inbound: impl Into<String>,
+        max: u32,
+    ) -> Result<(), Unopened> {
+        let port = port.into();
+        let stream = self
+            .not_held(&port)
+            .and_then(|()| self.environment.dial(to, None))
+            .map_err(|why| Unopened {
+                what: Opening::UpperTester,
+                why,
+            })?;
+        self.tmp(port, stream, inbound, max)
+    }
+
+    /// The channel of the test management protocol as [`Self::dial_tmp`] makes it, over the
+    /// connected `stream`.
     pub fn tmp(
         &mut self,
         port: impl Into<String>,
         stream: TcpStream,
         inbound: impl Into<String>,
         max: u32,
-    ) -> io::Result<()> {
+    ) -> Result<(), Unopened> {
         let port = port.into();
-        self.not_held(&port)?;
         let framing = Framing::TmpFrame { max };
-        let link = StreamLink::over(
-            stream,
-            framing,
-            Arc::clone(&self.clock),
-            self.slots.len(),
-            self.events.clone(),
-            link_tap(self.tap.as_ref(), &port, None),
-        )?;
+        let link = self
+            .not_held(&port)
+            .and_then(|()| {
+                StreamLink::over(
+                    stream,
+                    framing,
+                    Arc::clone(&self.environment.clock),
+                    self.slots.len(),
+                    self.events.clone(),
+                    self.environment.link_tap(&port, None),
+                    &self.environment.cancel,
+                )
+                .map_err(|error| Unmade::Unusable(HostError::from(error)))
+            })
+            .map_err(|why| Unopened {
+                what: Opening::UpperTester,
+                why,
+            })?;
         self.slots.push(Slot {
             name: port,
+            what: Opening::UpperTester,
             interface: None,
             framing,
             inbound: inbound.into(),
@@ -287,16 +429,15 @@ impl LiveAdapter {
     }
 
     /// Refuse a system port the adapter already holds.
-    fn not_held(&self, port: &str) -> io::Result<()> {
+    fn not_held(&self, port: &str) -> Result<(), Unmade> {
         let held = self
             .slots
             .iter()
             .any(|slot| slot.name == port || slot.control.as_ref().is_some_and(|c| c.port == port));
         if held {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("the adapter already holds the system port {port}"),
-            ));
+            return Err(Unmade::Held {
+                port: port.to_string(),
+            });
         }
         Ok(())
     }
@@ -308,8 +449,10 @@ impl LiveAdapter {
         listener: TcpListener,
         port: &str,
         interface: Option<&str>,
-    ) -> io::Result<Connection> {
-        let mut waker = listener.local_addr()?;
+    ) -> Result<Connection, Unmade> {
+        let mut waker = listener
+            .local_addr()
+            .map_err(|error| Unmade::Unaccepted(HostError::from(error)))?;
         if waker.ip().is_unspecified() {
             let loopback = match waker.ip() {
                 IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -318,15 +461,28 @@ impl LiveAdapter {
             waker.set_ip(loopback);
         }
         let (handed, link) = mpsc::channel();
-        let clock = Arc::clone(&self.clock);
+        let clock = Arc::clone(&self.environment.clock);
+        let cancel = self.environment.cancel.clone();
         let key = self.slots.len();
         let events = self.events.clone();
-        let tap = link_tap(self.tap.as_ref(), port, interface);
+        let tap = self.environment.link_tap(port, interface);
         let thread = thread::spawn(move || {
-            let made = listener.accept().and_then(|(stream, _)| {
-                StreamLink::over(stream, Framing::Batch, clock, key, events, tap)
-            });
-            let _ = handed.send(made);
+            let made = listener
+                .accept()
+                .map_err(|error| Unmade::Unaccepted(HostError::from(error)))
+                .and_then(|(stream, _)| {
+                    let heard = events.clone();
+                    StreamLink::over(stream, Framing::Batch, clock, key, heard, tap, &cancel)
+                        .map_err(|error| Unmade::Unusable(HostError::from(error)))
+                });
+            match made {
+                Ok(link) => {
+                    let _ = handed.send(link);
+                }
+                Err(why) => {
+                    let _ = events.send(Heard::Unmade(key, why));
+                }
+            }
         });
         Ok(Connection::Accepting {
             link,
@@ -335,210 +491,231 @@ impl LiveAdapter {
         })
     }
 
-    fn fault(&self, fault: String) {
+    fn fault(&self, fault: Fault) {
         self.faults
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(fault);
     }
 
+    /// Take in what was heard: an arrival is held for the run, and a failure is a fault.
+    fn hear(&self, heard: Heard) {
+        match heard {
+            Heard::Link(arrival) => self.held.borrow_mut().push(arrival),
+            Heard::Unmade(key, why) => self.fault(Fault::Unopened(Unopened {
+                what: self.slots[key].what.clone(),
+                why,
+            })),
+            Heard::Untapped(key, error) => self.fault(Fault::Untapped {
+                port: self.slots[key].name.clone(),
+                error,
+            }),
+            Heard::Cancelled => {}
+        }
+    }
+
+    /// Take in everything heard so far.
+    fn hear_all(&self) {
+        while let Ok(heard) = self.arrivals.try_recv() {
+            self.hear(heard);
+        }
+    }
+
     /// Bring the link of `key` up if it can be: take the link the implementation's dial made, or
-    /// dial the implementation. Why it is not up, otherwise.
-    fn settle(&mut self, key: usize) -> Result<(), String> {
-        let clock = Arc::clone(&self.clock);
-        let events = self.events.clone();
-        let tap = self.tap.clone();
+    /// dial the implementation. The fault, where it is not up.
+    fn settle(&mut self, key: usize) -> Result<(), Fault> {
         let slot = &mut self.slots[key];
         let name = &slot.name;
+        let unsent = |why: Unsent| Fault::Unsent {
+            port: name.clone(),
+            why,
+        };
         let next = match &mut slot.connection {
             Connection::Up(_) => return Ok(()),
-            Connection::Closed => {
-                return Err(format!(
-                    "system port {name}: a send after the implementation ended the link"
-                ))
-            }
-            Connection::Failed => {
-                return Err(format!("system port {name}: a send on a link that failed"))
-            }
+            Connection::Closed => return Err(unsent(Unsent::AfterClose)),
+            Connection::Failed => return Err(unsent(Unsent::AfterFailure)),
             Connection::Accepting { link, .. } => match link.try_recv() {
-                Ok(Ok(up)) => Ok(up),
-                Err(TryRecvError::Empty) => {
-                    return Err(format!(
-                        "system port {name}: a send before the implementation dialled"
-                    ))
-                }
-                Ok(Err(error)) => Err(format!(
-                    "system port {name}: waiting for the implementation's dial failed: {error}"
-                )),
-                Err(TryRecvError::Disconnected) => Err(format!(
-                    "system port {name}: the thread that waited for the implementation's dial ended"
-                )),
+                Ok(up) => Ok(up),
+                Err(TryRecvError::Empty) => return Err(unsent(Unsent::BeforeDial)),
+                // The thread made no link, and said why where the adapter hears it.
+                Err(TryRecvError::Disconnected) => Err(unsent(Unsent::AfterFailure)),
             },
-            Connection::Dial { to, from } => {
-                let (to, from) = (*to, *from);
-                let tap = link_tap(tap.as_ref(), name, slot.interface.as_deref());
-                dial(to, from)
-                    .and_then(|stream| {
-                        StreamLink::over(stream, slot.framing, clock, key, events, tap)
+            Connection::Dial { to, from } => self
+                .environment
+                .dial(*to, *from)
+                .and_then(|stream| {
+                    StreamLink::over(
+                        stream,
+                        slot.framing,
+                        Arc::clone(&self.environment.clock),
+                        key,
+                        self.events.clone(),
+                        self.environment.link_tap(name, slot.interface.as_deref()),
+                        &self.environment.cancel,
+                    )
+                    .map_err(|error| Unmade::Unusable(HostError::from(error)))
+                })
+                .map_err(|why| {
+                    Fault::Unopened(Unopened {
+                        what: slot.what.clone(),
+                        why,
                     })
-                    .map_err(|error| match from {
-                        None => format!("system port {name}: dialling {to} failed: {error}"),
-                        Some(from) => {
-                            format!("system port {name}: dialling {to} from {from} failed: {error}")
-                        }
-                    })
-            }
+                }),
         };
         match next {
             Ok(link) => {
                 slot.connection = Connection::Up(link);
                 Ok(())
             }
-            Err(why) => {
+            Err(fault) => {
                 slot.connection = Connection::Failed;
-                Err(why)
+                Err(fault)
             }
         }
     }
 
-    /// A message on the adapter control port of the link `key`.
-    fn control(&mut self, key: usize, crossing: &Crossing) {
-        let slot = &mut self.slots[key];
-        let Some(control) = &slot.control else {
-            return;
+    /// Carry `crossing` on `system_port`: the counts of the writes it left as, none for a
+    /// message of an adapter control port.
+    fn carry(
+        &mut self,
+        system_port: &str,
+        crossing: &Crossing,
+    ) -> Result<Option<RangeInclusive<u64>>, Fault> {
+        let unsent = |why: Unsent| Fault::Unsent {
+            port: system_port.to_string(),
+            why,
         };
-        let port = &control.port;
-        let fault = match crossing {
-            Crossing::Octets { type_name, .. } => format!(
-                "system port {port}: carries values, and octets of {type_name} were sent on it"
-            ),
-            Crossing::Value(message) => match (control.split_of)(message) {
-                Some(split) => {
-                    slot.split = Some(split);
-                    return;
-                }
-                None => format!(
-                    "system port {port}: {} is no message the adapter carries out",
-                    message.type_name()
-                ),
-            },
-        };
-        self.fault(fault);
-    }
-
-    /// The message the run takes of `arrival`, if any.
-    fn taken(&mut self, arrival: Arrival) -> Option<(String, Crossing)> {
-        let slot = &mut self.slots[arrival.key];
-        let fault = match arrival.event {
-            LinkEvent::Message { octets } => {
-                return Some((
-                    slot.name.clone(),
-                    Crossing::Octets {
-                        type_name: slot.inbound.clone(),
-                        octets,
-                    },
-                ))
-            }
-            LinkEvent::Closed { how } => {
-                slot.connection = Connection::Closed;
-                slot.split = None;
-                match &slot.control {
-                    Some(control) => {
-                        return Some((
-                            control.port.clone(),
-                            Crossing::Value((control.link_closed)(how)),
-                        ))
-                    }
-                    None => format!(
-                        "system port {}: the implementation ended it ({how:?}), and no adapter \
-                         control port reports it",
-                        slot.name
-                    ),
-                }
-            }
-            LinkEvent::Overlong { length } => {
-                slot.connection = Connection::Failed;
-                format!(
-                    "system port {}: a frame of {length} octets, past the channel's bound",
-                    slot.name
-                )
-            }
-        };
-        self.fault(fault);
-        None
-    }
-}
-
-impl SystemAdapter for LiveAdapter {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, _now: Instant) {
         let controlled = self.slots.iter().position(|slot| {
             slot.control
                 .as_ref()
                 .is_some_and(|control| control.port == system_port)
         });
         if let Some(key) = controlled {
-            self.control(key, crossing);
-            return;
+            return self.control(key, crossing).map(|()| None).map_err(unsent);
         }
         let Some(key) = self.slots.iter().position(|slot| slot.name == system_port) else {
-            self.fault(format!(
-                "a send on the system port {system_port}, which the adapter does not hold"
-            ));
-            return;
+            return Err(unsent(Unsent::NotHeld));
         };
         let Crossing::Octets { octets, .. } = crossing else {
-            self.fault(format!(
-                "system port {system_port}: carries octets, and a value of {} was sent on it",
-                crossing.type_name()
-            ));
-            return;
+            return Err(unsent(Unsent::Value(crossing.type_name().to_string())));
         };
-        if let Err(why) = self.settle(key) {
-            self.fault(why);
-            return;
-        }
+        self.settle(key)?;
         let slot = &mut self.slots[key];
         let split = slot.split.take();
         let Connection::Up(link) = &mut slot.connection else {
-            return;
+            return Err(unsent(Unsent::AfterFailure));
         };
-        let refused = match link.write(octets, split) {
-            Ok(()) => return,
-            Err(WriteRefused::FirstWriteEmpty) => {
-                "a split whose first write holds no octet".to_string()
+        link.write(octets, split)
+            .map(Some)
+            .map_err(|refused| unsent(Unsent::Refused(refused)))
+    }
+
+    /// A message on the adapter control port of the link `key`.
+    fn control(&mut self, key: usize, crossing: &Crossing) -> Result<(), Unsent> {
+        let slot = &mut self.slots[key];
+        let split = match crossing {
+            Crossing::Octets { type_name, .. } => return Err(Unsent::Octets(type_name.clone())),
+            Crossing::Value(message) => slot
+                .control
+                .as_ref()
+                .and_then(|control| (control.split_of)(message))
+                .ok_or_else(|| Unsent::Unknown(message.type_name().to_string()))?,
+        };
+        slot.split = Some(split);
+        Ok(())
+    }
+
+    /// The message the run takes of `arrival`, if any.
+    fn taken(&mut self, arrival: Arrival) -> Option<(String, Crossing)> {
+        let slot = &mut self.slots[arrival.key];
+        let how = match arrival.event {
+            LinkEvent::Message { octets, pieces } => {
+                let taken = Crossing::Octets {
+                    type_name: slot.inbound.clone(),
+                    octets,
+                };
+                let port = slot.name.clone();
+                self.crossed(&port, Direction::FromImplementation, Some(pieces));
+                return Some((port, taken));
             }
-            Err(WriteRefused::SecondWriteEmpty {
-                first_octets,
+            LinkEvent::Closed { how } => {
+                slot.connection = Connection::Closed;
+                slot.split = None;
+                if let Some(control) = &slot.control {
+                    let port = control.port.clone();
+                    let taken = Crossing::Value((control.link_closed)(how));
+                    self.crossed(&port, Direction::FromImplementation, None);
+                    return Some((port, taken));
+                }
+                Ended::Closed(how)
+            }
+            LinkEvent::Overlong { length } => {
+                slot.connection = Connection::Failed;
+                Ended::Overlong { length }
+            }
+        };
+        let port = slot.name.clone();
+        self.fault(Fault::Ended { port, how });
+        None
+    }
+
+    /// Record that a message crossed `port` in the reads or writes `pieces`.
+    fn crossed(&self, port: &str, direction: Direction, pieces: Option<RangeInclusive<u64>>) {
+        let octets = pieces.map(|pieces| TapSpan {
+            link: port.to_string(),
+            direction,
+            first: *pieces.start(),
+            last: *pieces.end(),
+        });
+        self.crossings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Crossed {
+                port: port.to_string(),
+                direction,
                 octets,
-            }) => format!(
-                "a split after octet {first_octets} of a message of {octets} octets, whose second \
-                 write holds no octet"
-            ),
-            Err(WriteRefused::Overlong { octets, max }) => {
-                format!("a message of {octets} octets, past the channel's bound of {max}")
+            });
+    }
+}
+
+impl SystemAdapter for LiveAdapter {
+    fn send(&mut self, system_port: &str, crossing: &Crossing, _now: Instant) {
+        if self.environment.cancel.is_cancelled() {
+            return;
+        }
+        let pieces = match self.carry(system_port, crossing) {
+            Ok(pieces) => pieces,
+            Err(fault) => {
+                // What a cancel cut short is the cancel's, and no fault.
+                if !self.environment.cancel.is_cancelled() {
+                    self.fault(fault);
+                }
+                None
             }
-            Err(WriteRefused::Io(error)) => format!("the write failed: {error}"),
         };
-        self.fault(format!("system port {system_port}: {refused}"));
+        self.crossed(system_port, Direction::ToImplementation, pieces);
     }
 
     fn next_input(&self) -> Option<Instant> {
-        let mut held = self.held.borrow_mut();
-        held.extend(self.arrivals.try_iter());
-        if held.is_empty() {
-            match self.arrivals.recv_timeout(self.tick) {
-                Ok(arrival) => held.push(arrival),
-                // The adapter holds a sender, so the channel never disconnects.
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
+        self.hear_all();
+        if self.held.borrow().is_empty() {
+            if let Ok(heard) = self.arrivals.recv_timeout(self.environment.tick) {
+                self.hear(heard);
             }
         }
-        let earliest = held.iter().map(|arrival| arrival.at).min();
-        Some(earliest.map_or_else(|| self.clock.now(), instant_of))
+        if self.environment.cancel.is_cancelled() {
+            return None;
+        }
+        let earliest = self.held.borrow().iter().map(|arrival| arrival.at).min();
+        Some(earliest.map_or_else(|| self.environment.clock.now(), instant_of))
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+        self.hear_all();
+        if self.environment.cancel.is_cancelled() {
+            return Vec::new();
+        }
         let held = self.held.get_mut();
-        held.extend(self.arrivals.try_iter());
         let (mut due, kept): (Vec<Arrival>, Vec<Arrival>) = held
             .drain(..)
             .partition(|arrival| instant_of(arrival.at) <= now);
@@ -553,6 +730,7 @@ impl SystemAdapter for LiveAdapter {
 
 impl Drop for LiveAdapter {
     fn drop(&mut self) {
+        self.hear_all();
         // A thread still waiting for the implementation's dial is woken by a dial of its own,
         // whose link it then drops.
         for slot in &mut self.slots {
@@ -563,20 +741,30 @@ impl Drop for LiveAdapter {
                 }
             }
         }
+        // The links' threads are joined as the connections go. After that, only what a tap
+        // refused is still a fault: the dial above may fail to make a link.
+        for slot in &mut self.slots {
+            slot.connection = Connection::Closed;
+        }
+        while let Ok(heard) = self.arrivals.try_recv() {
+            if matches!(heard, Heard::Untapped(..)) {
+                self.hear(heard);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
-
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
 
     use sce_rust_runtime::json::Value;
 
     use super::*;
     use crate::clock::WallClock;
-    use crate::tap::{Direction, TappedLink};
+    use crate::tap::TappedLink;
 
     const TICK: Duration = Duration::from_millis(5);
     const WAIT: Duration = Duration::from_secs(10);
@@ -628,6 +816,31 @@ mod tests {
         octets
     }
 
+    /// An environment of these tests on `clock`.
+    fn on(clock: impl Clock + 'static) -> Environment {
+        Environment::on(clock, TICK, WAIT)
+    }
+
+    fn live() -> LiveAdapter {
+        LiveAdapter::new(on(WallClock::starting_now()))
+    }
+
+    /// The faults of `adapter` in words.
+    fn said(adapter: &LiveAdapter) -> Vec<String> {
+        let faults = adapter.faults();
+        let faults = faults.lock().unwrap();
+        faults.iter().map(Fault::to_string).collect()
+    }
+
+    fn span(link: &str, direction: Direction, first: u64, last: u64) -> Option<TapSpan> {
+        Some(TapSpan {
+            link: link.to_string(),
+            direction,
+            first,
+            last,
+        })
+    }
+
     fn listener() -> TcpListener {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback")
     }
@@ -637,7 +850,7 @@ mod tests {
     fn dialled() -> (LiveAdapter, TcpStream) {
         let listener = listener();
         let address = listener.local_addr().expect("the listener's address");
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .link("link", LinkEnd::Accept(listener), BATCH, control())
             .expect("the link");
@@ -669,7 +882,7 @@ mod tests {
         for _ in 0..WAIT.as_millis() / TICK.as_millis() {
             let at = adapter.next_input().expect("the adapter always answers");
             assert!(adapter.take_inputs_due(at).is_empty(), "no input");
-            let faults = adapter.faults().lock().unwrap().clone();
+            let faults = said(adapter);
             if faults.len() >= count {
                 return faults;
             }
@@ -695,7 +908,7 @@ mod tests {
     #[test]
     fn with_no_input_the_adapter_answers_the_wall_clock_after_a_tick() {
         let clock = WallClock::starting_now();
-        let adapter = LiveAdapter::new(clock, TICK);
+        let adapter = LiveAdapter::new(on(clock));
         let answered = adapter.next_input().expect("an instant");
         assert!(answered >= instant_of(TICK), "{answered}");
         assert!(answered <= clock.now(), "{answered}");
@@ -742,7 +955,7 @@ mod tests {
         let mut whole = vec![0u8; message.len()];
         peer.read_exact(&mut whole).expect("the next send, whole");
         assert_eq!(whole, message);
-        assert_eq!(*adapter.faults().lock().unwrap(), Vec::<String>::new());
+        assert_eq!(said(&adapter), Vec::<String>::new());
     }
 
     #[test]
@@ -755,7 +968,7 @@ mod tests {
         adapter.send("link", &octets(BATCH, &message), 0);
         assert_nothing_to_read(&mut peer);
         assert_eq!(
-            *adapter.faults().lock().unwrap(),
+            said(&adapter),
             [
                 "system port link: a split whose first write holds no octet",
                 "system port link: a split after octet 5 of a message of 5 octets, whose second \
@@ -785,14 +998,14 @@ mod tests {
         );
         adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
         assert_eq!(
-            *adapter.faults().lock().unwrap(),
+            said(&adapter),
             ["system port link: a send after the implementation ended the link"]
         );
     }
 
     #[test]
     fn what_the_adapter_cannot_carry_out_is_a_fault() {
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .link("link", LinkEnd::Accept(listener()), BATCH, control())
             .expect("the link");
@@ -803,10 +1016,10 @@ mod tests {
         adapter.send("ac", &octets(BATCH, &batch(&[1])), 0);
         adapter.send("ac", &other, 0);
         assert_eq!(
-            *adapter.faults().lock().unwrap(),
+            said(&adapter),
             [
                 "system port link: a send before the implementation dialled",
-                "a send on the system port nowhere, which the adapter does not hold",
+                "system port nowhere: a send on it, which the adapter does not hold",
                 "system port link: carries octets, and a value of Other was sent on it",
                 "system port ac: carries values, and octets of StreamBatch were sent on it",
                 "system port ac: Other is no message the adapter carries out",
@@ -818,7 +1031,7 @@ mod tests {
     fn a_link_the_lower_tester_dials_is_dialled_at_its_first_send() {
         let implementation = listener();
         let address = implementation.local_addr().unwrap();
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .link(
                 "link",
@@ -842,7 +1055,7 @@ mod tests {
     #[test]
     fn a_dial_that_fails_is_a_fault_and_the_link_stays_failed() {
         let gone = listener().local_addr().unwrap();
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .link(
                 "link",
@@ -856,7 +1069,18 @@ mod tests {
             .expect("the link");
         adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
         adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        let faults = adapter.faults().lock().unwrap().clone();
+        let first = adapter.faults().lock().unwrap()[0].clone();
+        assert!(
+            matches!(
+                &first,
+                Fault::Unopened(Unopened {
+                    what: Opening::Link(port),
+                    why: Unmade::Undialled { to, from: None, .. },
+                }) if port == "link" && *to == gone
+            ),
+            "{first:?}"
+        );
+        let faults = said(&adapter);
         assert_eq!(faults.len(), 2, "{faults:?}");
         assert!(
             faults[0].starts_with(&format!("system port link: dialling {gone} failed: ")),
@@ -871,7 +1095,7 @@ mod tests {
         let lower = TcpStream::connect(channel.local_addr().unwrap()).unwrap();
         let (mut peer, _) = channel.accept().unwrap();
         peer.set_read_timeout(Some(WAIT)).unwrap();
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .tmp("ut", lower, "TmpUpper", 8)
             .expect("the channel");
@@ -901,7 +1125,7 @@ mod tests {
             faults_after(&mut adapter, 2),
             [
                 "system port ut: a message of 9 octets, past the channel's bound of 8",
-                "system port ut: the implementation ended it (Eof), and no adapter control port \
+                "system port ut: the other end closed it (Eof), and no adapter control port \
                  reports it",
             ]
         );
@@ -912,7 +1136,7 @@ mod tests {
         let channel = listener();
         let lower = TcpStream::connect(channel.local_addr().unwrap()).unwrap();
         let (mut peer, _) = channel.accept().unwrap();
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .tmp("ut", lower, "TmpUpper", 8)
             .expect("the channel");
@@ -926,7 +1150,7 @@ mod tests {
     #[test]
     fn a_system_port_held_twice_is_refused() {
         let somewhere = listener().local_addr().unwrap();
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .link(
                 "link",
@@ -950,7 +1174,15 @@ mod tests {
                     None,
                 )
                 .expect_err("held");
-            assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(
+                refused,
+                Unopened {
+                    what: Opening::Link(port.to_string()),
+                    why: Unmade::Held {
+                        port: port.to_string()
+                    },
+                }
+            );
         }
         let refused = adapter
             .link(
@@ -965,7 +1197,7 @@ mod tests {
             .expect_err("its control port is held");
         assert_eq!(
             refused.to_string(),
-            "the adapter already holds the system port ac"
+            "system port other: the adapter already holds the system port ac"
         );
     }
 
@@ -987,11 +1219,18 @@ mod tests {
     struct Kept(Arc<Mutex<Told>>);
 
     impl Tap for Kept {
-        fn octets(&self, link: &TappedLink, direction: Direction, at: Duration, octets: &[u8]) {
+        fn octets(
+            &self,
+            link: &TappedLink,
+            direction: Direction,
+            at: Duration,
+            octets: &[u8],
+        ) -> io::Result<()> {
             self.0
                 .lock()
                 .unwrap()
                 .push((link.clone(), direction, at, octets.to_vec()));
+            Ok(())
         }
     }
 
@@ -1001,7 +1240,7 @@ mod tests {
         clock.0.store(7_000, Ordering::SeqCst);
         let listener = listener();
         let address = listener.local_addr().unwrap();
-        let mut adapter = LiveAdapter::new(clock.clone(), TICK);
+        let mut adapter = LiveAdapter::new(on(clock.clone()));
         assert_eq!(
             adapter.next_input(),
             Some(7_000),
@@ -1030,7 +1269,10 @@ mod tests {
         let implementation = listener();
         let address = implementation.local_addr().unwrap();
         let kept = Kept::default();
-        let mut adapter = LiveAdapter::with_tap(WallClock::starting_now(), TICK, kept.clone());
+        let mut adapter = LiveAdapter::new(Environment {
+            tap: Some(Arc::new(kept.clone())),
+            ..on(WallClock::starting_now())
+        });
         let pixit = TestLinkPixit {
             iut_locator: Some(format!("tcp/{address}")),
             interface: Some("eth-test".to_string()),
@@ -1069,6 +1311,86 @@ mod tests {
             .flat_map(|(_, _, _, octets)| octets.iter().copied())
             .collect();
         assert_eq!(from, answer);
+
+        let reads = kept.len() as u64 - 2;
+        let crossed = |port: &str, direction, octets| Crossed {
+            port: port.to_string(),
+            direction,
+            octets,
+        };
+        assert_eq!(
+            *adapter.crossings().lock().unwrap(),
+            [
+                crossed("ac", Direction::ToImplementation, None),
+                crossed(
+                    "link",
+                    Direction::ToImplementation,
+                    span("link", Direction::ToImplementation, 0, 1)
+                ),
+                crossed(
+                    "link",
+                    Direction::FromImplementation,
+                    span("link", Direction::FromImplementation, 0, reads - 1)
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_send_that_is_not_carried_crosses_as_no_octets() {
+        let mut adapter = live();
+        adapter.send("nowhere", &octets(BATCH, &batch(&[1])), 0);
+        assert_eq!(
+            *adapter.crossings().lock().unwrap(),
+            [Crossed {
+                port: "nowhere".to_string(),
+                direction: Direction::ToImplementation,
+                octets: None,
+            }]
+        );
+    }
+
+    /// The clock moves a second each time it is read, and the host's does not decide.
+    #[derive(Default)]
+    struct Leaping(AtomicU64);
+
+    impl Clock for Leaping {
+        fn elapsed(&self) -> Duration {
+            Duration::from_secs(self.0.fetch_add(1, Ordering::SeqCst))
+        }
+    }
+
+    #[test]
+    fn a_dial_is_given_its_time_on_the_clock_of_the_run() {
+        let environment = Environment::on(Leaping::default(), TICK, Duration::from_secs(4));
+        let mut asked = 0;
+        let undone = environment.await_dial(Duration::ZERO, || {
+            asked += 1;
+            Ok(false)
+        });
+        assert!(matches!(undone, Err(Undone::Unanswered)), "{undone:?}");
+        assert_eq!(asked, 5, "the clock read 0, 1, 2, 3 and then 4 seconds");
+
+        let done = environment.await_dial(Duration::ZERO, || Ok(true));
+        assert!(done.is_ok(), "{done:?}");
+        let failed =
+            environment.await_dial(
+                Duration::ZERO,
+                || Err(io::ErrorKind::ConnectionReset.into()),
+            );
+        assert!(matches!(failed, Err(Undone::Failed(_))), "{failed:?}");
+    }
+
+    /// The clock of the run stands still, so only the cancel ends the wait.
+    #[test]
+    fn a_cancel_ends_a_dial_that_is_not_answered() {
+        let environment = on(SetClock::default());
+        let cancel = environment.cancel.clone();
+        let undone = environment.await_dial(Duration::ZERO, || {
+            cancel.cancel();
+            Ok(false)
+        });
+        assert!(matches!(undone, Err(Undone::Cancelled)), "{undone:?}");
     }
 
     #[test]
@@ -1097,7 +1419,7 @@ mod tests {
         let implementation = listener();
         let to = implementation.local_addr().unwrap();
         let from = listener().local_addr().unwrap();
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .link(
                 "link",
@@ -1110,7 +1432,7 @@ mod tests {
             )
             .expect("the link");
         adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        assert_eq!(*adapter.faults().lock().unwrap(), Vec::<String>::new());
+        assert_eq!(said(&adapter), Vec::<String>::new());
         let (_peer, seen) = implementation.accept().expect("the dial");
         assert_eq!(seen, from);
     }
@@ -1118,7 +1440,7 @@ mod tests {
     #[test]
     fn a_held_port_is_refused_before_the_pixit_binds_anything() {
         let somewhere = listener().local_addr().unwrap();
-        let mut adapter = LiveAdapter::new(WallClock::starting_now(), TICK);
+        let mut adapter = live();
         adapter
             .link(
                 "link",
@@ -1137,6 +1459,6 @@ mod tests {
         let refused = adapter
             .pixit_link("link", ComponentEnd::Accepts, &pixit, BATCH, None)
             .expect_err("held");
-        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert!(matches!(refused.why, Unmade::Held { .. }), "{refused:?}");
     }
 }

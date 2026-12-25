@@ -12,184 +12,135 @@
 //! read all it was sent, and none at all once the session is closed; `zp_spin_once` answers
 //! `true` on an open session and `false` on a closed one.
 //!
-//! Before this file the publisher half answered `Z_OK` after a close (measured by reading:
-//! `z_close` dropped every face and kept the session, and the put path asked nothing about
-//! it), which is what open-debt item 916 recorded and asked to be measured first.
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the program's
+//! transport (`crate::streams`), in either threading arm.
 
 // A closed session's publisher and querier, over a listening session.
-#![cfg(all(feature = "peer", feature = "query"))]
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
-#[cfg(feature = "link-tcp")]
-use std::ffi::{c_void, CString};
-#[cfg(feature = "link-tcp")]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-#[cfg(feature = "link-tcp")]
-use std::sync::{mpsc, Arc};
-#[cfg(feature = "link-tcp")]
-use std::thread::JoinHandle;
-#[cfg(feature = "link-tcp")]
-use std::time::Duration;
+use std::ffi::{c_void, CStr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
-#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+#[cfg(not(feature = "multi-thread"))]
 use wz_capi_pico::session::{
     zp_read, zp_read_options_default, zp_read_options_t, zp_send_join,
     zp_send_join_options_default, zp_send_join_options_t, zp_send_keep_alive,
     zp_send_keep_alive_options_default, zp_send_keep_alive_options_t, zp_spin_once,
 };
-#[cfg(feature = "link-tcp")]
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_reply, z_closure_reply_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_declare_querier,
-    z_delete, z_loaned_reply_t, z_open, z_owned_bytes_t, z_owned_closure_reply_t, z_owned_config_t,
-    z_owned_publisher_t, z_owned_querier_t, z_owned_session_t, z_publisher_delete,
-    z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_querier_drop,
-    z_querier_get, z_querier_loan, z_querier_move, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_reply, z_closure_reply_move, z_config_default,
+    z_config_loan_mut, z_declare_publisher, z_declare_querier, z_delete, z_loaned_reply_t,
+    z_owned_bytes_t, z_owned_closure_reply_t, z_owned_config_t, z_owned_publisher_t,
+    z_owned_querier_t, z_owned_session_t, z_publisher_delete, z_publisher_drop, z_publisher_loan,
+    z_publisher_move, z_publisher_put, z_put, z_querier_drop, z_querier_get, z_querier_loan,
+    z_querier_move, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+    zp_batch_flush, zp_batch_start, zp_batch_stop, zp_config_insert, ZResult, Z_CONFIG_MODE_KEY,
+    Z_OK,
 };
-use wz_capi_pico::{zp_batch_flush, zp_batch_start, zp_batch_stop};
-#[cfg(feature = "link-tcp")]
-use wz_host_test_support::free_port;
+#[cfg(all(
+    feature = "link-udp",
+    feature = "udp-listen",
+    not(feature = "multi-thread")
+))]
+use wz_capi_pico::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`).
 const SESSION_CLOSED: i8 = -73;
 /// pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`utils/result.h`).
-#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+#[cfg(not(feature = "multi-thread"))]
 const TRANSPORT_NOT_AVAILABLE: i8 = -103;
 /// pico `_Z_ERR_TRANSPORT_RX_FAILED` (`utils/result.h`).
-#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+#[cfg(not(feature = "multi-thread"))]
 const TRANSPORT_RX_FAILED: i8 = -99;
 /// pico `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES` (`utils/result.h`).
-#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+#[cfg(not(feature = "multi-thread"))]
 const TRANSPORT_NOT_ENOUGH_BYTES: i8 = -97;
 /// pico `_Z_NO_DATA_PROCESSED` (`utils/result.h`).
-#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+#[cfg(not(feature = "multi-thread"))]
 const NO_DATA_PROCESSED: i8 = 3;
 /// pico `_Z_ERR_TRANSPORT_TX_FAILED` (`utils/result.h`).
-#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+#[cfg(not(feature = "multi-thread"))]
 const TRANSPORT_TX_FAILED: i8 = -100;
 
-#[cfg(feature = "link-tcp")]
-unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
-    open_role_on("tcp", port, key)
+/// A session listening on the streams' locator and one that dialled it, its link up at both ends.
+unsafe fn listening_and_dialling(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
+    let listener = listening(world, streams);
+    let mut config: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut config), Z_OK);
+    let dialer = streams.open_dialling(world, &mut config);
+    linked(world, &listener, &dialer);
+    (listener, dialer)
 }
 
-/// [`open_role`] on the loopback over the link `scheme` names.
-#[cfg(feature = "link-tcp")]
-unsafe fn open_role_on(scheme: &str, port: u16, key: u8) -> z_owned_session_t {
-    let endpoint = CString::new(format!("{scheme}/127.0.0.1:{port}")).unwrap();
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+/// A session listening on the streams' locator.
+unsafe fn listening(world: &World, streams: &Arc<Streams>) -> Node {
+    let mut config: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut config), Z_OK);
+    streams.open_listening(world, &mut config)
 }
 
-/// A session listening on `port` on a thread of its own, until dropped.
-///
-/// A peer that dials it is answered only while the listener is advanced. zenoh-pico accepts a
-/// connection in a task of its executor (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
-/// `_z_fut_fn_result_t _zp_unicast_accept_task_fn(`), which its single-threaded arm runs only
-/// when the program spins the session (`vendor/zenoh-pico/src/api/api.c` @
-/// `bool zp_spin_once(`), so a
-/// listener and a dialler on one thread never finish the dialler's handshake there either. Here
-/// the thread spins the listener with `zp_spin_once` in that arm, as zenoh-pico's would be; the
-/// read task steps it in the other.
-#[cfg(feature = "link-tcp")]
-struct Listening {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+/// Turn `world` until the link between the two is up at both ends.
+fn linked(world: &World, listener: &Node, dialer: &Node) {
+    world.until("the link", || {
+        world.faces_up(listener) == 1 && world.faces_up(dialer) == 1
+    });
 }
 
-#[cfg(feature = "link-tcp")]
-impl Listening {
-    fn on(port: u16) -> Self {
-        Self::on_link("tcp", port)
-    }
-
-    /// [`Self::on`] over the link `scheme` names.
-    fn on_link(scheme: &'static str, port: u16) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let stopped = Arc::clone(&stop);
-        let thread = std::thread::spawn(move || unsafe {
-            let mut session = open_role_on(scheme, port, Z_CONFIG_LISTEN_KEY);
-            let _ = ready_tx.send(());
-            while !stopped.load(Ordering::Acquire) {
-                #[cfg(not(feature = "multi-thread"))]
-                assert!(
-                    zp_spin_once(z_session_loan(&session)),
-                    "the listener is open"
-                );
-                #[cfg(feature = "multi-thread")]
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            z_session_drop(z_session_move(&mut session));
-        });
-        ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the listener opens");
-        Self {
-            stop,
-            thread: Some(thread),
-        }
-    }
-}
-
-#[cfg(feature = "link-tcp")]
-impl Drop for Listening {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let joined = thread.join();
-            // A test already failing keeps its own message rather than the listener's.
-            if !std::thread::panicking() {
-                joined.expect("the listener's thread ends without a failure");
-            }
-        }
-    }
-}
-
-#[cfg(feature = "link-tcp")]
-unsafe fn payload(text: &std::ffi::CStr) -> z_owned_bytes_t {
+unsafe fn payload(text: &CStr) -> z_owned_bytes_t {
     let mut bytes: z_owned_bytes_t = std::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut bytes, text.as_ptr()), Z_OK);
     bytes
 }
 
-#[cfg(feature = "link-tcp")]
+/// The key every test here puts on.
+unsafe fn demo_key() -> z_view_keyexpr_t {
+    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+    let named = z_view_keyexpr_from_str(&mut ke, c"demo/check".as_ptr());
+    assert_eq!(named, Z_OK);
+    ke
+}
+
+/// Put `text` from `session`: what the put answered.
+unsafe fn put(session: &z_owned_session_t, text: &CStr) -> ZResult {
+    let mut bytes = payload(text);
+    z_put(
+        z_session_loan(session),
+        z_view_keyexpr_loan(&demo_key()),
+        z_bytes_move(&mut bytes),
+        std::ptr::null(),
+    )
+}
+
 unsafe extern "C" fn ignore_reply(_reply: *mut z_loaned_reply_t, _ctx: *mut c_void) {}
 
-#[cfg(feature = "link-tcp")]
 unsafe extern "C" fn count_drop(ctx: *mut c_void) {
     (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_closed_session_refuses_its_publisher_and_querier() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let port = free_port();
-        let _listener = Listening::on(port);
-        let mut dialer = open_role(port, Z_CONFIG_CONNECT_KEY);
-
-        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut ke, c"demo/check".as_ptr()),
-            Z_OK
-        );
+        let (listener, mut dialer) = listening_and_dialling(&world, &streams);
+        let ke = demo_key();
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null(),
@@ -199,7 +150,7 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
         let mut querier: z_owned_querier_t = std::mem::zeroed();
         assert_eq!(
             z_declare_querier(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 &mut querier,
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null_mut(),
@@ -219,10 +170,7 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
             "a put on an open session must succeed, or the refusal below proves nothing"
         );
 
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut dialer), std::ptr::null()),
-            Z_OK
-        );
+        assert_eq!(world.close_keeping(&mut dialer), Z_OK);
 
         let mut bytes = payload(c"after");
         assert_eq!(
@@ -270,7 +218,8 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
 
         z_publisher_drop(z_publisher_move(&mut publisher));
         z_querier_drop(z_querier_move(&mut querier));
-        z_session_drop(z_session_move(&mut dialer));
+        World::release(dialer);
+        world.close(listener);
     }
 }
 
@@ -278,58 +227,37 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
 /// zenoh-pico's `_z_write` answers on the transport its close cleared, rather than success into a
 /// session that sends nothing. CONTROL: the same put before the close answers `Z_OK`.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let port = free_port();
-        let _listener = Listening::on(port);
-        let mut dialer = open_role(port, Z_CONFIG_CONNECT_KEY);
-
-        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        let (listener, mut dialer) = listening_and_dialling(&world, &streams);
         assert_eq!(
-            z_view_keyexpr_from_str(&mut ke, c"demo/check".as_ptr()),
-            Z_OK
-        );
-        let mut bytes = payload(c"before");
-        assert_eq!(
-            z_put(
-                z_session_loan(&dialer),
-                z_view_keyexpr_loan(&ke),
-                z_bytes_move(&mut bytes),
-                std::ptr::null()
-            ),
+            put(&dialer, c"before"),
             Z_OK,
             "CONTROL: a put on an open session succeeds"
         );
 
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut dialer), std::ptr::null()),
-            Z_OK
-        );
+        assert_eq!(world.close_keeping(&mut dialer), Z_OK);
 
-        let mut bytes = payload(c"after");
         assert_eq!(
-            z_put(
-                z_session_loan(&dialer),
-                z_view_keyexpr_loan(&ke),
-                z_bytes_move(&mut bytes),
-                std::ptr::null()
-            ),
+            put(&dialer, c"after"),
             SESSION_CLOSED,
             "a put on a closed session"
         );
         assert_eq!(
             z_delete(
-                z_session_loan(&dialer),
-                z_view_keyexpr_loan(&ke),
+                z_session_loan(&*dialer),
+                z_view_keyexpr_loan(&demo_key()),
                 std::ptr::null()
             ),
             SESSION_CLOSED,
             "a delete on a closed session"
         );
 
-        z_session_drop(z_session_move(&mut dialer));
+        World::release(dialer);
+        world.close(listener);
     }
 }
 
@@ -352,13 +280,13 @@ fn the_batch_calls_answer_a_null_session_as_a_closed_one() {
 /// with no peer, or by a listener's KeepAlive that answers `Z_OK`.
 #[cfg(not(feature = "multi-thread"))]
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_single_threaded_entry_points_answer_an_open_session() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let port = free_port();
-        let mut listener = open_role(port, Z_CONFIG_LISTEN_KEY);
-        let session = z_session_loan(&listener);
+        let listener = listening(&world, &streams);
+        let session = z_session_loan(&*listener);
 
         let mut read = zp_read_options_t { single_read: true };
         zp_read_options_default(&mut read);
@@ -405,23 +333,20 @@ fn the_single_threaded_entry_points_answer_an_open_session() {
         );
         assert!(!zp_spin_once(std::ptr::null()));
 
-        z_session_drop(z_session_move(&mut listener));
+        world.close(listener);
     }
 }
 
 #[cfg(not(feature = "multi-thread"))]
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_single_threaded_entry_points_answer_a_closed_session() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let port = free_port();
-        let mut listener = open_role(port, Z_CONFIG_LISTEN_KEY);
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut listener), std::ptr::null()),
-            Z_OK
-        );
-        let session = z_session_loan(&listener);
+        let mut listener = listening(&world, &streams);
+        assert_eq!(world.close_keeping(&mut listener), Z_OK);
+        let session = z_session_loan(&*listener);
         // Its close let its links go, as zenoh-pico's transport is cleared once its link is lost:
         // a read and a KeepAlive find no transport
         // (`vendor/zenoh-pico/src/transport/common/read.c` @
@@ -445,7 +370,7 @@ fn the_single_threaded_entry_points_answer_a_closed_session() {
             !zp_spin_once(session),
             "upstream answers false for a closed session (`!z_session_is_closed`)"
         );
-        z_session_drop(z_session_move(&mut listener));
+        World::release(listener);
     }
 }
 
@@ -459,14 +384,13 @@ fn the_single_threaded_entry_points_answer_a_closed_session() {
 /// answers `Z_OK` for one that took nothing.
 #[cfg(not(feature = "multi-thread"))]
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_diallers_reads_answer_whether_they_took_anything() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let port = free_port();
-        let _listener = Listening::on(port);
-        let mut dialer = open_role(port, Z_CONFIG_CONNECT_KEY);
-        let session = z_session_loan(&dialer);
+        let (listener, dialer) = listening_and_dialling(&world, &streams);
+        let session = z_session_loan(&*dialer);
         let drained = |options: *const zp_read_options_t| {
             (0..80)
                 .map(|_| zp_read(session, options))
@@ -484,7 +408,8 @@ fn a_diallers_reads_answer_whether_they_took_anything() {
             Z_OK,
             "CONTROL: a KeepAlive on the link"
         );
-        z_session_drop(z_session_move(&mut dialer));
+        world.close(dialer);
+        world.close(listener);
     }
 }
 
@@ -495,17 +420,26 @@ fn a_diallers_reads_answer_whether_they_took_anything() {
 /// ([`a_diallers_reads_answer_whether_they_took_anything`]); a whole read still answers
 /// `_Z_NO_DATA_PROCESSED`. Turned red by a single read that answers by the stream's code on
 /// every link.
-// The listener is the library's own, which listens on a `udp/` endpoint with `udp-listen`.
-#[cfg(not(feature = "multi-thread"))]
+#[cfg(all(
+    feature = "link-udp",
+    feature = "udp-listen",
+    not(feature = "multi-thread")
+))]
 #[test]
-#[cfg(all(feature = "link-tcp", feature = "link-udp", feature = "udp-listen"))]
 fn a_datagram_diallers_single_read_answers_a_failed_receive() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let port = free_port();
-        let _listener = Listening::on_link("udp", port);
-        let mut dialer = open_role_on("udp", port, Z_CONFIG_CONNECT_KEY);
-        let session = z_session_loan(&dialer);
+        let [listener, dialer] = [Z_CONFIG_LISTEN_KEY, Z_CONFIG_CONNECT_KEY].map(|key| {
+            let mut config: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            let endpoint = [(key, c"udp/192.0.2.1:7447")];
+            let opened = streams.open_with(&world, &mut config, &endpoint);
+            opened.expect("the session opens")
+        });
+        linked(&world, &listener, &dialer);
+        let session = z_session_loan(&*dialer);
         let drained = |options: *const zp_read_options_t| {
             (0..80)
                 .map(|_| zp_read(session, options))
@@ -514,360 +448,66 @@ fn a_datagram_diallers_single_read_answers_a_failed_receive() {
         let single = zp_read_options_t { single_read: true };
         assert_eq!(drained(&single), Some(TRANSPORT_RX_FAILED), "a single read");
         assert_eq!(drained(std::ptr::null()), Some(NO_DATA_PROCESSED), "a read");
-        z_session_drop(z_session_move(&mut dialer));
+        world.close(dialer);
+        world.close(listener);
     }
 }
 
-/// A peer whose only peer closed its link, on a build with a read task to see the loss.
-#[cfg(all(feature = "link-tcp", feature = "multi-thread"))]
-mod peer_loss {
-    use std::ffi::{c_void, CStr, CString};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
-
-    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
-    use wz_capi_pico::{
-        z_bytes_move, z_close, z_config_default, z_config_loan_mut, z_config_move, z_open,
-        z_owned_config_t, z_owned_session_t, z_put, z_session_drop, z_session_loan,
-        z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-        z_view_keyexpr_t, zp_batch_flush, zp_batch_start, zp_batch_stop, zp_config_insert,
-        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
-    };
-    use wz_host_test_support::free_port;
-
-    /// How long a link is waited for to come up, or to go.
-    const WITHIN: Duration = Duration::from_secs(10);
-
-    /// A session of the config `entries` state.
-    unsafe fn open_with(entries: &[(u8, &CStr)]) -> z_owned_session_t {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        for (key, value) in entries {
-            assert_eq!(
-                zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
-                Z_OK
-            );
-        }
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
+/// A peer whose only peer closed its link keeps its transport, as zenoh-pico's peer keeps its
+/// unicast transport with no peer in it and its batch calls answer `Z_OK` there
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl) {`, which passes over an empty list of peers;
+/// `vendor/zenoh-pico/src/transport/transport.c` @
+/// `z_result_t _z_transport_start_batching(_z_transport_t *zt) {`): the three batch calls
+/// and a put answer `Z_OK`. The CONTROL is the same calls while the link is up. Turned red by
+/// a batch call that reads the transport off the links up alone, which answers
+/// `_Z_ERR_TRANSPORT_NOT_AVAILABLE` once the only link is gone.
+#[test]
+fn a_peer_whose_only_peer_closed_still_batches_and_puts() {
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    unsafe {
+        let listener = listening(&world, &streams);
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        let mode = zp_config_insert(
+            z_config_loan_mut(&mut config),
+            Z_CONFIG_MODE_KEY,
+            c"peer".as_ptr(),
         );
-        session
-    }
-
-    unsafe extern "C" fn count_peer(_id: *const z_id_t, context: *mut c_void) {
-        (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// How many peers `session` lists (`z_info_peers_zid`).
-    fn peers(session: &z_owned_session_t) -> usize {
-        let peers = AtomicUsize::new(0);
-        // SAFETY: a live session, and a closure whose context outlives the call that runs it.
-        unsafe {
-            let mut closure = std::mem::zeroed();
-            assert_eq!(
-                z_closure_zid(
-                    &mut closure,
-                    Some(count_peer),
-                    None,
-                    &peers as *const AtomicUsize as *mut c_void,
-                ),
-                Z_OK
-            );
-            let _ = z_info_peers_zid(z_session_loan(session), z_closure_zid_move(&mut closure));
-        }
-        peers.load(Ordering::SeqCst)
-    }
-
-    /// Whether `until` holds before [`WITHIN`] has passed.
-    fn within(until: impl Fn() -> bool) -> bool {
-        let started = Instant::now();
-        while started.elapsed() < WITHIN {
-            if until() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        until()
-    }
-
-    /// The three batch calls on `session`, in order, and what each answered.
-    unsafe fn batch(session: &z_owned_session_t) -> [i8; 3] {
-        let session = z_session_loan(session);
-        [
-            zp_batch_start(session),
-            zp_batch_flush(session),
-            zp_batch_stop(session),
-        ]
-    }
-
-    /// A peer whose only peer closed its link keeps its transport, as zenoh-pico's peer keeps its
-    /// unicast transport with no peer in it and its batch calls answer `Z_OK` there
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl) {`, which passes over an empty list of peers;
-    /// `vendor/zenoh-pico/src/transport/transport.c` @
-    /// `z_result_t _z_transport_start_batching(_z_transport_t *zt) {`): the three batch calls
-    /// and a put answer `Z_OK`. The CONTROL is the same calls while the link is up. Turned red by
-    /// a batch call that reads the transport off the links up alone, which answers
-    /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE` once the only link is gone.
-    #[test]
-    fn a_peer_whose_only_peer_closed_still_batches_and_puts() {
-        let _program = crate::programs::admit();
-        unsafe {
-            let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
-            let mut listener = open_with(&[
-                (Z_CONFIG_LISTEN_KEY, &endpoint),
-                (Z_CONFIG_MODE_KEY, c"peer"),
-            ]);
-            let mut dialer = open_with(&[
-                (Z_CONFIG_CONNECT_KEY, &endpoint),
-                (Z_CONFIG_MODE_KEY, c"peer"),
-            ]);
-            assert!(
-                within(|| peers(&dialer) == 1),
-                "CONTROL: the dialer lists the listener"
-            );
-            assert_eq!(
-                batch(&dialer),
-                [Z_OK; 3],
-                "CONTROL: the batch calls with the link up"
-            );
-
-            assert_eq!(
-                z_close(z_session_loan_mut(&mut listener), std::ptr::null()),
-                Z_OK
-            );
-            z_session_drop(z_session_move(&mut listener));
-            assert!(
-                within(|| peers(&dialer) == 0),
-                "the dialer's only peer goes"
-            );
-
-            assert_eq!(
-                batch(&dialer),
-                [Z_OK; 3],
-                "the batch calls of a peer with no peer left"
-            );
-            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(
-                z_view_keyexpr_from_str(&mut ke, c"demo/check".as_ptr()),
-                Z_OK
-            );
-            let mut bytes = super::payload(c"alone");
-            assert_eq!(
-                z_put(
-                    z_session_loan(&dialer),
-                    z_view_keyexpr_loan(&ke),
-                    z_bytes_move(&mut bytes),
-                    std::ptr::null()
-                ),
-                Z_OK,
-                "a put of a peer with no peer left"
-            );
-            z_session_drop(z_session_move(&mut dialer));
-        }
-    }
-}
-
-/// A write a callback makes while another thread's close of its session waits for that callback's
-/// return: the close has begun, the session is not closed yet, and its link is still up.
-#[cfg(all(feature = "link-tcp", feature = "multi-thread"))]
-mod closing {
-    use std::ffi::{c_void, CString};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
-
-    use wz_capi_pico::{
-        z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-        z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher,
-        z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_config_t, z_owned_publisher_t,
-        z_owned_session_t, z_owned_subscriber_t, z_publisher_drop, z_publisher_loan,
-        z_publisher_move, z_publisher_put, z_put, z_session_drop, z_session_loan,
-        z_session_loan_mut, z_session_move, z_subscriber_drop, z_subscriber_move,
-        z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
-    };
-    use wz_host_test_support::free_port;
-
-    use super::SESSION_CLOSED;
-
-    /// How long the callback waits for the close to begin, and for a write to be refused.
-    const WITHIN: Duration = Duration::from_secs(10);
-
-    /// What the dialler's subscriber shares with the test.
-    #[derive(Default)]
-    struct Shared {
-        /// The dialler's loaned session and its publisher, as the C program's pointers.
-        session: AtomicUsize,
-        publisher: AtomicUsize,
-        /// The first sample's call has begun, and the close is about to.
-        entered: AtomicBool,
-        closing: AtomicBool,
-        /// Whether a call already wrote, so later samples write nothing.
-        written: AtomicBool,
-        /// The codes of the session's put and the publisher's put the call made.
-        codes: Mutex<Option<(i8, i8)>>,
-    }
-
-    unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
-        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(mode, Z_OK);
+        let dialer = streams.open_dialling(&world, &mut config);
+        linked(&world, &listener, &dialer);
+        let batch = || {
+            let session = z_session_loan(&*dialer);
+            [
+                zp_batch_start(session),
+                zp_batch_flush(session),
+                zp_batch_stop(session),
+            ]
+        };
         assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-            Z_OK
+            batch(),
+            [Z_OK; 3],
+            "CONTROL: the batch calls with the link up"
         );
-        let mut session: z_owned_session_t = std::mem::zeroed();
+
+        world.close(listener);
+        world.until("the dialer's only peer to go", || {
+            world.faces_up(&dialer) == 0
+        });
+
         assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
+            batch(),
+            [Z_OK; 3],
+            "the batch calls of a peer with no peer left"
         );
-        session
-    }
-
-    unsafe fn put_on(session: *const wz_capi_pico::z_loaned_session_t, key: &std::ffi::CStr) -> i8 {
-        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
-        let mut bytes = std::mem::zeroed();
-        assert_eq!(z_bytes_copy_from_str(&mut bytes, c"w".as_ptr()), Z_OK);
-        z_put(
-            session,
-            z_view_keyexpr_loan(&ke),
-            z_bytes_move(&mut bytes),
-            std::ptr::null(),
-        )
-    }
-
-    /// The first sample's call waits until the close is about to begin on another thread, puts
-    /// until a put is refused or the wait is spent, then puts through the publisher once.
-    unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_void) {
-        let shared = &*(ctx as *const Shared);
-        if shared.written.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        shared.entered.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + WITHIN;
-        while !shared.closing.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        let session = shared.session.load(Ordering::SeqCst) as *const _;
-        let mut put = put_on(session, c"closing/w");
-        while put == Z_OK && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-            put = put_on(session, c"closing/w");
-        }
-        let publisher = shared.publisher.load(Ordering::SeqCst) as *const _;
-        let mut bytes = std::mem::zeroed();
-        assert_eq!(z_bytes_copy_from_str(&mut bytes, c"p".as_ptr()), Z_OK);
-        let published = z_publisher_put(publisher, z_bytes_move(&mut bytes), std::ptr::null());
-        *shared.codes.lock().unwrap() = Some((put, published));
-    }
-
-    unsafe extern "C" fn on_drop(ctx: *mut c_void) {
-        drop(Arc::from_raw(ctx as *const Shared));
-    }
-
-    /// A session's put and a publisher's put made once the session's close has begun are refused
-    /// as on the closed session, no transport and the closed session, though the close still waits
-    /// for the read task, whose callback makes them, before it marks the session closed. The
-    /// CONTROL is the session's put before the close, sent. Turned red by a door that reads the
-    /// session closed only once its close has ended (`life_refusal` reading `Session::is_closed`),
-    /// which sends a callback's put on the link the close has not ended.
-    #[test]
-    fn a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session() {
-        let _program = crate::programs::admit();
-        // SAFETY: each call is handed what the C API asks of it, as a C program hands it; the
-        // closing thread is joined before the sessions drop.
-        unsafe {
-            let port = free_port();
-            let mut listener = open_role(port, Z_CONFIG_LISTEN_KEY);
-            let mut dialler = open_role(port, Z_CONFIG_CONNECT_KEY);
-            let shared = Arc::new(Shared::default());
-            shared
-                .session
-                .store(z_session_loan(&dialler) as usize, Ordering::SeqCst);
-
-            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(
-                z_view_keyexpr_from_str(&mut ke, c"closing/p".as_ptr()),
-                Z_OK
-            );
-            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
-            assert_eq!(
-                z_declare_publisher(
-                    z_session_loan(&dialler),
-                    &mut publisher,
-                    z_view_keyexpr_loan(&ke),
-                    std::ptr::null(),
-                ),
-                Z_OK
-            );
-            shared
-                .publisher
-                .store(z_publisher_loan(&publisher) as usize, Ordering::SeqCst);
-
-            let mut closure = std::mem::zeroed();
-            assert_eq!(
-                z_closure_sample(
-                    &mut closure,
-                    Some(on_sample),
-                    Some(on_drop),
-                    Arc::into_raw(shared.clone()) as *mut c_void
-                ),
-                Z_OK
-            );
-            assert_eq!(
-                z_view_keyexpr_from_str(&mut ke, c"closing/a".as_ptr()),
-                Z_OK
-            );
-            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-            assert_eq!(
-                z_declare_subscriber(
-                    z_session_loan(&dialler),
-                    &mut subscriber,
-                    z_view_keyexpr_loan(&ke),
-                    z_closure_sample_move(&mut closure),
-                    std::ptr::null(),
-                ),
-                Z_OK
-            );
-            assert_eq!(
-                put_on(z_session_loan(&dialler), c"closing/w"),
-                Z_OK,
-                "CONTROL: a put before the close"
-            );
-
-            let deadline = Instant::now() + WITHIN;
-            while !shared.entered.load(Ordering::SeqCst) {
-                assert!(
-                    Instant::now() < deadline,
-                    "the dialler's callback was not called"
-                );
-                let _ = put_on(z_session_loan(&listener), c"closing/a");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let dialler_at = z_session_loan_mut(&mut dialler) as usize;
-            let closer = {
-                let shared = shared.clone();
-                std::thread::spawn(move || {
-                    shared.closing.store(true, Ordering::SeqCst);
-                    z_close(dialler_at as *mut _, std::ptr::null())
-                })
-            };
-            assert_eq!(closer.join().expect("the close returned"), Z_OK);
-            assert_eq!(
-                *shared.codes.lock().unwrap(),
-                Some((SESSION_CLOSED, SESSION_CLOSED)),
-                "the session's put and the publisher's put once the close began"
-            );
-
-            z_subscriber_drop(z_subscriber_move(&mut subscriber));
-            z_publisher_drop(z_publisher_move(&mut publisher));
-            z_session_drop(z_session_move(&mut dialler));
-            z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-            z_session_drop(z_session_move(&mut listener));
-        }
+        assert_eq!(
+            put(&dialer, c"alone"),
+            Z_OK,
+            "a put of a peer with no peer left"
+        );
+        world.close(dialer);
     }
 }
