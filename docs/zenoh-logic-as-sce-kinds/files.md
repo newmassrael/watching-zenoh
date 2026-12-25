@@ -326,6 +326,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/reach.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/reading_out.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry/placed.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry/sets.rs` | S7 | |
@@ -425,6 +426,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/arena_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_supply.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/closure_drops.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/close_beside.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_tells.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_drain.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_ports.rs` | excluded: test | Test-only file by its name. |

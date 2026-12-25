@@ -306,7 +306,7 @@ impl ReadingOut {
     }
 
     /// The reading of the session's clock its links' dues count from.
-    fn from_us(&self) -> u64 {
+    fn since_us(&self) -> u64 {
         // SAFETY: the row is read and written under the lock alone.
         sessions(|all| all.list.with(|_| unsafe { (*self.row.get()).from_us }))
     }
@@ -330,7 +330,7 @@ where
             let session = unsafe { engine.as_ref() };
             // The clock's reading, or the waits where it stood still for them, as a time base the
             // program moves does (`CloseClock`).
-            let since_us = session.us_since(session.reading_out.from_us());
+            let since_us = session.us_since(session.reading_out.since_us());
             session.read_out_round(since_us.max(waited_us), waits).1
         }
         Ask::End => {
