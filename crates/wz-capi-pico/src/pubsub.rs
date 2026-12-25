@@ -3737,8 +3737,19 @@ pub(crate) mod send_rows {
         LAID.with(|laid| laid.set(laid.get() + 1));
     }
 
-    /// How many puts of this thread were sent so.
-    #[cfg(feature = "publisher-metadata")]
+    /// How many puts of this thread were sent so, for the one test that reads it, whose condition
+    /// this is (`crate::publisher_metadata`'s `sessions`).
+    #[cfg(all(
+        feature = "publisher-metadata",
+        feature = "peer",
+        feature = "config-limits",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "multi-thread",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
     pub(crate) fn laid() -> usize {
         LAID.with(Cell::get)
     }

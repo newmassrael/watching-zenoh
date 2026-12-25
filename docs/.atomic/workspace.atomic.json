@@ -14374,6 +14374,184 @@
       "carry_forward_bullets": [
         "The shapes a manifest declares a consumer builds it in are linked builds and are still Layer C1bf's alone."
       ]
+    },
+    "Round 7420": {
+      "decision_summary": "A row of the census of copies whose copy is gone turned main red until a hand took it out, and the file is one that many landings a day edit. A derive that writes the file would lose the reasons an item wrote beside another landing, and would cost each candidate the reading of the crates.\n\nSuch a row is named and fails nothing now, and the next change of the file takes it out. So that it lets nothing back in, a landing is held to the places main's tree states and not to main's rows. The places of the items a row allows are counted beside those of the red ones, and a place main does not have passes only where the landing writes the reason. A reason main has already was written of the places it had.\n\nThe rule is one body in held_counts.py, for any count that says why a holder may be. Of the counts only the five census gates have rows of that kind. The register of holders is another form: a holder that leaves it moves to the list of paid ones, which refuses its return.",
+      "changes_bullets": [
+        "ssot: a row no item matches is a line of --no-new and no failure; the counts are places of red items, places of allowed items, bytes of copies and places past the rows",
+        "Tally has answers, why a holder may be, printed by wz-verify counts",
+        "held_counts.py: a holder main does not have passes where the landing's answer for it is not main's; a refusal says when what is said of it is main's"
+      ],
+      "verification_bullets": [
+        "held_counts.py --selftest 69/69: an item that comes back under a row main kept is refused, one more place of an allowed item is refused, and a reason the landing writes passes both",
+        "cargo test -p wz-verify, counts and ssot: 69 passed; clippy of wz-verify, all targets: clean",
+        "The five censuses printed over this tree: the row of a pair that went is named and is no failure; ssot_second_form fails for two new pairs alone",
+        "The static gates run by hand exit 0; land_preflight --tip exits 0, every gate judged",
+        "Not run: Layer C0 and Layer C0wv"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two pairs of ssot_second_form are on main with no row, and are their owners' to repay"
+      ]
+    },
+    "Round 7421": {
+      "decision_summary": "How a message rides its frame was a byte whose values had no order, so each read of it was a comparison:\nthe count of the frame's messages, the window it joins, and the count of what its sender lost. Sixteen\nbare puts in one thread rose by 67 for it, where the step that made the byte had estimated a fall of 95,\nand one cell that was ahead fell behind. The byte's bits are now what is read of it.",
+      "changes_bullets": [
+        "Rides: Alone 2, HeldReply 3, Pair 4; the lowest bit says a hold of the replies takes the message, the bits above count its messages",
+        "window_joins is handed the ride and tests that bit; Rides::messages is one shift",
+        "Conduit and PushOn state the order of their fields, so the channel and the ride are handed on as one word whatever values a field has",
+        "a put's messages are counted where the message was lost, not before every send"
+      ],
+      "verification_bullets": [
+        "On the tip, wz-session-core:",
+        "clippy -D warnings: default, --all-features, and the leg form with link-loss-count and transport-batching",
+        "cargo test --all-features --lib -- window_join a_ride_says send_place::tests lost_: 77 pass",
+        "images over main d32355cdfae: nostd, pdef, api and ship 0 bytes, RAM 0; TxRoute::push and dispatch_network_message_in the same code in nostd, pdef and api",
+        "land_preflight.py --tip: rc 0",
+        "None of the four images counts loss, so the 67 instructions are not shown to be gone: that is measured in the library that counts it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "measure the four bare batches of sixteen puts in one thread: put-gathered-reset 60 behind at 711fe75e13b"
+      ]
+    },
+    "Round 7422": {
+      "decision_summary": "A name that a function, a lambda or a comprehension binds itself is no longer read as the module's definition of the same spelling. One comprehension's variable in wz_package.py, spelled as that module's function, put the whole packaging build and scripts/pico-compare.sh in the key of every lane that reads the package fixtures, whose build no reader of a shell text can name; those lanes and ten jobs were keyed by the whole tree for it. The ten jobs' rows in job_reads.toml, which stood in for that build, are gone: each job is read without its row.",
+      "changes_bullets": [
+        "scripts/lib/lane_digest.py: `_own_names` decides, as the compiler does, which names of a module a scope around them binds; both walks of a python text (a run, an import) leave them alone.",
+        "scripts/lib/job_reads.toml: ten rows out."
+      ],
+      "verification_bullets": [
+        "lane_digest.py --selftest: 554 cases, 26 of them new (seventeen forms that bind, nine that still read the module's name).",
+        "lane_digest.py --record of C0s, C0hb, C1ch, E10 and of the ten jobs without their rows: no opaque reason in any.",
+        "land_preflight.py --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C0s and seven of the ten jobs still list every file of the tree: a text they run names the root as a directory. They are readable and any change still moves them. Name that text, then narrow it."
+      ]
+    },
+    "Round 7423": {
+      "decision_summary": "A lane that builds a package for its library was keyed by the tests, benches and examples of the packages below it whenever some call named one of those packages, so an item that touched one test moved lanes that never compile it.",
+      "changes_bullets": [
+        "A dependency's tests, benches, examples and dev-dependencies are of a unit's closure only where that unit compiles them itself.",
+        "A package another call of the lane names is still read whole for that call."
+      ],
+      "verification_bullets": [
+        "lane_graph.py and lane_digest.py --selftest pass, and each of two mutations that let a dependency's tests back in turns one red.",
+        "Of the 3781 units of a tree of main 2938 read fewer files and none reads more; the pico library lane reads 1311 files where it read 1823, 3 of them tests, benches or examples below where 468 were.",
+        "The units moved by the 341 landings of a day fall from 999117 to 990630 in sum, and by the 32 that touched tests alone from 60330 to 56804; the reads of one tree stand for those of each.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify; the door's own check of the commit on main ends 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The median landing moves as many units as before: most of what a unit reads is the sources it does compile."
+      ]
+    },
+    "Round 7424": {
+      "decision_summary": "Two test helpers compile in the forms no lane had built them in. A bundle test names its key as the kept put now takes it, and the row reader of the publisher's send tests stands only where the test that reads it stands.",
+      "changes_bullets": [
+        "wz-session-core bundle_tests.rs: the two tests built without transport-stats give KeptPut::of a KeptKey",
+        "wz-capi-pico pubsub.rs: the test helper send_rows::laid stands under the condition of publisher_metadata::sessions"
+      ],
+      "verification_bullets": [
+        "The two session-core tests by name in the form with storage-profile, transport-batching, tx-lend-only and codec-push and without transport-stats: 2 passed, and clippy of that form exits 0",
+        "wz-capi-pico with publisher-metadata: clippy with every target exits 0, 7 tests of publisher_metadata pass",
+        "land_preflight.py --tip exits 0; no product line moves, so no image was measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The after-landing check of 70001b58307 to d32355cdfae named 23 red forms; those not repaired by this and the two before it are with their lanes"
+      ]
+    },
+    "Round 7425": {
+      "decision_summary": "A gate reads the symbols of a library through one module, which cuts what a toolchain put after a Rust name before the name is demangled, so a verdict does not depend on the version of binutils.",
+      "changes_bullets": [
+        "New module scripts/lib/symbol_listing.py. The capability cost, capacity text, pinned library, package row text and tokio share gates, the perf matrix and the codec footprint lane read through it; each had its own nm -C call. The footprint lane loses the reading and the selftest cases it was given for itself."
+      ],
+      "verification_bullets": [
+        "The selftests of the module and of the five changed gates pass, as do the static gates and the landing preflight, which ran every selftest that reads a changed file. The same cut and demangle was compared with nm -C of binutils 2.42 on a program of 78669 symbols: no line differs. Not run: Layer F, the size cases, the perf matrix and its selftest."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The size images are still read by nm -C, of the binutils pinned with their compiler (2.42). The readers of cross images (text owner, image top, kit size delta) take the target's own nm and were not moved."
+      ]
+    },
+    "Round 7426": {
+      "decision_summary": "Two gates were red on main for one line each. The package tool fetched a recorded commit with a plain fetch, which moves the remote-tracking refs every worktree of a clone shares, so two tools fetching at once race on them. The job that builds the recorded commits' libraries had a name of more than 100 characters: the jobs API gives such a name cut short, which is no job's name, so a run of it was read as none.\n\nThe fetch says an empty refmap, as every other tool's does. The job is named within the length.",
+      "changes_bullets": [
+        "pico_windows_package.py: the fetch of a recorded commit has --refmap=",
+        "platform.yml: pico-size-recorded is named \"pico library recorded sizes ARCH part N (windows-latest)\""
+      ],
+      "verification_bullets": [
+        "pico_windows_package.py --selftest: OK",
+        "No other file of the tree names the job by its old name",
+        "The static gates run by hand exit 0; land_preflight --tip exits 0, every gate judged",
+        "Not run: fetch_ref_gate and lane_verdicts themselves, which Layer C0 runs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried"
+      ]
+    },
+    "Round 7427": {
+      "decision_summary": "A change of job_reads.toml is judged before it lands. That file says what a hosted job builds where its steps do not, and a row taken out that its job still needs keyed the job by the whole tree and was found by Layer C0 after the landing. The preflight now asks each job whose row the item changes, and no other, whether it is read as the row says or whole without one.",
+      "changes_bullets": [
+        "scripts/lib/lane_digest.py: --range A..B judges the changed rows; what the base already holds of a job is not the change's.",
+        "scripts/lib/land_preflight.py: gate job-reads, asked only of an item that moves job_reads.toml.",
+        "scripts/lib/land_preflight.py: its selftest drops the no-build word it inherits as a gate of --tip, which refused every tip that changed the file."
+      ],
+      "verification_bullets": [
+        "lane_digest.py --selftest: 562 cases, eight of them new. land_preflight.py --selftest: OK, three cases new.",
+        "land_preflight.py --tip: rc 0; gate job-reads read ten jobs in 140 s the first time and 44 s the second, beside the other gates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A job whose row stands while a script it runs changed is found by Layer C0 after the landing, as before; the preflight's text says so."
+      ]
+    },
+    "Round 7428": {
+      "decision_summary": "- A sample already names its source where the bytes lie. A query, a reply and an answer still read it into a 24-byte value of their own and lent that, so each kept room for one and copied a zid of any length into it. A source is now one value wherever it is read, and is copied only where a sample or a query is kept past its callback.",
+      "changes_bullets": [
+        "wz-session-core: `QueryRef`, `AskedQuery`, `ReplyRef`, `AnswerParts`, `ReplyMeta` and `PartsKind` carry `Option<SourceRef>` by value",
+        "wz-ext-pubsub: a record lays a source as three words and the bytes its zid has; the cache's answer hands it from the ring",
+        "wz-capi-pico: a build with no `z_sample_source_info` keeps no source with a clone (`SampleMarshal::source_parts`), and the four views of a kept sample are written by one body (`SampleMarshal::write_over`)",
+        "wz-capi-coop: a stretch of repeats that hands and moves nothing fails its build's assertion, and `hand_repeats` ends where none is left",
+        "gone: the `SourceInfo` held in `AskedQuery` and in `ReplyRoom`, and `answer_from_ring`'s copy of each record's"
+      ],
+      "verification_bullets": [
+        "by name, ran and passed on the tip: wz-session-core all features 213; wz-ext-pubsub all features 272; wz-capi-coop with advanced and query 41 and in one thread 37; wz-runtime-tokio 46; wz-capi-c 32; zenoh unstable 39; wz-router-core 38",
+        "wz-capi-pico: 123 of 124 in the default form and 125 of 126 with unstable-api; the one is a_declaration_reads_the_session_then_the_key, red on main and repaired by 5d94acef781",
+        "mutants, each turned red by a test: a stretch that goes on past its end, a record's entity and number exchanged, a query's source left out, a C sample's source left out",
+        "not judged: a record read past without its zid's length, which did not compile",
+        "bytes of the images against 70001b58307: nostd -176, pdef -400, api -528, ship -732, static RAM 0",
+        "clippy with warnings denied of the first 58 derived forms: 52 rc 0, and six red in files this step does not touch (session_actions.rs, its bundle_tests.rs, wz-node-time's instruments.rs)",
+        "the static gates by their exit codes: 0 each",
+        "not run: a receive's instructions and first-level misses, the whole suites, the workspace lanes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "api owes 816 bytes and ship 452 over the three steps; the bodies are named in the row rxs-S4, which is to repay them.",
+        "Sixteen Pushes with a source take 57 instructions more with threads and sixteen deletions with one 62, in `read_body`; why is not read yet."
+      ]
     }
   },
   "inventory_entries": {

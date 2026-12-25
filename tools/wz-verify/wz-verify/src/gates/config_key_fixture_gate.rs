@@ -481,7 +481,7 @@ fn unproven(corpus: &Corpus) -> Result<Tally, String> {
             "give the key's row in {EFFECT_TABLE} a `{PROVEN_VERDICT}` witness, a run beside the \
              upstream that shows its effect"
         ),
-        summed: false,
+        ..Tally::default()
     })
 }
 
