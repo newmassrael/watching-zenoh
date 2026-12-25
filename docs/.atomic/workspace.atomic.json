@@ -13246,6 +13246,22 @@
         "A session asked to listen on port 0 opens here and fails above zenoh-pico; version 3 refuses it before either is asked.",
         "What this API has no door for: a key expression on an error reply. A priority outside 1 to 7 is refused by its name."
       ]
+    },
+    "Round 7368": {
+      "decision_summary": "One test body of the session core did not compile on main in the form that declares over a lent send, and it kept every test of that form from running. Two landings had crossed: a kept put takes its body as said or as laid already, and the test still handed the write's own. The test now says which. No product code changes.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_actions/bundle_tests.rs: the kept put's test hands its body as said"
+      ],
+      "verification_bullets": [
+        "On a1450679e92: cargo test -p wz-session-core --lib in the declaring lent-send form (tx-lend-only, link-loss-detail), session_actions::bundle_tests:: ran 115, none failed; clippy --all-targets of that form with warnings denied, exit 0",
+        "Not run: the static gates and the size verdict; no byte outside test code changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other callers of the kept put's body were looked for by name and hand it as said or laid already; only this one was wrong."
+      ]
     }
   },
   "inventory_entries": {
