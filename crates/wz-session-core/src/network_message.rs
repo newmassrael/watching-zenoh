@@ -1697,9 +1697,15 @@ pub(crate) enum PublicationBody<'a, 'f> {
 pub(crate) struct LentBody<'f> {
     /// The payload of a Put; `None` for a Del, which has none ([`Self::kind`]).
     payload: Option<&'f [u8]>,
-    pub(crate) timestamp: Option<crate::reply_stage::TimestampParts<'f>>,
-    /// The encoding's id word and its schema's bytes.
-    pub(crate) encoding: Option<(u32, Option<&'f [u8]>)>,
+    /// The time of the timestamp, by halves: a word of eight bytes would have a body, and the reply
+    /// a link's row holds, aligned to eight on a target of 32 bits.
+    time: [u32; 2],
+    /// The identity of the timestamp's clock; `None` for no timestamp.
+    clock: Option<&'f [u8]>,
+    /// The encoding's id word, [`Self::NO_ENCODING`] beside no schema for no encoding.
+    encoding: u32,
+    /// The encoding's schema.
+    schema: Option<&'f [u8]>,
     pub(crate) attachment: Option<&'f [u8]>,
     /// The body of the source-info entry.
     pub(crate) source_info: Option<&'f [u8]>,
@@ -1719,19 +1725,56 @@ pub(crate) struct LentBody<'f> {
     allow(dead_code)
 )]
 impl<'f> LentBody<'f> {
+    /// The id word that says a schema follows (`Encoding::has_schema`), which no encoding read
+    /// carries without one: an encoding's absence takes no word of its own.
+    const NO_ENCODING: u32 = 1;
+
+    /// A body of `payload`, its timestamp and its encoding, with no entry of a chain.
+    const fn new(
+        payload: Option<&'f [u8]>,
+        timestamp: Option<crate::reply_stage::TimestampParts<'f>>,
+        encoding: Option<(u32, Option<&'f [u8]>)>,
+    ) -> Self {
+        let (time, clock) = match timestamp {
+            Some(stamp) => (stamp.time, Some(stamp.zid)),
+            None => (0, None),
+        };
+        let (encoding, schema) = match encoding {
+            Some(parts) => parts,
+            None => (Self::NO_ENCODING, None),
+        };
+        Self {
+            payload,
+            time: [(time >> 32) as u32, time as u32],
+            clock,
+            encoding,
+            schema,
+            attachment: None,
+            source_info: None,
+        }
+    }
+
     /// A body of a payload and its encoding alone, as an error reply's is.
     #[cfg(feature = "codec-response")]
     pub(crate) const fn plain(
         payload: &'f [u8],
         encoding: Option<(u32, Option<&'f [u8]>)>,
     ) -> Self {
-        Self {
-            payload: Some(payload),
-            timestamp: None,
-            encoding,
-            attachment: None,
-            source_info: None,
-        }
+        Self::new(Some(payload), None, encoding)
+    }
+
+    /// The timestamp.
+    pub(crate) fn timestamp(&self) -> Option<crate::reply_stage::TimestampParts<'f>> {
+        let [high, low] = self.time;
+        let time = u64::from(high) << 32 | u64::from(low);
+        self.clock
+            .map(|zid| crate::reply_stage::TimestampParts { time, zid })
+    }
+
+    /// The encoding's id word and its schema's bytes.
+    pub(crate) fn encoding(&self) -> Option<(u32, Option<&'f [u8]>)> {
+        (self.schema.is_some() || self.encoding != Self::NO_ENCODING)
+            .then_some((self.encoding, self.schema))
     }
 
     /// Whether it is a Put's or a Del's.
@@ -1812,16 +1855,16 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 else {
                     return Err(());
                 };
+                #[cfg(feature = "pubsub-timestamp")]
+                let timestamp = put.timestamp.as_option().map(timestamp_parts);
+                #[cfg(not(feature = "pubsub-timestamp"))]
+                let timestamp = None;
+                #[cfg(feature = "pubsub-encoding")]
+                let encoding = put.encoding.as_option().map(encoding_parts);
+                #[cfg(not(feature = "pubsub-encoding"))]
+                let encoding = None;
+                let payload = Some(payload.into_inner().as_slice());
                 Ok(Some(LentBody {
-                    payload: Some(payload.into_inner().as_slice()),
-                    #[cfg(feature = "pubsub-timestamp")]
-                    timestamp: put.timestamp.as_option().map(timestamp_parts),
-                    #[cfg(not(feature = "pubsub-timestamp"))]
-                    timestamp: None,
-                    #[cfg(feature = "pubsub-encoding")]
-                    encoding: put.encoding.as_option().map(encoding_parts),
-                    #[cfg(not(feature = "pubsub-encoding"))]
-                    encoding: None,
                     #[cfg(feature = "pubsub-attachment")]
                     attachment: crate::ext_view::kept_zbuf(
                         put.attachment.as_option(),
@@ -1835,29 +1878,31 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                         .source_info
                         .as_option()
                         .and_then(ExtEntryBytes::plain_zbuf_in),
+                    ..LentBody::new(payload, timestamp, encoding)
                 }))
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            Self::Del(del) => Ok(Some(LentBody {
-                payload: None,
+            Self::Del(del) => {
                 #[cfg(feature = "pubsub-timestamp")]
-                timestamp: del.timestamp.as_option().map(timestamp_parts),
+                let timestamp = del.timestamp.as_option().map(timestamp_parts);
                 #[cfg(not(feature = "pubsub-timestamp"))]
-                timestamp: None,
-                // Encoding is Put-only on the wire.
-                encoding: None,
-                #[cfg(feature = "pubsub-attachment")]
-                attachment: crate::ext_view::kept_zbuf(
-                    del.attachment.as_option(),
-                    crate::attachment::attachment_eid(crate::attachment::ATTACHMENT_EXT_ID_DEL),
-                ),
-                #[cfg(not(feature = "pubsub-attachment"))]
-                attachment: None,
-                source_info: del
-                    .source_info
-                    .as_option()
-                    .and_then(ExtEntryBytes::plain_zbuf_in),
-            })),
+                let timestamp = None;
+                Ok(Some(LentBody {
+                    #[cfg(feature = "pubsub-attachment")]
+                    attachment: crate::ext_view::kept_zbuf(
+                        del.attachment.as_option(),
+                        crate::attachment::attachment_eid(crate::attachment::ATTACHMENT_EXT_ID_DEL),
+                    ),
+                    #[cfg(not(feature = "pubsub-attachment"))]
+                    attachment: None,
+                    source_info: del
+                        .source_info
+                        .as_option()
+                        .and_then(ExtEntryBytes::plain_zbuf_in),
+                    // Encoding is Put-only on the wire.
+                    ..LentBody::new(None, timestamp, None)
+                }))
+            }
             Self::Other => Ok(None),
         }
     }
@@ -6251,6 +6296,40 @@ mod record_walk_tests {
         let (seen, read) = walk_read(&payload);
         assert_eq!(seen, vec![('o', 4), ('o', 5)]);
         assert_eq!(read, Ok(payload.len()));
+    }
+}
+
+#[cfg(all(test, feature = "storage-profile", feature = "codec-response"))]
+mod lent_body_tests {
+    use super::LentBody;
+    use crate::reply_stage::TimestampParts;
+
+    /// A body answers the timestamp and the encoding it was made of, though it holds the one by
+    /// halves and no word for the other's absence: an encoding of the id 0 with a schema, whose id
+    /// word is the one that stands for none, is told apart by its schema. Turned red by halves read
+    /// back in the other order, and by an absence told by the id word alone.
+    #[test]
+    fn a_body_answers_the_timestamp_and_the_encoding_it_was_made_of() {
+        let stamp = TimestampParts {
+            time: 0x0123_4567_89ab_cdef,
+            zid: &[7, 8],
+        };
+        let schema: &[u8] = b"s";
+        for encoding in [
+            None,
+            Some((0, None)),
+            Some((2 << 1, None)),
+            Some((1, Some(schema))),
+            Some((1, Some(&[][..]))),
+            Some((u32::MAX, Some(schema))),
+        ] {
+            let stamped = LentBody::new(Some(b"v"), Some(stamp), encoding);
+            assert_eq!(stamped.timestamp(), Some(stamp));
+            assert_eq!(stamped.encoding(), encoding);
+            let bare = LentBody::plain(b"v", encoding);
+            assert_eq!(bare.timestamp(), None);
+            assert_eq!(bare.encoding(), encoding);
+        }
     }
 }
 

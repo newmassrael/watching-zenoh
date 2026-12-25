@@ -137,7 +137,7 @@ class Raise:
 def read_rows(where: str, text: str, slug: str | None) -> tuple[list[Raise], list[str]]:
     """The rows of a pending file (`slug` is its name) or of the table (`slug` None: each row says its
     own), and why each other is none."""
-    from wz_config import read_decl_toml
+    from decl_toml import read_decl_toml
 
     keys = {"count", "by", "why"} | ({"slug"} if slug is None else set())
     try:
@@ -388,7 +388,7 @@ def cmd_file() -> int:
 
 def selftest() -> int:
     import git_tree
-    from wz_config import read_decl_toml
+    from decl_toml import read_decl_toml
 
     told: list[bool] = []
 

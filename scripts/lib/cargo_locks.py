@@ -33,7 +33,7 @@ manifests, so its lock is an action's of its own (bx.toml, xtask-lock) and the r
 
 A lock is a function of its last copy and of the manifests, and a derive picks no version. It resolves
 with the packages the last copy pins and no others, by the body the merge driver resolves with
-(derived_merge.CrateHost), offline. So a package no manifest asks for any more leaves, and an edge
+(lock_resolve.CrateHost), offline. So a package no manifest asks for any more leaves, and an edge
 between packages that are there comes or goes. A manifest that asks for a package the lock does not pin
 is refused by name: which version it is, is the commit's to say.
 
@@ -62,8 +62,11 @@ import sys
 from typing import Callable, Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import derived_merge  # noqa: E402 -- after the path insert
+import lock_resolve  # noqa: E402 -- after the path insert
 import pinning_layout  # noqa: E402
+from bx_patterns import covered, files_covered  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
+from own_scratch import in_scratch  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WRITE_RUN = "python3 -I scripts/lib/cargo_locks.py --write"
@@ -181,7 +184,7 @@ def undeclared(root: pathlib.Path, inputs: Iterable[str], dirs: Iterable[str]) -
     beside = {posixpath.normpath(posixpath.join(up, name)) for at in dirs for up in _above(at) for name in BESIDE}
     asked = {posixpath.normpath(posixpath.join(at, MANIFEST)) for at in dirs}
     return sorted(path for path in asked | {path for path in beside if (root / path).is_file()}
-                  if not derived_merge._covered(held, path))
+                  if not covered(held, path))
 
 
 def undeclared_findings(root: pathlib.Path, actions: dict, every: dict[str, set[str]]) -> list[str]:
@@ -195,15 +198,15 @@ def _tracked_locks(root: pathlib.Path) -> list[str]:
     """Every Cargo.lock of the tree, a submodule's left out: read of git in a checkout, and of the
     directories in the copy an action runs in, which is no checkout and holds the action's inputs alone."""
     if (root / ".git").exists():
-        said = subprocess.run(["git", "-C", str(root), "ls-files", "-z", f":(glob)**/{derived_merge.LOCK}"],
+        said = subprocess.run(["git", "-C", str(root), "ls-files", "-z", f":(glob)**/{lock_resolve.LOCK}"],
                               capture_output=True, text=True, check=True).stdout
         return sorted(path for path in said.split("\0") if path)
     out = []
     for at, below, files in os.walk(root):
         below[:] = sorted(d for d in below if d not in SKIPPED)
         rel = pathlib.Path(at).relative_to(root)
-        if derived_merge.LOCK in files and rel.parts[:1] != ("vendor",):
-            out.append((rel / derived_merge.LOCK).as_posix())
+        if lock_resolve.LOCK in files and rel.parts[:1] != ("vendor",):
+            out.append((rel / lock_resolve.LOCK).as_posix())
     return sorted(out)
 
 
@@ -258,16 +261,16 @@ def lay_out(root: pathlib.Path, dirs: set[str], tree: pathlib.Path) -> None:
 
 
 def resolved(root: pathlib.Path, lock: str, dirs: set[str], env: dict | None = None) -> str:
-    """The text of `lock` its manifests give, from the packages it pins; derived_merge.Refused where they do
+    """The text of `lock` its manifests give, from the packages it pins; lock_resolve.Refused where they do
     not give one."""
-    host = derived_merge.CrateHost(env)
+    host = lock_resolve.CrateHost(env)
     old = (root / lock).read_bytes().decode("utf-8")
-    crates = [p for p in derived_merge.parse_lock(old).packages.values() if p.source is not None]
+    crates = [p for p in lock_resolve.parse_lock(old).packages.values() if p.source is not None]
     foreign = sorted({f"{p.name} v{p.version}" for p in crates
-                      if p.source != derived_merge.CRATES_IO or p.checksum is None})
+                      if p.source != lock_resolve.CRATES_IO or p.checksum is None})
     if foreign:
-        raise derived_merge.Refused(f"it pins {', '.join(foreign)}, which crates.io does not give by a checksum")
-    with derived_merge.in_scratch("lock") as made:
+        raise lock_resolve.Refused(f"it pins {', '.join(foreign)}, which crates.io does not give by a checksum")
+    with in_scratch("lock") as made:
         tree = made / "tree"
         lay_out(root, dirs, tree)
         kept = host._crates_kept(made)
@@ -281,12 +284,12 @@ def resolved(root: pathlib.Path, lock: str, dirs: set[str], env: dict | None = N
         pinned = host._pin(made, [p for p in crates if p.key in shapes], shapes)
         try:
             return host.resolve(tree, lock, old, pinned)
-        except derived_merge.Refused as err:
+        except lock_resolve.Refused as err:
             if not lacking:
                 raise
             # A package the manifests ask for no more may be lacking and is no matter; here one was asked for.
             named = ", ".join(f"{p.name} v{p.version}" for p in lacking)
-            raise derived_merge.Refused(f"{err} (not on this machine, and not fetched: {named}: {said})") from None
+            raise lock_resolve.Refused(f"{err} (not on this machine, and not fetched: {named}: {said})") from None
 
 
 def _download(root: pathlib.Path, lock: str, dirs: set[str], tree: pathlib.Path, host) -> str:
@@ -294,12 +297,12 @@ def _download(root: pathlib.Path, lock: str, dirs: set[str], tree: pathlib.Path,
     lay_out(root, dirs, tree)
     (tree / lock).write_bytes((root / lock).read_bytes())
     workspace = posixpath.dirname(lock)
-    derived_merge.lay_out_in_place(tree, workspace)
+    lock_resolve.lay_out_in_place(tree, workspace)
     run = subprocess.run(["cargo", "fetch", "--manifest-path", str(tree / workspace / MANIFEST)],
                          cwd=tree / workspace, env=host._foreign_env(), capture_output=True, text=True, check=False)
     if run.returncode == 0:
         return "cargo fetched what the manifests ask for"
-    return derived_merge._cargo_said(run.stderr, ((str(tree), "<tree>"),), host._home())
+    return lock_resolve.cargo_said(run.stderr, ((str(tree), "<tree>"),), host._home())
 
 
 def side_by_side(one: Callable[[str], object], found: Iterable[str]) -> list:
@@ -321,7 +324,7 @@ def judged(root: pathlib.Path, env: dict | None = None, over: Callable = map, on
     def one(lock: str) -> tuple[str | None, str]:
         try:
             return resolved(root, lock, found[lock], env), ""
-        except (derived_merge.Refused, derived_merge.Malformed) as err:
+        except (lock_resolve.Refused, lock_resolve.Malformed) as err:
             return None, str(err)
 
     for lock, (text, why) in zip(found, over(one, found)):
@@ -333,7 +336,7 @@ def judged(root: pathlib.Path, env: dict | None = None, over: Callable = map, on
 
 
 def _packages(text: str) -> set[str]:
-    return {f"{name} v{version}" for name, version, _ in derived_merge.parse_lock(text).packages}
+    return {f"{name} v{version}" for name, version, _ in lock_resolve.parse_lock(text).packages}
 
 
 def run(write: bool, root: pathlib.Path = ROOT, env: dict | None = None, over: Callable = map,
@@ -385,7 +388,7 @@ def shared_out(actions: dict, found: Iterable[str]) -> tuple[dict[str, list[str]
 def check(root: pathlib.Path = ROOT) -> int:
     """The locks of the tree, each judged in a copy of the inputs the landing's action that writes it
     declares, where a file the declaration misses is not there either."""
-    decl = derived_merge.read_decl_toml((root / derived_merge.BX_TOML).read_text(encoding="utf-8"))
+    decl = read_decl_toml((root / "bx.toml").read_text(encoding="utf-8"))
     actions = decl.get("actions") or {}
     every = locks(root)
     by, wrong = shared_out(actions, every)
@@ -402,9 +405,9 @@ def check(root: pathlib.Path = ROOT) -> int:
 
 def _check_one(root: pathlib.Path, action: str, inputs: list[str], want: dict[str, set[str]]) -> int:
     """The locks `want`, what `action` writes, judged in a copy of its `inputs`."""
-    with derived_merge.in_scratch("alone") as made:
+    with in_scratch("alone") as made:
         copy = made / "tree"
-        for rel in {rel for pattern in inputs for rel in derived_merge._input_files(root, pattern)}:
+        for rel in {rel for pattern in inputs for rel in files_covered(root, pattern)}:
             (copy / rel).parent.mkdir(parents=True, exist_ok=True)
             (copy / rel).write_bytes((root / rel).read_bytes())
         print(f"[actions.{action}]", end=" ", flush=True)
@@ -444,7 +447,7 @@ def selftest() -> int:
     expect("a lock no action writes is named", shared_out({"a": {"run": one}}, found)[1]
            == ["b/Cargo.lock: no action of bx.toml writes it"])
 
-    with derived_merge.in_scratch("selftest") as made:
+    with in_scratch("selftest") as made:
         home, root = made / "home", made / "repo"
         env = {**os.environ, "HOME": str(home), "CARGO_HOME": str(home / "cargo"), "XDG_CACHE_HOME": str(home / "cache"),
                "CARGO_NET_OFFLINE": "true"}
@@ -454,7 +457,7 @@ def selftest() -> int:
         downloads.mkdir(parents=True)
         sums = {}
         for name in ("used", "gone"):
-            data = derived_merge._crate(name, "1.0.0")
+            data = lock_resolve.crate_archive(name, "1.0.0")
             (downloads / f"{name}-1.0.0.crate").write_bytes(data)
             sums[name] = hashlib.sha256(data).hexdigest()
 
@@ -467,11 +470,11 @@ def selftest() -> int:
             return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n' + "\n".join(deps)
 
         def entry(name: str, version: str, *deps: str) -> str:
-            pinned = (f'source = "{derived_merge.CRATES_IO}"\nchecksum = "{sums[name]}"\n' if name in sums else "")
+            pinned = (f'source = "{lock_resolve.CRATES_IO}"\nchecksum = "{sums[name]}"\n' if name in sums else "")
             named = "dependencies = [\n" + "".join(f" {json.dumps(d)},\n" for d in deps) + "]\n" if deps else ""
             return f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n{pinned}{named}'
 
-        head = "\n".join(derived_merge.HEADER) + "\nversion = 4\n"
+        head = "\n".join(lock_resolve.HEADER) + "\nversion = 4\n"
         tree({"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n', "Cargo.lock": head,
               "crates/part/Cargo.toml": package("part", 'used = "1"'),
               "away/Cargo.toml": package("away", 'part = { path = "../crates/part" }') + "\n[workspace]\n",

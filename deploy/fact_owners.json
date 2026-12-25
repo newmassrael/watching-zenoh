@@ -1231,6 +1231,7 @@
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
         "wz-capi-core::faces::Inner.tables",
+        "wz-session-core::slot_map::Chunked",
         "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-sub",
@@ -1254,6 +1255,7 @@
         "wz-session-core::session_tables::WriteFilterRow"
       ],
       "placement": [
+        "wz-session-core::slot_map::Chunked",
         "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-put",
