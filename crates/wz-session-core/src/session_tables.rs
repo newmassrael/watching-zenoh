@@ -3157,13 +3157,13 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.plain_params_by(None)
     }
 
-    /// The facts a write that states the levels `own` is sent the plain way from: plain where the
-    /// entity's writes are, and sent by those levels, or by the entity's ([`Self::plain_params`])
-    /// where it states none.
+    /// The facts a write that states the levels of the bits `own` ([`QosLevels::to_bits`]) is sent
+    /// the plain way from: plain where the entity's writes are, and sent by those levels, or by the
+    /// entity's ([`Self::plain_params`]) where it states none.
     #[cfg(feature = "alloc")]
     pub fn plain_params_by(
         &self,
-        own: Option<QosLevels>,
+        own: Option<u32>,
     ) -> Option<crate::publish_options::PlainPutParams> {
         self.plain.get()?;
         let word = || {
@@ -3172,7 +3172,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
                 .word()
                 .load(core::sync::atomic::Ordering::Relaxed)
         };
-        QosLevels::plain_params_in(own.map_or_else(word, QosLevels::to_bits))
+        QosLevels::plain_params_in(own.unwrap_or_else(word))
     }
 
     /// Whether the session's own entities count.
@@ -5154,7 +5154,13 @@ fn admit_key<P: Storage>(
             _ => Some((own.handle, keyexprs.declared(own.handle)?.held_at())),
         })
     });
-    let key = KeyMaker::key(keys, text).map_err(unkept)?;
+    // The declaration of the entity's own key keeps the text already, so its key is this row's too,
+    // with no search of the keys the session keeps.
+    let own = named.map(|(_, at)| KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast()));
+    let key = match own.filter(|own| own.key() == text) {
+        Some(own) => own.row().key.clone(),
+        None => KeyMaker::key(keys, text).map_err(unkept)?,
+    };
     let id = match ids.as_deref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
@@ -9210,8 +9216,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Every pending get, in the table's order, each step one call: none where the tables keep
     /// no pending get.
-    #[cfg(feature = "liveliness-get")]
-    fn kept_pending_get_rows(
+    #[cfg(any(feature = "liveliness-get", feature = "declare-relay"))]
+    pub fn kept_pending_get_rows(
         &self,
     ) -> impl Iterator<Item = (PendingGetHandle, &PendingGet<F, P>)> + '_ {
         let mut cursor = 0;

@@ -324,7 +324,7 @@ the library's read task (`zp_start_read_task`) and the run of a task the program
 staying armed for its run after the start. The engine keeps this in the one byte that already
 says what a session's links wait for (`links_held`, `docs/design/link-activation.md`): the
 start takes it by compare and swap, so a second start and a reader asked meanwhile find it taken.
-Under `link-activation` `at-first-run` the start hands the links on to the task's first run
+Under `link-activation` `at-first-run` the start hands the links on to the session's first step
 instead of opening them. `zext_open_options_t` gains `start` and a reserved word after its three
 words, so a program compiled before them has the one step.
 

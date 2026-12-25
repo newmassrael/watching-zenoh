@@ -862,7 +862,7 @@ fn answers(
     engine.reply_query(
         row,
         KEY,
-        &AnswerParts::keyed(KEY, payload).into(),
+        &(&AnswerParts::keyed(KEY, payload)).into(),
         ReplyFrom::default(),
     )
 }
@@ -1358,7 +1358,7 @@ fn read_ends(session: &Driven, reads: usize) -> [usize; 3] {
 /// a sample did, which it hands out. The CONTROL is the sample. Turned red by a read that takes its
 /// bound from its caller alone (`Session::read_for_program`), which gathers a wait each time. A
 /// build whose stacks keep a timer of their own marks no link.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does() {
     const READS: usize = 50;
@@ -1475,14 +1475,14 @@ fn a_step_inside_the_callback_of_the_sessions_own_put_reads_nothing() {
 
 /// The steps of `session` that turned the rows their door found marked, and those that asked its
 /// links' stack.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 fn turned_or_asked(session: &Driven) -> [usize; 2] {
     let takes = &session.engine.takes;
     [&takes.marked_turns, &takes.links_asked].map(|count| count.load(Ordering::SeqCst))
 }
 
 /// The steps of `session` that read a link's session for what its row tells of it.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 fn sessions_read(session: &Driven) -> usize {
     session.engine.takes.sessions_read.load(Ordering::SeqCst)
 }
@@ -1496,7 +1496,7 @@ fn sessions_read(session: &Driven) -> usize {
 /// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
 /// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
 /// moved.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let mut world = World::with_room(
@@ -1554,7 +1554,7 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
 /// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
 /// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
 /// mark to nobody (`ReaderOwn::others` in `Session::turn_marked`).
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
     let mut world = World::with_room(
@@ -1596,7 +1596,7 @@ fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
     feature = "query",
     feature = "queryable",
     feature = "threads",
-    not(feature = "quic")
+    not(wz_runtime_link_steps)
 ))]
 #[test]
 fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {

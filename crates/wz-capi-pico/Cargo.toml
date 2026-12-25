@@ -1152,15 +1152,11 @@ lease-expiry-close = [
     "wz-capi-coop?/lease-expiry-close",
     "wz-session-core/lease-expiry-close",
 ]
-# `close-tells-peers`: the code of a close that tells the peer of each of its links with a Close
-# before it lets the link go, as zenoh's close tells every link
-# (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let msg: TransportMessage = Close {`),
-# which a session runs where its policy of the same name is on (`carries-close-tells-peers`). Off,
-# as in the zenoh-pico preset, the policy is off alone: the close writes nothing on its links and
-# the peer reads their end alone, as zenoh-pico's `_z_session_close` does. The rest of the
-# session's wire stays zenoh-pico's (`src/session.rs`, `pico_link_policy`). The Close's writer is
-# the one a lease's expiry uses, and the engine's feature of the same name has a link of one record
-# write it behind a frame the stream took part of.
+# `close-tells-peers`: the Close a session's close tells the peer of a link with, kept where the
+# link's stream took part of a frame and written behind it (the engine's feature of the same name).
+# Off, a link in that state ends with no Close. Every other link is told the close whatever the
+# build, unless the session's policy of the same name is off (`src/session.rs`,
+# `pico_link_policy`).
 close-tells-peers = [
     "wz-capi-coop?/close-tells-peers",
     "wz-session-core/carries-close-tells-peers",
@@ -2629,6 +2625,7 @@ wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # against (`tests/system/files/pico_abi_option_layout.rs`), through their one resolver, which grades
 # each root's provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The stacks of the other threads a load test reports when its sessions stop moving on a Windows
 # host with no debugger (`src/link_stability_tests/thread_stacks.rs`): the thread list, each

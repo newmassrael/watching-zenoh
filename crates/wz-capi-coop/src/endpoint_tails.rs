@@ -64,25 +64,23 @@ impl Reads {
     /// open's phases (`crate::open_plan::PlannedOpen::of`), a stream's socket buffers and a `udp/`
     /// socket's interface, which the engine reads itself ([`Self::handed`]), an endpoint's batch
     /// where the build states links apart from the session, its waits and its link's times where
-    /// the build states those, and a `tls/` endpoint's own material, which the open lays over the
-    /// session's (`crate::secure_material::endpoint_tls`), where the build has the link, with its
-    /// close at the peer's expiry where the build closes a link at it, and where a link's socket is
-    /// bound and how it is marked where the build places it. A `quic/` link is made of
-    /// the session's material alone, so its endpoint's keys are refused by their name, as is any
-    /// key of a build without its link.
+    /// the build states those, and a `tls/` or a `quic/` endpoint's own material, which the open
+    /// lays over the session's (`crate::secure_material::endpoint_tls`), where the build has the
+    /// link, with its close at the peer's expiry where the build closes a link at it, how a
+    /// `quic/` endpoint's connections size and send their datagrams, which its host reads off the
+    /// text (`wz_link_quic::QuicTuning`), and where a link's socket is bound and how it is marked
+    /// where the build places it. Any key of a build without its link is refused by its name.
     fn acted_on(self, scheme: &str) -> bool {
         match self {
             Self::Connection | Self::SocketBuffers | Self::Interface => true,
             Self::Retry | Self::LinkTimes => cfg!(feature = "link-times"),
             Self::LinkBatch => cfg!(feature = "link-settings"),
-            Self::Tls => {
-                scheme == "tls" && cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"))
-            }
+            Self::Tls | Self::QuicTuning => secure_link(scheme),
             Self::Expiry => {
-                scheme == "tls" && cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")))
+                secure_link(scheme)
+                    && cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")))
             }
             Self::SocketPlace => cfg!(feature = "link-socket-place"),
-            Self::QuicTuning => false,
         }
     }
 
@@ -90,10 +88,23 @@ impl Reads {
     const fn handed(self) -> bool {
         matches!(
             self,
-            Self::SocketBuffers | Self::Interface | Self::LinkBatch
+            Self::SocketBuffers | Self::Interface | Self::LinkBatch | Self::QuicTuning
         ) || (cfg!(feature = "link-times") && matches!(self, Self::Retry | Self::LinkTimes))
             || (cfg!(feature = "link-socket-place") && matches!(self, Self::SocketPlace))
     }
+}
+
+/// Whether the build has the link of `scheme`, one of [`SECURE`].
+fn secure_link(scheme: &str) -> bool {
+    const BUILT: [(&str, bool); 3] = [
+        (
+            "tls",
+            cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls")),
+        ),
+        ("quic", cfg!(feature = "quic")),
+        ("quic-datagram", cfg!(feature = "quic-datagram")),
+    ];
+    BUILT.contains(&(scheme, true))
 }
 
 /// Every IP scheme the engine's locator reader reads.
@@ -303,8 +314,10 @@ mod tests {
             )
         );
         assert_eq!(
-            engine_text("quic/127.0.0.1:7447?rel=0#initial_mtu=1300"),
-            "quic/127.0.0.1:7447?rel=0"
+            engine_text(
+                "quic/127.0.0.1:7447?rel=0#initial_mtu=1300;enable_mtls=true;segmentation_offload=x"
+            ),
+            "quic/127.0.0.1:7447?rel=0#initial_mtu=1300;segmentation_offload=x"
         );
         assert_eq!(engine_text("tcp/127.0.0.1:7447#"), "tcp/127.0.0.1:7447#");
         assert_eq!(
@@ -313,13 +326,12 @@ mod tests {
         );
     }
 
-    /// The open refuses the first key upstream's link of the endpoint's scheme acts on and this
-    /// engine's links do not, by its name; the CONTROL is the keys the engine acts on, and a key
-    /// no link of upstream's of that scheme reads passes, as upstream passes it over. Turned red
-    /// by a key read for a scheme whose link does not read it, or one of the engine's own keys
-    /// refused.
+    /// The open passes every key its links act on in any build, and one no link of upstream's of
+    /// the endpoint's scheme reads, as upstream passes it over; the keys a build may leave out are
+    /// refused by their names in the tests below. Turned red by a key read for a scheme whose link
+    /// does not read it, or one of the engine's own keys refused.
     #[test]
-    fn a_key_upstream_acts_on_and_this_engine_does_not_is_named() {
+    fn a_key_the_links_act_on_or_no_upstream_link_reads_passes() {
         for carried in [
             "tcp/127.0.0.1:7447",
             "tcp/127.0.0.1:7447#so_rcvbuf=65536;so_sndbuf=65536",
@@ -328,21 +340,7 @@ mod tests {
             "ws/127.0.0.1:7447#retry_period_increase_factor=2",
             "udp/127.0.0.1:7447#iface=lo",
         ] {
-            assert_eq!(uncarried_key(carried), None, "CONTROL: {carried}");
-        }
-        for (endpoint, key) in [
-            ("quic/127.0.0.1:7447#enable_mtls=true", "enable_mtls"),
-            (
-                "quic/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
-                "root_ca_certificate_file",
-            ),
-            (
-                "quic/127.0.0.1:7447#close_link_on_expiration=true",
-                "close_link_on_expiration",
-            ),
-            ("quic/127.0.0.1:7447#initial_mtu=1300", "initial_mtu"),
-        ] {
-            assert_eq!(uncarried_key(endpoint), Some(key), "{endpoint}");
+            assert_eq!(uncarried_key(carried), None, "{carried}");
         }
         for passed in [
             "tcp/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
@@ -401,16 +399,60 @@ mod tests {
         );
     }
 
-    /// A `tls/` endpoint's TLS keys are the material its own link is made of where the build has a
-    /// `tls/` link (`crate::secure_material::endpoint_tls`), each of zenoh's spellings, and the
-    /// close at its peer's expiry where the build closes a link at it; a build without either
-    /// refuses the key by its name. Turned red by a `tls/` key refused where the link reads it, or
-    /// one passed where nothing does.
+    /// The TLS keys of an endpoint of a link sealed by TLS are the material its own link is made of
+    /// where the build has that link (`crate::secure_material::endpoint_tls`), each of zenoh's
+    /// spellings, as are the keys a QUIC link's datagrams are sized and sent by, and the close at
+    /// its peer's expiry where the build closes a link at it; a build without either refuses the key
+    /// by its name. Turned red by a key refused where the link reads
+    /// it, or one passed where nothing does.
     #[test]
-    fn a_tls_endpoints_own_material_is_carried_where_the_build_has_the_link() {
+    fn a_secure_endpoints_own_keys_are_carried_where_the_build_has_the_link() {
         let tls = cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"));
+        let quic = cfg!(feature = "quic");
+        let datagrams = cfg!(feature = "quic-datagram");
         let expiry = cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")));
         for (endpoint, key, carried) in [
+            (
+                "quic/127.0.0.1:7447#root_ca_certificate_base64=eA==;enable_mtls=true",
+                "root_ca_certificate_base64",
+                quic,
+            ),
+            (
+                "quic/127.0.0.1:7447#listen_private_key_raw=x;listen_certificate_file=c.pem",
+                "listen_private_key_raw",
+                quic,
+            ),
+            (
+                "quic/127.0.0.1:7447#verify_name_on_connect=false",
+                "verify_name_on_connect",
+                quic,
+            ),
+            ("quic/127.0.0.1:7447#initial_mtu=1300", "initial_mtu", quic),
+            (
+                "quic/127.0.0.1:7447#segmentation_offload=false",
+                "segmentation_offload",
+                quic,
+            ),
+            (
+                "quic-datagram/127.0.0.1:7447#mtu_discovery_interval_secs=5",
+                "mtu_discovery_interval_secs",
+                datagrams,
+            ),
+            (
+                "quic-datagram/127.0.0.1:7447#connect_private_key_file=k.pem",
+                "connect_private_key_file",
+                datagrams,
+            ),
+            (
+                "quic/127.0.0.1:7447#close_link_on_expiration=true",
+                "close_link_on_expiration",
+                quic && expiry,
+            ),
+            (
+                "quic-datagram/127.0.0.1:7447#close_link_on_expiration=true",
+                "close_link_on_expiration",
+                datagrams && expiry,
+            ),
             (
                 "tls/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
                 "root_ca_certificate_file",
@@ -439,7 +481,7 @@ mod tests {
             (
                 "tls/127.0.0.1:7447#close_link_on_expiration=true",
                 "close_link_on_expiration",
-                expiry,
+                tls && expiry,
             ),
         ] {
             assert_eq!(

@@ -26,7 +26,7 @@ use wz_codegen_build::{
 
 /// Run git in `dir`, asserting success — a fixture that half-built is worse
 /// than one that failed loudly.
-fn git(dir: &Path, args: &[&str]) {
+pub(super) fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -49,7 +49,7 @@ fn sce_fixture() -> tempfile::TempDir {
 }
 
 /// [`sce_fixture`] at a directory the caller chose.
-fn init_sce_fixture(p: &Path) {
+pub(super) fn init_sce_fixture(p: &Path) {
     std::fs::create_dir_all(p).expect("mkdir fixture");
     git(p, &["init", "--quiet"]);
     std::fs::write(p.join("README"), b"fixture\n").expect("write README");

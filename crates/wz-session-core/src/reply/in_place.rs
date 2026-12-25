@@ -694,7 +694,7 @@ mod tests {
         {
             let source = reply.record().source_info.expect("the source it says");
             assert!(
-                wire.as_ptr_range().contains(&source.zid.as_ptr()),
+                wire.as_ptr_range().contains(&source.zid().as_ptr()),
                 "read where the frame holds it"
             );
         }

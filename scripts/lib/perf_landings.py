@@ -85,7 +85,8 @@ its rise is explained, and landings that came while a pair ran are read as one p
 where the ratchet's rows are: a row `raised`, with its reason and owner, at a commit after the one before
 (`opcount_ratchet.py --write --raise`); the cell is then held to what that commit reads. Any other rise ends the
 unit red with the landing it came in by, found by halving the landings between, each reading a pair with the same
-tip. The unit says too how many lines the library is written in at both ends, tests and comments left out
+tip; what that cell's functions moved by stands above the last line, the largest first (functions.tsv of the
+run). The unit says too how many lines the library is written in at both ends, tests and comments left out
 (`code_lines`), and its last line is the whole of it in one sentence.
 
 ## Goals
@@ -118,7 +119,7 @@ newest landing against main before it; `--since` reads from the landing that bro
 measured in `$WZ_PERF_BASE_WT` (made once: `bx-wt new perf-base`), moved to it under a lock, with
 `bx --command`. A sampled board's command goes to a measurement machine alone (`only_on` in bx.toml), of the
 platform its command runs on; `$WZ_PERF_HOST` chooses among the Linux ones and `$WZ_PERF_WINDOWS_HOST` among the
-Windows ones (HOST_VARIABLES, with its reason in `$BX_HOST_REASON`), and with neither bx places the run on any.
+Windows ones (HOST_VARIABLES; bx asks for a reason with either), and with neither bx places the run on any.
 
 Exit status: 0 read, or nothing to read; 1 (--count-unit) a cell rose and no row says why; 2 the checkout or the
 register cannot be used; 3 a board's newest landing, or a cell of the counts, could not be measured.
@@ -154,11 +155,13 @@ import kit_compare  # noqa: E402
 import lane_graph  # noqa: E402
 import opcount_agree  # noqa: E402
 import opcount_ratchet  # noqa: E402
+import opcount_waits  # noqa: E402
 import perf_matrix as pm  # noqa: E402
 import postsubmit_forms as turns  # noqa: E402
 import rust_comments  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree  # noqa: E402
 from red_life import git  # noqa: E402
+from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
@@ -205,6 +208,12 @@ COUNTS_LAST = "target/pico-compare/opcount-last"
 COUNTS_NEEDS = ("valgrind", "callgrind_annotate", "cmake", "cc")
 #: The most bytes of a unit's last line, which bx keeps with a verdict and the queue's table shows.
 SAID_MOST = 300
+#: How many functions that sentence names of a cell, and what of a function's path is not its own name.
+MOST_SAID = 4
+_GENERICS = re.compile(r"<[^<>]*>")
+_OWN_NAME = re.compile(r"(?!h[0-9a-f]{16}$)[A-Za-z_]\w*")
+#: How many functions of a cell that rose a unit names.
+FUNCTIONS_NAMED = 20
 OWED_KEYS = {"board": str, "row": str, "landing": str, "subject": str, "date": str}
 OWED_OPTIONAL = {"before": (int, float), "after": (int, float), "lost": str, "since": str, "instrument": str,
                  "accepted": str, "owner": str}
@@ -311,7 +320,8 @@ class Board:
     set, what bx cannot yet do that the run needs. `platform` is the bx platform its command runs on, and
     `built_from` the files beyond BUILT_FROM the measured build is made from. `goals` is the committed file that holds each row's baseline
     and target (deploy/perf_goals.json, or the table a board's own gate judges by). A paired board reads its runs with `pair` and has no `read`:
-    `command` is then the check set whose one unit measures a commit beside the one before it (module doc, The
+    `first` is the command of bx.toml whose products `command`'s run is sent, made of the same tree before it, in a
+    tree that declares it. `command` is then the check set whose one unit measures a commit beside the one before it (module doc, The
     paired boards), and that unit's plan line says what comes back. A board `judged_after` is its check set's, which bx
     runs after each landing, and is not read here (module doc, The counts)."""
 
@@ -329,6 +339,7 @@ class Board:
     platform: str = "linux"
     built_from: tuple[str, ...] = ()
     judged_after: bool = False
+    first: str = ""
 
 
 def digest(fields: dict[str, object]) -> str:
@@ -654,6 +665,8 @@ WINDOWS_RUNS = "build/pico-perf-windows-{arch}/work/runs"
 WINDOWS_PERF_INSTRUMENT = (*PERF_MATRIX_INSTRUMENT, "scripts/lib/pico_upstream_windows_run.py")
 #: What the package a run on Windows measures is made by, beyond what every measured build is made from.
 WINDOWS_BUILT_FROM = ("scripts/lib/pico_windows_package.py",)
+#: The command that makes the plans the two packages of such a run are laid out by, on a Linux machine.
+WINDOWS_PLANS = "pico-windows-plans"
 
 #: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
 ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"
@@ -663,10 +676,12 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
           pair=read_perf_pair("linux"), goals="deploy/pico_perf_ceiling.json"),
     Board("pico-windows-x64", RATIO, "pico-perf-windows-x64",
           read_perf_run("windows-x64", WINDOWS_RUNS.format(arch="x64")), WINDOWS_PERF_INSTRUMENT, sampled=True, artifacts=(WINDOWS_RUNS.format(arch="x64"),), timeout="8h",
-          goals="deploy/pico_perf_ceiling_windows.json", platform="windows", built_from=WINDOWS_BUILT_FROM),
+          goals="deploy/pico_perf_ceiling_windows.json", platform="windows", built_from=WINDOWS_BUILT_FROM,
+          first=WINDOWS_PLANS),
     Board("pico-windows-x86", RATIO, "pico-perf-windows-x86",
           read_perf_run("windows-x86", WINDOWS_RUNS.format(arch="x86")), WINDOWS_PERF_INSTRUMENT, sampled=True, artifacts=(WINDOWS_RUNS.format(arch="x86"),), timeout="8h",
-          goals="deploy/pico_perf_ceiling_windows_x86.json", platform="windows", built_from=WINDOWS_BUILT_FROM),
+          goals="deploy/pico_perf_ceiling_windows_x86.json", platform="windows", built_from=WINDOWS_BUILT_FROM,
+          first=WINDOWS_PLANS),
     Board("mcu", RATIO, "mcu-speed", read_mcu,
           ("scripts/mcu-speed.sh", "scripts/host-bench/mcu_speed.py", "scripts/host-bench/perf_probe.c",
            "deploy/zephyr-mcu-speed/", "deploy/zephyr-patches/", "scripts/lib/kit_compare.py"),
@@ -1225,7 +1240,7 @@ def measure(root: Path, store: Path) -> Measure:
         if kept.is_file():
             return reading_of(json.loads(kept.read_text(encoding="utf-8")))
         log = run_in_base(root, store, commit, bx_argv(board), f"{board.name} at {commit[:12]}",
-                          stated=board.platform != "linux")
+                          stated=board.platform != "linux", first=board.first)
         return kept_run(store, board, commit, tree, log)
 
     return read
@@ -1242,9 +1257,21 @@ def stated_source(wt: Path) -> str:
     return done.stdout.strip()
 
 
-def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str, stated: bool = False) -> Path:
+def made_first(wt: Path, first: str, env: dict[str, str], what: str) -> None:
+    """The command `first` run in the worktree `wt`, whose products the run after it is sent; nothing where the tree
+    does not declare it, as one from before the command. A run of it that fails leaves nothing to measure by."""
+    if not first or f"[commands.{first}]\n" not in (wt / "bx.toml").read_text(encoding="utf-8"):
+        return
+    done = subprocess.run(["bx", "--command", first], cwd=wt, check=False, capture_output=True, text=True, env=env)
+    if done.returncode != 0:
+        raise Unread(f"{what}: bx --command {first}, which the run needs first, exited {done.returncode}: "
+                     f"{(done.stdout + done.stderr).strip()[-300:]!r}")
+
+
+def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str, stated: bool = False,
+                first: str = "") -> Path:
     """The bx log of `argv` run in the base worktree moved to `commit`, under that worktree's lock; where `stated`, a
-    run on a machine that gets no .git, told the tree (`stated_source`)."""
+    run on a machine that gets no .git, told the tree (`stated_source`), and after `first` (`made_first`)."""
     wt = base_worktree(root)
     if not wt.is_dir():
         raise Unread(f"no base worktree at {wt} (make it once: bx-wt new perf-base)")
@@ -1254,8 +1281,9 @@ def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str
         git(wt, "checkout", "-q", "--detach", commit)
         subprocess.run(["bx-wt", "submodules", str(wt)], cwd=root, check=True, capture_output=True)
         told = {"WZ_BUILD_SOURCE": stated_source(wt)} if stated else {}
-        done = subprocess.run(argv, cwd=wt, check=False, capture_output=True, text=True,
-                              env={**os.environ, "BX_CLASS": "background", **told})
+        env = {**os.environ, "BX_CLASS": "background", **told}
+        made_first(wt, first, env, what)
+        done = subprocess.run(argv, cwd=wt, check=False, capture_output=True, text=True, env=env)
     log = log_of_run(done.stdout + done.stderr)
     if log is None:
         raise Unread(f"{what}: bx named no log (exit {done.returncode}): "
@@ -1364,18 +1392,20 @@ def code_lines(tree: GitTree, reads: dict[str, str], known: dict[str, int]) -> t
 
 
 def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
-               reads: Callable[[GitTree], dict[str, str]] = library_reads) -> list[dict]:
+               reads: Callable[[GitTree], dict[str, str]] = library_reads, sought: str = "") -> list[dict]:
     """The units of a turn at the landing `tip`, as the lines of a bx plan. A unit's pair begins at the last commit it
     passed at; one that never passed, at the commit its last question began at (its stamp), or at `landed`, up to which
     the turns before read. A unit whose turn runs still is left to the next landing, whose pair begins where this one's
-    would, and one that would read what its last verdict read is not asked again."""
+    would, and one that would read what its last verdict read is not asked again. The unit `sought`, which bx asks for by
+    name at a landing it looks for a red's beginning at, is planned whatever that landing changed: a plan without it
+    ends the search with no answer."""
     now = reads(GitTree(root, tip))
     table = git(root, "rev-parse", f"{tip}:{opcount_ratchet.TABLE}").strip()
     held = digest({"reads": now, "table": table})
     out = []
-    for unit in COUNT_UNITS:
+    for unit in [sought] if sought in COUNT_UNITS else COUNT_UNITS:
         was = known.get(unit)
-        if was is not None and was.asked == "running":
+        if was is not None and was.asked == "running" and unit != sought:
             continue
         base = landed
         if was is not None:
@@ -1383,7 +1413,9 @@ def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
             base = was.green or begun or landed
         stamp = f"{base}/{held}"
         red = was is not None and was.red
-        if not base or (red and was.stamp == stamp) or (not red and reads(GitTree(root, base)) == now):
+        if not base:
+            continue
+        if unit != sought and (was.stamp == stamp if red else reads(GitTree(root, base)) == now):
             continue
         out.append({"name": unit, "stamp": stamp, "commit": True, "cache": False, "needs": list(COUNTS_NEEDS),
                     "argv": ["python3", "scripts/lib/perf_landings.py", "--count-unit", unit, "--since", base],
@@ -1394,17 +1426,32 @@ def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
 
 def print_count_plan(root: Path, env: dict[str, str], reads: Callable[[GitTree], dict[str, str]] = library_reads) -> int:
     """The plan as bx reads it: no line and exit 0 is the answer that nothing is to be judged."""
+    def every(tip: str) -> list[dict]:
+        """Each unit, beside the landing before, whatever this one changed: a question by hand is asked for its answer."""
+        before = git(root, "rev-parse", f"{tip}^1").strip()
+        return [line for unit in COUNT_UNITS for line in count_plan(root, tip, before, {}, reads, unit)]
+
     return turns.print_units(COUNTS_SET, env,
-                             lambda tip, known, _: count_plan(root, tip, env.get(turns.BASE_ENV, ""), known, reads))
+                             lambda tip, known, _: count_plan(root, tip, env.get(turns.BASE_ENV, ""), known, reads,
+                                                          env.get(turns.UNIT_ENV, "")),
+                             hand=lambda: turns.by_hand(root, (), lambda _tip, _unit: [], every))
 
 
-#: Reads the counts of a commit beside the tip's, of the operations named (all when none is), by cell.
-CountPair = Callable[[str, "tuple[str, ...]"], "dict[str, opcount_ratchet.Cell]"]
+class PairRead(NamedTuple):
+    """What the run of a pair left: the cells, and by cell the instructions of an operation in each function, the
+    commit's and the tip's."""
+
+    cells: dict[str, opcount_ratchet.Cell]
+    functions: dict[str, dict[str, tuple[float, float]]] = {}
+
+
+#: Reads the counts of a commit beside the tip's, of the operations named (all when none is).
+CountPair = Callable[[str, "tuple[str, ...]"], PairRead]
 
 
 def count_pair(root: Path, tip: str) -> CountPair:
     """The pair of a commit and the checkout at `root`, which is `tip`: the run's own output is the unit's log."""
-    def read(commit: str, ops: tuple[str, ...]) -> dict[str, opcount_ratchet.Cell]:
+    def read(commit: str, ops: tuple[str, ...]) -> PairRead:
         shutil.rmtree(root / COUNTS_LAST, ignore_errors=True)
         cores = os.environ.get("BX_GRANT_CORES", "")
         trials = str(2 * int(cores)) if cores.isdigit() and int(cores) > 0 else "8"
@@ -1418,8 +1465,18 @@ def count_pair(root: Path, tip: str) -> CountPair:
     return read
 
 
-def count_cells(root: Path, commit: str, tip: str) -> dict[str, opcount_ratchet.Cell]:
-    """The cells of the one run of the pair `commit` and `tip` left under COUNTS_LAST."""
+def read_functions(text: str) -> dict[str, dict[str, tuple[float, float]]]:
+    """The functions.tsv of a pair (opcount_waits.py) by cell; a function of one arm alone took none in the other."""
+    out: dict[str, dict[str, tuple[float, float]]] = {}
+    for line in text.splitlines():
+        op, arm, role, ir, name = line.split("\t", 4)
+        was, now = out.setdefault(f"{op}/{role}", {}).get(name, (0.0, 0.0))
+        out[f"{op}/{role}"][name] = (float(ir), now) if arm == "B" else (was, float(ir))
+    return out
+
+
+def count_cells(root: Path, commit: str, tip: str) -> PairRead:
+    """What the one run of the pair `commit` and `tip` left under COUNTS_LAST."""
     found = sorted((root / COUNTS_LAST).glob("*/record.txt"))
     if len(found) != 1:
         raise Unread(f"the pair of {commit[:12]} and {tip[:12]} left {len(found)} run(s)")
@@ -1428,7 +1485,9 @@ def count_cells(root: Path, commit: str, tip: str) -> dict[str, opcount_ratchet.
         if (run.record.get("base"), run.record.get("tree")) != (commit, tip):
             raise Unread(f"the run is of {run.record.get('base')} and {run.record.get('tree')}, not of {commit} and {tip}")
         # The programs of a run are the ones of its own tree, which both libraries are read by.
-        return opcount_ratchet.cells_of(run, opcount_ratchet.instrument_of(run, dict.fromkeys(opcount_ratchet.FILES, "")))
+        cells = opcount_ratchet.cells_of(run, opcount_ratchet.instrument_of(run, dict.fromkeys(opcount_ratchet.FILES, "")))
+        by_function = found[0].parent / "functions.tsv"
+        return PairRead(cells, read_functions(by_function.read_text(encoding="utf-8")) if by_function.is_file() else {})
     except opcount_agree.Refused as why:
         raise Unread(str(why)) from None
 
@@ -1445,13 +1504,59 @@ def explained_from(root: Path, row: dict, base: str, tip: str) -> str:
     return at if "raised" in row and holds(root, tip, at) and not holds(root, base, at) else ""
 
 
+def by_function(key: str, moves: dict[str, tuple[float, float]]) -> list[str]:
+    """What the functions of a cell moved by, the largest first, and the rest of them in one line."""
+    if not moves:
+        return [f"{key}: the run left no count by function"]
+    order = sorted(moves, key=lambda name: (-abs(moves[name][1] - moves[name][0]), name))
+    order = [name for name in order if abs(moves[name][1] - moves[name][0]) >= opcount_waits.LEAST_OWN]
+    out = [f"{key} by function, instructions an operation, the largest moves of {len(order)}:"]
+    out += [f"{key} {moves[name][1] - moves[name][0]:+10.1f}  {moves[name][0]:.1f} -> {moves[name][1]:.1f}  {name}"
+            for name in order[:FUNCTIONS_NAMED]]
+    rest = sum(moves[name][1] - moves[name][0] for name in order[FUNCTIONS_NAMED:])
+    return out + ([f"{key} {rest:+10.1f}  in the {len(order) - FUNCTIONS_NAMED} others"] if len(order) > FUNCTIONS_NAMED else [])
+
+
+def moved_most(moves: dict[str, tuple[float, float]]) -> str:
+    """The functions a cell moved most by, for its one sentence: each by its own name, and the others' sum. A cell's rise is no
+    landing's where the functions that wait are all that rose, and the queue keeps of a red unit its last line alone."""
+    sums: dict[str, float] = {}
+    for name, (was, now) in moves.items():
+        parts = [part for part in _GENERICS.sub("", name).split("::") if _OWN_NAME.fullmatch(part)]
+        own = parts[-1] if parts else name
+        sums[own] = sums.get(own, 0.0) + now - was
+    order = sorted((own for own, by in sums.items() if abs(by) >= opcount_waits.LEAST_OWN), key=lambda own: (-abs(sums[own]), own))
+    if not order:
+        return " (no count by function)"
+    named = [f"{own} {sums[own]:+.1f}" for own in order[:MOST_SAID]]
+    rest = order[MOST_SAID:]
+    return f" ({', '.join(named + ([f'{len(rest)} others {sum(sums[own] for own in rest):+.1f}'] if rest else []))})"
+
+
+def landing_said(root: Path, landing: str, paths: tuple[str, ...]) -> str:
+    """A landing as whoever owes for it knows it: the commit submitted, and the first sentence of the round it carried;
+    of one that carried none, what its own commits say. Its branch is no name of main's history."""
+    parents = git(root, "rev-list", "--parents", "-1", landing).split()[1:]
+    item = f" (item {parents[1][:12]})" if len(parents) > 1 else ""
+    for path in git(root, "diff", "--name-only", "--diff-filter=A", parents[0], landing, "--",
+                    turns.preflight.ROUNDS_PENDING).splitlines():
+        try:
+            said = read_decl_toml(GitTree(root, landing).text(path) or "").get("decision")
+        except ValueError:
+            continue
+        if isinstance(said, str) and said.strip():
+            return f'{landing[:12]}{item} "{re.split(r"[.:](?:\s|$)", said.strip(), maxsplit=1)[0]}"'
+    return f'{landing[:12]}{item} "{subject_of(root, landing, paths)}"'
+
+
 class Counted(NamedTuple):
-    """What a pair said: the unit's exit status, a line for each cell that moved or was not read, and the sentence of
-    the cells."""
+    """What a pair said: the unit's exit status, a line for each cell that moved or was not read, what the functions of
+    the worse cells moved by, and the sentence of the cells."""
 
     rc: int
     lines: list[str]
     said: str
+    functions: list[str] = []
 
 
 def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[str, dict], paths: set[str]) -> Counted:
@@ -1460,7 +1565,7 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
     def row(figure: float) -> Row:
         return Row(COUNT, figure, figure, figure)
 
-    cells = read(base, ())
+    cells, moves = read(base, ())
     lines = [f"{key}: not measured: {cell.why}" for key, cell in cells.items() if cell.ir is None]
     states = {key: moved(row(cell.base_ir), row(cell.ir)) for key, cell in cells.items()
               if cell.ir is not None and cell.base_ir is not None}
@@ -1473,7 +1578,7 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
     def figure(key: str, commit: str) -> Row:
         if commit not in taken:
             try:
-                taken[commit] = read(commit, ops)
+                taken[commit] = read(commit, ops).cells
             except Unread as why:
                 taken[commit] = why
         got = taken[commit]
@@ -1483,7 +1588,7 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
             raise Unread(f"the pair of {commit[:12]} and {tip[:12]} did not measure {key}")
         return row(got[key].base_ir)
 
-    unread, rose, why_rose = len(cells) - len(states), 0, []
+    unread, rose, why_rose, functions = len(cells) - len(states), 0, [], []
     for key in worse:
         start, before, after = base, row(cells[key].base_ir), row(cells[key].ir)
         at = explained_from(root, rows.get(key, {}), base, tip)
@@ -1503,13 +1608,17 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
                     if any(path in paths for path in changed(root, c))]
         steps = [step for step in stretches([start, *landings], before, after, lambda c, key=key: figure(key, c))
                  if step.worse] if landings else []
-        by = [(f"{step.end[:12]} \"{subject_of(root, step.end, tuple(sorted(paths)))}\"" if step.whole
+        by = [(landing_said(root, step.end, tuple(sorted(paths))) if step.whole
                else f"a landing after {step.start[:12]}, up to {step.end[:12]}") for step in steps]
-        why_rose.append((f"{key} {after.point - before.point:+.1f}", by or [f"no landing after {start[:12]}"]))
-        lines.append(f"{said}: more, by {', '.join(why_rose[-1][1])}")
-    said = "; ".join(f"{cell} by {', '.join(by)}" for cell, by in why_rose)
+        by = by or [f"no landing after {start[:12]}"]
+        why_rose.append((key, f"{after.point - before.point:+.1f}{moved_most(moves.get(key, {}))}", ", ".join(by)))
+        lines.append(f"{said}: more, by {', '.join(by)}")
+        functions += by_function(key, moves.get(key, {}))
+    # Every cell with its functions before any landing, whose words are long: the sentence is cut at its end.
+    said = "; ".join(f"{key} {rise}" for key, rise, _ in why_rose)
+    said += "".join(f"; {key} by {by}" for key, _, by in why_rose) if len(why_rose) > 1 else "".join(f" by {by}" for _, _, by in why_rose)
     said = f"{rose} cell(s) worse, {len(better)} better, {unread} not measured" + (f": {said}" if said else "")
-    return Counted(EXIT_ROSE if rose else EXIT_UNREAD if unread else EXIT_OK, lines, said)
+    return Counted(EXIT_ROSE if rose else EXIT_UNREAD if unread else EXIT_OK, lines, said, functions)
 
 
 def cut(text: str, most: int) -> str:
@@ -1523,6 +1632,9 @@ def cmd_count_unit(root: Path, unit: str, since: str, read_pair: Callable[[Path,
     base, tip = (git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").strip() for commit in (since, "HEAD"))
     trees = [GitTree(root, commit) for commit in (base, tip)]
     reads = [library_reads(tree) for tree in trees]
+    if reads[0] == reads[1]:
+        print(f"{unit} since {base[:12]}: the library is made from the same files, so no operation executes more")
+        return EXIT_OK
     known: dict[str, int] = {}
     lines = [code_lines(tree, held, known) for tree, held in zip(trees, reads)]
     try:
@@ -1534,6 +1646,9 @@ def cmd_count_unit(root: Path, unit: str, since: str, read_pair: Callable[[Path,
     for line in got.lines:
         print(f"{unit}: {line}")
     print(f"{unit}: code lines {lines[0][0]} -> {lines[1][0]}, generated {lines[0][1]} -> {lines[1][1]}")
+    # Last but the sentence: of a red unit the queue keeps the end of what it printed.
+    for line in got.functions:
+        print(f"  {line}")
     print(cut(f"{unit} since {base[:12]}: {got.said}", SAID_MOST))
     return got.rc
 
@@ -1846,8 +1961,8 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         slow = fx.commit(sources("1100.0"))
         page = fx.commit({"docs/x.md": "more words\n"})
 
-        def units(tip: str, landed: str = "", **known: turns.Last) -> list[dict]:
-            return count_plan(root, tip, landed, {name.replace("_", "-"): last for name, last in known.items()})
+        def units(tip: str, landed: str = "", sought: str = "", **known: turns.Last) -> list[dict]:
+            return count_plan(root, tip, landed, {name.replace("_", "-"): last for name, last in known.items()}, sought=sought)
 
         asked = units(slow, began)
         expect("a landing that changed the library asks for its pair with the commit up to which main was read",
@@ -1860,6 +1975,13 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         red = turns.Last(stamp=asked[0]["stamp"], red=True, green=began)
         # Red when a red is asked for again though nothing moved, or lost once a landing that changes nothing is on it.
         expect("a red one is not asked for again while neither the library nor the rows moved", units(page, slow, counts_mt=red) == [])
+        # Red when a search ends with no answer at a landing that changed nothing the library is made from (2026-12-25).
+        sought = units(page, slow, sought=COUNT_UNITS[0], counts_mt=turns.Last(green=slow, asked="unanswered"))
+        expect("a unit a search names is asked for though the library is the one it passed with",
+               [u["argv"][-1] for u in sought] == [slow] and [u["name"] for u in sought] == [COUNT_UNITS[0]], sought)
+        expect("nor does its red of the same reading, or its running, leave it out",
+               len(units(page, slow, sought=COUNT_UNITS[0], counts_mt=red)) == len(units(slow, began, sought=COUNT_UNITS[0], counts_mt=turns.Last(asked="running"))) == 1)
+        expect("a name that is no unit is passed over", units(page, slow, sought="gone") == [] and len(units(slow, began, sought="gone")) == 1)
         ruled = fx.commit({opcount_ratchet.TABLE: "{ }\n"})
         expect("a row written since asks for it again", [u["argv"][-1] for u in units(ruled, page, counts_mt=red)] == [began])
         expect("one that never passed is read from where its last question began",
@@ -1868,8 +1990,9 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         kept = Path(tmp) / "known"
         kept.write_text(json.dumps({"unit": COUNT_UNITS[0], "last": {"commit": slow, "at": 1, "stamp": red.stamp}, "red_since": slow,
                                     "green": began}) + "\n", encoding="utf-8")
-        for env, want in (({}, (EXIT_USAGE, 0)), ({turns.TIP_ENV: ruled, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 1)),
+        for env, want in (({turns.TIP_ENV: ruled}, (EXIT_USAGE, 0)), ({}, (EXIT_OK, len(COUNT_UNITS))), ({turns.TIP_ENV: ruled, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 1)),
                           ({turns.TIP_ENV: page, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 0)),
+                          ({turns.TIP_ENV: page, turns.KNOWN_ENV: str(kept), turns.UNIT_ENV: COUNT_UNITS[0]}, (EXIT_OK, 1)),
                           ({turns.TIP_ENV: "0" * 40, turns.KNOWN_ENV: str(kept)}, (EXIT_USAGE, 0))):
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
                 code = print_count_plan(root, env)
@@ -1882,13 +2005,15 @@ def counts_selftest(expect: Callable[..., None]) -> None:
                 said = re.findall(r"^pub const (\w+): f64 = (\S+);$", GitTree(there, commit).text("crates/lib/src/lib.rs") or "", re.M)
                 return {f"{name.lower()}/op": None if value == "lost" else float(value) for name, value in said}
 
-            def read(commit: str, ops: tuple[str, ...]) -> dict[str, opcount_ratchet.Cell]:
+            def read(commit: str, ops: tuple[str, ...]) -> PairRead:
                 pairs.append((commit, ops))
                 was = figures(commit)
                 if commit != pairs[0][0] and None in was.values():
                     raise Unread("does not build")
-                return {key: opcount_ratchet.Cell(ir, "1 2", {}, tip, "" if ir is not None else "lost", commit, was[key])
-                        for key, ir in figures(tip).items() if not ops or key.partition("/")[0] in ops}
+                cells = {key: opcount_ratchet.Cell(ir, "1 2", {}, tip, "" if ir is not None else "lost", commit, was[key])
+                         for key, ir in figures(tip).items() if not ops or key.partition("/")[0] in ops}
+                return PairRead(cells, {key: {"send": (cell.base_ir, cell.ir), "still": (7.0, 7.0)} for key, cell in cells.items()
+                                       if cell.ir is not None and cell.base_ir is not None})
             return read
 
         def judged(base: str, tip: str, rows: dict[str, dict] | None = None) -> Counted:
@@ -1897,8 +2022,11 @@ def counts_selftest(expect: Callable[..., None]) -> None:
 
         got = judged(began, slow)
         expect("a cell that rose ends the unit red with the landing it came in by, read by one pair",
-               got.rc == EXIT_ROSE and pairs == [(began, ())] and got.said.startswith("1 cell(s) worse, 0 better, 0 not measured: put/op +100.0 by ")
+               got.rc == EXIT_ROSE and pairs == [(began, ())] and got.said.startswith("1 cell(s) worse, 0 better, 0 not measured: put/op +100.0 (send +100.0) by ")
                and slow[:12] in got.said, (got, pairs))
+        expect("and with what the functions of that cell alone moved by, from the pair's first reading",
+               got.functions == ["put/op by function, instructions an operation, the largest moves of 1:",
+                                 "put/op     +100.0  1000.0 -> 1100.0  send"], got.functions)
         slower = fx.commit(sources("1200.0"))
         got = judged(began, slower)
         # Red when the landings between are not told apart, or one that changed nothing the library is made from is read.
@@ -1926,22 +2054,49 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         expect("a rise over a landing that could not be read is no one landing's",
                got.rc == EXIT_ROSE and f"by a landing after {near[:12]}, up to {after[:12]}" in got.said, got)
 
-        def unit(read_pair: Callable[[Path, str], CountPair]) -> tuple[int, list[str]]:
+        got = judged(after, fx.commit(sources("1400.0", "300.0")))
+        expect("of two cells both are said with their functions before any landing", got.rc == EXIT_ROSE
+               and got.said.partition(" by ")[0].count("(send +") == 2 and got.said.count(" by ") == 2, got)
+        fx.commit(sources("1300.0"))
+
+        def unit(read_pair: Callable[[Path, str], CountPair], since: str = first) -> tuple[int, list[str]]:
             pairs.clear()
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                code = cmd_count_unit(root, COUNT_UNITS[0], first, read_pair)
+                code = cmd_count_unit(root, COUNT_UNITS[0], since, read_pair)
             return code, out.getvalue().splitlines()
 
         code, said = unit(pair_of_tip)
         expect("a unit ends with one line of the whole of it, that a verdict can hold", code == EXIT_ROSE and len(said) > 1
                and said[-1].startswith(f"{COUNT_UNITS[0]} since {first[:12]}: 1 cell(s) worse") and len(said[-1].encode()) <= SAID_MOST
-               and said[-2] == f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1", said)
+               and f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1" in said and said[-2].endswith("  send"), said)
+        # Red if a cell's sentence names a function by its path, gives two of one name two places, or says nothing of the rest.
+        expect("a cell's sentence names the functions that moved most, by their own names",
+               moved_most({"a::seat_wait": (1.0, 9.0), "<a::B<c::D> as e::F>::pump::h0123456789abcdef": (2.0, 7.0), "g::pump::{closure#0}": (0.0, 1.0),
+                           "x": (9.0, 5.0), "y": (0.0, 3.0), "z": (0.0, 2.0), "w": (3.0, 1.0), "still": (4.0, 4.0)})
+               == " (seat_wait +8.0, pump +6.0, x -4.0, y +3.0, 2 others +0.0)" and moved_most({}) == " (no count by function)")
+        many = by_function("put/op", {**{f"f{n:02}": (0.0, float(n)) for n in range(1, 24)}, "gone": (99.0, 0.0), "near": (1.0, 1.01)})
+        expect("the largest moves are first, up or down, and what is past them is one line's sum",
+               (many[0].endswith("of 24:"), many[1].split()[1:3], many[2].split()[-1], len(many), many[-1])
+               == (True, ["-99.0", "99.0"], "f23", FUNCTIONS_NAMED + 2, "put/op      +10.0  in the 4 others"), many)
+        expect("a run that left no functions is said", by_function("put/op", {}) == ["put/op: the run left no count by function"])
+        git(root, "switch", "-q", "-c", "lane")
+        item = fx.commit({f"{turns.preflight.ROUNDS_PENDING}r.toml": "impact = [\"a\"]\ndecision = '''\nA put is slower. By much.\n'''\n"})
+        git(root, "switch", "-q", "-")
+        git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+            "merge", "-q", "--no-ff", "-m", "Merge commit", "lane")
+        merge = git(root, "rev-parse", "HEAD").strip()
+        expect("a landing is said by the commit submitted and its round, one with none by its own commit",
+               landing_said(root, merge, ()) == f'{merge[:12]} (item {item[:12]}) "A put is slower"'
+               and landing_said(root, slow, ()) == f'{slow[:12]} "{subject_of(root, slow, ())}"', landing_said(root, merge, ()))
 
         def no_run(there: Path, tip: str) -> CountPair:
             return lambda commit, ops: count_cells(there, commit, tip)
 
         code, said = unit(no_run)
         expect("one whose run left nothing gave no verdict", code == EXIT_UNREAD and "left 0 run(s)" in said[-1], said)
+        fx.commit({"docs/x.md": "words again\n"})
+        code, said = unit(pair_of_tip, after)
+        expect("a pair of one library passes and is not run", code == EXIT_OK and pairs == [] and len(said) == 1 and "the same files" in said[0], said)
         expect("a line too long is cut at a whole character", cut("\uac00" * 40, 32) == "\uac00" * 9 + "..." and cut("ab", 2) == "ab")
 
         run = Path(tmp) / COUNTS_LAST / "h"
@@ -1952,7 +2107,10 @@ def counts_selftest(expect: Callable[..., None]) -> None:
             f"separate_threads=0\nget_link=relay\nops=put,none size=8\nwz={built}\nwz_base={built}\n", encoding="utf-8")
         (run / "per-op.tsv").write_text("".join(f"{op}\t{arm}\top\t9.0\t-\n" for op in ("put", "none") for arm in "BW"), encoding="utf-8")
         (run / "waits.tsv").write_text("put\tB\top\t8.0\t1.0\t5.0\nput\tW\top\t9.5\t1.0\t5.0\nnone\tB\top\t1.0\t1.0\t5.0\n", encoding="utf-8")
-        cells = count_cells(Path(tmp), first, slow)
+        (run / "functions.tsv").write_text("put\tB\top\t8.000\ta b\nput\tW\top\t8.500\ta b\nput\tW\top\t1.000\tc\n", encoding="utf-8")
+        cells, functions = count_cells(Path(tmp), first, slow)
+        expect("its functions are each beside the commit's, one it had not at none",
+               functions == {"put/op": {"a b": (8.0, 8.5), "c": (0.0, 1.0)}}, functions)
         expect("a pair's cells are the ratchet's, outside the waits, each beside the commit's",
                (cells["put/op"].base_ir, cells["put/op"].ir) == (8.0, 9.5) and cells["none/op"].ir is None, cells)
         for commit, tip in ((slow, slow), (first, first)):
@@ -2351,6 +2509,30 @@ def selftest() -> int:
             os.environ["WZ_PERF_WINDOWS_HOST"] = stood_windows
         os.environ.pop("WZ_PERF_HOST", None)
 
+        # Red when the command a board's run needs first is not run, its failure is read as a run, or a tree from
+        # before it is refused.
+        asked_first = base / "first"
+        (asked_first / "bin").mkdir(parents=True)
+        fake_bx = asked_first / "bin/bx"
+        fake_bx.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/asked"\nexit "$FAKE_RC"\n', encoding="utf-8")
+        fake_bx.chmod(0o755)
+        first_env = {"PATH": f"{asked_first / 'bin'}:{os.environ.get('PATH', '')}", "FAKE_RC": "0"}
+        stood_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = first_env["PATH"]
+        try:
+            (asked_first / "bx.toml").write_text("[commands.other]\n", encoding="utf-8")
+            made_first(asked_first, WINDOWS_PLANS, first_env, "w")
+            made_first(asked_first, "", first_env, "w")
+            unasked = not (asked_first / "bin/asked").exists()
+            (asked_first / "bx.toml").write_text(f"[commands.{WINDOWS_PLANS}]\n", encoding="utf-8")
+            made_first(asked_first, WINDOWS_PLANS, first_env, "w")
+            expect("the command a run needs first is run in a tree that declares it alone, and its failure leaves the "
+                   "board unread",
+                   unasked and (asked_first / "bin/asked").read_text(encoding="utf-8") == f"--command {WINDOWS_PLANS}\n"
+                   and unread(lambda: made_first(asked_first, WINDOWS_PLANS, {**first_env, "FAKE_RC": "1"}, "w")))
+        finally:
+            os.environ["PATH"] = stood_path
+
         # A reading of a repository whose landings move one count.
         repo, journal = base / "repo", base / "receipts" / JOURNAL
         repo.mkdir()
@@ -2707,6 +2889,10 @@ def selftest() -> int:
            and all(command_findings(board, set()) == [] for board in gapped_windows)
            and all(len(command_findings(board, {board.command})) == 1 for board in gapped_windows)
            and command_findings(BOARDS["pico-linux"], set()) == [])
+    expect("both Windows boards make the plans of their packages first, by a command this tree declares",
+           all(board.first == WINDOWS_PLANS for board in windows_boards)
+           and f"[commands.{WINDOWS_PLANS}]\n" in (ROOT / "bx.toml").read_text(encoding="utf-8")
+           and not any(board.first for board in BOARDS.values() if board not in windows_boards))
     script = (ROOT / "scripts/pico-compare.sh").read_text(encoding="utf-8")
     declared = (ROOT / "bx.toml").read_text(encoding="utf-8")
 

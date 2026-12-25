@@ -89,8 +89,9 @@ pub trait QuicOpen {
 
     /// Listen on `at` for connections that carry their frames as `carriage` says, offering its
     /// protocols, for `endpoint`, the text the session listens on, empty for a port no text names:
-    /// where it places the socket and marks its packets ([`crate::socket_place`]) the listener
-    /// does. [`LinkOpenError::AddressInUse`] when another socket holds the address;
+    /// the material the endpoint states of its own is its listener's, and where it places the socket
+    /// and marks its packets ([`crate::socket_place`]) the listener does.
+    /// [`LinkOpenError::AddressInUse`] when another socket holds the address;
     /// [`LinkOpenError::Unsupported`] when the host cannot listen (no identity to present).
     fn listen(
         &self,
@@ -536,7 +537,7 @@ where
     }
 
     // The host's QUIC stack and the stack beside are each handed the text that states their
-    // socket's options.
+    // socket's options and, for a QUIC listener, the material of its own.
     fn open_listener_for(
         &self,
         at: Locator,

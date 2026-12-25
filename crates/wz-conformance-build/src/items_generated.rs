@@ -988,7 +988,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "write-filter-scope",
         "WZ_POLICY_WRITE_FILTER_SCOPE",
-        &["session", "link", "off"],
+        &["session", "link", "off", "peer-told"],
         "session",
     ),
     (
@@ -1356,7 +1356,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "close-tells-peers",
         "WZ_POLICY_CLOSE_TELLS_PEERS",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "initial-final-every-peer-link",
@@ -1510,7 +1510,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh-session-rules"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-session-rules"),
-    ("WZ_POLICY_CLOSE_TELLS_PEERS", "close-tells-peers"),
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         "initial-final-every-peer-link",
@@ -1567,6 +1566,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
+    ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
+    ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh", "on"),
     ("WZ_POLICY_AGGREGATE_FILTER_MATCH", "zenoh-c", "intersects"),

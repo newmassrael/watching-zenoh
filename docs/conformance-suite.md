@@ -62,6 +62,11 @@ above which library and what keeps the others out.
    - `X-IUT-LOCATORS`: where the implementation listens, for a case whose link has the end `Dials`.
      Both are `tcp/<ip>:<port>` with a numeric address and port, and the test case tells the upper
      tester to use them;
+   - `X-GROUP-LOCATOR` and `X-LT-GROUP-INTERFACE`: the multicast group both join, for a case whose
+     link has the end `Group`. The first is `udp/<group>:<port>` as the implementation takes it, its
+     metadata and configuration included, and the test case tells the upper tester to open it; the
+     second is the lower tester's own interface, by an address for an IPv4 group and by its index for
+     an IPv6 one. Nobody else may be a member of the group during the run;
    - `X-IUT-BATCH-UNICAST` and `X-IUT-LEASE`: what the implementation is configured with, where its
      PICS says a value is read from its configuration.
 4. **The check.** `prepare(id, &pics, &pixit)` opens nothing. It gives a `Prepared`, or a `Refused`
@@ -71,6 +76,11 @@ above which library and what keeps the others out.
    is told of the octets of every link, or `Over::Recorded(&record)`, which starts nothing. `clock`
    is the test system's (`WallClock` is one), and `cancel` ends the run from another thread.
 6. **The end.** The test system stops the upper tester.
+
+`suite_revision()` names the suite the test cases are of: a digest of every file it is written in, as
+`sha256:<64 hex digits>`. A test system that keeps verdicts keeps it beside them. The same value is the
+same suite; another value says that a file changed, and not that a test case does something else. The
+executor's own version is not in it: that is the revision of this repository it was built from.
 
 ## What a run ends with
 

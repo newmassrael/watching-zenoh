@@ -636,7 +636,6 @@ pub type Committed = Result<Option<LentPlace>, InboundRefusal>;
 
 /// What a session that reads a stream's bytes where they lie found
 /// ([`HeldTable::hold_stream`]).
-#[cfg(feature = "app-link-lend")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamHold {
     /// The oldest unread bytes that lie in one piece: `len` from `at`, which nothing writes until
@@ -779,8 +778,8 @@ impl Store {
         }
     }
 
-    /// Where its bytes start, for a copy that makes no reference to them.
-    #[cfg(feature = "app-link-lend")]
+    /// Where its bytes start. No reference to all of them is made: a session reads some where they
+    /// lie, out of the table's lock ([`HeldTable::hold_stream`]).
     fn base(&mut self) -> *mut u8 {
         match self {
             Self::Own(bytes) => bytes.as_mut_ptr(),
@@ -788,25 +787,29 @@ impl Store {
         }
     }
 
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Own(bytes) => bytes,
-            // SAFETY: the run is `len` bytes, each written, that the lender keeps for the table
-            // alone until it withdraws them, which lets go of this store first
-            // (`LentQueues::over`).
-            Self::Lent { base, len } => unsafe { core::slice::from_raw_parts(base.as_ptr(), *len) },
-        }
+    /// The `len` bytes from `at`, cut to the storage.
+    fn run(&self, at: usize, len: usize) -> &[u8] {
+        let at = at.min(self.len());
+        let len = len.min(self.len().saturating_sub(at));
+        let base = match self {
+            Self::Own(bytes) => bytes.as_ptr(),
+            Self::Lent { base, .. } => base.as_ptr().cast_const(),
+        };
+        // SAFETY: the run lies within the storage, cut to it above, every byte of it written when
+        // it was made; a lent one is the table's alone until its lender withdraws it, which lets
+        // go of this store first (`LentQueues::over`). Bytes held for a read are written by none.
+        unsafe { core::slice::from_raw_parts(base.add(at), len) }
     }
 
-    fn bytes_mut(&mut self) -> &mut [u8] {
-        match self {
-            Self::Own(bytes) => bytes,
-            // SAFETY: as `Self::bytes`; the table writes the run only through its one row, under
-            // its lock, so this is the one reference to it.
-            Self::Lent { base, len } => unsafe {
-                core::slice::from_raw_parts_mut(base.as_ptr(), *len)
-            },
-        }
+    /// Write `bytes` from `at` on, as many as the storage holds from there: how many.
+    fn write(&mut self, at: usize, bytes: &[u8]) -> usize {
+        let at = at.min(self.len());
+        let len = bytes.len().min(self.len().saturating_sub(at));
+        // SAFETY: the run lies within the storage, cut to it above, and `bytes`, which the
+        // program or the table lends for the call, lies in none of it: a program is handed no
+        // reference to it. No session reads the bytes written, as the ring holds them for none.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.base().add(at), len) };
+        len
     }
 }
 
@@ -861,16 +864,12 @@ impl RxRing {
     fn push(&mut self, mut bytes: &[u8]) {
         debug_assert!(bytes.len() <= self.free(), "the caller found room");
         while !bytes.is_empty() {
-            let tail = self.around(self.len);
-            let room = self.buf.bytes_mut().get_mut(tail..).unwrap_or_default();
-            // At most `bytes.len()`, so the split is within it.
-            let (run, rest) = bytes.split_at(bytes.len().min(room.len()));
-            let Some(to) = room.get_mut(..run.len()).filter(|to| !to.is_empty()) else {
+            let run = self.buf.write(self.around(self.len), bytes);
+            if run == 0 {
                 return;
-            };
-            to.copy_from_slice(run);
-            self.len = self.len.saturating_add(run.len());
-            bytes = rest;
+            }
+            self.len = self.len.saturating_add(run);
+            bytes = bytes.get(run..).unwrap_or_default();
         }
     }
 
@@ -884,13 +883,18 @@ impl RxRing {
     /// The oldest `n` bytes held (all of them when fewer are), in at most two runs.
     fn front(&self, n: usize) -> (&[u8], &[u8]) {
         let n = n.min(self.len);
-        let first = n.min(self.capacity().saturating_sub(self.head));
-        let buf = self.buf.bytes();
-        let to_end = buf
-            .get(self.head..self.head.saturating_add(first))
-            .unwrap_or_default();
-        let from_front = buf.get(..n.saturating_sub(first)).unwrap_or_default();
+        let to_end = self.buf.run(self.head, n);
+        let from_front = self.buf.run(0, n.saturating_sub(to_end.len()));
         (to_end, from_front)
+    }
+
+    /// The oldest bytes that lie in one piece, for a reader that lets go of them before they are
+    /// consumed: a push lands behind what is held.
+    #[cfg(not(feature = "app-link-lend"))]
+    fn oldest(&mut self) -> Option<(NonNull<u8>, usize)> {
+        let len = self.len.min(self.capacity().saturating_sub(self.head));
+        let at = NonNull::new(self.buf.base().wrapping_add(self.head))?;
+        (len != 0).then_some((at, len))
     }
 
     /// Let go of the oldest `n` bytes.
@@ -996,6 +1000,9 @@ struct Link {
     rx: RxRing,
     #[cfg(feature = "app-link-lend")]
     places: Places,
+    /// The session reads the ring's oldest bytes where they lie ([`HeldTable::hold_stream`]).
+    #[cfg(not(feature = "app-link-lend"))]
+    being_read: bool,
     /// The bytes the program handed in and the session has not read: what the bound counts, the
     /// datagrams' heads and locators left out.
     queued: usize,
@@ -1101,6 +1108,8 @@ impl Link {
                 rx: rx,
                 #[cfg(feature = "app-link-lend")]
                 places: Places::over(0),
+                #[cfg(not(feature = "app-link-lend"))]
+                being_read: false,
                 queued: 0,
                 accepted_by: 0,
                 accepted_order: 0,
@@ -1210,6 +1219,41 @@ impl Link {
         }
         #[cfg(not(feature = "app-link-lend"))]
         self.rx.take_into(buf)
+    }
+
+    /// The oldest bytes of a stream that lie in one piece, which stay where they are until
+    /// [`Self::let_go`]; `None` where none is unread.
+    fn hold(&mut self) -> Option<(NonNull<u8>, usize)> {
+        #[cfg(feature = "app-link-lend")]
+        {
+            let span = self.places.reading()?;
+            Some((self.at(span.at), span.len))
+        }
+        #[cfg(not(feature = "app-link-lend"))]
+        {
+            debug_assert!(self.reads_in_place(), "a queue that may move");
+            let oldest = self.rx.oldest()?;
+            self.being_read = true;
+            Some(oldest)
+        }
+    }
+
+    /// The session reads nothing of the stream where it lies any more, and read its oldest `n`
+    /// bytes.
+    fn let_go(&mut self, n: usize) {
+        #[cfg(feature = "app-link-lend")]
+        self.places.read(n);
+        #[cfg(not(feature = "app-link-lend"))]
+        {
+            self.being_read = false;
+            self.rx.consume(n);
+        }
+    }
+
+    /// Whether the session may read the link's bytes where they lie: a stream's, but for one with
+    /// no bound, whose queue moves as it grows.
+    fn reads_in_place(&self) -> bool {
+        self.kind.is_stream() && (cfg!(feature = "app-link-lend") || self.queue.most().is_some())
     }
 
     /// Whether a stream refused for having no room has it again.
@@ -1432,7 +1476,9 @@ impl Link {
             self.places.is_idle()
         }
         #[cfg(not(feature = "app-link-lend"))]
-        true
+        {
+            !self.being_read
+        }
     }
 
     /// A call the table let through on the link ended: a close or a drained left due for it is
@@ -2787,20 +2833,24 @@ impl HeldTable<'_> {
         StreamRead::Empty
     }
 
+    /// Whether the session may read the bytes of `handle` where they lie
+    /// ([`Self::hold_stream`]): a stream's, but for one with no bound, whose queue moves as it
+    /// grows and is read by [`Self::read_stream`].
+    pub fn reads_in_place(&mut self, handle: LinkHandle) -> bool {
+        self.link_mut(handle)
+            .is_some_and(|link| link.reads_in_place())
+    }
+
     /// The oldest unread bytes of stream `handle` that lie in one piece, for its session to read
     /// where they are until [`Self::let_go_stream`]: they are written over, and the row is let go
     /// of, only after it. Asked again before then, it answers the same bytes, and what landed
-    /// behind them since.
-    #[cfg(feature = "app-link-lend")]
+    /// behind them since. Of a link that is read where it lies alone ([`Self::reads_in_place`]).
     pub fn hold_stream(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> StreamHold {
         let Some((link, dues)) = self.link_owed(handle) else {
             return StreamHold::End;
         };
-        if let Some(span) = link.places.reading() {
-            return StreamHold::Bytes {
-                at: link.at(span.at),
-                len: span.len,
-            };
+        if let Some((at, len)) = link.hold() {
+            return StreamHold::Bytes { at, len };
         }
         if link.is_gone() {
             return StreamHold::End;
@@ -2811,14 +2861,13 @@ impl HeldTable<'_> {
     }
 
     /// The session reads no byte of `handle` it held ([`Self::hold_stream`]) any more, and read
-    /// the oldest `read` of them. A place read to its end is free from here, which the program is
+    /// the oldest `read` of them. The room they lay in is free from here, which the program is
     /// told of where it found none; the row of a link that ended meanwhile goes.
-    #[cfg(feature = "app-link-lend")]
     pub fn let_go_stream(&mut self, handle: LinkHandle, read: usize) -> Effects {
         let Some((link, mut dues)) = self.link_owed(handle) else {
             return Effects::default();
         };
-        link.places.read(read);
+        link.let_go(read);
         link.queued = link.queued.saturating_sub(read);
         link.note_read(&mut dues);
         link.lower_if_read(link.holds_nothing(), dues.mark);
@@ -4609,7 +4658,6 @@ mod tests {
     }
 
     /// The bytes a session holds of `handle` where they lie.
-    #[cfg(feature = "app-link-lend")]
     fn held(table: &mut HeldTable<'_>, handle: LinkHandle) -> Vec<u8> {
         match table.hold_stream(handle, None) {
             // SAFETY: the run is held for this reader until it lets go of it.
@@ -4848,7 +4896,6 @@ mod tests {
     /// The bytes a session holds outlive the link it lets go of meanwhile, from the callback that
     /// was handed them, and the row goes when it lets go of them. Turned red by a row done under a
     /// reader.
-    #[cfg(feature = "app-link-lend")]
     #[test]
     fn held_bytes_outlive_the_link_let_go_of_under_them() {
         let queue = Quota::at_most(64);
@@ -4868,6 +4915,85 @@ mod tests {
         assert_eq!(table.lent_rows(), 1, "the reader's");
         let _ = table.let_go_stream(link, 7);
         assert_eq!(table.lent_rows(), 0);
+    }
+
+    /// What a session holds stays as it was while the program hands more in, which lands behind it,
+    /// and is read next. Turned red by a push at the held bytes, by a hold that consumes them, and
+    /// by a let go that consumes what came since.
+    #[cfg(not(feature = "app-link-lend"))]
+    #[test]
+    fn what_a_session_holds_stays_while_more_is_handed_in() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream_under(&mut table, Quota::at_most(8));
+        let _ = table.received(link, b"abcd", None).unwrap();
+        let StreamHold::Bytes { at, len } = table.hold_stream(link, None) else {
+            panic!("bytes lie there");
+        };
+        assert_eq!(len, 4);
+        let _ = table.received(link, b"efgh", None).unwrap();
+        assert_eq!(table.queued_bytes(link), 8, "held bytes are unread");
+        // SAFETY: the run is held for this reader until it lets go of it.
+        assert_eq!(
+            unsafe { core::slice::from_raw_parts(at.as_ptr(), len) },
+            b"abcd"
+        );
+        assert!(table.let_go_stream(link, 4).is_empty());
+        assert_eq!(held(&mut table, link), b"efgh");
+        let _ = table.let_go_stream(link, 4);
+        assert_eq!(table.hold_stream(link, None), StreamHold::Empty);
+        assert_eq!(table.queued_bytes(link), 0);
+    }
+
+    /// Bytes held count against the bound until they are let go of: a call refused beside them is
+    /// owed one drained, told by the let go that reads the queue down to half. Turned red by room
+    /// made as the bytes are held, which a push would write over, and by a let go that tells no one.
+    #[cfg(not(feature = "app-link-lend"))]
+    #[test]
+    fn a_call_refused_beside_held_bytes_is_told_as_they_are_let_go_of() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream_under(&mut table, Quota::at_most(8));
+        let _ = table.received(link, b"abcdefgh", None).unwrap();
+        assert_eq!(held(&mut table, link), b"abcdefgh");
+        assert_eq!(
+            table.received(link, b"i", None).unwrap_err(),
+            InboundRefusal::Full
+        );
+        let effects = table.let_go_stream(link, 3);
+        assert!(effects.is_empty(), "five are unread");
+        assert_eq!(held(&mut table, link), b"defgh");
+        let effects = table.let_go_stream(link, 1);
+        assert_eq!(perform(&mut table, effects).drained, [link]);
+        let _ = table.drained_done(link);
+        let _ = table.received(link, b"ijkl", None).unwrap();
+        assert_eq!(held(&mut table, link), b"efgh", "to the storage's end");
+        let _ = table.let_go_stream(link, 4);
+        assert_eq!(held(&mut table, link), b"ijkl", "and from its front");
+    }
+
+    /// A stream with no bound grows as it did, and is not read where it lies, as its queue moves.
+    /// Turned red by a hold of a queue that a later push may move.
+    #[cfg(not(feature = "app-link-lend"))]
+    #[test]
+    fn a_stream_with_no_bound_is_not_read_where_it_lies() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream_under(&mut table, Quota::UNBOUNDED);
+        assert!(!table.reads_in_place(link));
+        for _ in 0..3 {
+            let _ = table.received(link, &[7; 1000], None).unwrap();
+        }
+        let mut buf = [0u8; 4000];
+        assert_eq!(
+            table.read_stream(link, &mut buf, None),
+            StreamRead::Bytes(3000)
+        );
+        let bounded = open_stream_under(&mut table, Quota::at_most(8));
+        assert!(table.reads_in_place(bounded), "CONTROL");
+        let datagrams = table.reserve(AppLinkKind::Datagram, QUEUE);
+        assert!(!table.reads_in_place(datagrams));
+        assert!(!table.reads_in_place(0), "no link");
     }
 
     /// A stream with no bound holds two places of a batch each and no more. Turned red by a

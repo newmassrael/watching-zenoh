@@ -72,7 +72,8 @@ the program runs, and a reopen blocks its executor.
 
 ## 3. What opens today, and what is deleted
 
-**R**, bytes **M** from the single-threaded package library at `d2cae01c119`.
+**R**, bytes **M** from the single-threaded package library at `d2cae01c119`. What the switch's step
+(OE-4) already did to a body is said under the table.
 
 | body | B | what becomes of it |
 |---|---:|---|
@@ -86,6 +87,15 @@ the program runs, and a reopen blocks its executor.
 | `Session::dial_opened`, `links_held`, `ProgramDrive::drives` | 3 of RAM | one byte, the chart's state, and the drive's bit of it |
 | `StartWindow::hold` (`start_window.rs`) | - | deleted: a sleep of 10 ms in a loop, for which the wait of 4.3 steps |
 | `open_ports` | 732 | kept, called by the step |
+
+**With the switch (OE-4).** The ports, the groups and the first dial are one body, `begin_links`, made
+by the open that waits in its own call and by the first step of a session whose open returned
+(`open_first`): `open_links_seated` and `CoopDrive::open_held_links`, `Session::open_held_links` and
+`open_held_links_to_start` are gone, and `read_until_open` and `open_besides` are the waiting open's
+alone, as the steps end their opening where a read looks at a face (`settle_opening`). Still two
+bodies until OE-3: that end and the waiting open's `open_besides` read the same two conditions.
+**Left to OE-2**: a port told to be tried again until its time is over is waited for inside
+`open_ports`, so in the first step too, as in the open of a session its program drives.
 
 Not touched: the link's chart `sources/session/unicast_link.scxml` and its duties (dial,
 handshake, back-off). **The redial is that chart already**, so opening again after a loss is no
@@ -181,12 +191,14 @@ other link of the session for as long as one peer is silent, which is what the r
 ### 4.5 The switch
 
 No new policy: `link-activation` has the value. `at-open` (default, upstream's) is `Opened`;
-`at-first-run` is `Started`. Today its second value holds links back only where the read task does
-not start with the open. **It is widened to every session**: the links open at the engine's first
-step, whoever makes it (the library's task, a task the program runs, or the program's step). A build
-or profile that states `at-first-run` with a read task the open starts then sees its open return
-sooner and a refusal arrive later; none in this repository does **R** (`deploy/wz-config.toml` states
-`at-open` in both profiles that name it). A package's profile states it where its reference does so.
+`at-first-run` is `Started`, for every session, built (OE-4): the links open at the first step made
+of it, whoever makes it (the library's task, a task the program runs, or the program's step). Before,
+its second value held links back only where the read task did not start with the open. A build or
+profile that states `at-first-run` with a read task the open starts now sees its open return sooner
+and a refusal arrive later, and `zp_start_read_task` no longer waits for the links nor answers their
+refusal; no profile in this repository states it **R** (`deploy/wz-config.toml` states `at-open` in
+both that name it). A package's profile states it where its reference does so. A build whose domain
+of the policy is its default alone holds no body of the steps' opening.
 
 ## 5. What a program sees of the returning open
 
@@ -196,7 +208,8 @@ malformed config, a refused policy, no memory, no endpoint at all. After that:
 1. `z_session_is_closed` answers true: a failed opening closes its session, as a failed open does.
 2. The step that found it answers `ZEXT_ERR_SESSION_CLOSED`, as today.
 3. **Why** is new: `zext_session_get_state` (`session-state`) answers the code `z_open` would have
-   answered, in one of the six reserved bytes of `zext_session_state_t`, 0 while none failed. No new
+   answered, `open_failure`, in one of the six reserved bytes of `zext_session_state_t`, 0 while none
+   failed. No new
    function and no new size; the revision is recorded in the ABI register.
 
 Under `Opened` the answer of the call is the whole of it, as now. No callback is added: it would be a
@@ -255,7 +268,7 @@ peer in it and nothing is waited for. Its handshake and its first declarations a
 | promise | ours **M** | the reference **M** | |
 |---|---:|---:|---|
 | the open that waits, the default: from the call until the link stands (`open/up`) | 83,668 | 150,576 | won |
-| the open that returns: its call alone (`open/call`) | not built; 42,825 **E** | 27,042 | read once the switch stands |
+| the open that returns: its call alone (`open/call`) | built, not run; 42,825 **E** | 27,042 | to be read with the switch on |
 
 The cell `open/call` as it is read today sets the default's 76,219 against 27,042, one promise
 against another. **It is counted as lost until the switch stands**, and the steps of this note do
@@ -369,6 +382,11 @@ The cells read **M** at f3acc11be025; the switch's column is a count over them a
   the switch against the reference's 30,118, still over: what is left lies in the prepare.
 - **No step of this replacement moves `open/prepare`**; the pools, the config and the tables of
   section 7.2 do.
+- **What `open/start` has to hold with the switch on**, the start of a prepared session being what is
+  timed: the session's state read and its hold handed on to the first step (one byte written), and
+  the read task started where the open asked for it. No port, no group, no dial, no handshake, no
+  declaration: those are the first step's and the steps' after it. The dial is added back to the call
+  when the two are compared (7.1), as the reference makes its own there. Not run yet.
 - ST-8j4 and ST-8j5 move none of these cells: ST-8j4 is of the frames, and no scene looks a node
   up, which is what ST-8j5 writes in place.
 
@@ -439,6 +457,34 @@ the transport as a text (`Session::made_on`). A made link carries where it came 
 
 By image, the step alone **E** (its branch's measure less the two steps under it): nostd +32,
 api -688, pdef -688; static RAM 0.
+
+### 8.3 OE-F: an admitted open takes no branch past a refusal
+
+An open runs once, so nearly every branch in it is met for the first time, by a predictor that has
+seen none of them. The prepare of s2 mispredicts 927 branches over 283 functions **M** (multi-threaded,
+a3c5f5a8c1c), about three a function and 40 in the largest: no body to repair, a shape. The machine
+code of the open's reading at 2420b5cb13e shows it **R**: a refusal's store and jump lie where the
+judging falls through, and the config that is admitted jumps over each. The counts are of a model
+that holds a branch it has not met as not taken, which is how that reading makes sense of them **E**;
+the table of the taken branches, asked for, says whether it does.
+
+| what | how |
+|---|---|
+| a refusal's arm | said cold (`core::hint::cold_path`), so the compiler lays it behind the body and the admitted open falls through |
+| a config key or a table most opens do not state | the same, where the reading shows the open passes it |
+| what does not move | what is judged, its order and its codes |
+
+Built over a run's record the same source mispredicts 0.63 and 0.65 of what it does in s1's prepare
+**M** (multi- and single-threaded, one link order). That is the ceiling set for these marks: the
+twenty-five largest bodies hold 390 of the 927, of which about 126 would go **E**. The lines of the
+refusals between those the open runs go with them, which is what `open/call` of s2 lacks in L1 with
+the switch on, about 140 **E**.
+
+Built: the pico open's reading, its judging of the endpoints and its placing (`read_open_in`,
+`judged_endpoints`, `place_in`), and every limit an arena's plan is held to (`tried!`). No image
+grows by it: nostd -16, api -96, pdef -32, static RAM 0 **M**. What it takes off an open is not
+measured yet; the engine's assembly and the tables' declaration follow where a table of the taken
+branches says they are met.
 
 ## 9. Completion
 

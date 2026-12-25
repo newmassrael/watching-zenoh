@@ -648,7 +648,7 @@ fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
             &given_stated(KeyexprRef::default()),
             None,
             crate::limit_binding::Quota::UNBOUNDED,
-            RowAsk::Listener(ask),
+            &mut RowAsk::Listener(ask),
             |parts: EntityCallback<u16, u16, (), u16>| -> ListenerCallback<Calls> {
                 made.set(made.get() + 1);
                 match parts {
@@ -5632,6 +5632,50 @@ fn small_rows() -> TableRows {
         pending_snapshots: 0,
         held_replies: 1,
     }
+}
+
+/// An entity declared with the declaration of its own key keeps that declaration's key, whether the
+/// caller hands it the hold it took or the row takes one of its own, and lets go of it as it goes; one
+/// whose stated declaration is of another text keeps its own text. With room for two blocks. Turned
+/// red by a row that takes the stated declaration's key without reading it, or a holder of the block
+/// that is not counted or not given back.
+#[test]
+fn an_entitys_row_keeps_the_key_of_its_own_declaration() {
+    let block = |text: &str| crate::key_arena::block_bytes(text.len()).expect("short");
+    let room = block("demo/kept") + block("demo/other");
+    let (mut tables, keys) = placed::<Calls>(&small_rows(), room);
+    let declared = tables.declare_keyexpr("demo/kept").unwrap();
+    for own in [
+        OwnDeclaration::handed(tables.declare_keyexpr("demo/kept").unwrap()),
+        OwnDeclaration::held(declared.handle),
+    ] {
+        let form = KeyForm {
+            prefix: Some(declared.handle),
+            ..KeyForm::default()
+        }
+        .owning(Some(own));
+        let same = tables
+            .declare_subscriber("demo/kept", Locality::Any, form, 1)
+            .unwrap();
+        let read = |tables: &SessionTables<Calls, Region>, handle| {
+            tables.subscribers().get(handle).unwrap().key().as_str() == "demo/kept"
+        };
+        assert!(read(&tables, same.handle));
+        assert_eq!(keys.counts().used, block("demo/kept"), "one block");
+        let form = KeyForm::default().owning(Some(OwnDeclaration::held(declared.handle)));
+        let other = tables
+            .declare_subscriber("demo/other", Locality::Any, form, 2)
+            .unwrap();
+        assert!(!read(&tables, other.handle), "its own text");
+        assert_eq!(keys.counts().used, room);
+        drop(tables.undeclare_subscriber(other.handle).unwrap());
+        drop(tables.undeclare_subscriber(same.handle).unwrap());
+        assert_eq!(keys.counts().used, block("demo/kept"), "the declaration's");
+    }
+    assert!(tables
+        .let_go_of_keyexpr(declared.handle, KeyGoes::WithRow)
+        .is_some());
+    assert_eq!(keys.counts().used, 0, "no holder is left");
 }
 
 /// A declaration of a text the session keeps is found by the key the text is kept as, and takes no
@@ -13303,13 +13347,17 @@ fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
     };
     assert_ne!(own.plain_params(), levels.plain_params(), "CONTROL: apart");
     assert_eq!(
-        row.plain_params_by(Some(own)),
+        row.plain_params_by(Some(own.to_bits())),
         own.plain_params(),
         "the levels a write states"
     );
     tables.keep_write_filter_plain(filter, None);
     assert_eq!(row.plain_params(), None, "the general way");
-    assert_eq!(row.plain_params_by(Some(own)), None, "whatever it states");
+    assert_eq!(
+        row.plain_params_by(Some(own.to_bits())),
+        None,
+        "whatever it states"
+    );
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
@@ -16246,7 +16294,7 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
     evicted: &mut Option<KeyexprGone>,
 ) -> Result<own_key::Made, StepRefused<F>> {
     let mut place;
-    let entity = match entity {
+    let mut entity = match entity {
         Entity::Listener(order) => {
             place = Some(order);
             own_key::RowAsk::Listener(&mut place)
@@ -16266,7 +16314,7 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
             &ask.stated,
             ask.links,
             crate::limit_binding::Quota::UNBOUNDED,
-            entity,
+            &mut entity,
             make,
             |_: ExprId| true,
             side,
@@ -16518,7 +16566,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             &own_stated(own_key::OwnPrefix::Whole, None, false),
             None,
             crate::limit_binding::Quota::UNBOUNDED,
-            RowAsk::<OrderOf<Calls>>::Listener(&mut None),
+            &mut RowAsk::<OrderOf<Calls>>::Listener(&mut None),
             |_| unreachable!("no row is made of no order"),
             |_: ExprId| true,
             &mut || false,

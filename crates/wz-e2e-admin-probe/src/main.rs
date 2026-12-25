@@ -24,6 +24,9 @@
 //! with `SCRIPT ABORTED` and a failure exit: a step that did not run is never read as one that was
 //! answered by nothing. After the last step the session stays up until the host ends it.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

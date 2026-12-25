@@ -248,11 +248,11 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                                     .reply_query(
                                         row,
                                         query.keyexpr,
-                                        &wz_session_core::query_sink::AnswerParts::keyed(
+                                        &(&wz_session_core::query_sink::AnswerParts::keyed(
                                             query.keyexpr,
                                             b"r",
-                                        )
-                                        .into(),
+                                        ))
+                                            .into(),
                                         wz_session_core::query_sink::ReplyFrom::default(),
                                     )
                                     .expect("the query has a route and its own key");

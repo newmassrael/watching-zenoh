@@ -4,7 +4,7 @@
 """R<landing> (no register item) -- what an operation of the pico C library costs with its waits taken out, and what one
 wait costs.
 
-    opcount_waits.py --lo FILE --hi FILE --ops N --op OP --arm ARM --role ROLE [--tsv FILE]
+    opcount_waits.py --lo FILE --hi FILE --ops N --op OP --arm ARM --role ROLE [--tsv FILE] [--functions FILE]
     opcount_waits.py --selftest
 
 FILE is what callgrind counted of the two runs of a cell (scripts/pico-compare.sh opcount), the smaller and the larger,
@@ -25,7 +25,9 @@ library does around it, and the instructions of the wait it calls in turn, count
 after a wait that found nothing is not in it, because callgrind counts that turn in the same function as the turns that
 found a message: pico-compare.sh paces the runs so that a get's two counts have as many of them.
 
-With --tsv the line `OP ARM ROLE held waits each` is appended to FILE, tab-separated (opcount_agree.py read_waits).
+With --tsv the line `OP ARM ROLE held waits each` is appended to FILE, tab-separated (opcount_agree.py read_waits); with
+--functions a line `OP ARM ROLE ir FUNCTION` for each function with a share of `held`, by its own instructions, which add
+up to it.
 
 Exit status: 0; 2 a file that does not read, or a run that entered no wait, whose library names it otherwise.
 """
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import re
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -46,6 +49,11 @@ from op_stages import Profile, Refused, parse_callgrind, profile_of  # noqa: E40
 #: The functions the cooperative engine waits for its links in, as shell patterns over callgrind's names: the read
 #: task's wait, the platform's under it, which a handshake enters on its own, and the sleep where there is no link.
 WAITS = ("*::IdleWait>::wait*", "*::wait_ready", "wz_runtime_posix::net::poll_on", "*::engine::sleep_idle")
+
+#: What the compiler ends a function's name with, which another build of the same source ends otherwise.
+_BUILD_HASH = re.compile(r"::h[0-9a-f]{16}(?=$|')")
+#: The least a function is written for, in instructions an operation.
+LEAST_OWN = 0.05
 
 
 class Waited(NamedTuple):
@@ -62,8 +70,12 @@ class Cell(NamedTuple):
     each: float
 
 
+def waits_in(prof: Profile) -> set[str]:
+    return {name for name in prof.calls if any(fnmatch.fnmatchcase(name, pattern) for pattern in WAITS)}
+
+
 def waited(prof: Profile, where: str) -> Waited:
-    waits = {name for name in prof.calls if any(fnmatch.fnmatchcase(name, pattern) for pattern in WAITS)}
+    waits = waits_in(prof)
     entered = [(caller, callee) for caller, callees in prof.arcs.items() if caller not in waits
                for callee in callees if callee in waits]
     count = sum(prof.arc_calls[caller][callee] for caller, callee in entered)
@@ -71,6 +83,24 @@ def waited(prof: Profile, where: str) -> Waited:
         raise Refused(f"{where}: it entered none of {', '.join(WAITS)}")
     ir = sum(prof.arcs[caller][callee] for caller, callee in entered)
     return Waited(prof.total - ir, count, ir)
+
+
+def own_of(prof: Profile) -> dict[str, int]:
+    """The instructions of each function's own outside the waits: what a wait calls is taken from what it calls."""
+    waits = waits_in(prof)
+    out: dict[str, int] = {}
+    for name, ir in [*prof.exclusive.items(), *((callee, -ir) for wait in waits for callee, ir in prof.arcs.get(wait, {}).items())]:
+        if name not in waits:
+            name = _BUILD_HASH.sub("", name)
+            out[name] = out.get(name, 0) + ir
+    return out
+
+
+def functions_of(lo: Profile, hi: Profile, ops: int) -> dict[str, float]:
+    """The instructions of an operation outside its waits by function, the most first."""
+    less, more = own_of(lo), own_of(hi)
+    each = {name: (more.get(name, 0) - less.get(name, 0)) / ops for name in {*less, *more}}
+    return dict(sorted(((n, ir) for n, ir in each.items() if abs(ir) >= LEAST_OWN), key=lambda of: (-of[1], of[0])))
 
 
 def cell_of(lo: Waited, hi: Waited, ops: int) -> Cell:
@@ -135,6 +165,13 @@ def selftest() -> int:
     expect("work past the wait is the operation's", cell_of(quiet, read(15580, 1270), 1000).held, 10.58)
     expect("a wait under a name not here is entered at the platform's", read(1000, 10, 0, "<wz::Reader>::rest"),
            Waited(1000 + 27 * 10, 10, 2610))
+    runs = parse_callgrind(text(15000, 1270, 2), "a run"), parse_callgrind(text(35000, 1300, 4), "a run")
+    # Red when a wait's own instructions, or those of the poll it calls, are a function's of the operation.
+    expect("the functions' own add up to the operation's, and a wait is in none of them",
+           (functions_of(*runs, 1000), cell_of(*(waited(run, "a run") for run in runs), 1000).held), ({"pump": 20.0}, 20.0))
+    hashed = [parse_callgrind(f"events: Ir\nfn=(1) a::b::h{end * 16}\n0 {ir}\nfn=(2) c\n0 {ir + 7}\n", "a run")
+              for end, ir in (("0", 100), ("f", 300))]
+    expect("one function of two builds is one name, the most first", list(functions_of(*hashed, 100).items()), [("a::b", 2.0), ("c", 2.0)])
     refused("a run with no wait", lambda: read(1000, 0), "entered none")
     refused("a cell of no operation", lambda: cell_of(quiet, much, 0), "0 operations")
     print(f"opcount-waits selftest: {ok} passed, {bad} failed")
@@ -150,13 +187,15 @@ def main(argv: list[str]) -> int:
     for name in ("--op", "--arm", "--role"):
         parser.add_argument(name)
     parser.add_argument("--tsv", type=Path)
+    parser.add_argument("--functions", type=Path)
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
     if None in (args.lo, args.hi, args.ops, args.op, args.arm, args.role):
         parser.error("a cell is --lo, --hi, --ops, --op, --arm and --role")
     try:
-        lo, hi = (waited(profile_of(path), str(path)) for path in (args.lo, args.hi))
+        runs = [profile_of(path) for path in (args.lo, args.hi)]
+        lo, hi = (waited(run, str(path)) for run, path in zip(runs, (args.lo, args.hi)))
         cell = cell_of(lo, hi, args.ops)
     except (Refused, OSError, ValueError) as why:
         print(f"opcount-waits: refused: {why}", file=sys.stderr)
@@ -166,6 +205,9 @@ def main(argv: list[str]) -> int:
     if args.tsv is not None:
         with args.tsv.open("a", encoding="utf-8") as into:
             into.write(f"{args.op}\t{args.arm}\t{args.role}\t{cell.held:.1f}\t{cell.waits:.3f}\t{cell.each:.2f}\n")
+    if args.functions is not None:
+        with args.functions.open("a", encoding="utf-8") as into:
+            into.writelines(f"{args.op}\t{args.arm}\t{args.role}\t{ir:.3f}\t{name}\n" for name, ir in functions_of(*runs, args.ops).items())
     return 0
 
 
