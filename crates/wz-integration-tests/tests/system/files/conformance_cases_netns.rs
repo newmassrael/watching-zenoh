@@ -13,15 +13,18 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use socket2::SockRef;
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_conformance_run::{
-    cases, prepare, run, Cancel, Outcome, Over, Pics, Pixit, Selected, WallClock,
+    cases, prepare, run, Cancel, Direction, Outcome, Over, Pics, Pixit, Selected, Tap, TappedLink,
+    WallClock,
 };
 use wz_conformance_suite::upper::{pics_of, UpperTester, UpperTesterFile};
 use wz_conformance_suite::{CitedAnswers, Suite};
+use wz_integration_tests::tcp_queues::{Held, TABLE};
 
 const NETWORK: &str = "multicast-loopback";
 
@@ -47,6 +50,39 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// What the kernel holds of what the lower tester wrote, each time octets cross a link or the upper
+/// tester's channel. A test case that ends without the answer it waited for closes its link, so the
+/// line of that Close says whether the implementation had read what it did not answer.
+#[derive(Default)]
+struct Holdings(Mutex<(Vec<TappedLink>, Vec<String>)>);
+
+impl Tap for Holdings {
+    fn octets(
+        &self,
+        link: &TappedLink,
+        direction: Direction,
+        at: Duration,
+        octets: &[u8],
+    ) -> std::io::Result<()> {
+        let table = std::fs::read_to_string(TABLE)?;
+        let mut kept = self.0.lock().expect("the lines kept");
+        let (links, lines) = &mut *kept;
+        if !links.contains(link) {
+            links.push(link.clone());
+        }
+        let (at, count) = (at.as_micros(), octets.len());
+        lines.push(format!(
+            "{at} us: {count} octets {direction:?} on {}",
+            link.port
+        ));
+        for link in links {
+            let held = Held::of(&table, link.local, link.peer);
+            lines.push(format!("  {}: {held}", link.port));
+        }
+        Ok(())
     }
 }
 
@@ -108,9 +144,11 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
             .unwrap_or_else(|why| panic!("{case} on {id} is not run: {why}"));
         let (upper_tester, upper) = Running::started(&program, &tester.implementation);
         let mut log = Vec::new();
+        let holdings = Arc::new(Holdings::default());
+        let tap = Some(Arc::clone(&holdings) as Arc<dyn Tap>);
         let ended = run(
             &prepared,
-            Over::Live { upper, tap: None },
+            Over::Live { upper, tap },
             Arc::new(WallClock::starting_now()),
             &mut |record| log.push(record.json.to_owned()),
             &Cancel::default(),
@@ -129,6 +167,8 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
         if verdict != wz_conformance_run::Verdict::Pass {
             println!("{case} on {id}: {} {error:?}", verdict.name());
             log.iter().for_each(|line| println!("  {line}"));
+            let (_, held) = &*holdings.0.lock().expect("the lines kept");
+            held.iter().for_each(|line| println!("  {line}"));
         }
         verdict.name().to_owned()
     };
