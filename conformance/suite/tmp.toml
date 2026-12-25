@@ -47,8 +47,10 @@
 #     result `sequence` and not done;
 #   * handles are the upper tester's: it gives one in the confirm of a request that makes an
 #     entity, and the lower tester names the entity by it; a wire identifier is never a handle;
-#     a handle is a number from 1, and no number is given twice after a `hello`, a `reset`
-#     included;
+#     the first entity after a `hello` has the handle 1 and each one after it the next number,
+#     a query received being one of them, so that the lower tester knows the handle a confirm
+#     carries and no number is given twice, a `reset` included; a request that makes no entity
+#     takes no number;
 #   * an `indication` carries the instant the upper tester observed it, by its own monotonic clock
 #     in nanoseconds; the upper tester counts nothing, the executor does;
 #   * `reset` returns every session and every entity of the implementation and leaves it idle;

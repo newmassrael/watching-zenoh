@@ -31,10 +31,11 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 - `wz-runtime-tokio`: `zenoh` (`crates/wz-zenoh/Cargo.toml:522`), `wz` (`crates/wz/Cargo.toml:106`),
   `wz-capi-core` (`crates/wz-capi-core/Cargo.toml:1125`) and `wz-runtime-tokio-test-support`
   (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`).
-- Outside the manifests, `wz_config.py` reads the capability model from `wz-capi-core`'s
-  (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves. Until it does, a
-  build that picks `wz-capi-coop`'s features directly is held by no implication of
-  `deploy/wz-config.toml`. Step 8 closes that hole.
+- Outside the manifests, no tool reads the capability model from `wz-capi-core` any more: the model is
+  `deploy/wz-config.toml`. It holds the two ABI crates' manifests edge by edge, and what the Rust API
+  turns on of `wz-capi-coop` directly to the declared implications (`straight_engine_findings` in
+  `scripts/lib/wz_config.py`). `wz-capi-coop` gets no copy of the graph: about half the capabilities
+  are doors of an ABI alone, with no code in the engine, and would be empty features of it.
 
 **Acceptance.**
 
@@ -42,7 +43,7 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 |---|---|---|
 | A1 | no | `zenoh` depends on `wz-capi-core` |
 | A2 | no | five members; the driver crate stands (`crates/wz-driver-tokio`) |
-| A3 | not for the Rust API | on the cooperative engine the nightly of `34c7acac1c` (run 50800927446) read liveliness 39 of 46 and regions 121 of 126, authentication and session whole; `docs/z8-expected-coop.tsv:10-33` is behind that reading. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in that nightly, which `bf5bd6da44f` changes; no later run of it is read |
+| A3 | not for the Rust API | on the cooperative engine the nightly of `d930f3885dd` (run 51663364264) read liveliness 40 of 46 and regions 125 of 126, every other file whole, which `docs/z8-expected-coop.tsv` holds. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in the nightly of `34c7acac1c`, which `bf5bd6da44f` changes; no later run of it is read |
 | A4 | the pattern, yes | `TOKIO_ENGINE` is forbidden and required by no case (`scripts/lib/capability_cost_gate.py:762`, `:793`); the budgets are not judged here |
 | A5 | not for the Rust API | its four cells are not measured; zenoh-c's client and peer cells and the router's five read ones are won, and the router's other five are debts (section 6, decision 5) |
 | A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 9 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
@@ -80,10 +81,10 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 |---|---|---|---|
 | 2 | read the router's five debts, against upstream's router (section 6, decision 5) | two tables | `engine_swap_perf_gate.py --check` names no open debt |
 | 3 | for each cell lost, a T8 design of its cause; none is known | per cell | the cell is won in a reading |
-| 4 | the seven liveliness and five regions tests on the cooperative engine: a client behind a peer hears no token beyond it (`docs/z8-expected-coop.tsv:22`); the regions' cause is not known | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
+| 4 | the six liveliness tests and the one regions test on the cooperative engine: a client behind a peer hears no token beyond it, and in scenario 7, two routers over each region of three peers, a peer hears one sample twice (`docs/z8-expected-coop.tsv`) | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
 | 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:315`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
 | 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | about 50 files, 16,000 lines out | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
-| 8 | the capability model moved from `wz-capi-core` to `wz-capi-coop` | about 10 files | `wz_config.py --check` |
+| 8 | done: the capability model is `deploy/wz-config.toml` alone, and the Rust API's use of `wz-capi-coop` is held to it | six files | `wz_config.py --check` |
 | 9 | `wz-capi-core` deleted | about 90 files, 42,000 lines out | A1 |
 | 10 | read the Windows C ABI job of a Platform run on the tip: no `wz-capi-c` or `wz-capi-core` test the last run failed stands as it failed | the run, and a fix for each name it fails | A7 |
 | 11 | T9's rows, then `wz-runtime-tokio` | 3.11 | A2 |

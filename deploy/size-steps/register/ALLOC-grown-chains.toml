@@ -1,0 +1,17 @@
+title = "the chains that grow with the peers take their buffers at the open, or stay by a ruling"
+design = "docs/size/steps/tables-at-open.md"
+section = "4"
+status = "not-started"
+families = ["heap"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# What ALLOC-2 kept, whose one remaining moment after the open is a chain's start in a build with
+# grow-with-peers. It waits on one answer of the owner's: whether a bundle that states no limit of
+# size may take memory after its open. If it may not, this step deletes them, by the owner named
+# above, as soon as the answer is given; if it may, the step is withdrawn with that ruling as its
+# reason, and the bodies are the one form of a chain with no limit. bounded::OnUse itself outlives
+# the step while the tokio engine's query finals are held in it, and goes with that engine.
+# The four images carry none of these bodies.
+estimate = [0, 0]
+deletes = ["ChainGrowth for GrowingTable", "ChainStore for OnUse", "HeapChains", "OwnSessionChains", "chain_staging::OwnStaging"]
+after = ["ALLOC-2"]

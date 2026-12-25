@@ -243,17 +243,6 @@ impl PlainCondvar {
     }
 }
 
-/// The clock the deadline of a [`PlainCondvar::wait_timeout`] is reckoned on: the host's, and in a
-/// test the one the test's waits move (`stand_in`).
-#[inline]
-pub(crate) fn now() -> std::time::Instant {
-    #[cfg(test)]
-    let now = stand_in::now();
-    #[cfg(not(test))]
-    let now = std::time::Instant::now();
-    now
-}
-
 #[cfg(test)]
 pub(crate) mod stand_in;
 
