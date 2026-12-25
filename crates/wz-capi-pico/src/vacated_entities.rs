@@ -179,15 +179,17 @@ unsafe fn zext_put_of(
     })
 }
 
-/// A build without the door sends nothing by it.
+/// A build without the door sends nothing by it, and lets go of `payload` as the door would.
 ///
 /// # Safety
-/// None asked of the caller; unsafe as its form in a build with the door.
+/// As its form in a build with the door.
 #[cfg(not(any(feature = "publication-options", feature = "publish-retry")))]
 unsafe fn zext_put_of(
     _loaned: *const z_loaned_publisher_t,
-    _payload: *mut z_moved_bytes_t,
+    payload: *mut z_moved_bytes_t,
 ) -> Option<ZResult> {
+    // SAFETY: the caller's.
+    unsafe { crate::bytes::z_bytes_drop(payload) };
     None
 }
 

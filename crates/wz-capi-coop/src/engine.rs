@@ -18722,7 +18722,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's send lock, `None` without waiting while another send holds it.
-    #[cfg(all(wz_send_lock, any(feature = "push", not(wz_in_place))))]
+    #[cfg(all(
+        wz_send_lock,
+        any(feature = "push", not(wz_in_place), wz_runtime_link_steps)
+    ))]
     fn try_send_held(&self) -> Option<SendHeld<'_>> {
         let guard = self.send_lock.try_lock()?;
         Some(SendHeld {
