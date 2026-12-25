@@ -29705,6 +29705,9 @@ layer_e17_stats_registry_writes_upstreams_document() {
 # enters `crates/`'s dependency graph. They are HERE with E16 and E17, the other two that link
 # upstream's crates, and need the registry and nothing else.
 #
+# No lane of `crates/` lints them for the same reason, so the last legs here do, every target with
+# warnings denied, and Layer E19's package with them: one place answers for the five.
+#
 # R3683 -- THE SHARED-MEMORY TESTS NEED LOCKABLE MEMORY. `shm::Segment::map` `mlock`s every mapping it
 # makes, upstream's crate and wz's alike, and a reader opens the process's own metadata segment a
 # second time, so a test binary that builds buffers holds more than one copy of it locked. A hosted
@@ -29965,6 +29968,16 @@ layer_e18_zenoh_family_conformance() {
         cargo test --locked --manifest-path ../conformance/patch-scenario/Cargo.toml --no-fail-fast
     _runci_leg control-graph -- _runci_guarded_test "Layer E18 (the control graph)" \
         cargo test --locked --manifest-path ../conformance/patch-control/Cargo.toml --no-fail-fast
+    _runci_leg clippy-differential -- cargo clippy --locked \
+        --manifest-path ../conformance/differential/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-differential-shm -- cargo clippy --locked \
+        --manifest-path ../conformance/differential-shm/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-differential-coop -- cargo clippy --locked \
+        --manifest-path ../conformance/differential-coop/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-patched-graph -- cargo clippy --locked \
+        --manifest-path ../conformance/patch-scenario/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-control-graph -- cargo clippy --locked \
+        --manifest-path ../conformance/patch-control/Cargo.toml --all-targets --quiet -- -D warnings
     _runci_legs_close
 }
 
