@@ -11854,8 +11854,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let again = again || to_end.is_some();
                 #[cfg(all(feature = "session-multicast", feature = "alloc"))]
                 let again = again || group == Some(false);
-                #[cfg(not(feature = "alloc"))]
-                let again = false;
                 return self.answer_held_back(
                     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
                     stage,
@@ -11866,6 +11864,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         feature = "link-loss-count"
                     ))]
                     priority,
+                    #[cfg(feature = "alloc")]
                     again,
                     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
                     of_group,
@@ -12015,46 +12014,54 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let probing = stage == DispatchStage::Probe;
         #[cfg(wz_chain_to_end)]
         let probing = probing || to_end == Some(HeldRoom::Spent);
-        let deadline = if covered {
-            PushDeadline::covered(droppable, &self.params.tx_queue)
-        } else {
-            PushDeadline::new(droppable, &self.params.tx_queue)
-        };
-        // Named in one place for every way of asking: only a probe keeps a chain by the name and
-        // only a spent send cuts another's by it, and a send that waits goes on with its own.
-        #[cfg(feature = "alloc")]
-        let deadline = if probing {
-            PushDeadline::probe(droppable, &self.params.tx_queue)
-        } else if stage == DispatchStage::Spent {
-            PushDeadline::spent(droppable, &self.params.tx_queue)
-        } else {
+        // Made once, where the push first has something to wait for, on the conduit's lock: a message
+        // that joins the frame open for it waits for nothing, and its sender reads no lease. What it
+        // reads of the session is read off words, with no lock taken under the conduit's.
+        let make = move || {
+            let deadline = if covered {
+                PushDeadline::covered(droppable, &self.params.tx_queue)
+            } else {
+                PushDeadline::new(droppable, &self.params.tx_queue)
+            };
+            // Named in one place for every way of asking: only a probe keeps a chain by the name and
+            // only a spent send cuts another's by it, and a send that waits goes on with its own.
+            #[cfg(feature = "alloc")]
+            let deadline = if probing {
+                PushDeadline::probe(droppable, &self.params.tx_queue)
+            } else if stage == DispatchStage::Spent {
+                PushDeadline::spent(droppable, &self.params.tx_queue)
+            } else {
+                deadline
+            };
+            // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
+            // read where it has a wait to make, so a probe reads none.
+            let deadline = if droppable {
+                deadline
+            } else {
+                deadline.within(|| self.lease_left_us())
+            };
+            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+            let deadline = if stage == (DispatchStage::OfGroup { waits: false }) {
+                PushDeadline::spent(droppable, &self.params.tx_queue)
+            } else {
+                deadline
+            };
+            #[cfg(wz_chain_to_end)]
+            let deadline = match to_end {
+                Some(held) => PushDeadline::to_the_end(
+                    droppable,
+                    &self.params.tx_queue,
+                    held == HeldRoom::Whole,
+                ),
+                None => deadline,
+            };
+            #[cfg(feature = "tx-kept-chain")]
+            let deadline = if R::SENDS_END_IN_CALL {
+                deadline
+            } else {
+                deadline.of_sender(self.chain_sender())
+            };
             deadline
-        };
-        // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
-        // read where it has a wait to make, so a probe reads none.
-        let deadline = if droppable {
-            deadline
-        } else {
-            deadline.within(|| self.lease_left_us())
-        };
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        let deadline = if stage == (DispatchStage::OfGroup { waits: false }) {
-            PushDeadline::spent(droppable, &self.params.tx_queue)
-        } else {
-            deadline
-        };
-        #[cfg(wz_chain_to_end)]
-        let deadline = match to_end {
-            Some(held) => {
-                PushDeadline::to_the_end(droppable, &self.params.tx_queue, held == HeldRoom::Whole)
-            }
-            None => deadline,
-        };
-        #[cfg(feature = "tx-kept-chain")]
-        let deadline = if R::SENDS_END_IN_CALL {
-            deadline
-        } else {
-            deadline.of_sender(self.chain_sender())
         };
         // Room is asked where a frame opens (`TxRoute::push`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
@@ -12166,32 +12173,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
             ..route
         };
-        let push = || {
-            let mut deadline = deadline;
-            route.push(
-                take,
-                crate::transport_tx::PushOn {
-                    priority,
-                    class: crate::transport_tx::FrameClass::of(wire_reliability),
-                    rides: conduit.rides,
-                    reserved,
-                    #[cfg(not(feature = "transport-qos"))]
-                    express: qos.is_express(),
-                    #[cfg(feature = "link-loss-detail")]
-                    control: message_priority == Priority::Control,
-                    #[cfg(feature = "transport-lowlatency")]
-                    lean,
-                },
-                worst_case_payload,
-                &mut deadline,
-                encode_body,
-            )
-        };
-        let pushed = push();
+        let mut made = None;
+        let pushed = route.push(
+            take,
+            crate::transport_tx::PushOn {
+                priority,
+                class: crate::transport_tx::FrameClass::of(wire_reliability),
+                rides: conduit.rides,
+                reserved,
+                #[cfg(not(feature = "transport-qos"))]
+                express: qos.is_express(),
+                #[cfg(feature = "link-loss-detail")]
+                control: message_priority == Priority::Control,
+                #[cfg(feature = "transport-lowlatency")]
+                lean,
+            },
+            worst_case_payload,
+            &mut crate::tx_deadline::LateDeadline::new(droppable, make, &mut made),
+            encode_body,
+        );
+        // Told once: what a push that did not end so is answered is read off below.
+        let sent = matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)));
         #[cfg(feature = "alloc")]
-        let held_dropped = matches!(pushed, Pushed::NotTaken);
+        let held_dropped = !sent && matches!(pushed, Pushed::NotTaken);
         #[cfg(feature = "alloc")]
-        if probing && held_dropped {
+        if held_dropped && probing {
             return Ok(Dispatched::NoRoom);
         }
         // The window is the link's (`set_auto_batching`): a frame may now be open in
@@ -12206,9 +12212,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // once its conduit's lock is let go: a drain that took the frame in between leaves the
             // mark raised over an empty conduit, which costs the next sender an empty drain.
             #[cfg(feature = "transport-qos")]
-            if priority == Priority::Control
-                && matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)))
-            {
+            if sent && priority == Priority::Control {
                 self.tx.conduits.leave_control_open();
             }
             // Whatever the outcome, not only a message staged: the writer's flush skips a
@@ -12229,6 +12233,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if !self.tx.conduits.caller_window_open() {
                 self.tell_staged(conduit.rides.is_held());
             }
+        }
+        if sent {
+            count_pushed();
+            return Ok(Dispatched::Sent);
         }
         match pushed {
             // R2923 — upstream's `handle_push_result`
@@ -16285,7 +16293,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             match self.retraction_form(kind) {
                 RetractionName::NoKey => 0,
                 RetractionName::AsDeclared => names.map_or(0, |(_, rest)| rest.len()),
-                RetractionName::Whole => crate::caps::MAX_KEYEXPR_BYTES,
+                RetractionName::Whole => crate::wireexpr_resolve::KeyexprBuf::CAPACITY,
             }
         }
         #[cfg(not(feature = "declare-undeclare"))]
@@ -17256,8 +17264,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// What a message of a session that holds its sends back ([`Self::hold_sends`]) is answered:
     /// a block-first one is scheduled as ever, whose push meets the hold itself, and any other is
     /// one its link has no room for, its sender's `again` where it asked once or came back for the
-    /// rest of what it sends. `stage` is read by the schedule alone, and `priority`, its conduit's,
-    /// by the schedule and by the counts of a drop.
+    /// rest of what it sends, as no sender does in a build with no heap. `stage` is read by the
+    /// schedule alone, and `priority`, its conduit's, by the schedule and by the counts of a drop.
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
     #[cold]
     #[inline(never)]
@@ -17271,7 +17279,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "link-loss-count"
         ))]
         priority: Priority,
-        again: bool,
+        #[cfg(feature = "alloc")] again: bool,
         #[cfg(all(feature = "session-multicast", feature = "alloc"))] of_group: bool,
         droppable: bool,
     ) -> Result<Dispatched, SendWireError> {
@@ -17296,6 +17304,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Ok(Dispatched::Sent);
             }
         }
+        #[cfg(feature = "alloc")]
         if again {
             return Ok(Dispatched::NoRoom);
         }

@@ -43,6 +43,22 @@ enum Fault {
     RefusesOptional,
     /// It steps over a mandatory extension it does not know.
     TakesMandatory,
+    /// It makes no subscriber.
+    RefusesSubscriber,
+    /// Its subscriber gets no sample.
+    GivesNoSample,
+    /// It takes a Frame of a sequence number it had.
+    TakesRepeated,
+    /// It leaves the last Fragment out of the message its Fragments carry.
+    CutsFragments,
+    /// It drops what it had of a message at its last Fragment.
+    DropsFragments,
+    /// A chunk `**` of its key expressions matches at least one chunk.
+    MatchesNotNone,
+    /// A chunk `**` of its key expressions ends them.
+    MatchesAnyEnd,
+    /// The upper tester could not hold what it observed.
+    LosesObservations,
     /// The upper tester does not answer.
     NoUpperTester,
 }
@@ -53,6 +69,12 @@ struct Implementation {
     fault: Fault,
     /// What it has sent and the lower tester has not taken, each with its instant.
     sent: Vec<(Instant, &'static str, Vec<u8>)>,
+    /// The key expression of its subscriber, whose handle is 2.
+    subscribed: String,
+    /// The sequence number of the last Frame or Fragment it took.
+    taken: u8,
+    /// The bytes of the Fragments of a message that has not ended.
+    fragments: Vec<u8>,
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
@@ -87,8 +109,79 @@ impl Implementation {
         self.answers(now, "confirm", &[&[0xa2], &of, &[result], &to, &[number]]);
     }
 
+    fn confirms_made(&mut self, now: Instant, number: u8, handle: u8) {
+        let (made, of, to) = (text("handle"), text("result"), text("sequence_number"));
+        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &[number]];
+        self.answers(now, "confirm", &record);
+    }
+
+    /// Indicates the sample of the Push `message` where the subscriber's key expression matches.
+    fn takes_push(&mut self, message: &[u8], now: Instant) {
+        const PUSH_OF_A_NAME: u8 = 0x3d;
+        const PUT: u8 = 0x01;
+        assert_eq!(message[..2], [PUSH_OF_A_NAME, 0]);
+        let (key, body) = message[3..].split_at(usize::from(message[2]));
+        assert_eq!(body[0], PUT);
+        let (length, payload) = match body[1] {
+            short @ 0..0x80 => (usize::from(short), &body[2..]),
+            low => (
+                usize::from(low & 0x7f) | (usize::from(body[2]) << 7),
+                &body[3..],
+            ),
+        };
+        let key = std::str::from_utf8(key).unwrap();
+        let payload = match self.fault {
+            Fault::CutsFragments => payload,
+            _ => &payload[..length],
+        };
+        if self.fault == Fault::GivesNoSample || !self.matches(key) {
+            return;
+        }
+        let count = u16::try_from(payload.len()).unwrap().to_be_bytes();
+        let count: &[u8] = match count {
+            [0, few @ 0..24] => &[0x40 | few],
+            [high, low] => &[0x59, high, low],
+        };
+        let (at, report) = (text("at_ns"), text("report"));
+        let (keyexpr, of) = (text("keyexpr"), text("payload"));
+        let (subscriber, kind) = (text("subscriber"), text("sample_kind"));
+        let (sample, key) = (text("SAMPLE"), text(key));
+        let sample: [&[u8]; 9] = [
+            &[0xa1],
+            &sample,
+            &[0xa4],
+            &keyexpr,
+            &key,
+            &of,
+            count,
+            payload,
+            &subscriber,
+        ];
+        let sample = [&sample.concat(), &[2][..], &kind, &[0]].concat();
+        self.answers(now, "indication", &[&[0xa2], &at, &[7], &report, &sample]);
+    }
+
+    fn matches(&self, key: &str) -> bool {
+        let Some((before, after)) = self.subscribed.split_once("**") else {
+            return self.subscribed == key;
+        };
+        let rest = key.strip_prefix(before);
+        match self.fault {
+            Fault::MatchesAnyEnd => rest.is_some(),
+            Fault::MatchesNotNone => rest.is_some_and(|rest| rest.ends_with(after)),
+            _ => rest.is_some_and(|rest| rest.ends_with(after) || rest == &after[1..]),
+        }
+    }
+
     fn told(&mut self, octets: &[u8], now: Instant) {
-        let holds = |of: &str| octets.windows(of.len()).any(|at| at == of.as_bytes());
+        let after = |of: &str| {
+            let at = octets
+                .windows(of.len())
+                .position(|at| at == of.as_bytes())?;
+            Some(&octets[at + of.len()..])
+        };
+        let holds = |of: &str| after(of).is_some();
+        let number = after("sequence_number").map_or(0, |rest| rest[0]);
         if self.fault == Fault::NoUpperTester {
             return;
         }
@@ -115,16 +208,56 @@ impl Implementation {
             if self.fault != Fault::Silent {
                 self.puts(now, &[&[0x41, version, info], &ZID[..], &sizes].concat());
             }
+        } else if holds("SUBSCRIBER_DECLARE") {
+            if self.fault == Fault::RefusesSubscriber {
+                return self.confirms(now, number, 5);
+            }
+            let keyexpr = after("keyexpr").unwrap();
+            let keyexpr = &keyexpr[1..][..usize::from(keyexpr[0] & 0x1f)];
+            self.subscribed = String::from_utf8(keyexpr.to_vec()).unwrap();
+            self.confirms_made(now, number, 2);
+            if self.fault == Fault::LosesObservations {
+                let (at, count) = (text("at_ns"), text("count"));
+                let record: [&[u8]; 5] = [&[0xa2], &at, &[7], &count, &[1]];
+                self.answers(now, "observations_lost", &record);
+            }
         } else if holds("reset") {
-            self.confirms(now, 2, 0);
+            self.confirms(now, number, 0);
         }
     }
 
     fn receives(&mut self, message: &[u8], now: Instant) {
-        const CLOSE: u8 = 0x03;
         const INIT_ACK: u8 = 0x21;
-        if message[0] & 0x1f == CLOSE {
-            return self.confirms(now, 1, 5);
+        const OPEN_ACK: u8 = 0x22;
+        const CLOSE: u8 = 0x03;
+        const FRAME: u8 = 0x05;
+        const FRAGMENT: u8 = 0x06;
+        const MORE: u8 = 0x40;
+        match message[0] & 0x1f {
+            CLOSE => return self.confirms(now, 1, 5),
+            _ if message[0] & 0x3f == OPEN_ACK => return self.confirms_made(now, 1, 1),
+            FRAME | FRAGMENT if message[1] == self.taken && self.fault != Fault::TakesRepeated => {
+                return;
+            }
+            FRAME => {
+                self.taken = message[1];
+                return self.takes_push(&message[2..], now);
+            }
+            FRAGMENT => {
+                self.taken = message[1];
+                let ends = message[0] & MORE == 0;
+                if !ends || self.fault != Fault::CutsFragments {
+                    self.fragments.extend_from_slice(&message[2..]);
+                }
+                if ends {
+                    let whole = std::mem::take(&mut self.fragments);
+                    if self.fault != Fault::DropsFragments {
+                        self.takes_push(&whole, now);
+                    }
+                }
+                return;
+            }
+            _ => {}
         }
         assert_eq!(message[0] & 0x3f, INIT_ACK);
         let zid = 3 + usize::from(message[2] >> 4) + 1;
@@ -209,6 +342,9 @@ fn recorded(id: &str, fault: Fault) -> (TestCaseResult, Record) {
     let implementation = Implementation {
         fault,
         sent: Vec::new(),
+        subscribed: String::new(),
+        taken: 0,
+        fragments: Vec::new(),
     };
     let codecs = case.test_case.codecs;
     let recorder = RecordingAdapter::wrapping(Box::new(implementation), codecs);
@@ -285,6 +421,44 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
         &[
             (Fault::None, Verdict::Pass),
             (Fault::TakesMandatory, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-SN-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::TakesRepeated, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::RefusesSubscriber, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-FRAG-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::CutsFragments, Verdict::Fail),
+            (Fault::DropsFragments, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::RefusesSubscriber, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-KE-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::MatchesNotNone, Verdict::Fail),
+            (Fault::MatchesAnyEnd, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::RefusesSubscriber, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],

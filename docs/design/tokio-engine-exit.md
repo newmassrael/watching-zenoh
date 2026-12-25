@@ -31,10 +31,11 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 - `wz-runtime-tokio`: `zenoh` (`crates/wz-zenoh/Cargo.toml:522`), `wz` (`crates/wz/Cargo.toml:106`),
   `wz-capi-core` (`crates/wz-capi-core/Cargo.toml:1125`) and `wz-runtime-tokio-test-support`
   (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`).
-- Outside the manifests, `wz_config.py` reads the capability model from `wz-capi-core`'s
-  (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves. Until it does, a
-  build that picks `wz-capi-coop`'s features directly is held by no implication of
-  `deploy/wz-config.toml`. Step 8 closes that hole.
+- Outside the manifests, no tool reads the capability model from `wz-capi-core` any more: the model is
+  `deploy/wz-config.toml`. It holds the two ABI crates' manifests edge by edge, and what the Rust API
+  turns on of `wz-capi-coop` directly to the declared implications (`straight_engine_findings` in
+  `scripts/lib/wz_config.py`). `wz-capi-coop` gets no copy of the graph: about half the capabilities
+  are doors of an ABI alone, with no code in the engine, and would be empty features of it.
 
 **Acceptance.**
 
@@ -83,7 +84,7 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 | 4 | the six liveliness tests and the one regions test on the cooperative engine: a client behind a peer hears no token beyond it, and in scenario 7, two routers over each region of three peers, a peer hears one sample twice (`docs/z8-expected-coop.tsv`) | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
 | 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:315`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
 | 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | about 50 files, 16,000 lines out | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
-| 8 | the capability model moved from `wz-capi-core` to `wz-capi-coop` | about 10 files | `wz_config.py --check` |
+| 8 | done: the capability model is `deploy/wz-config.toml` alone, and the Rust API's use of `wz-capi-coop` is held to it | six files | `wz_config.py --check` |
 | 9 | `wz-capi-core` deleted | about 90 files, 42,000 lines out | A1 |
 | 10 | read the Windows C ABI job of a Platform run on the tip: no `wz-capi-c` or `wz-capi-core` test the last run failed stands as it failed | the run, and a fix for each name it fails | A7 |
 | 11 | T9's rows, then `wz-runtime-tokio` | 3.11 | A2 |
@@ -1509,7 +1510,7 @@ uses. Every other row starts now.
 | demo-router-modes | `--router` and `--router-hat` on the cooperative router, beside the tokio ones; the tokio router run goes with the router's swap | T5 to stand twice; the swap (decision 5) to delete | the deletion |
 | tool-replay | `wz-replay`'s live half on the zenoh API over the cooperative engine: a peer with a fixed id that dials its destination once, listens on nothing and fails its open when the destination does not answer, its puts blocking on a full queue | done: `live.rs` opens the session from the configuration it writes (`replay_config`), and its live leg's peer is a session of the same API whose subscriber is the witness | no |
 | tool-footprint-probe | `wz-footprint-probe`, the binary Layer F measures the facade's codec catalog on, onto the cooperative engine, Layer F's baseline read again in the same commit | the baseline's reading | no |
-| tool-e2e-binaries | `wz-e2e-harness` and the `wz-e2e-*` binaries Layer E2 runs, each an acceptor over the tokio session's doors, onto the cooperative engine | tool-footprint-probe | no |
+| tool-e2e-binaries | `wz-e2e-harness` and the `wz-e2e-*` binaries Layer E2 runs, each an acceptor over the tokio session's doors, onto the cooperative engine | done: each binary is a session on the host's cooperative engine (`wz::capi_coop`) driven on one thread by the harness's `run`, which waited on no other row; its handshake, accept, matching and declaration watch planes reach that engine through the facade's own features, and Layer E2 builds each by a command of its own, so a leg runs the subset its binary pins | no |
 | facade-runtime-tokio | the facade's `runtime-tokio` and its forwards, once the demo and the tools above name none of them | every demo row, demo-router-modes among them, and the tool rows | yes |
 | multicast-tests | the crate that ran a group session of the tokio engine apart from the workspace, and its lane | done: `wz-capi-coop`'s group tests hold what its four tests held, a put as one write (`a_put_on_a_group_session_is_one_write`) and a put and a wire put once each to a subscriber (`a_put_on_a_group_reaches_the_sessions_own_subscriber_and_the_groups_once_each`), and the crate and the lane are gone | no |
 | crate-down-to-driver | `wz-runtime-tokio` deleted but the driver of 2.5 | T6's router half and T7, both on the router's swap; every row above | yes |

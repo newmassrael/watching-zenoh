@@ -2780,22 +2780,21 @@ impl WriteFilter {
     }
 
     /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
-    /// publisher stands, which outlives the borrow its owner lends it by; empty once its session
-    /// closed.
+    /// publisher stands, which outlives the borrow its owner lends it by.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
         self.key(engine).map_or("", DeclaredKeyexpr::literal)
     }
 
     /// The publisher's key in the words of the filter's row on `engine`, read as a key this crate
-    /// keeps is ([`crate::keyexpr::declared_of`]); `None` once its session closed.
+    /// keeps is ([`crate::keyexpr::declared_of`]).
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     pub(crate) fn key<'a>(
         &'a self,
         engine: &crate::session::EngineHold,
     ) -> Option<&'a DeclaredKeyexpr> {
         // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
-        // the declaration (`crate::keyexpr::write_row_owner`); null once the session closed.
+        // the declaration (`crate::keyexpr::write_row_owner`).
         unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
     }
 
@@ -7454,6 +7453,58 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A publisher whose session closed answers its key as zenoh-pico's does, which keeps it, and
+    /// matches nothing under the null id. Turned red by a key no longer lent, a closed session
+    /// read as one that matches, or its zid told with an eid of none.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_closed_sessions_publisher_keeps_its_key_and_matches_nothing() {
+        use crate::matching::{z_matching_status_t, z_publisher_get_matching_status};
+        use crate::session::{
+            listening_on_loopback, z_close, z_publisher_keyexpr, z_session_drop, z_session_loan,
+            z_session_loan_mut, z_session_move,
+        };
+        let mut session = listening_on_loopback();
+        let key = "demo/closed/pub";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        let mut publisher = z_owned_publisher_t::null_value();
+        // SAFETY: every pointer is live; null options are pico's defaults; the publisher and the
+        // session are let go of once, through their moved owned values.
+        unsafe {
+            let declared = z_declare_publisher(
+                z_session_loan(&session),
+                &mut publisher,
+                &caller,
+                core::ptr::null(),
+            );
+            assert_eq!(declared, Z_OK);
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            let loaned = z_publisher_loan(&publisher);
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(z_publisher_keyexpr(loaned)),
+                Some(key)
+            );
+            let mut status = z_matching_status_t { matching: true };
+            assert_eq!(z_publisher_get_matching_status(loaned, &mut status), Z_OK);
+            assert!(!status.matching, "a closed session reaches no subscriber");
+            #[cfg(feature = "unstable-api")]
+            {
+                let id = crate::session::z_publisher_id(loaned);
+                assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "the null id");
+            }
+            z_undeclare_publisher(z_publisher_move(&mut publisher));
+            z_session_drop(z_session_move(&mut session));
+        }
     }
 
     /// A publisher kept past its session keeps none of its engine: the session's drop drops the

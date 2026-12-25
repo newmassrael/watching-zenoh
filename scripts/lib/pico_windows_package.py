@@ -545,11 +545,10 @@ ARM_READS = {
         "crates/wz-app-frame/catalog/synthetic.json5",
         "crates/wz-capi-c/include/wz_capi_c.h",
         "crates/wz-capi-c/src/lib.rs",
-        "crates/wz-capi-core/include/**",
-        "crates/wz-capi-core/src/lib.rs",
         "crates/wz-capi-pico/examples/c/*",
         "crates/wz-capi-pico/link/*",
         "crates/wz-capi-pico/src/lib.rs",
+        "crates/wz-capi-port/include/**",
         "crates/wz-capi-pico/src/session.rs",
         "crates/wz-capi-pico/src/revision_generated.rs",
         "crates/wz-capi-pico/tests/c/*.c",
@@ -1125,7 +1124,7 @@ UNCOUNTED_ALLOCATORS = ("RtlAllocateHeap", "RtlReAllocateHeap", "RtlCreateHeap",
                         "_aligned_recalloc", "_malloc_dbg", "_calloc_dbg", "_realloc_dbg")
 DYNAMIC_RESOLVERS = ("GetProcAddress", "LdrGetProcedureAddress", "LdrGetProcedureAddressEx",
                      "LdrGetProcedureAddressForCaller")
-EXT_HEADER = CRATES / "wz-capi-core" / "include" / "zext.h"
+EXT_HEADER = ROOT / wz_config.ZEXT_INCLUDE / "zext.h"
 # The headers EXT_HEADER includes, one per domain, carried as `include/zext/` under every package
 # name: the name a package gives wz's header is the file a program includes, not this directory.
 EXT_DIR = EXT_HEADER.parent / "zext"
