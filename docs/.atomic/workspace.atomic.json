@@ -13609,6 +13609,28 @@
       "carry_forward_bullets": [
         "The tier a submission starts by itself (postsubmit_forms.py --start) judges the same thing beside the queue's turns until one of those has answered."
       ]
+    },
+    "Round 7385": {
+      "decision_summary": "The receive of a stream asked at eight places whether its input lies in a place the program lent it or\nin the link's buffer, and the bodies of both lay in one. A batch read where it lies takes no buffer,\nmoves nothing and gives nothing back, so it has a receive of its own, and the buffer's has only what a\nbuffer needs. A batch cut at a place's end goes to the buffer's receive with what its front answered.",
+      "changes_bullets": [
+        "StreamFlow::receive_placed reads what a stream holds in places of its own (placed-reads)",
+        "StreamFlow::receive asks nothing of a place, and a build without placed-reads has neither the body nor an argument for it",
+        "HeldInput is compiled with placed-reads alone"
+      ],
+      "verification_bullets": [
+        "On the tip (main 2e0bf05d7b8), wz-runtime-coop:",
+        "stream_link tests with --all-features: 118 pass; the lent places' tests in the app-link-lend form: 75 pass",
+        "clippy -D warnings: default and app-link-lend; --all-features and the pipeline form at c3445b6719c, before the move onto this main",
+        "images at c3445b6719c over 7c6412f307f: nostd, pdef, api and ship 0 bytes, RAM 0",
+        "land_preflight.py --tip: rc 0",
+        "The instructions and the misses of a receive are not measured yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "measure the first-level misses of one message with an encoding and with a time, in one thread"
+      ]
     }
   },
   "inventory_entries": {
