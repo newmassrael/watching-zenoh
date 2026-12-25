@@ -57,6 +57,10 @@ const SUBJECT: usize = 0;
 
 type Engine = Session<AppLinks<SeededEntropy>, SetClock>;
 
+/// What the program calls from inside a write.
+#[cfg(all(feature = "query", feature = "queryable"))]
+type Inside = Box<dyn FnOnce() + Send>;
+
 /// The program between the sessions: each one's transport, the port of the one that listens, the
 /// far end of each stream link, and how many more writes of a session's it takes.
 #[derive(Default)]
@@ -69,6 +73,9 @@ struct Net {
     late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
+    /// What the program calls once from inside the next write it is asked, and whose write.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    inside: Mutex<Option<(usize, Inside)>>,
     /// Whether the program's stack receives a stream's bytes in the places the session at the far
     /// end lends, and how many places it committed bytes in.
     #[cfg(feature = "app-transport-lend")]
@@ -112,6 +119,28 @@ impl Net {
         transports[session]
             .and_then(|loose| unsafe { loose.hold() })
             .expect("the session's transport")
+    }
+
+    /// Call `run` once, from inside the next write of `session`'s.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn calls_inside(&self, session: usize, run: impl FnOnce() + Send + 'static) {
+        *self.inside.lock().unwrap() = Some((session, Box::new(run)));
+    }
+
+    /// Make the call the next write of `session`'s is to be made with, if there is one.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn call_inside(&self, session: usize) {
+        let asked = {
+            let mut inside = self.inside.lock().unwrap();
+            if inside.as_ref().is_some_and(|(of, _)| *of == session) {
+                inside.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, run)) = asked {
+            run();
+        }
     }
 
     /// Receive `bytes` for stream `at` of `transport`'s in the places its session lends, one after
@@ -220,6 +249,8 @@ impl AppPort for End {
 
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
         let Self(net, session) = self;
+        #[cfg(all(feature = "query", feature = "queryable"))]
+        net.call_inside(*session);
         if let Some(left) = net.writes_left.lock().unwrap().get_mut(session) {
             if *left == 0 {
                 return ProgramSend::WouldBlock;
@@ -657,7 +688,7 @@ fn what_a_stack_receives_in_a_lent_place_is_heard_in_order() {
 /// the program takes bytes again the same steps read every query. Turned red by a report that asks
 /// the link's queue apart from whether the link is read (`DirectFace::tell_facts`, `stopped`), and
 /// by a step that reads nothing of a stopped link telling the link holds nothing once it is let go
-/// (`ReadFacts::after_step`).
+/// (`face_read`'s walk of `ThroughInput::Serve`, whose end answers `Walked::Held`).
 #[cfg(all(feature = "query", wz_owes_answers))]
 #[test]
 fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
@@ -756,6 +787,142 @@ fn a_query_over_a_link_of_a_shared_pool_is_read_once() {
             heard.lock().unwrap().len() == asked
         });
         assert_eq!(units() - before, 2, "CONTROL: the put after query {asked}");
+    }
+}
+
+/// A write of the session's the program answers a query from inside of: what makes it, and how.
+#[cfg(all(feature = "query", feature = "queryable"))]
+type MakesWrite = (&'static str, fn(&World));
+
+/// What a program's transport is written to under: the session's lock or its send lock, which a put
+/// is sent under, and the link's own transmit half alone, which the read's KeepAlive is.
+#[cfg(all(feature = "query", feature = "queryable"))]
+const WRITES: [MakesWrite; 2] = [
+    ("a put", |world| world.subject.put(b"put")),
+    ("a KeepAlive", |world| {
+        for _ in 0..STEPS {
+            if world.net.inside.lock().unwrap().is_none() {
+                return;
+            }
+            world.clock.advance_ms(QUIET_MS);
+            world.subject.step();
+            world.peers[0].step();
+        }
+        panic!("STALL: no KeepAlive was written");
+    }),
+];
+
+/// How long both sessions rest between two steps while a KeepAlive is waited for: a small part of a
+/// link's lease.
+#[cfg(all(feature = "query", feature = "queryable"))]
+const QUIET_MS: u64 = 250;
+
+/// A world of one peer whose get of [`KEY`] the session reported on keeps: the query's row, the
+/// first byte of each reply the peer is handed, and what its get holds until it ends.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn asked() -> (World, wz_capi_port::QueryRow, Arc<Mutex<Vec<u8>>>) {
+    use wz_capi_port::{GetOf, GetOrder, QueryRow, ReplyCallback};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+    let slot = Arc::clone(&kept);
+    super::queryable::declare(&world.subject.engine, KEY, move |engine, _query, row| {
+        *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+    });
+    world.settles("the queryable to cross", |_| true);
+    let replies: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let handed = Arc::clone(&replies);
+    let opts = super::get::remote_get();
+    let issued = world.peers[0].engine.issue_get(
+        &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
+        None,
+        ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+            let first = reply
+                .payload
+                .flat()
+                .and_then(|bytes| bytes.first().copied());
+            handed.lock().unwrap().push(first.unwrap_or(0));
+        }),
+    );
+    assert_eq!(issued, Ok(1), "the get is asked of the session");
+    world.settles("the query to be kept", |_| kept.lock().unwrap().is_some());
+    let row = kept.lock().unwrap().take().expect("the kept query");
+    (world, row, replies)
+}
+
+/// Answer the kept query `row` names with `payload`.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn answers(
+    engine: &Engine,
+    row: wz_capi_port::QueryRow,
+    payload: &[u8],
+) -> Result<(), wz_session_core::query_sink::ReplyError> {
+    use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
+    engine.reply_query(
+        row,
+        KEY,
+        &AnswerParts::keyed(KEY, payload).into(),
+        ReplyFrom::default(),
+    )
+}
+
+/// A reply the program makes from inside its own transport's send, whose link is out on that send,
+/// is refused to it: written there, it waits for good on what the send it is made inside of holds.
+/// CONTROL: the same reply made once the send returned is taken, and is the one the get is handed.
+/// Turned red by `Session::reply_query` asking nothing of the call it is made inside of.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_reply_made_inside_the_transports_own_send_is_refused() {
+    use wz_session_core::query_sink::ReplyError;
+
+    for (what, write) in WRITES {
+        let (world, row, replies) = asked();
+        let said: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
+        let into = Arc::clone(&said);
+        let session = EngineHold::downgrade(&world.subject.engine);
+        world.net.calls_inside(SUBJECT, move || {
+            let engine = session.upgrade().expect("the session that sends");
+            *into.lock().unwrap() = Some(answers(&engine, row, b"inside"));
+        });
+        write(&world);
+        assert_eq!(
+            said.lock().unwrap().take(),
+            Some(Err(ReplyError::NoRoom)),
+            "a reply made inside {what}"
+        );
+        assert_eq!(answers(&world.subject.engine, row, b"after"), Ok(()));
+        world.subject.engine.release_query(row);
+        world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
+        assert_eq!(*replies.lock().unwrap(), b"a", "CONTROL: {what}");
+    }
+}
+
+/// A query the program lets go of from inside its own transport's send has its Final: left in the
+/// query's row by a call that can write no link, and sent by the steps after it. Turned red by an
+/// end of an answer that takes what the send it is made inside of holds, and by one that leaves the
+/// Final and makes no look at its face due (`Session::arm_life`), whose steps stay short.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_query_let_go_of_inside_the_transports_own_send_has_its_final() {
+    for (what, write) in WRITES {
+        let (world, row, replies) = asked();
+        let session = EngineHold::downgrade(&world.subject.engine);
+        world.net.calls_inside(SUBJECT, move || {
+            let engine = session.upgrade().expect("the session that sends");
+            engine.release_query(row);
+        });
+        assert!(
+            Arc::strong_count(&replies) > 1,
+            "CONTROL: {what}: the get stands"
+        );
+        write(&world);
+        assert!(
+            world.net.inside.lock().unwrap().is_none(),
+            "CONTROL: {what} was written"
+        );
+        world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
+        assert_eq!(*replies.lock().unwrap(), b"", "{what}: no reply was made");
     }
 }
 
@@ -1083,7 +1250,9 @@ fn a_step_after_a_declaration_the_link_had_no_room_for_looks_at_the_rows() {
 }
 
 /// A declaration its link had no room for is counted as a reach of its face, as one the link took is
-/// not. The CONTROL is the peer, which hears each once the link takes bytes. Turned red by a write
+/// not, those included whose bytes the link holds unwritten: how many it holds is the build's, so the
+/// face is what says which declaration was left. The CONTROL is the peer, which hears each once the
+/// link takes bytes. Turned red by a write
 /// that leaves a change owed and counts nothing, or counts one the link took (`Replays::tell_owing`).
 #[cfg(all(
     feature = "std",
@@ -1099,25 +1268,37 @@ fn a_declaration_the_link_left_is_counted_and_one_it_took_is_not() {
     let watched = watches(&world.peers[0].engine);
     world.settles("the peer's Interest to cross", |_| true);
     let engine = &world.subject.engine;
+    let left = || !engine.owing_read_both_ways(false).1.is_empty();
     let moves = engine.link_moves();
-    let token = lives(engine);
+    let mut token = Some(lives(engine));
     assert_eq!(engine.link_moves(), moves, "one the link took");
     world.settles("CONTROL: the peer to hear the token", |_| {
         *watched.lock().unwrap() == [true]
     });
     let moves = engine.link_moves();
     world.net.take_only(SUBJECT, 0);
-    engine.undeclare_entity(token);
-    assert_eq!(
-        engine.link_moves(),
-        moves,
-        "one the link holds the bytes of"
-    );
-    let _token = lives(engine);
+    let mut told = 1;
+    while !left() {
+        assert_eq!(engine.link_moves(), moves, "{told} the link took");
+        assert!(told < STEPS, "the link has room without end");
+        match token.take() {
+            Some(row) => {
+                engine.undeclare_entity(row);
+            }
+            None => token = Some(lives(engine)),
+        }
+        told += 1;
+    }
+    assert!(told > 2, "CONTROL: the link held the bytes of one");
     assert_ne!(engine.link_moves(), moves, "one the link left");
     world.net.take_again(SUBJECT);
-    world.settles("CONTROL: the peer to hear both", |_| {
-        *watched.lock().unwrap() == [true, false, true]
+    world.settles("CONTROL: the peer to hear each", |_| {
+        watched
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .eq((0..told).map(|at| at % 2 == 0))
     });
 }
 

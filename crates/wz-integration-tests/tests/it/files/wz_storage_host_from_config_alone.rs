@@ -18,7 +18,7 @@
 //! (a value put on the first session is read back by a LATER session), and that
 //! the node's own report says the two keys were applied.
 //!
-//! Both clients are `wz-ap-demo` too, so this is wz against wz; the pico client
+//! Both clients are wz sessions of this process, so this is wz against wz; the pico client
 //! the same startup is read with is `wz_storage_host_plugins_section_pico`, in
 //! the same lane.
 //!
@@ -27,8 +27,7 @@
 //! carries, so the PUBLISHER is the first session here. The host serves its sessions
 //! in turn, which is why the reader comes after the publisher has gone.
 //!
-//! The leg stands on both engines. On the cooperative one (`--coop-engine`, every demo
-//! of the leg given it) the node starts the storage manager with the file's section
+//! The leg stands on both engines. On the cooperative one (`--coop-engine`) the node starts the storage manager with the file's section
 //! before it is ready, as upstream's node starts its plugins, and names the endpoint
 //! it listens on as its accept lines do.
 
@@ -36,16 +35,15 @@ use std::io::Write as _;
 use std::process::Stdio;
 use std::time::Duration;
 
+use wz_host_test_support::stall::until;
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, ChildGuard, DemoRun,
+    assert_demo_binary_newer_than_sources, wait_for_substring, ChildGuard, DemoRun,
     PortReservation, COOP_ENGINE, COOP_RUN, TOKIO_RUN,
 };
+use zenoh::Wait;
 
-/// How long the publisher holds its put after the session opens: the demo
-/// otherwise sends the instant it is Established, which can precede the host
-/// applying the section it was started on.
-const PUBLISH_HOLD_MS: &str = "1500";
+use super::router_events::{all_run, client_of};
 
 // Both ends are wz's own binary, so this file claims no foreign proof; the
 // foreign twin of this claim is
@@ -65,7 +63,7 @@ fn wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_li
     a_config_file_alone_hosts_its_storage(COOP_RUN);
 }
 
-/// The leg's script on `run`'s engine, the host and both clients alike.
+/// The leg's script, the host on `run`'s engine.
 fn a_config_file_alone_hosts_its_storage(run: DemoRun) {
     let coop = run.args.contains(&COOP_ENGINE);
     let demo = (run.demo)();
@@ -160,18 +158,8 @@ fn a_config_file_alone_hosts_its_storage(run: DemoRun) {
 
     // The first session is the publisher's: on the tokio host the section is applied
     // on it, and the storage it starts captures the put that session carries.
-    let mut publisher = ChildGuard::wrap(
-        "wz-ap-demo publisher",
-        run.command(&demo)
-            .args(["--connect", &addr])
-            .args(["--publish", "boot/a", "--value", "stored-at-boot"])
-            .args(["--publish-after-ms", PUBLISH_HOLD_MS])
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn the publisher"),
-    );
+    let node = format!("tcp/{addr}");
+    let publisher = client_of(&node);
     if !coop {
         if let Err(captured) = wait_for_substring(
             &mut h_reader,
@@ -183,50 +171,26 @@ fn a_config_file_alone_hosts_its_storage(run: DemoRun) {
             panic!("the host never applied the file's storage section\n--- host ---\n{captured}");
         }
     }
-    // Let the held put leave and the session end before the reader dials: the
-    // tokio host serves its sessions in turn.
-    std::thread::sleep(Duration::from_millis(3500));
-    let _ = publisher.child_mut().kill();
-    let _ = publisher.child_mut().wait_bounded();
+    publisher
+        .put("boot/a", "stored-at-boot")
+        .wait()
+        .expect("the publisher puts");
+    publisher.close().wait().expect("the publisher closes");
 
-    // A LATER session reads the stored value back after the publisher is gone.
-    // Bounded convergence on an observable (the reply), never a fixed wait.
-    let mut last = String::new();
-    let mut read_back = false;
-    for _ in 0..5 {
-        let r_stderr = tempfile::tempfile().expect("tempfile for the reader's stderr");
-        let r_writer = r_stderr
-            .try_clone()
-            .expect("dup the reader's stderr handle");
-        let mut r_reader = r_stderr;
-        let mut reader = ChildGuard::wrap(
-            "wz-ap-demo reader",
-            run.command(&demo)
-                .args(["--connect", &addr])
-                .args(["--query", "boot/a", "--on-query-reply-log"])
-                .env("RUST_LOG", "info")
-                .stdout(Stdio::null())
-                .stderr(Stdio::from(r_writer))
-                .spawn()
-                .expect("spawn the reader"),
-        );
-        let reply = wait_for_substring(&mut r_reader, "REPLY RECEIVED", Duration::from_secs(8));
-        let _ = reader.child_mut().kill();
-        let _ = reader.child_mut().wait_bounded();
-        last = match reply {
-            Ok(captured) | Err(captured) => captured,
-        };
-        if last.contains("REPLY RECEIVED") && last.contains("stored-at-boot") {
-            read_back = true;
-            break;
+    // A LATER session reads the stored value back after the publisher is gone. The storage takes
+    // the put on a turn of its own, so it is asked until it has.
+    let reader = client_of(&node);
+    let what = "the storage the file declared served the value the first session put";
+    until(what, || {
+        all_run(&mut [&mut host], what);
+        let asked = reader.get("boot/a").wait().expect("the reader asks");
+        let mut served = false;
+        while let Ok(reply) = asked.recv() {
+            served |= reply
+                .result()
+                .is_ok_and(|sample| sample.payload().to_bytes() == b"stored-at-boot".as_slice());
         }
-    }
-    let host_log = read_captured(&mut h_reader);
-    let _ = host.child_mut().kill();
-    let _ = host.child_mut().wait_bounded();
-    assert!(
-        read_back,
-        "the storage the file declared did not serve the value the first session put\n\
-         --- reader ---\n{last}\n--- host ---\n{host_log}"
-    );
+        served
+    });
+    reader.close().wait().expect("the reader closes");
 }

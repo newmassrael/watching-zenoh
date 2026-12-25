@@ -8,9 +8,9 @@
 //! ownership around the functions here.
 //!
 //! What is the ABI's own the door module gives this file by name: the codes it answers
-//! (`super::codes`), the refusal slot (`clear_refusal`, `write_refusal`), the reader and the
-//! writer of a struct the program sizes (`read_in`, `SizedIn`, `Out`, `SizedOut`), the panic
-//! guard (`guarded`), the handle word (`adopt_in`, `behind`, `locked`, `bytes_arg`,
+//! (`super::codes`), the refusal slot (`clear_refusal`, `tell_refusal`, `write_refusal`), the
+//! reader and the writer of a struct the program sizes (`read_in`, `SizedIn`, `Out`,
+//! `SizedOut`), the panic guard (`guarded`), the handle word (`adopt_in`, `behind`, `locked`, `bytes_arg`,
 //! `utf8_arg`), the zenoh id (`z_id_t`), the string a refusal is written in (`z_owned_string_t`)
 //! and what binds an endpoint to a session (`Bound`, a `Binding`). The types and numbers below
 //! carry the pico ABI's C names; the zenoh-c ABI's header gives the same layouts and values its own.
@@ -18,7 +18,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, c_void, CStr};
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
@@ -34,8 +34,8 @@ use wz_session_core::sentence;
 
 use super::codes::{ZResult, FULL, INVALID, NOT_FOUND, NULL, OK, REFUSED, UNSUPPORTED, WIRE};
 use super::{
-    adopt_in, behind, bytes_arg, clear_refusal, guarded, locked, read_in, utf8_arg, write_refusal,
-    z_id_t, z_owned_string_t, Bound, Out, SizedIn, SizedOut,
+    adopt_in, behind, bytes_arg, clear_refusal, guarded, locked, read_in, tell_refusal, utf8_arg,
+    write_refusal, z_id_t, z_owned_string_t, Bound, Out, SizedIn, SizedOut,
 };
 use crate::option_defaults::{defaults, preset, Defaults};
 
@@ -652,19 +652,19 @@ fn put_of(put: &Put<'_>) -> zext_transfer_put_t {
 }
 
 /// The sentence a message refused is told by.
-fn refused_send(why: SendRefused) -> &'static str {
+fn refused_send(why: SendRefused) -> &'static CStr {
     match why {
-        SendRefused::Empty => "the message has no bytes",
-        SendRefused::TooLarge => "the message has more bytes than the protocol moves",
-        SendRefused::NoReceiver => "the message goes to no receiver",
-        SendRefused::SameReceiver => "one receiver is named twice",
-        SendRefused::NoRoom => "the endpoint holds no more messages or receivers at once",
-        SendRefused::Unwritable => "a number of the message does not fit its place in the protocol",
+        SendRefused::Empty => c"the message has no bytes",
+        SendRefused::TooLarge => c"the message has more bytes than the protocol moves",
+        SendRefused::NoReceiver => c"the message goes to no receiver",
+        SendRefused::SameReceiver => c"one receiver is named twice",
+        SendRefused::NoRoom => c"the endpoint holds no more messages or receivers at once",
+        SendRefused::Unwritable => c"a number of the message does not fit its place in the protocol",
         SendRefused::Key => {
-            "a key is named and the protocol has no place for one, or the other way"
+            c"a key is named and the protocol has no place for one, or the other way"
         }
         SendRefused::Node => {
-            "a receiver's node is not given, and the protocol has no answer to an offer on a key to learn it from"
+            c"a receiver's node is not given, and the protocol has no answer to an offer on a key to learn it from"
         }
     }
 }
@@ -1005,28 +1005,28 @@ fn made(
 #[inline(never)]
 unsafe fn refuse_endpoint(refusal: *mut z_owned_string_t, why: NewRefused) {
     let text = match why {
-        NewRefused::NoPiece => "transfer protocol: no class of its messages is a piece",
+        NewRefused::NoPiece => c"transfer protocol: no class of its messages is a piece",
         NewRefused::NoPieceBytes => {
-            "options: piece_bytes is 0, and nothing bounds the size of a piece"
+            c"options: piece_bytes is 0, and nothing bounds the size of a piece"
         }
         NewRefused::PieceBytes => {
-            "options: piece_bytes is more than a piece carries in a sample of put_bytes, or \
+            c"options: piece_bytes is more than a piece carries in a sample of put_bytes, or \
              other than the size the transfer protocol states"
         }
         NewRefused::PutBytes => {
-            "options: put_bytes is less than a message of the transfer protocol, or a \
+            c"options: put_bytes is less than a message of the transfer protocol, or a \
              piece's header"
         }
         // A `stall_ms`, `decide_ms` or `judge_ms` of 0 is read as the default.
-        NewRefused::StallMs => "options: stall_ms is 0",
-        NewRefused::DecideMs => "options: decide_ms is 0",
-        NewRefused::JudgeMs => "options: judge_ms is 0",
-        NewRefused::EndsPastLease => "options: end_ms times ends is more than lease_ms",
+        NewRefused::StallMs => c"options: stall_ms is 0",
+        NewRefused::DecideMs => c"options: decide_ms is 0",
+        NewRefused::JudgeMs => c"options: judge_ms is 0",
+        NewRefused::EndsPastLease => c"options: end_ms times ends is more than lease_ms",
         NewRefused::JudgingPastLease => {
-            "options: decide_ms or judge_ms, where the program judges, is more than lease_ms"
+            c"options: decide_ms or judge_ms, where the program judges, is more than lease_ms"
         }
     };
-    write_refusal(refusal, text);
+    tell_refusal(refusal, text);
 }
 
 /// The body of the door that finds a channel by its name in the protocol's list.
@@ -1121,7 +1121,7 @@ pub(super) unsafe fn send_message(
             ..
         } = &mut *state;
         if count > *receivers {
-            write_refusal(refusal, refused_send(SendRefused::NoRoom));
+            tell_refusal(refusal, refused_send(SendRefused::NoRoom));
             return FULL;
         }
         let named = if count == 0 {
@@ -1146,7 +1146,7 @@ pub(super) unsafe fn send_message(
                 OK
             }
             Err(why) => {
-                write_refusal(refusal, refused_send(why));
+                tell_refusal(refusal, refused_send(why));
                 match why {
                     SendRefused::NoRoom => FULL,
                     _ => INVALID,

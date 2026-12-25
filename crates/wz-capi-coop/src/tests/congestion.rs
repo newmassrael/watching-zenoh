@@ -24,22 +24,13 @@ use std::sync::{Arc, Mutex};
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::arena::{AllocatorMemory, SessionArena};
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::RoomPlace;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::{LinkRooms, Room, RoomPlaces};
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::bounded::Arena;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::face_send::Holder;
@@ -105,10 +96,7 @@ impl LinkWaits for Answers {
 
 /// `count` places of the table of rooms lent from an arena the test leaks, as the open lends them
 /// where it lays them out: as many as a build has faces where it has fewer.
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 fn places(count: usize) -> RoomPlaces {
     let count = count.min(crate::arena::MAX_FACE_SETS);
     let bytes =
@@ -120,13 +108,6 @@ fn places(count: usize) -> RoomPlaces {
         .arena_mut()
         .lend(count)
         .expect("the arena has the places")
-}
-
-/// `count` rows of the table of rooms, each place made as its face's link is placed, as the open
-/// counts them where the tables take their memory on use.
-#[cfg(all(wz_on_use, any(feature = "group", feature = "listen", wz_held_waits)))]
-fn places(count: usize) -> RoomPlaces {
-    RoomPlaces::counted(count).expect("the test allocator answers")
 }
 
 /// The rooms of a session over a stack whose waits are `answers`: four places, or the one of a
@@ -505,63 +486,6 @@ fn a_faces_room_lies_at_its_own_place() {
         "a place past the table holds no room"
     );
     assert!(answers.asked(90).is_empty());
-}
-
-/// Where the tables take their memory on use, a face's place in the table of rooms is made as its
-/// link is placed (`LinkRooms::make`), before any hold, and kept for the place's next face: none
-/// when the rooms are made, none for a let-go of a place no link made, one for the one link made,
-/// which its hold makes no other, still one once its face is let go of and its place held again,
-/// one more where a hold finds no place made, none past the table, and the place made is the one
-/// a publish asks. Turned red by rooms that make every row's place when made (`RoomTable::over`
-/// making a place for each row, as the forms that lay the places out write one), by a `forget`
-/// that makes a place (`RoomTable::held` reading through `made_mut`), or by a make or a hold
-/// that makes no place (`RoomTable::taken` reading through `row_mut`).
-#[cfg(wz_on_use)]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn an_on_use_rooms_place_is_made_as_its_link_is_placed() {
-    let answers = Answers::default();
-    let rooms = rooms(&answers);
-    assert_eq!(
-        rooms.places_made(),
-        (0, 4),
-        "CONTROL: four rows, no place made"
-    );
-    rooms.forget(2);
-    assert_eq!(rooms.places_made(), (0, 4), "letting go makes no place");
-    rooms.make(2);
-    assert_eq!(
-        rooms.places_made(),
-        (1, 4),
-        "the link's place alone, before any hold"
-    );
-    rooms.hold(2, answers.face(20, true));
-    assert_eq!(rooms.places_made(), (1, 4), "its hold makes no other");
-    rooms.forget(2);
-    rooms.hold(2, answers.face(21, true));
-    assert_eq!(
-        rooms.places_made(),
-        (1, 4),
-        "the place is kept for its next face"
-    );
-    rooms.hold(3, answers.face(30, true));
-    assert_eq!(
-        rooms.places_made(),
-        (2, 4),
-        "a hold makes the place no making made"
-    );
-    rooms.hold(9, answers.face(90, true));
-    assert_eq!(
-        rooms.places_made(),
-        (2, 4),
-        "past the table nothing is made"
-    );
-    #[cfg(wz_held_waits)]
-    {
-        assert_eq!(rooms.within(1_000), Room::Free);
-        assert_eq!(answers.asked(21).len(), 1, "the place made is asked");
-        assert!(answers.asked(20).is_empty(), "the face before it is not");
-    }
 }
 
 /// A face keeps its place while it is up, and a publish dropped on a set read at one mark is sent
@@ -3144,6 +3068,112 @@ mod stalled_link {
                 "the declaration reaches the peer (seed {seed:#x})"
             );
             assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// A declaration one face's link has no room for is told to the other face as it is made, and to
+    /// the first once its link has room, once each. CONTROL: the second face's peer has heard it
+    /// before the first link is given room. Turned red by a face marked owed what another face's
+    /// link had no room for, or one that took it told it again (`Replays::tell_made_faces`,
+    /// `Replays::owe_made`).
+    #[cfg(all(feature = "listen", not(wz_told_at_once)))]
+    #[test]
+    fn a_declaration_one_face_has_no_room_for_is_told_to_the_other_as_it_is_made() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xce);
+            sender
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second stand-in is dialled");
+            sim.steps_until(&sender, 0, "both faces to be up", || sender.faces_up() == 2);
+            sim.rest(&sender);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let heard =
+                || [&stalled, &reading].map(|peer| peer.seen(|seen| seen.subscribers.len()));
+            let before = heard();
+            subscribe(&sender, "demo/stall/two").expect("the subscriber is declared");
+            sim.turn();
+            assert_eq!(
+                heard(),
+                [before[0], before[1] + 1],
+                "CONTROL: the link with room is told it as it is made (seed {seed:#x})"
+            );
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+            assert_eq!(
+                heard(),
+                before.map(|heard| heard + 1),
+                "each is told it once (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A declaration made while its face still owes an earlier one goes after it, though the link
+    /// has room again by then and the face was not read in between. CONTROL: the link had no room
+    /// for the first. Turned red by a face that owes something told a new declaration straight
+    /// (`Replays::takes_changes` read for no debt in `Replays::tell_made_faces`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_declaration_behind_an_owed_one_goes_after_it() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xcf);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = peer.seen(|seen| seen.subscribers.len());
+            subscribe(&sender, "demo/stall/first").expect("the first is declared");
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                before,
+                "CONTROL: the first is owed (seed {seed:#x})"
+            );
+            sim.give_room(STAND_IN_AT);
+            subscribe(&sender, "demo/stall/second").expect("the second is declared");
+            sim.rest(&sender);
+            let told = peer.seen(|seen| seen.subscribers[before..].to_vec());
+            assert_eq!(
+                told.len(),
+                2,
+                "each is told once: {told:?} (seed {seed:#x})"
+            );
+            assert!(
+                told[0] < told[1],
+                "in the order they were made: {told:?} (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A declaration each link takes as it is made leaves no face owing, so no face is walked for
+    /// what it is owed. CONTROL: one whose link has no room is owed, and walked for. Turned red by
+    /// a declaration marked owed before it is offered to a link (`Replays::hand_declared`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_declaration_its_link_takes_is_walked_for_by_none() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd1);
+            let walks = || sender.takes.owed_walks.load(Relaxed);
+            let before = (walks(), peer.seen(|seen| seen.subscribers.len()));
+            subscribe(&sender, "demo/stall/taken").expect("the subscriber is declared");
+            assert_eq!(walks(), before.0, "none is owed anything (seed {seed:#x})");
+            sim.rest(&sender);
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                before.1 + 1,
+                "the peer is told it (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = walks();
+            subscribe(&sender, "demo/stall/owed").expect("the subscriber is declared");
+            assert!(walks() > before, "CONTROL: it is owed (seed {seed:#x})");
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
         });
     }
 

@@ -1472,6 +1472,10 @@ impl LinkWaits for AppWaits {
         self.transport.marks()
     }
 
+    fn calls_program_here(&self, alone: bool) -> bool {
+        self.transport.calls_program_here(alone)
+    }
+
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
     fn wake(&self) -> Option<StackWake> {
@@ -3047,8 +3051,7 @@ mod tests {
     }
 
     impl AppLinks {
-        /// The links with a wake of the heap, as a session whose tables take their memory on use
-        /// lends them at its open: what the links a test drives with no session park on.
+        /// The links with a wake of the heap: what the links a test drives with no session park on.
         fn woken(mut self) -> Self {
             assert_eq!(self.lend_heap_wake(), Ok(()));
             self
@@ -5003,9 +5006,10 @@ mod tests {
         rows: usize,
         queue: wz_session_core::limit_binding::Quota,
     ) -> (Vec<RowRoom>, LentRows) {
-        use wz_session_core::app_link_table::LentQueues;
+        use wz_session_core::app_link_table::{LentQueues, QueueRows};
         const { assert!(core::mem::align_of::<RowRoom>() >= wz_session_core::bounded::ARENA_ALIGN) };
-        let bytes = LentQueues::bytes(rows, 0, queue).expect("within the address space");
+        let links = QueueRows::of(rows, 0, queue);
+        let bytes = LentQueues::bytes(links).expect("within the address space");
         let mut room: Vec<RowRoom> = (0..bytes.div_ceil(16).max(1))
             .map(|_| RowRoom([0; 16]))
             .collect();
@@ -5015,7 +5019,7 @@ mod tests {
         let at = NonNull::from(room.as_mut_slice()).cast::<u8>();
         // SAFETY: the storage is aligned as an arena's, of the bytes the lend reaches, zero, and
         // kept by the caller past every table it is lent to; its heap block does not move with it.
-        let lent = unsafe { LentQueues::over(at, rows, 0, queue).kept_by(hold) };
+        let lent = unsafe { LentQueues::over(at, links).kept_by(hold) };
         (room, lent)
     }
 

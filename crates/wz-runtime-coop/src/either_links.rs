@@ -610,6 +610,17 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    fn calls_program_here(&self, alone: bool) -> bool {
+        match &self.0 {
+            Sides::System(system) => system.calls_program_here(alone),
+            Sides::Program(program) => program.calls_program_here(alone),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => {
+                system.calls_program_here(alone) || program.waits.calls_program_here(alone)
+            }
+        }
+    }
+
     type Wake = StackWake;
 
     // One stack's own wake, counted; over both, the one wake the program's links wake as well, so
@@ -1082,7 +1093,7 @@ where
 
     // The udp ports that take whoever sends first are the system's.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         match self {
             Self::Left(links) => links.lend_ports(ports),
             Self::Right(links) => links.lend_ports(ports),

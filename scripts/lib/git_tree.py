@@ -33,7 +33,8 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
     repo_env(root)             the environment `git` runs a command of `root` with
     scratch_objects(root)      a scope whose git writes of `root` go to a directory of this process,
                                removed when the scope ends; git reads it before the repository's
-                               own objects, so what was written is read inside the scope alone
+                               own objects, so what was written is read inside the scope alone; a
+                               shell's is `git_scratch.py`
     objects_beside(root, dir)  the same scope over `dir`, kept after it: objects made to be read
                                again (a projection, `derive_inputs.py`) that no ref names
     scope_env(root)            the object variables of the open scope, for a caller's own environment
@@ -42,6 +43,9 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                ref names outside a scope is a finding (`SCOPE_ALLOWED` the reasoned)
     links_beside(top, tree)    `tree` made a work tree of links to the checkout at `top`, where a
                                git run writes what it writes where it runs (a driver's files)
+    checkout_apart(root, commit, at)
+                               `at` made a repository with a checkout of `commit`, whose refs and
+                               objects are the clone's and whose HEAD, index and new objects are its own
     Declaration(content, presence)
                                what a reader reads of a tree: the globs of the paths whose bytes it
                                reads and of those whose presence alone it reads
@@ -58,7 +62,6 @@ temporary repository from inside a hook would otherwise write into the repositor
 
   python3 scripts/lib/git_tree.py --selftest
   python3 scripts/lib/git_tree.py --check [<rev>]   (the scope rule, of the checkout or of commit rev)
-  python3 scripts/lib/git_tree.py --scratch <root> -- <command>...   (a shell's scratch_objects)
 """
 
 from __future__ import annotations
@@ -279,6 +282,50 @@ def links_beside(top: Path, tree: Path) -> None:
             shutil.copyfile(entry.path, tree / entry.name)
         else:
             (tree / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
+
+
+def held_submodules(root: Path, at: Path) -> list[tuple[Path, Path]]:
+    """Each submodule of the checkout `at` that the checkout at `root` holds the files of, with those."""
+    top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel")).strip())
+    links = [line.partition("\t")[2] for line in os.fsdecode(git(at, "ls-files", "-s", "-z")).split("\0")
+             if line.startswith("160000 ")]
+    return [(at / path, top / path) for path in links if (top / path).is_dir() and any(os.scandir(top / path))]
+
+
+def link_submodules(modules: list[tuple[Path, Path]], linked: bool) -> None:
+    """Each submodule's place in a checkout made a link to its files in another, or an empty directory."""
+    for place, files in modules:
+        if place.is_symlink():
+            place.unlink()
+        elif place.is_dir():
+            place.rmdir()
+        if linked:
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.symlink_to(files, target_is_directory=True)
+        else:
+            place.mkdir()
+
+
+def checkout_apart(root: Path, commit: str, at: Path) -> None:
+    """`at` made a repository with a clean checkout of `commit`: the clone of `root`, by links, with a HEAD,
+    an index and an object store of its own. What a program run there asks git of the refs, the configuration or
+    what the clone keeps is the clone's; no variable of the environment says where the objects are, so none of a
+    gate's own programs loses them; and what is written there goes with the directory."""
+    common = Path(os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+    objects = os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")).strip()
+    of = at / ".git"
+    for sub in ("info", "pack"):
+        (of / "objects" / sub).mkdir(parents=True)
+    (of / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+    for entry in os.scandir(common):
+        # Those of one checkout, and what another program holds the clone by.
+        if entry.name not in ("index", "objects", "logs", "worktrees", "config.worktree") \
+                and not entry.name.endswith(("HEAD", ".lock", ".pid")):
+            (of / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
+    (of / "HEAD").write_text(f"{commit}\n", encoding="ascii")
+    git(at, "read-tree", commit)
+    git(at, "checkout-index", "--all", "--index", "--quiet")
+    link_submodules(held_submodules(root, at), True)
 
 
 def git(root: Path, *args: str, env: dict[str, str] | None = None) -> bytes:
@@ -1467,7 +1514,7 @@ def scope_findings(files: Iterable[tuple[str, str]], allowed: dict[tuple[str, st
                 continue
             out.append(f"{site.path}:{site.line}: `git {site.command}` in {site.function or 'the top level'} "
                        "writes into the repository's object store: run it in git_tree.scratch_objects "
-                       "(a shell's: git_tree.py --scratch), or give its reason in git_tree.SCOPE_ALLOWED")
+                       "(a shell's: git_scratch.py), or give its reason in git_tree.SCOPE_ALLOWED")
     for key in sorted(set(allowed) - used):
         out.append(f"SCOPE_ALLOWED names {key}, and no such write is outside a scope: drop it")
     return out
@@ -1776,14 +1823,17 @@ def selftest() -> int:
                    env["GIT_OBJECT_DIRECTORY"] == "/w" and env_alternates(env) == ["/a", "/b"]
                    and env_alternates({}) == [], env)
             before = loose()
-            ran = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--scratch", str(fx.root), "--",
-                                  "git", "-C", str(fx.root), "hash-object", "-w", "--stdin"], input=b"through the door\n",
-                                 env=clean_env(), capture_output=True, check=False)
-            failed = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--scratch", str(fx.root), "--",
-                                     "git", "-C", str(fx.root), "cat-file", "-e", "0" * 40], env=clean_env(),
-                                    capture_output=True, check=False)
-            # Red if a shell's write through --scratch reaches the repository, or its status is lost.
-            expect("--scratch runs a command in a scope of its own and gives back its status",
+            door = [sys.executable, "-I", str(Path(__file__).resolve().with_name("git_scratch.py")), str(fx.root)]
+            ran = subprocess.run([*door, "--", "git", "-C", str(fx.root), "hash-object", "-w", "--stdin"],
+                                 input=b"through the door\n", env=clean_env(), capture_output=True, check=False)
+            failed = subprocess.run([*door, "--", "git", "-C", str(fx.root), "cat-file", "-e", "0" * 40],
+                                    env=clean_env(), capture_output=True, check=False)
+            wrong = [subprocess.run([*door, *args], env=clean_env(), capture_output=True, check=False).returncode
+                     for args in ([], ["--"], ["true", "true"])]
+            # Red if a call that names no command after `--` runs something or passes.
+            expect("git_scratch.py refuses a call that names no command", wrong == [2, 2, 2], wrong)
+            # Red if a shell's write through git_scratch.py reaches the repository, or its status is lost.
+            expect("git_scratch.py runs a command in a scope of its own and gives back its status",
                    ran.returncode == 0 and len(ran.stdout.strip()) == 40 and loose() == before
                    and failed.returncode not in (0, 2) and not any(Path(home).glob(SCRATCH_PREFIX + "*")),
                    (ran, failed.returncode, loose(), before))
@@ -1935,28 +1985,35 @@ def selftest() -> int:
                and (tree / "k.txt").resolve() == (fx.root / "k.txt").resolve()
                and (tree / "d" / "e.txt").read_text(encoding="utf-8") == "e\n" and said.endswith("merge: fx-kept\n"),
                (names, said))
+    # Red if a checkout of a commit is made of another's files, if what is written in it lands in the clone, or if
+    # a submodule the clone holds the files of is left empty.
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-git-tree-apart-") as side:
+        first = fx.commit({"a.txt": "one\n", "gone.txt": "g\n"}, {"vendor/held": "1" * 40, "vendor/bare": "2" * 40})
+        (fx.root / "vendor" / "held").mkdir(parents=True)
+        (fx.root / "vendor" / "held" / "x.h").write_text("x\n", encoding="utf-8")
+        second = fx.commit({"a.txt": "two\n", "gone.txt": None})
+        apart = Path(side, "at")
+        checkout_apart(fx.root, first, apart)
+        read = {p: (apart / p).read_text(encoding="utf-8") for p in ("a.txt", "gone.txt", "vendor/held/x.h")}
+        heads = [git(at, "rev-parse", "HEAD").decode().strip() for at in (apart, fx.root)]
+        made = git(apart, "commit-tree", f"{first}^{{tree}}", "-m", "m", env=FIXTURE_COMMIT_ENV).decode().strip()
+        in_repo = subprocess.run(["git", "-C", str(fx.root), "cat-file", "-e", made], env=clean_env(),
+                                 capture_output=True, check=False).returncode == 0
+        expect("a checkout apart holds its commit's files, the clone's submodules, and what is written in it",
+               read == {"a.txt": "one\n", "gone.txt": "g\n", "vendor/held/x.h": "x\n"} and heads == [first, second]
+               and not in_repo and not any((apart / "vendor" / "bare").iterdir()), (read, heads, in_repo))
     _scope_selftest(expect)
     print(f"git_tree selftest: {cases} cases pass")
     return 0
 
 
-def run_in_scratch(root: Path, argv: list[str]) -> int:
-    """The status of `argv` run with this process's environment and the object variables of a
-    `scratch_objects` scope of `root`: the scope of a shell script, which keeps its own index and
-    repository variables."""
-    with scratch_objects(root):
-        return subprocess.run(argv, env={**os.environ, **scope_env(root)}, check=False).returncode
-
-
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    if len(argv) >= 4 and argv[0] == "--scratch" and argv[2] == "--":
-        return run_in_scratch(Path(argv[1]), argv[3:])
     if argv[:1] == ["--check"] and len(argv) <= 2:
         root = Path(__file__).resolve().parents[2]
         return scope_check(GitTree(root, argv[1]) if len(argv) == 2 else WorkTree(root))
-    print("usage: git_tree.py --selftest | --check [<rev>] | --scratch <root> -- <command>...", file=sys.stderr)
+    print("usage: git_tree.py --selftest | --check [<rev>]", file=sys.stderr)
     return 2
 
 

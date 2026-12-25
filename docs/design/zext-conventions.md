@@ -3,7 +3,7 @@
 Status: reference, 2026-12-22.
 
 The rules every declaration of the zext C ABI follows; the headers
-(`crates/wz-capi-core/include/zext.h` and `zext/`) hold the doors
+(`crates/wz-capi-port/include/zext.h` and `zext/`) hold the doors
 themselves. There is no freeze (R0, below): within one ABI major the surface
 only grows, and a change a program built against it cannot survive moves the
 major.

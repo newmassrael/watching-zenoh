@@ -39,6 +39,11 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import symbol_listing  # noqa: E402
 
 #: The ABI's exported C functions, Rust functions without a crate in their name.
 ABI_EXPORT = re.compile(r"^_?(z|zp|zc|zext|zenoh)_")
@@ -86,9 +91,7 @@ def by_crate(nm_lines: list[str]) -> dict[str, int]:
 
 
 def measure(elf: str) -> dict[str, int]:
-    out = subprocess.run(["nm", "-S", "-C", "--defined-only", elf],
-                         capture_output=True, text=True, check=True).stdout
-    return by_crate(out.splitlines())
+    return by_crate(symbol_listing.defined(elf, "-S").splitlines())
 
 
 def moved(before: dict[str, int], after: dict[str, int]) -> list[tuple[str, int, int, int]]:
@@ -199,9 +202,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    import pathlib
-
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import tool_memory
 
     tool_memory.hold(__file__)

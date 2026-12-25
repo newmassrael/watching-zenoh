@@ -171,14 +171,16 @@ pub enum KeyMessage<'t> {
 }
 
 /// What [`write_owed`] hands each change it writes, with the tables it was read off and what it is
-/// owed for, and what it answers of the face's link. Last comes the message of the key expression
-/// that goes in one frame with the change where the link holds both ([`KEY_BESIDE`]).
+/// owed for, and what it answers of the face's link. Last comes the retraction of the key expression
+/// a retraction let go of, which goes in one frame behind it where the link holds both
+/// ([`KEY_BESIDE`]).
 pub type OwedSink<'s, F, P> =
     dyn FnMut(&SessionTables<F, P>, Owed, &Told<'_>, Option<&KeyMessage<'_>>) -> Wrote + 's;
 
 impl<T, K> Change<T, K> {
-    /// Whether it is a message made on a key expression, which that key's declaration goes with.
-    fn goes_with_its_key(&self) -> bool {
+    /// Whether it is a message made on a key expression, which that key's declaration goes with in
+    /// one frame where the build's links send the two in one ([`KEY_BESIDE`]).
+    pub fn goes_with_its_key(&self) -> bool {
         match self {
             Self::Entity { .. } => true,
             #[cfg(feature = "liveliness")]
@@ -194,9 +196,8 @@ impl<T, K> Change<T, K> {
 
 /// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it
 /// and told as `telling` says, at most `budget` changes: each handed to `sink` with the tables it
-/// was read off, and told to the face where the sink took it. A key expression's declaration and the
-/// change next to it made on that key are handed as one where the build's links send them in one
-/// frame, and so are an entity's retraction and that of the key it let go of. A thing owed that tells a link
+/// was read off, and told to the face where the sink took it. An entity's retraction and that of the
+/// key it let go of are handed as one where the build's links send them in one frame. A thing owed that tells a link
 /// nothing, or names a key the tables name no more, is told to the face with nothing written. The
 /// walk ends where the sink had no room or refused, where the budget is spent, or where the face is
 /// owed nothing, which the tables are told.
@@ -257,52 +258,30 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
         if left == 0 {
             return WriteEnd::Spent;
         }
-        // What is owed next to it and goes in its frame, and where the walk stands past both.
+        // The retraction of the key it let go of, which goes in its frame.
         let mut key = None;
-        let mut past = from;
         let mut pair = None;
         if KEY_BESIDE && ahead.is_none() && telling == Telling::AsMade && left > 1 {
-            match (&change, owed) {
-                // The change made on the key takes the key's place, which the key takes back where
-                // the two are not handed as one.
-                (Some(Change::Keyexpr(id, text)), _) => {
-                    let (id, text) = (*id, *text);
-                    pair = read
-                        .next_owed(at, link, telling, &mut past, &mut change)
-                        .filter(|_| change.as_ref().is_some_and(Change::goes_with_its_key));
-                    match pair {
-                        Some(_) => key = Some(KeyMessage::Declared(id, text)),
-                        None => change = Some(Change::Keyexpr(id, text)),
-                    }
+            if let (
+                Some(Change::EntityGone { .. } | Change::InterestEnds { .. }),
+                Owed::Retraction(row),
+            ) = (&change, owed)
+            {
+                if let Some((row, id)) = read.key_retraction_after(at, row) {
+                    pair = Some(Owed::Retraction(row));
+                    key = Some(KeyMessage::Retracted(id));
                 }
-                (
-                    Some(Change::EntityGone { .. } | Change::InterestEnds { .. }),
-                    Owed::Retraction(row),
-                ) => {
-                    if let Some((row, id)) = read.key_retraction_after(at, row) {
-                        pair = Some(Owed::Retraction(row));
-                        key = Some(KeyMessage::Retracted(id));
-                    }
-                }
-                _ => {}
             }
         }
         // One call of the sink and one of the tables below, whether one change is handed or two: a
         // second call of either keeps its body out of this one, a frame and its copies on every
         // write.
         let wrote = loop {
-            let Some(said) = change
-                .as_ref()
-                .filter(|said| !matches!(said, Change::Unnamed))
-            else {
-                break Wrote::Took;
+            let said = match &change {
+                None | Some(Change::Unnamed) => break Wrote::Took,
+                Some(change) => change,
             };
-            // The key's declaration was read first, and its retraction last.
-            let told = match pair {
-                Some(next @ Owed::Declared(_)) => next,
-                _ => owed,
-            };
-            let wrote = sink(read, told, said, key.as_ref());
+            let wrote = sink(read, owed, said, key.as_ref());
             // Not in one frame: the first goes alone, and the walk comes to the other after it.
             if key.is_none() || wrote != Wrote::Apart {
                 break wrote;
@@ -314,9 +293,6 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
         };
         match wrote {
             Wrote::Took => {
-                if pair.is_some() {
-                    from = past;
-                }
                 let mut told = owed;
                 loop {
                     tables.settle_owed(at, told);

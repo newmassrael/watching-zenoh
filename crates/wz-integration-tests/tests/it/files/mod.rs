@@ -75,6 +75,9 @@ mod reply_err_qos_twice_and_diff;
 mod reply_ext_chain_twice_and_diff;
 mod reply_keyexpr_contract_zenoh_zget;
 mod reply_qos_zenohd_differential;
+// A helper of the system layer, whose modules here that use it still owe their move there.
+#[path = "../../system/files/router_events.rs"]
+mod router_events;
 mod usrpwd_zenohd_interop;
 mod wz_adminspace_query_zenohd_interop;
 mod wz_advanced_pubsub_zenoh_ext_interop;

@@ -40,6 +40,7 @@
 use core::alloc::Layout;
 #[cfg(feature = "event-ring")]
 use core::cell::UnsafeCell;
+#[cfg(feature = "event-ring")]
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -551,6 +552,7 @@ pub fn open_on_host_pages() -> Result<(), OpenRefused> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "clock-source")]
     use std::sync::atomic::AtomicBool;
 
     /// The slots of a log of `log` records and no clock.

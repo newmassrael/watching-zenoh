@@ -168,7 +168,7 @@ fn door_answer<'a>(
     parts: &'a SendParts,
     (timestamp, source_info): (
         Option<&'a wz_session_core::sample::TimestampHint>,
-        Option<&'a wz_session_core::sample::SourceInfo>,
+        Option<wz_session_core::sample::SourceRef<'a>>,
     ),
     query_qos: wz_session_core::sample::QosLevel,
 ) -> QueryAnswer<'a> {
@@ -400,10 +400,7 @@ impl QueryMarshal {
             }),
             // R311y559 — carried through the SAME projection the sample plane uses, so a
             // `(zid, eid, sn)` read off a query and one read off a sample cannot render differently.
-            source_info: view
-                .source_info
-                .map(wz_session_core::sample::SourceInfo::view)
-                .map(crate::pubsub::source_info_of),
+            source_info: view.source_info.map(crate::pubsub::source_info_of),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             loaned_payload: z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
@@ -1724,7 +1721,7 @@ unsafe fn send_reply(
             payload,
             attachment,
             &parts,
-            (timestamp.as_ref(), source_info.as_ref()),
+            (timestamp.as_ref(), source_info),
             marshal.qos,
         ))
     })
@@ -2007,7 +2004,7 @@ pub(crate) mod tests {
                     &[1],
                     None,
                     &parts,
-                    (timestamp.as_ref(), source_info.as_ref()),
+                    (timestamp.as_ref(), source_info),
                     qos,
                 );
                 assert_eq!(answer.write_to(&mut tap), Ok(()));
@@ -2019,7 +2016,7 @@ pub(crate) mod tests {
                     &[],
                     None,
                     &parts,
-                    (timestamp.as_ref(), source_info.as_ref()),
+                    (timestamp.as_ref(), source_info),
                     qos,
                 );
                 assert_eq!(answer.write_to(&mut tap), Ok(()));
@@ -2032,7 +2029,7 @@ pub(crate) mod tests {
                 &[1],
                 None,
                 &parts,
-                (timestamp.as_ref(), source_info.as_ref()),
+                (timestamp.as_ref(), source_info),
                 query_qos,
             );
             assert_eq!(answer.write_to(&mut tap), Ok(()));
@@ -2089,7 +2086,7 @@ pub(crate) mod tests {
                 moved.as_slice(),
                 sent,
                 &parts,
-                (timestamp.as_ref(), source_info.as_ref()),
+                (timestamp.as_ref(), source_info),
                 qos,
             );
             assert_eq!(answer.write_to(&mut tap), Ok(()));
@@ -2718,7 +2715,7 @@ pub(crate) mod tests {
             payload: Some(&b"value"[..]),
             encoding: Some((7, Some(&b"utf8"[..]))),
             attachment: Some(&b"attachment"[..]),
-            source_info: Some(&info),
+            source_info: Some(info.view()),
             ..QueryRef::new(
                 7,
                 "demo/read/full",
@@ -3328,11 +3325,10 @@ mod kept_query_tests {
     /// the session is let go of, the test's own hold of the engine is the last, so the engine,
     /// with the arena it lies in, goes with it though the copy is still held; the copy still reads
     /// its key and its parameters, and a reply on it is refused as on a closed session. Cloning,
-    /// replying and letting the copy go allocate nothing in any form: where the tables take their
-    /// memory on use, the query's arrival took the cell of its kept answer with its row. The
-    /// CONTROL is the reply that reaches the asking session while the listener is open. Turned red by a copy that holds
-    /// its session strongly (a second holder stays), a close that leaves the session reached, a
-    /// copy that reads its texts where the session kept them, or a door that allocates.
+    /// replying and letting the copy go allocate nothing in any form. The CONTROL is the reply that
+    /// reaches the asking session while the listener is open. Turned red by a copy that holds its
+    /// session strongly (a second holder stays), a close that leaves the session reached, a copy
+    /// that reads its texts where the session kept them, or a door that allocates.
     #[test]
     fn a_kept_query_owns_its_texts_and_holds_none_of_its_session() {
         let seen = Seen::default();

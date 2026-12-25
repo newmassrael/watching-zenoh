@@ -267,7 +267,7 @@ import drop_in_header_gate as dig  # noqa: E402  the one list of the extension h
 import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
-EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
+EXT_INCLUDE = dig.EXT.parent
 # The extension headers a package holds, each included by its own reader after zenoh-pico.h:
 # zext.h by a program, zext_spi.h by an extension library (rule H3 of
 # docs/design/zext-conventions.md), which zext.h does not include. The population holds both.
