@@ -457,6 +457,59 @@ fn a_declaration_beside_a_body_let_go_of_still_names_what_follows() {
     }
 }
 
+/// Declarations have no body, and the ceiling holds them all the same: a capture
+/// of nothing else stays inside it, by letting its oldest messages go. What
+/// follows is read under the key its id was given last, by a reader that saw the
+/// declarations and by one that begins once they are gone.
+#[test]
+fn a_capture_of_declarations_alone_stays_inside_the_ceiling() {
+    const IDS: u16 = 200;
+    const EACH: u16 = 20;
+    const UNITS: usize = 300;
+    for link in LINKS {
+        let mut tap = Tap::new(link, Some(CEILING));
+        let mut memory = CensusMemory::new();
+        let mut held = [0; 2];
+        for (half, held) in held.iter_mut().enumerate() {
+            for unit in half * UNITS..(half + 1) * UNITS {
+                let first = (unit * usize::from(EACH)) % usize::from(IDS);
+                let records: Vec<u8> = (0..EACH)
+                    .flat_map(|k| {
+                        let id = first as u16 + k + 1;
+                        declare_kexpr(id.into(), &format!("demo/{unit}/{id}"))
+                    })
+                    .collect();
+                let ns = Some(tap.sent as u64 * 1_000_000);
+                tap.wire.send(true, ns, &frame_carrying(&records));
+                tap.sent += 1;
+                if unit % 50 == 0 {
+                    census_json_where_resumable(&tap.wire.d, &Filter::any(), &mut memory);
+                }
+            }
+            *held = tap.wire.d.memory().lists.unit_log;
+            let bytes = crate::retention_json::Retention::of(&tap.wire.d).body_bytes;
+            assert!(bytes <= CEILING, "{link:?}: {bytes} held");
+        }
+        assert!(
+            held[1] <= held[0] + CEILING,
+            "{link:?}: the lists' bytes went from {} to {}",
+            held[0],
+            held[1]
+        );
+        // Every id was last declared in the last ten units.
+        let last = 2 * UNITS - usize::from(IDS / EACH);
+        let ns = Some(tap.sent as u64 * 1_000_000);
+        let put = push(sender_space(7, None), b"on");
+        tap.wire.send(true, ns, &frame_carrying(&put));
+        let row = format!("{{\"keyexpr\":\"demo/{last}/7\",\"a_to_b\":{{\"puts\":1,");
+        let went_on = census_json_where_resumable(&tap.wire.d, &Filter::any(), &mut memory);
+        let begun = census_json_where(&tap.wire.d, &Filter::any());
+        for doc in [&went_on, &begun] {
+            assert!(doc.contains(&row), "{link:?}: {doc}");
+        }
+    }
+}
+
 /// A stream row is walked from the bytes the handle kept, so a body gone leaves
 /// no walk and the row says which cause that was. A datagram row is read out of
 /// the capture its caller lends, which still has it.

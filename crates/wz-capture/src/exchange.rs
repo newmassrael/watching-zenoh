@@ -1934,7 +1934,7 @@ pub(crate) mod tests {
     }
 
     /// `DeclKexpr`: bind `id` to `suffix` in the SENDER's space.
-    pub(crate) fn declare_kexpr(id: u64, suffix: &'static str) -> Vec<u8> {
+    pub(crate) fn declare_kexpr(id: u64, suffix: &str) -> Vec<u8> {
         wz_codecs::lent::Declare {
             body: wz_codecs::lent::DeclareVariant::CodecZenohDeclKexpr(
                 wz_codecs::lent::DeclKexpr {
