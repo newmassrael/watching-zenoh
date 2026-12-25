@@ -8134,7 +8134,7 @@ mod staged_replies {
 
         /// Each transaction opened on the handoff: its band, the slices declared in it, and
         /// whether it was committed.
-        type Opened = Arc<std::sync::Mutex<Vec<(usize, usize, bool)>>>;
+        type Opened = Arc<wz_host_sync::Mutex<Vec<(usize, usize, bool)>>>;
 
         struct Counted(Opened);
         struct One(Opened, usize);
