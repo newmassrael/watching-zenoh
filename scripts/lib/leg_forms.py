@@ -71,7 +71,10 @@ answers a condition of another package than its own only outside that package's 
 beside its library, which no dependent compiles.
 
 The plain build of each changed package and its configurations of Layer C1bf are always taken, since what
-two features do to each other's types is no cfg's to say; then the forms of the features the change switches, those of
+two features do to each other's types is no cfg's to say. Nor is what a change does to a dependent that names
+none of it: a type that gains a destructor ends each const fn that returns one, where a feature of each package is
+on. So the configurations of the dependents that hold most of the pairs of such features are always taken too
+(`widest`), the one with the most features of the changed packages before every other form. Then the forms of the features the change switches, those of
 the places taken out of some forms or put into others and of the sides left off, then those of the rest: each time the form that answers the most
 conditions still open, the fewest tokens among equals, until none answers one.
 
@@ -98,7 +101,8 @@ compiles is the compiler's to say.
 
 ## Ranked, and cut where the queue's tip is judged
 
-The forms are printed in one order across every workspace the change reaches (`ranked`): the forms of the features it
+The forms are printed in one order across every workspace the change reaches (`ranked`): the widest of the changed
+packages' dependents; the forms of the features it
 switches; those of the places whose predicates the change moved and of the sides left off, both by how many conditions
 each was the first to answer, most first; what is always taken of each changed package; then the others, by the
 same count. The features, the moved places and the sides come first because their author built the form he wrote them
@@ -107,9 +111,8 @@ the forms up to the cut, with the name of each form past it, and `--after N` tho
 prints them as the units of bx.toml's `[checks.land-forms]`, one JSON line a form, each run by
 `shape_runner.py` (the runner of `[checks.preflight]`).
 
-No form is compiled on a landing's way. The postsubmit tier (`postsubmit_forms.py`) compiles every form a
-landing asked for after it, with every other form of main, and charges one that does not compile to the
-landing it starts failing at. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
+No form is compiled on a landing's way. Every form a landing asked for is compiled after it, with every other
+form of main (`postsubmit_forms.py`), which names the landings since one that does not compile last did. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
 beside the queue (`queue_forms.py`, `judged_span`), and a red there is told and holds nothing. Both are compile
 checks, not a run of a lane.
 
@@ -145,7 +148,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import types
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -178,6 +180,11 @@ FORM_MEM_GB = 1.6
 #: How many forms of the queue's tip are compiled while its items wait; the rest compile
 #: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
 LAND_FIRST = 30
+#: What part of what the dependents of a changed package build together its widest forms are taken to hold, and no more:
+#: a pair of a feature of a dependent and one of the package is held by the forms that turn both on. Of the 71 dependents
+#: of the session core at 74feb83c2f1 six of the 98 forms hold 93 in 100, the one with most of its features 27, and the
+#: next hold a hundredth each.
+WIDE_SHARE = 0.9
 #: The packages that read a value `west build` hands an image, and which: what builds one of them in a configuration of
 #: Layer C1bf is given the lane's stand-in (`ZEPHYR_BUILD_VALUES` of no_allocator_link_gate.py). The selftest holds the list.
 VALUE_READERS = {"freertos-sys": ("WZ_FREERTOS_CONFIG",), "wz-runtime-zephyr": ("WZ_TICKS_PER_SEC",)}
@@ -1433,6 +1440,63 @@ def cover(asked: int, answers: dict[Form, int], first: Iterable[Form], *parts: i
     return taken
 
 
+def widest(tree, ws: lane_graph.Workspace, keys: set[str], some: Iterable[Form], taken: Iterable[Form],
+           models: dict) -> list[Form]:
+    """Of the forms `some`, those that build the dependents of the packages `keys` with most of the features either
+    has: first the one that turns on the most features of `keys`, then each time the one that holds the most pairs of a
+    feature of a dependent and one of `keys` that none before it, nor one of `taken`, holds, up to `WIDE_SHARE` of all.
+    What a change does to a type (a destructor, a trait it is no longer of) breaks a dependent that names none of what
+    changed, and only where the features of both are on: no condition of the change says which."""
+    above = {p: sorted(lane_graph.reverse_closure(ws, {p}) - {p}) for p in sorted(keys)}
+    met = set(above).union(*above.values())
+    seen: dict[str, dict[str, int]] = {}
+
+    def on(features: frozenset[str] | None, key: str) -> int:
+        """The features of a package as bits, the lowest its being built; that alone where they are not read."""
+        at, row = seen.setdefault(key, {}), 1
+        for feature in sorted(features or ()):
+            row |= 1 << at.setdefault(feature, len(at) + 1)
+        return row
+
+    rows = {}
+    for form in dict.fromkeys((*some, *taken)):
+        sets = lane_graph.feature_sets(tree, ws, {form.key: form.ask()}, models)
+        rows[form] = {k: on(sets[k], k) for k in sorted(met & set(sets))}
+
+    def pairs(row: dict[str, int]) -> int:
+        """The pairs a form holds, as bits."""
+        out = at = 0
+        for p, up in above.items():
+            wide = len(seen.get(p, ())) + 1
+            for k in up:
+                if p in row and k in row:
+                    block = 0
+                    for n in range(row[k].bit_length()):
+                        if row[k] >> n & 1:
+                            block |= row[p] << n * wide
+                    out |= block << at
+                at += wide * (len(seen.get(k, ())) + 1)
+        return out
+
+    held = {form: pairs(row) for form, row in rows.items()}
+    left = functools.reduce(operator.or_, held.values(), 0)
+    left &= ~functools.reduce(operator.or_, (held[form] for form in taken), 0)
+    most = left.bit_count()
+    out: list[Form] = []
+
+    def gain(form: Form) -> tuple:
+        features = 0 if out else sum(rows[form][p].bit_count() for p in above if p in rows[form])
+        return -features, -(held[form] & left).bit_count(), len(form.tokens), form.package, form.tokens
+
+    while left.bit_count() > (1 - WIDE_SHARE) * most:
+        best = min((form for form in dict.fromkeys(some) if held[form] & left), key=gain, default=None)
+        if best is None:
+            break
+        out.append(best)
+        left &= ~held[best]
+    return out
+
+
 def ranked(taken: list[tuple[Form, int]], first: set[Form], *early: set[Form]) -> list[tuple[Form, int]]:
     """The forms of every workspace in one order: those of each of `early` (taken for the features the change
     switches, then for the places whose predicates moved), then those of `first` (each changed package's plain build and its configurations of Layer C1bf) as they stand,
@@ -1461,8 +1525,12 @@ class Report:
     tried: int
     #: a changed package no form of the host compiles, by its directory, and the target of its image
     boards: dict[str, str] = field(default_factory=dict)
-    #: how many of the forms, the first by rank, were taken for a feature the change switches, and how many of those
-    #: after them for a place whose predicates moved
+    #: how many of the forms, the first by rank, are the widest of the changed packages' dependents, one a workspace
+    #: (`widest`), and how many such there are in all
+    ahead: int = 0
+    above: int = 0
+    #: how many after them were taken for a feature the change switches, and how many of those after these for a place
+    #: whose predicates moved
     switched: int = 0
     apart: int = 0
     #: how many are asked for because a script behind them is not read, and answer nothing known
@@ -1482,8 +1550,9 @@ class Report:
         shown = self.part(first, after)
         out = [f"# {len(self.asked)} condition(s) of the change, {len(self.names)} name(s) it redefines; "
                f"{len(self.forms)} of {self.tried} form(s)"
-               + (f", the first {self.switched} for the features it switches" if self.switched else "")
-               + (f", the {'next' if self.switched else 'first'} {self.apart} for the places that moved and the sides left off"
+               + (f", the first {self.ahead} the widest of the {self.above} its dependents are built in" if self.ahead else "")
+               + (f", the {'next' if self.ahead else 'first'} {self.switched} for the features it switches" if self.switched else "")
+               + (f", the {'next' if self.ahead or self.switched else 'first'} {self.apart} for the places that moved and the sides left off"
                   if self.apart else "")
                + (f", ranks {shown[0][0]} to {shown[-1][0]} shown" if shown and len(shown) < len(self.forms)
                   else ", none past the cut" if not shown and self.forms else "")]
@@ -1491,8 +1560,10 @@ class Report:
             out += [f"# {rank}. {held_by(form)}: {count} condition(s)", form.command()]
         if first is not None:
             out += [f"# CUT {rank}. {form.unit_id()}"
-                    + (", for a feature it switches" if rank <= self.switched
-                       else ", for a place that moved or a side left off" if rank <= self.switched + self.apart else "")
+                    + (", the widest of its dependents" if rank <= self.ahead
+                       else ", for a feature it switches" if rank <= self.ahead + self.switched
+                       else ", for a place that moved or a side left off" if rank <= self.ahead + self.switched + self.apart
+                       else "")
                     + f": {form.command()}" for rank, form, _ in self.part(after=first)]
         for asked, place, unknown in self.open:
             said = " and ".join(sorted(map(surface.render, asked.trees))) or "no predicate"
@@ -1652,13 +1723,6 @@ def read_key(form: Form, tree: GitTree) -> str:
 def tree_key(form: Form, tree: GitTree) -> str:
     """The key of a verdict of the form that is of every file of `tree`."""
     return hashlib.sha256(f"{form.command()}\0{tree.tree}".encode()).hexdigest()
-
-
-def judged_key(form: Form, key: str, row: dict, tree: GitTree) -> str:
-    """The key the verdict of a results line is of: `key`, the form's own, or the whole tree's where bx says
-    something of the verdict. It says so of one its unit gave over the whole tree, having read what its inputs do
-    not name (bx RFC 0020, 5.2), and of no ordinary pass; any other word is held against the key as well."""
-    return tree_key(form, tree) if row.get("note") else key
 
 
 def form_mem_gb(env: Mapping[str, str]) -> float | None:
@@ -1878,6 +1942,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     report = Report([], asked_all, {u.name for u in uses}, [], {}, [], 0)
     reached: set[str] = set()
     firsts: set[Form] = set()
+    first_above: set[Form] = set()
     # The forms taken for a feature the change switches, and those for a place that moved or a side left off.
     early: tuple[set[Form], set[Form]] = set(), set()
     if not at:
@@ -1950,15 +2015,24 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             open_at, chosen = bits(left, place), {form for form, _ in taken}
             wide = [(form, 0) for form in tried if doubts.get(form, 0) & open_at and form not in chosen]
             report.wide += len(wide)
-            report.forms += taken + wide
+            # A dependent compiles the library of a package, and no other target of it.
+            opened = {k for k in keys if any(p == f"{d}/Cargo.toml" or p.startswith(f"{d}/src/") for d in ws.packages[k].dirs
+                                             for p in changed)}
+            above = widest(tip, ws, opened, [f for k, some in largest.items() if k not in opened for f in some], always,
+                           reader._models) if opened else []
+            first_above.update(above[:1])
+            chosen |= {form for form, _ in wide}
+            report.forms += taken + wide + [(form, 0) for form in above if form not in chosen]
+            report.above += len(above)
             doubted = functools.reduce(operator.or_, doubts.values(), 0)
             report.open += [(c, asked[c], bool(doubted >> place[c] & 1)) for c in sorted(left, key=lambda c: asked[c])]
             report.unread.update(reader.unread)
             report.tried += len(tried)
     report.unplaced = sorted(p for p in touched if p not in reached
                              and not any(p.startswith(f"{d}/") for d in report.boards))
-    report.forms = ranked(report.forms, firsts, *early)
-    report.switched, report.apart = len(early[0]), len(early[1] - early[0])
+    report.forms = ranked(report.forms, firsts, first_above, *early)
+    report.ahead = len(first_above)
+    report.switched, report.apart = len(early[0] - first_above), len(early[1] - early[0] - first_above)
     return report
 
 
@@ -2243,7 +2317,7 @@ def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
         print(f"land-forms: {line}")
     if later:
         print(f"land-forms: {later} form(s) past the first {first} compile after the landing "
-              "(postsubmit_forms.py); a red there is charged to the landing it starts failing at")
+              "(postsubmit_forms.py); a red there names the items landed since it last passed")
     if not chosen:
         print(f"land-forms: {span} asks for no form: it changes no Rust source a package builds")
         return Judged(0)
@@ -2308,6 +2382,27 @@ FIXTURE = {
                         '        println!("cargo:rustc-cfg=made");\n    }\n    cc::Build::new();\n}\n'),
     "w/tool/src/lib.rs": "#[cfg(made)]\npub fn made() {}\n\npub fn plain() {}\n",
 }
+
+
+def widest_cases() -> None:
+    # What a change does to a type is seen by no condition of it, only by a build of what depends on the package, in the
+    # features of both: on 2026-12-25 a type gained a destructor, and a const fn of a dependent that returned one stopped
+    # compiling where a feature of each was on.
+    above = MemoryTree({**FIXTURE, "w/app/Cargo.toml": FIXTURE["w/app/Cargo.toml"] + '\n[features]\nlog = []\nold = ["engine/group", "engine/spare", "engine/lone"]\nteam = ["engine/team"]\n'})
+    space = lane_graph.workspaces(above)["w"]
+    key_of = {p.name: k for k, p in space.packages.items()}
+    engine, on_app = Form("w", key_of["engine"], "engine", ("group", "team")), {
+        named: Form("w", key_of["app"], "app", tuple(named)) for named in (("log", "team"), ("log",), ("old",), ("team",))}
+
+    def over(taken_first: list[Form], *some: tuple[str, ...]) -> list[tuple[str, ...]]:
+        return [form.tokens for form in widest(above, space, {key_of["core"]}, [on_app[x] for x in some], taken_first, {})]
+
+    # Red if the form with the changed package's features is not first, if one that holds nothing more is asked for, or if
+    # one whose pairs no other holds is not.
+    assert over([], *on_app) == [("log", "team"), ("old",)], over([], *on_app)
+    assert over([on_app[("log", "team")]], ("log",), ("team",)) == [], "what is compiled anyway is asked for again"
+    # A package nothing depends on has no dependent to break. Red if its own forms are taken for one's.
+    assert widest(above, space, {key_of["app"]}, [engine], [], {}) == []
 
 
 def selftest() -> None:
@@ -2454,9 +2549,11 @@ def selftest() -> None:
     unlinted = MemoryTree(trees)
     assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)
     ours = GitTree(Path(__file__).resolve().parents[2], "HEAD")
-    # Red if a script of this tree says its lint in a way the reader does not follow.
-    lints = linted(ours, lane_graph.workspaces(ours))
-    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "conformance/patch-control" not in lints, lints
+    # Red if a script of this tree says its lint in a way the reader does not follow: it then answers every workspace,
+    # and with them one put beside this tree's that no script can name.
+    none = {"none/Cargo.toml": homes["a"].replace("pa", "of-no-lane"), "none/Cargo.lock": lock.format("of-no-lane")}
+    lints = linted(ours, {**lane_graph.workspaces(ours), **lane_graph.workspaces(MemoryTree(none))})
+    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "none" not in lints, lints
     # Red if a build script of this tree that states a cfg, or a word another reads, is one no form can be asked of. The
     # session core's was, from 2026-12-17 to 2026-12-25: 196 conditions of one landing were UNKNOWN, and it broke a form
     # no one compiled.
@@ -2962,6 +3059,12 @@ def selftest() -> None:
     one = Condition("w", False, frozenset({("id", "one")}))
     at = {c: n for n, c in enumerate([*many, one])}
     assert cover(bits(at, at), {x1: bits(many, at), x2: bits({one}, at)}, [], bits({one}, at)) == [(x2, 1), (x1, 3)]
+    widest_cases()
+    front = Report(ranked([(p1, 0), (x1, 4), (x2, 1), (y1, 0)], {p1}, {y1}, {x2}), {}, set(), [], {}, [], 9, ahead=1, above=2, apart=1)
+    assert [f for f, _ in front.forms] == [y1, x2, p1, x1] and "the first 1 the widest of the 2 its dependents" in front.lines()[0] \
+        and "the next 1 for the places that moved" in front.lines()[0], front.lines()
+    assert [x.split(": ")[0].split(", ")[-1] for x in front.lines(first=0) if x.startswith("# CUT ")][:2] \
+        == ["the widest of its dependents", "for a place that moved or a side left off"], front.lines(first=0)
     cut = Report([(p1, 0), (x1, 4), (y1, 3)], {}, set(), [], {}, [], 9)
     assert [r for r, _, _ in cut.part(first=2)] == [1, 2] and [r for r, _, _ in cut.part(after=2)] == [3]
     # A cut holds whatever stands past it, and names the forms of moved places it leaves out. Red if
@@ -3107,12 +3210,6 @@ def selftest() -> None:
                      "far/Cargo.toml": '[package]\nname = "far"\n', "far/src/lib.rs": ""}, {"sub": "1" * 40})
         beside = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
         assert {"far/Cargo.toml", "sub/**"} <= set(beside) and "far/**" not in beside, beside
-
-    # A verdict bx says something of is of the whole tree: red if it is kept by what the form was declared to read.
-    whole = types.SimpleNamespace(tree="t")
-    said_whole = {"exit": 0, "note": "it read w/tool/Cargo.toml, which its inputs do not name"}
-    assert judged_key(locked, "k", {"exit": 0, "note": ""}, whole) == judged_key(locked, "k", {"exit": 0}, whole) == "k"
-    assert judged_key(locked, "k", said_whole, whole) == tree_key(locked, whole) != "k"
 
     # The legs of the packages that use a changed one: the body of a module under a feature changed, and no name or cfg.
     held_at, core_at = "w/core/src/held.rs", "w/core/src/lib.rs"

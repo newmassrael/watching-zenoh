@@ -83,11 +83,11 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 | 3 | for each cell lost, a T8 design of its cause; none is known | per cell | the cell is won in a reading |
 | 4 | the six liveliness tests and the one regions test on the cooperative engine: a client behind a peer hears no token beyond it, and in scenario 7, two routers over each region of three peers, a peer hears one sample twice (`docs/z8-expected-coop.tsv`) | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
 | 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:315`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
-| 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | about 50 files, 16,000 lines out | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
+| 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | cut once in a rehearsal: 32 files, 7,054 lines out, and no form of the crate stopped compiling | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
 | 8 | done: the capability model is `deploy/wz-config.toml` alone, and the Rust API's use of `wz-capi-coop` is held to it | six files | `wz_config.py --check` |
-| 9 | `wz-capi-core` deleted | about 90 files, 42,000 lines out | A1 |
+| 9 | `wz-capi-core` deleted (3.12, `core-crate`) | 29 source files of 35,264 lines, and what names it in 143 files outside it | A1 |
 | 10 | read the Windows C ABI job of a Platform run on the tip: no `wz-capi-c` or `wz-capi-core` test the last run failed stands as it failed | the run, and a fix for each name it fails | A7 |
-| 11 | T9's rows, then `wz-runtime-tokio` | 3.11 | A2 |
+| 11 | T9's rows, then `wz-runtime-tokio`, in the order of 3.12 | 3.11, 3.12 | A2 |
 
 Steps 4, 5 and 10 wait on no other step.
 
@@ -242,7 +242,7 @@ yet are built by step T0, before any engine code moves.
 |---|---|---|---|---|
 | 1 | the QoS extension | `transport-qos`, `session-extqos` (`wz-runtime-tokio/Cargo.toml:835`, `:841`), named by `wz-capi-c` (`:451`) and `wz-zenoh` (`:162`) | `wz-runtime-coop/Cargo.toml:363` | `wz-capi-coop` names it nowhere; the negotiation and the priorities on a face row |
 | 2 | TLS | rustls (`src/lib.rs:2078`, `wz-runtime-tokio/Cargo.toml:1023`) and the certificate door (`tls-identity-make`, `:1030`; `wz-capi-c/Cargo.toml:252`) | Mbed TLS (`wz-capi-coop/Cargo.toml:633`, `wz-capi-pico/Cargo.toml:1414`) | zenoh-c's TLS keys on the cooperative channel, and the certificate door |
-| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:60-72`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:657-696`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build |
+| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:60-72`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:657-696`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build; `wz-zenoh`'s blocking wait inside a callback is done on it (3.8, after its table) |
 | 4 | the multicast group | `multicast_glue.rs` (7,141 lines, `lib.rs:1658`), `multicast-transport` (`wz-capi-core/Cargo.toml:258`) | `group` (`wz-capi-coop/Cargo.toml:587`), `group-host` (`:599`), `multicast-declarations` (`:621`) | U5-4 and U5-6 (`docs/design/advanced-group-kinds.md:467`, `:469`) |
 | 5 | the admin space of a router and of the Rust API (`@/<zid>/...`, read and write) | `lib.rs:750`, `adminspace-core` (`wz-runtime-tokio/Cargo.toml:278`), `adminspace-write` (`:559`), named by `wz-zenoh` (`:172` list) and `wz-rest` | pico's admin space (`wz-capi-pico/Cargo.toml:801`) and the MCU's (`wz-session-mcu`'s `adminspace-core`, `adminspace-fixed`), both over the neutral `wz-admin` | the router's rows; the write half is taken (`wz-capi-coop`'s `admin_space::config`, which zenoh-c's cooperative open declares) |
 | 6 | the advanced subscriber's Rust door | `src/advanced_subscriber.rs` (5,570 lines, `lib.rs:2428`) | `advanced` (`wz-capi-coop/Cargo.toml:245`), with `wz-ext-pubsub`'s engine host | the host bound to the core, U1 P2 (`docs/design/one-session-core.md:538`) |
@@ -392,10 +392,11 @@ changes: a get's row, a declaration's answer, the dial face's open, a close. The
 need no executor of wz's: they are executor-agnostic. The driver holds no rule.
 
 D4 of `docs/zenoh-api-on-the-engine.md:111-121` requires that a blocking wait inside a callback does not
-deadlock. With the partitioned pool of decision 4 the wait holds its own partition's thread, so it is
-met when the reply arrives on a face of another partition. A wait whose reply can only arrive on its
-own partition, and every wait in a build with one reader, is refused with a named error, as D4
-already requires.
+deadlock. With the partitioned pool of decision 4 the wait marks its owner blocked, whose other faces
+the other owners take, so it is met when the reply arrives on any other link. A get whose reply can
+only arrive on the callback's own link ends at its timeout, as upstream's does. A wait that would
+leave no owner, or no shared receive buffer, to read with, and every wait in a build with one
+reader, is refused with a named error, as D4 already requires.
 
 T7 started on form B: `wz-zenoh`'s `engine-coop` opened a session with the read task and the
 keep-alive thread `wz-capi-coop` runs beside it, and the API's futures are completed by callbacks
@@ -441,9 +442,9 @@ Its contract:
   delivery made from a thread that drives a single-threaded runtime (queue it to the receive
   runtime) is not applied in a turn: it would start the receive runtime's threads for a program
   that asked for none.
-- **D4.** A wait that blocks inside a callback (a receive, an iteration over a get's replies) is
-  refused by name, by the guard the read task's form has: only the turn the callback is inside
-  could end the wait.
+- **D4.** A wait that blocks inside a callback (a receive, an iteration over a get's replies) gives
+  what has arrived, and with nothing arrived is refused by name: only the turn the callback is
+  inside could end the wait.
 - **What is not refused.** A wait that blocks outside a callback on the thread the driver's task
   needs (the one thread of a single-threaded runtime): its reply can only come from a turn that
   thread cannot make. No executor can tell a task that blocks; the async forms (`recv_async`,
@@ -1173,16 +1174,17 @@ commit that pays it.
 | 25 | a multicast group session, and zenoh-ext's group | refused at the open | this lane | done: a session joins each UDP group its document listens on beside its unicast links, each member a multicast transport (`coop_engine::group`: `two_members_of_a_group_hear_each_others_puts_as_two_peers_over_a_link_do`, `a_member_is_a_multicast_transport_from_its_beacon_until_its_close` with `unstable`; a group to dial refused in upstream's words, and a listened group by name in a build without `transport_udp`); zenoh-ext's group (`zenoh_ext::group`) is the group the C ABIs join over the session's engine (`wz_ext_pubsub::group::HostedGroup`): `two_members_of_a_group_see_each_other_and_the_greater_id_leads`, `a_member_that_leaves_is_told_as_its_lease_running_out`, `a_member_or_a_group_named_by_a_wildcard_is_refused_in_upstreams_words` |
 | log-sink | the library's own log handed to a sink the program sets (`zext_log_set_callback`, `zext_log_set_level`) | not carried: the capability's ABIs are the core's and the pico ABI's (`deploy/wz-config.toml`), `wz-capi-core` carries its name alone, and `wz-capi-c` has no feature of it | a99e | closed by the coordinator's decision of 2026-12-07, not carried: the Windows build of the pico C ABI runs on the cooperative engine alone and the tokio engine is leaving; `the_tokio_engine_build_advertises_no_log_sink` (`crates/wz-capi-c/src/abi.rs`) |
 | client-lookup | a client that states no endpoint and scouts opens to the first node that answers, as upstream's `connect_first` does (`zenoh/src/net/runtime/orchestrator.rs` @ `if self.connect(&hello.zid, &hello.locators).await {`); a wz key, off by default, has the client look again once it loses that node, where upstream's does not | the session opens and dials nothing (`wz_capi_coop::scout::scouted` starts no scouting for a client); `wz-capi-c` holds a lookup of its own (`session/coop_engine.rs`, `mod lookup`) | ae8b | done: the lookup is the first dial of the dial role's walk in the engine (`wz_capi_coop::look_up`, `CoopConfig::dial_from`, `DialFrom::LookedUp`), its sockets of the ABI's platform (`LookupPort`) opened in a place of the session's arena as each look begins and let go of as it ends, so no build holds a scouting socket between looks and a look after the open takes no heap (`a_walk_that_looks_its_node_up_again_allocates_nothing`); each link to the node is dialled for its zid; `wz-capi-c`, the zenoh crate and the pico ABI each hand the engine a look and keep no lookup of their own; after a loss the walk looks again under the `lookup-after-loss` policy, on in the zenoh-pico original as its reopen scouts again, off in zenoh's and zenoh-c's (`a_client_looks_again_once_it_lost_its_node_under_the_policy`, `a_lost_node_is_looked_up_again_and_the_one_that_answers_then_opened_to`) |
-| quic-endpoint-material | a `quic/` endpoint's own certificate keys (`root_ca_certificate_*`, `listen_*`, `connect_*`, `enable_mtls`, `verify_name_on_connect`, `close_link_on_expiration`) | refused by the key (`endpoint_tails.rs`, `Reads::acted_on`), where the tokio arm and upstream read them (`io/zenoh-link-commons/src/quic/utils.rs` @ `let tls_server_client_auth: bool = match config.get(TLS_ENABLE_MTLS) {`); a `tls/` endpoint's are carried (`secure_material::endpoint_tls`) | the transfer lane | open; T7 waits on it |
+| quic-endpoint-material | a `quic/` endpoint's own certificate keys (`root_ca_certificate_*`, `listen_*`, `connect_*`, `enable_mtls`, `verify_name_on_connect`, `close_link_on_expiration`) | refused by the key (`endpoint_tails.rs`, `Reads::acted_on`), where the tokio arm and upstream read them (`io/zenoh-link-commons/src/quic/utils.rs` @ `let tls_server_client_auth: bool = match config.get(TLS_ENABLE_MTLS) {`); a `tls/` endpoint's are carried (`secure_material::endpoint_tls`) | the transfer lane | done: the open lays each endpoint's keys over the session's for `tls/` and `quic/` alike (`secure_material::endpoint_tls`), and a dial or a listener of `quic/` is made of its endpoint's (`wz_capi_coop::quic::HostQuic`), held over the public open by `a_secure_link_is_made_of_the_material_its_endpoint_states`, `an_endpoints_own_switches_are_its_links` and `an_endpoints_own_material_that_does_not_make_it_refuses_in_upstreams_words` |
 | quic-endpoint-tuning | a `quic/` endpoint's `initial_mtu`, `mtu_discovery_interval_secs` and `segmentation_offload` | refused by the key, where the tokio arm and upstream read them (`io/zenoh-link-commons/src/quic/utils.rs` @ `if let Some(v) = config.get(QUIC_INITIAL_MTU) {`) | the transfer lane | open; T7 waits on it |
 | endpoint-socket-place | `iface`, `bind` and `dscp` of a `tcp/`, `tls/` or `quic/` endpoint, `bind` and `dscp` of a `udp/` one | refused by the key, where the tokio arm and upstream's links read them; the keys, link by link, are the table of 3.10 | the C ABI lane | done under `link-socket-place` (3.10): `a_sessions_sockets_are_placed_as_its_endpoints_state` (`wz-zenoh`) and `the_sockets_of_a_link_are_placed_as_their_endpoints_state` (`wz-capi-c`) read a session's sockets back from the kernel, `a_quic_links_sockets_are_placed_as_their_endpoints_state` (`wz-capi-coop`) a `quic/` link's |
 | udp-reliable | a `udp/` endpoint that asks for reliability (`?rel=1`), QUIC with its protection off (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `LinkUnicastQuicUnsecure::connect(&endpoint).await`) | refused, and refused by this crate's tokio arm too: no feature of it turns on `transport-link-udp-reliable`, which the facade and the demo alone name | the C ABI lane, after endpoint-socket-place | open; T7 does not wait on it, T9 does: `wz-runtime-tokio` holds the one body |
 | quic-datagram | a `quic/` endpoint on datagrams (`?rel=0`), which upstream's default build carries (`transport_quic_datagram`) | the engine has the link (`wz-capi-coop/quic-datagram`) and no feature of this crate turned it on, where the tokio arm carries it in every build | this lane | done: `transport_quic_datagram` turns it on; `a_put_and_a_get_pass_over_a_quic_link_on_datagrams` |
-| callback-wait | a blocking wait inside a callback (a get's replies received in a subscriber's), which upstream's handlers refuse nowhere (`zenoh/src/api/handlers/fifo.rs` @ `self.0.recv().map_err(Into::into)`) and the tokio arm answers | refused by name, a reply that has already come among the rest; the owner pool has the mark a waiting callback needs (`OwnerPool::block_here`) and no door of this crate raises it | the get lane | open; T7 waits on it: section 1.3, row 3, and the three conditions below |
+| callback-wait | a blocking wait inside a callback (a get's replies received in a subscriber's), which upstream's handlers refuse nowhere (`zenoh/src/api/handlers/fifo.rs` @ `self.0.recv().map_err(Into::into)`) and the tokio arm answers | refused by name, a reply that has already come among the rest; the owner pool had the mark a waiting callback needs (`OwnerPool::block_here`) and no door of this crate raised it | the get lane | done: what has arrived is given, a wait marks its owner (`wz_capi_coop::mark_wait_in_callback`), and one that would leave none to read is refused with how many may wait (section 1.3, row 3, and after the three conditions below): `replies_waited_for_in_as_many_callbacks_as_there_are_workers_and_one_more_arrive`, `a_reply_waited_for_in_its_own_links_callback_ends_at_the_gets_timeout`, `the_callback_that_would_hold_the_last_receive_buffer_is_refused_its_wait` |
 
 The row `callback-wait` is section 1.3, row 3 (the per-face drive, carried by the bounded
-callback pool of section 6, decision 4), one piece of work for both C ABIs and `wz-zenoh`. Today one read task calls every callback, and a
-wait inside a callback is refused (`refuse_a_wait_in_a_callback`). Upstream calls callbacks on
+callback pool of section 6, decision 4), one piece of work for both C ABIs and
+`wz-zenoh`. It is done on `wz-zenoh` (`coop_engine`, `callback-waits`), and what a wait inside a
+callback answers is listed after the three conditions below. Upstream calls callbacks on
 two receive workers (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). Its
 query timeout runs on another runtime, and it answers its own queryables on the caller's thread.
 Agreed with the owners of 4.1 and 4.4, the pool's readers are taken from the owner pool of 4.4
@@ -1203,6 +1205,28 @@ reads with `READ_TEAM` readers on the leaders' seat. Three conditions hold:
   detached (`undeclare_entity_detached`), and `wait_callbacks` waits on the entity's sync group.
   The test is `an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks`.
   Its control waits with `wait_callbacks`.
+
+What a blocking receive inside a callback answers (`wait_for`, `wz_capi_coop::mark_wait_in_callback`):
+
+- What has arrived is given at once, wherever the call is made.
+- With nothing arrived, a callback on an owner of the pool marks that owner and waits. The other
+  owners take its other faces, and the worker of the receive runtime it runs on is replaced
+  (`tokio::task::block_in_place`), so more callbacks may wait at once than upstream's two workers.
+- A get whose replies only the callback's own link brings ends at its timeout with the timeout reply.
+  Upstream's does the same, because its timeout runs on another runtime than its receive
+  (`zenoh/src/api/session.rs` @
+  `tracing::debug!("Timeout on query {}! Send error and close.", qid);`). It does not hang.
+- A wait that would block the last owner is refused by name with how many may wait. So a pool of
+  one owner refuses every one.
+- A wait that would hold the last receive buffer the session's links share is refused the same way.
+  The number is the build's limit, one less than its buffers. Upstream's callbacks past its two
+  workers would all wait for their timeouts.
+- A callback in a turn no owner makes (a driver of the program's, the keep-alives', the seat's of a
+  link whose reading stopped for room) is refused by name.
+
+A get goes to the peers that may answer it (`get-asks-answerers`), as upstream's route does
+(`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`). Asked of every face, it
+would wait for the Final of the peer whose own callback is waiting, until its timeout.
 
 A get's deadline does not wait for the read either. The keep-alive turn beside the read ends
 every get whose deadline has passed (`lease_turn`, as upstream's
@@ -1378,6 +1402,7 @@ is opened.
 | `dscp` | tcp, tls, udp, quic | written to `IP_TOS` or `IPV6_TCLASS` by the address's family | refused | **applied**, dial and listen, by the step after r4 | none: a host without the option for the family warns and goes on, as upstream does |
 | `initial_mtu`, `mtu_discovery_interval_secs`, `segmentation_offload` | the QUIC family | quinn's `TransportConfig` | refused (`quic_carriage`) | refused | the QUIC lane's: they configure the connection of `wz-link-quic`, not a socket |
 | a kind's `so_rcvbuf`, `so_sndbuf` (`transport/link/tcp`, `transport/link/tls`) | the kind's inspector, under every endpoint | `LinkDefaults`, set by the demo alone | read, applied nowhere | **applied** under every `tcp/` and `tls/` endpoint, on both engines' opens | none |
+| an endpoint's own TLS keys: `root_ca_certificate_*`, `listen_*`, `connect_*`, `enable_mtls`, `verify_name_on_connect`, `close_link_on_expiration` | tls, quic and quic-datagram, a dial and a listener each its own of them (`io/zenoh-link-commons/src/tls.rs` @ `pub const TLS_ROOT_CA_CERTIFICATE_FILE: &str = "root_ca_certificate_file";`) | applied (`LinkTlsMaterial`) | applied on `tls/` alone | **applied** on each: the open lays them over the session's (`wz-open-plan/src/open_plan.rs` @ `fn link_reads(`), and a dial or a listener of `quic/` is made of its endpoint's (`wz-capi-coop/src/quic.rs` @ `impl QuicMaterial for HostQuic`) | none |
 | a kind's `close_link_on_expiration` (tls, quic, quic-datagram) | the kinds' inspectors | `LinkDefaults`, set by the demo alone | read, applied nowhere | unchanged | not a socket key: the secure channel's, a row of its own |
 | a kind's `file_mask` (unixpipe) | the kind's inspector | `LinkDefaults`, set by the demo alone | the endpoint's own `#file_mask` is read (`locator_text`); the kind's is applied nowhere | unchanged | not a socket key: the unixpipe link's, a row of its own |
 
@@ -1510,8 +1535,8 @@ uses. Every other row starts now.
 | demo-run-admin | `--config-queryable` as the document's `adminspace` | done: `--config-queryable` enables `adminspace` under the permits `--no-admin-read` and `--config-write-permit` state, `--metadata` as `metadata` (`admin_members`); on the cooperative engine the listening run hosts it too, so neither `main` nor the `--config` expansion withholds it there (`single_session_admin_refusal`) | no |
 | demo-run-observers | `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` over wz's declaration watch (`wz::ext::declaration_watch`, the zenoh crate's `declaration-watch`): upstream's API tells none of it, a liveliness subscriber naming a token's key alone, a matching listener whether anything matches, the admin space what a node holds when asked (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("subscriber", "**", subscribers_data);`) | done: each flag declares a watch of its kind and logs the tokio run's lines with the id the peer declared under, a loss of events in a line of its own (`coop_demo.rs`, `declare_observers`); the watch is the port's (`SessionApi::declare_decl_watch`) on both engines | no |
 | demo-run-discovery | `--scout`, alone and with `--reconnect`, stated as the configuration's `scouting/multicast` and `scouting/timeout`, in place of the tokio scouting that finds its locator today (`resolve_scouted_locator`); `--scout-listen` (`scouting/multicast/listen`) | done: `--scout` states no endpoint, scouting on the flags' socket and `scouting/timeout`, and with `--reconnect` the `lookup-after-loss` policy (`coop_demo.rs`, `Lookup`); `--scout-listen` states the socket a client answers on (`scouting_members`) | no |
-| demo-run-gateway-south | `--gateway-south` on the cooperative run | the region partition has no cooperative design yet | no |
-| demo-run-group | `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers`, and the sessions mode's `group_member`, `group_view`, group transport and `access` | 3.8 row 25, the multicast group lane's | no |
+| demo-run-gateway-south | `--gateway-south` on the cooperative run | nothing: the cooperative router places its south by the document's `gateway/south` (`crates/wz-capi-coop/src/open_plan.rs` @ `south: plan.gateway_south,`), so the flag is that key | no |
+| demo-run-group | `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers`, and the sessions mode's `group_member`, `group_view`, group transport and `access` | nothing: 3.8 row 25 is done, and the engine declares under the aggregates of its plan (`crates/wz-capi-coop/src/engine.rs` @ `mod aggregation;`) | no |
 | demo-sessions-schemes | the sessions mode reads the schemes the zenoh crate's links carry (`tls`, `quic`, `unixsock-stream`, `vsock` beside `tcp` and `udp`) off `zenoh::FEATURES` (`sessions.rs`, `coop_schemes`) | done: `coop_schemes` reads every link the zenoh crate carries off `zenoh::FEATURES`, `tls`, `quic`, `ws`, `serial`, `unixpipe`, `unixsock-stream` and `vsock` beside `tcp` and `udp`, and the demo's link keys turn them on | no |
 | demo-legs-coop | the demo's E-layer legs of the single-session run and of `--sessions` in a `--coop-engine` form, the condition that deletes each tokio run | the rows above that a leg's flags need | no |
 | demo-peer-modes | `--peer` and `--client-node` on the cooperative engine | in part: `--coop-engine` beside either runs one zenoh session of the node's role, listening on every endpoint of its list and dialling every `--connect` one, with `--zid`, `--publish`, `--subscribe`, `--unsubscribe-after-data`, the carried tuning, `--timestamping` and the connect phase (`coop_mesh.rs`); every other flag of the tokio mesh is refused by name (`UNCARRIED_FLAGS`, the start window's two, `--peer-mode linkstate`), each the rest of this row | no |
@@ -1543,6 +1568,57 @@ run checks the certificate of every `tls/` and `quic/` link it dials against the
 `verify_name_on_connect`, so it checks the endpoint's own host, as upstream's link does. A TLS
 flag and its QUIC twin fill one key of that block, as the `--config` expansion reads them, so two
 that name two files are refused.
+
+### 3.12 After T7: what is left of the tokio engine, and the order it goes in
+
+Read on `a56fa1f4c4a`, 2026-12-25. Lines are those of the `.rs` files as they stand, their comments
+and tests with them; a test is a function the harness runs. A row deletes a body only when nothing asks for it any
+more, so the order is that of the dependents: the C core, the demo's runs, the facade, the crate.
+
+**What stands.**
+
+| what | files | lines | tests | who still asks for it |
+|---|---:|---:|---:|---|
+| `wz-capi-core` | 29 | 35,264 | 264 | `zenoh`, until T7 |
+| `wz-runtime-tokio`, sources | 134 | 160,640 | 1,985 with the row below | `zenoh` and `wz-capi-core` until T7; `wz`, the test support |
+| `wz-runtime-tokio`, `tests/` | 59 | 27,591 | | 286 commands of `scripts/run-ci.sh` name the crate |
+| `wz-runtime-tokio-test-support` | 3 | 934 | 5 | the demo and the two crates above, for their tests |
+| the demo's tokio runs, `crates/wz-ap-demo/src/runner.rs` | 1 | 10,997 | 31 | the demo, whose manifest turns the facade's `runtime-tokio` on in every form |
+| `wz-footprint-probe` | 2 | 319 | 0 | Layer F |
+
+**T8 moves no code.** The router is on its pool of owners. What T8 owes is the reading of the five open
+cells of 3.9 row 2, and it holds one deletion, `compare-tools` below. Every other row can start without it.
+
+**The rows, in the order they land.** Each lands alone.
+
+| row | what goes | size | waits on |
+|---|---|---|---|
+| core-twins | nothing yet: for each of the 264 tests of `wz-capi-core`, the test of `wz-capi-coop` that holds the same promise, shown red once by a mutant, or a new one | 102 in `faces.rs`, 58 in `drive.rs`, 45 in `open_plan.rs`, 59 in 15 others | nothing |
+| core-crate | `wz-capi-core`, its clippy leg, its rows of `scripts/lib/lanes.toml` and of `deploy/tokio_exit_ratchet.json`; what names it in prose is rewritten or goes | 35,264 lines; 143 files outside name it, 70 of them under `docs/` | T7, core-twins |
+| demo-storage-run | `run_storage_host` (907 lines) and, in the runtime, the storage services and `plugins_config.rs` (4,574) | 10 integration files, 42 tests, name `--storage-host` | the flags the cooperative host refuses having a document key a leg can state (demo-storage-host) |
+| demo-single-run | `run_demo` (848), `install_session_handles` (649), the sessions mode's tokio half (`sessions_run.rs`, `sessions_driver/port.rs`) | the single run is the one without a mode flag; 5 files, 25 tests, name `--sessions` | demo-run-gateway-south, demo-run-group, demo-legs-coop |
+| demo-peer-run | `run_peer_until` (1,913) and, with the row below, the accept loop, the face pump, the peers' board of dials and the forwarder (12,510 in the runtime) | 60 integration files, 193 tests, name `--peer`; the 52 flags of `UNCARRIED_FLAGS` first, most of them a key of the document the single run already writes | demo-peer-modes, and the two questions below |
+| demo-router-run | `run_router_hat_until` (1,921) and `--router`; `OTHER_RUN_MODES` empties, and `--coop-engine` has nothing left to choose | 40 files, 184 tests, name `--router-hat`; 11 files, 31 tests, name `--router` | demo-router-modes: a cooperative router run beside it first |
+| probe | the probe's calls onto `wz::capi_coop`, Layer F's baseline read again in the same commit | 319 lines, one baseline | nothing |
+| facade | `wz/runtime-tokio`, `wz/runtime-tokio-uring`, every `wz-runtime-tokio?/` forward of the facade, and the three refusals `deploy/crate_layers.toml` accepts as paid by this exit; `preset-ap-client`, `preset-ap-full`, `preset-ap-router`, `preset-zenoh-cpp` and `domain-runtime` name the cooperative engine | one manifest, one `lib.rs` | the four demo rows, probe |
+| runtime-twins | nothing yet: the same reading as core-twins, for `wz-runtime-tokio` | 1,985 tests, of which 484 in `session/tests.rs`, 161 in `session_glue.rs`, 92 in `writer_queue.rs` | nothing |
+| runtime-crate | `wz-runtime-tokio` and its test support, with the 286 commands and the recorded rows that run them (1,425 in `deploy/test-sets`) | 189,165 lines; 442 files outside name it | core-crate, facade, runtime-twins |
+| compare-tools | the engine pair: `scripts/lib/engine_swap_perf_gate.py`, `deploy/engine_swap_perf.json`, `deploy/router-engines.json`, the set `router-engines` of `bx.toml` and the engine form of `scripts/host-bench/ap_matrix.py` | the tools alone | every open cell of A5 read (T8, 3.9 row 2; the Rust API's four) |
+
+- **Start now, side by side:** core-twins, runtime-twins, probe, demo-storage-run, the two
+  `demo-run-` rows, and the cooperative forms demo-peer-modes and demo-router-modes ask for. None waits on T7.
+- **The twins are the long part.** The deletions are one commit each; the 2,249 tests are read one by one, and
+  a pair is a pair by what it asserts, not by its name.
+- **The runtime goes whole.** Its modules are public to the facade, so a module whose last caller is one of
+  the demo's runs can go with that run, and what is left goes at runtime-crate.
+- `crates/wz-driver-tokio` stays: it is the driver of 2.5 and depends on no crate of this table.
+
+**Two capabilities are wz's own and run on the tokio engine alone.** Neither may go before the owner says so:
+
+| capability | where it is asked | upstream | on the cooperative engine |
+|---|---|---|---|
+| the link-state mode of a peer: peers that route for one another over links that do not join them all | `--peer-mode linkstate` | no effect: the key is read and ignored (`commons/zenoh-config/src/lib.rs` @ `please remove them from your configuration`) | refused by name (`crates/wz-ap-demo/src/coop_mesh.rs` @ `pub(crate) fn refused(&self) -> Vec<String> {`) |
+| the lifecycle queries: closing and opening a session of a node by a query, under grants | `--session-lifecycle`, `--node-declaration`; `session-close-ingress` | none | the router's face answers as a target (`crates/wz-capi-coop/src/engine/router_role.rs` @ `wz_session_core::lifecycle_query::SessionTarget for CoopFace<L, C, Abi>`), and no node of that engine hosts the queries |
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 
@@ -1677,8 +1753,9 @@ to it.
      per-face drive held its own face only (`docs/parallel-faces-design.md:60-72`). The contract test
      (`docs/parallel-faces-design.md` section 6: two peers' first callbacks wait for each other) holds on the cooperative build only when those peers are in two partitions;
      T4 restates the test to the partitioned contract in the commit that builds the pool.
-   - D4's blocking wait inside a callback is met when the reply arrives on another partition and
-     refused with a named error otherwise (2.3).
+   - D4's blocking wait inside a callback is met when the reply arrives on another link, and ends at
+     the get's timeout when only the callback's own link could bring it. It is refused with a named
+     error where it would take the last owner or the last shared receive buffer (3.8).
    - Width (2026-12-07): max(the CPUs, 2) where nothing is named, a named width as it is, because
      upstream's receive runtime has two workers on any host, one CPU included; read-team presets only,
      an MCU's and pico's have no pool.

@@ -7653,6 +7653,68 @@ mod tests {
             assert!(error.to_string().contains("Query was cancelled"));
         }
 
+        /// Decision D4, the half that waits for a get: a callback may ask a get and wait for its
+        /// replies, in a subscriber's, in a queryable's and in the callback of a get.
+        #[test]
+        fn a_callback_may_ask_a_get_and_wait_for_its_replies() {
+            let session = open(peer("a1b2d8")).wait().expect("opens");
+            let _deep = session
+                .declare_queryable("demo/d4/deep")
+                .callback(|query| query.reply("demo/d4/deep", "deep").wait().expect("replies"))
+                .wait()
+                .expect("declares");
+            let in_queryable = session.clone();
+            let _middle = session
+                .declare_queryable("demo/d4/middle")
+                .callback(move |query| {
+                    let replies = in_queryable.get("demo/d4/deep").wait().expect("asks");
+                    for reply in answers(&replies) {
+                        let sample = reply.into_result().expect("a sample");
+                        query
+                            .reply("demo/d4/middle", sample.payload().clone())
+                            .wait()
+                            .expect("replies");
+                    }
+                })
+                .wait()
+                .expect("declares");
+            let (done_tx, done) = mpsc::channel::<ZResult<Vec<String>>>();
+            let in_subscriber = session.clone();
+            let _outer = session
+                .declare_subscriber("demo/d4/trigger")
+                .callback(move |_| {
+                    let outcome = (|| -> ZResult<Vec<String>> {
+                        let replies = in_subscriber.get("demo/d4/middle").wait()?;
+                        Ok(lines(&answers(&replies)))
+                    })();
+                    done_tx.send(outcome).expect("the test is listening");
+                })
+                .wait()
+                .expect("declares");
+            let publisher = session.clone();
+            std::thread::spawn(move || publisher.put("demo/d4/trigger", "v").wait());
+            let from_subscriber = done
+                .recv_timeout(WAIT)
+                .expect("the callback asked and came back")
+                .expect("the get worked");
+            assert_eq!(
+                from_subscriber,
+                ["demo/d4/middle Put deep zenoh/bytes None Data Block false"]
+            );
+            // The callback of a get asks another get and waits for it.
+            let in_reply = session.clone();
+            let (nested_tx, nested) = mpsc::channel::<usize>();
+            session
+                .get("demo/d4/deep")
+                .callback(move |_| {
+                    let replies = in_reply.get("demo/d4/middle").wait().expect("asks");
+                    nested_tx.send(answers(&replies).len()).expect("listening");
+                })
+                .wait()
+                .expect("asks");
+            assert_eq!(nested.recv_timeout(WAIT), Ok(1));
+        }
+
         #[test]
         fn a_querier_asks_with_the_settings_it_was_declared_with_and_says_them() {
             let session = open(peer("a1b2e3")).wait().expect("opens");
