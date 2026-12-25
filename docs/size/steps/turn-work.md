@@ -179,7 +179,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-11 | a declared token's key is composed in the room that hands it out (section 8.2) | the room of a key in the frame of `read_token_view` | 256 B of stack **E** | not made here: main has it, made by the step that reads a peer's declaration (`6eccb9562eb`) |
 | ST-RX3-12 | a tick that ended silent owes its KeepAlive, and the one send of a turn pays it (section 8.1) | the second send of a KeepAlive in `read_due`, and the second ask of a held link in one turn | the 80 of nostd | made |
 | ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 1,396 instructions a message on two keys in turn with sixteen subscriptions **M** | made |
-| ST-RX3-14 | a key's facts are read where a row's answer asks for them (section 9.6) | the facts read as each message's fan is made, and the depth of the key asked before the match | 143 instructions a message on a planned key and 179 on a new one a wildcard meets **M** at main | made |
+| ST-RX3-14 | a key's facts are read where a row's answer asks for them (section 9.6) | the facts read as each message's fan and each query's pin is made, the depth of the key asked before the match, and the match of two keys handed both keys' facts | 143 instructions a message on a planned key and 179 on a new one a wildcard meets **M** at main | made |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | dropped: no lost cell is shown to move by it |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -612,8 +612,8 @@ made: 143 instructions on a planned key and 179 on a new one **M**, whether a ro
 the key's text, one that holds a wildcard, and a row a plan names answer without them. The fan now keeps the key as the table of
 the plain receive does (`AskedKey`), and a message, a query and the verdict of an own subscriber match by that one rule: the one
 that was handed both keys' facts is deleted. A key past the matcher's depth is no case of the fan's any more: the match answers
-for it. With the message moved alone the step grew the images by 80, 32 and 80 (nostd, api, pdef) **M**, a query's rule standing
-beside the message's in `PinReach::reaches`.
+for it. Each kind of walk in `PinReach::reaches` says who hears it and names its key, and the one match is asked after them, a
+token's by the rule of the rest. The images are 32, 80 and 128 smaller (nostd, pdef, api) **M**, RAM the same.
 
 **What a new key pays**, a key no plan holds, both builds **M**: the match of the two keys 451 (`keyexpr_walk`), 218
 (`chunk_relate`) and 214 (`relate`), the key's facts 179, and the check of its text 98. That case loses by 48 in one thread and by
