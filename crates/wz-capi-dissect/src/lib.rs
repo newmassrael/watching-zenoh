@@ -14627,7 +14627,7 @@ mod tests {
                 .expect("the window answers");
             assert!(
                 doc.contains(&format!(
-                    "\"window\":{{\"after_seq\":{after},\"through_seq\":{},\"rows_trimmed\":0}}",
+                    "\"window\":{{\"after_seq\":{after},\"through_seq\":{},\"rows_trimmed\":0,",
                     after + 1
                 )),
                 "a window of one number ends one past its cursor: {doc}"
@@ -14648,7 +14648,7 @@ mod tests {
             .expect("a window past the end answers");
         assert!(
             past.contains(&format!(
-                "\"window\":{{\"after_seq\":{last},\"through_seq\":{last},\"rows_trimmed\":0}}"
+                "\"window\":{{\"after_seq\":{last},\"through_seq\":{last},\"rows_trimmed\":0,"
             )),
             "a window never passes the last number issued: {past}"
         );
@@ -25799,6 +25799,38 @@ mod tests {
             one_second > one_first,
             "with one memory the second round begins the planes again"
         );
+    }
+
+    /// Two readers of the values door, each its own paths and cursor: with a walk
+    /// for each the second round goes on, and with one it begins again and says so.
+    #[test]
+    fn two_selector_memories_stop_alternating_value_readers_from_beginning_again() {
+        let pcap = capture_declaring_many(&[
+            (5, br#"{"temp":1,"unit":"C"}"#.as_slice()),
+            (5, br#"{"temp":2,"unit":"C"}"#.as_slice()),
+        ]);
+        let rules = "demo/sensor=json";
+        for (n, went_on) in [(2, true), (1, false)] {
+            let h = replayed(&pcap);
+            assert_eq!(selector_memories_door(h, n), (WZ_DISSECT_OK, n));
+            let ask = |paths, after| call_field_values(h, rules, "", paths, after);
+            let first = ask("$.temp", 0);
+            assert!(first.contains("\"continued\":false}"), "{first}");
+            let last = json_count(&first, "through_seq") as u64;
+            // Ahead of the reader that follows, which is behind by one row.
+            let _ = ask("$.temp", last);
+            let behind = ask("$.unit", last - 1);
+            assert_eq!(values_records(&behind).matches("\"seq\":").count(), 1);
+            let _ = ask("$.temp", last);
+            let again = ask("$.unit", last - 1);
+            assert_eq!(
+                again.contains("\"continued\":true}"),
+                went_on,
+                "{n} walks: {again}"
+            );
+            assert_eq!(values_records(&again), values_records(&behind));
+            unsafe { wz_dissect_live_close(h) };
+        }
     }
 
     /// `wz_dissect_pcap_frame_bytes` the way C calls it. The buffer is filled

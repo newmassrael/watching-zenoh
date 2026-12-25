@@ -104,7 +104,7 @@ fn each_record_writes_the_typed_values_of_the_asked_paths_only() {
     assert!(doc.starts_with(&alloc::format!("{{{head}")), "{doc}");
     assert!(
         doc.contains(
-            "\"window\":{\"after_seq\":0,\"through_seq\":2,\"rows_trimmed\":null},\"paths\":[\"1\",\"3\"],\"records\":["
+            "\"window\":{\"after_seq\":0,\"through_seq\":2,\"rows_trimmed\":null,\"continued\":false},\"paths\":[\"1\",\"3\"],\"records\":["
         ),
         "{doc}"
     );
