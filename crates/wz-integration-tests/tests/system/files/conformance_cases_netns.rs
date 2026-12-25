@@ -184,6 +184,9 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-OPEN-1 pass pass",
             "TP-EXT-1 pass pass",
             "TP-EXT-2 pass pass",
+            "TP-SN-1 pass pass",
+            "TP-FRAG-1 pass pass",
+            "TP-KE-1 pass pass",
         ],
     );
 }
@@ -211,6 +214,9 @@ fn the_test_cases_on_zenoh_and_on_wz_and_its_zenoh_c_library() {
             "TP-OPEN-1 pass pass pass",
             "TP-EXT-1 pass pass pass",
             "TP-EXT-2 pass pass pass",
+            "TP-SN-1 pass pass pass",
+            "TP-FRAG-1 pass pass pass",
+            "TP-KE-1 pass pass pass",
         ],
     );
 }
