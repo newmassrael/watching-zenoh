@@ -1415,6 +1415,105 @@ mod models {
         });
     }
 
+    /// What the callback that writes while its session closes shares with the program.
+    struct Writing {
+        session: *const z_owned_session_t,
+        publisher: z_owned_publisher_t,
+        /// The callback runs, and the close is the program's next call.
+        entered: AtomicBool,
+        closing: AtomicBool,
+        /// What the session's put and the publisher's put the callback made answered.
+        codes: Mutex<Option<(ZResult, ZResult)>>,
+    }
+
+    /// The first sample's call waits until the program is about to close the session, puts until a
+    /// put is refused, then puts through the publisher once.
+    unsafe extern "C" fn on_write_until_refused(
+        _sample: *const z_loaned_sample_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the context the test made, leaked, whose session and publisher outlive the
+        // subscriber.
+        unsafe {
+            let writing = &*context.cast::<Writing>();
+            if writing.entered.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            until(|| writing.closing.load(Ordering::SeqCst));
+            let mut put = Z_OK;
+            until(|| {
+                put = put_with(&*writing.session, c"closing/w", c"w", None);
+                put != Z_OK
+            });
+            let mut bytes = std::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut bytes, c"p".as_ptr()), Z_OK);
+            let published = z_publisher_put(
+                z_publisher_loan(&writing.publisher),
+                z_bytes_move(&mut bytes),
+                std::ptr::null(),
+            );
+            *writing.codes.lock() = Some((put, published));
+        }
+    }
+
+    /// A session's put and a publisher's put made once the session's close has begun are refused
+    /// as on the closed session, though the close still waits for the read task, whose callback
+    /// makes them, before it marks the session closed, in every schedule of the close against the
+    /// callback. The CONTROL is the session's put before the close, sent. Turned red by a door that
+    /// reads the session closed only once its close has ended (`life_refusal` reading
+    /// `Session::is_closed`), which sends a callback's put on the link the close has not ended.
+    #[test]
+    fn a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session() {
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; the context is
+            // leaked, and the session and its publisher outlive the subscriber that reads them.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let mut dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                let writing: &'static mut Writing = Box::leak(Box::new(Writing {
+                    session: &dialler,
+                    publisher: publisher_on(&dialler, c"closing/p"),
+                    entered: AtomicBool::new(false),
+                    closing: AtomicBool::new(false),
+                    codes: Mutex::new(None),
+                }));
+                let context = core::ptr::from_mut(writing);
+                let writing = &*context;
+                let mut subscriber = subscriber_on(
+                    &dialler,
+                    c"closing/a",
+                    on_write_until_refused,
+                    context.cast(),
+                );
+                assert_eq!(
+                    put_with(&dialler, c"closing/w", c"w", None),
+                    Z_OK,
+                    "CONTROL: a put before the close"
+                );
+                assert!(
+                    until(|| {
+                        put(&listener, c"closing/a", c"a");
+                        writing.entered.load(Ordering::SeqCst)
+                    }),
+                    "CONTROL: the callback was not called"
+                );
+                writing.closing.store(true, Ordering::SeqCst);
+                let closed = z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
+                assert_eq!(closed, Z_OK);
+                assert_eq!(
+                    *writing.codes.lock(),
+                    Some((Z_ERR_SESSION_CLOSED, Z_ERR_SESSION_CLOSED)),
+                    "the session's put and the publisher's put once the close began"
+                );
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                z_publisher_drop(z_publisher_move(&mut (*context).publisher));
+                z_session_drop(z_session_move(&mut dialler));
+                close(listener);
+            }
+        });
+    }
+
     /// An open whose peer takes the connection and never says a word, and one whose peer never takes
     /// it, each fail when the time an open gives an endpoint (`PICO_CONNECT_TIMEOUT_MS`) has passed
     /// on the model's clock and not before: the first with the code of a read nobody answered in
