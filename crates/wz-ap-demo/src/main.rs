@@ -1804,7 +1804,7 @@ fn demo_main() -> ExitCode {
     // defect and kept the rejection for a NARROWER, purely local reason —
     // session_open had one entrypoint per MODE and none staged both offers — and
     // named widening it as the next slice. That slice is y435:
-    // `initiate_and_open_session_with_offer` takes the SET, so both flags now
+    // `initiate_and_open_session_with_staging` takes the SET, so both flags now
     // compose here exactly as they do upstream, and `runner::initiator_offer`
     // builds the offer.
     let lowlatency = rest.iter().any(|a| a == "--lowlatency");
