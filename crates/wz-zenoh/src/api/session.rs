@@ -11251,9 +11251,6 @@ mod tests {
 
         /// Decision D4, the half that waits for a get: a callback may ask a get and wait for its
         /// replies, in a subscriber's, in a queryable's and in the callback of a get.
-        // The cooperative engine refuses a blocking wait inside its callback by name instead
-        // (`coop_engine::tests::a_blocking_wait_inside_a_callback_is_refused_by_name`).
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_callback_may_ask_a_get_and_wait_for_its_replies() {
             let session = open(peer("a1b2d8")).wait().expect("opens");
