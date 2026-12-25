@@ -37,7 +37,7 @@ what the lane always did.
 
 THE TARGETS. The same sets are the configurations the lanes that build a crate's TARGETS use: Layer
 C1bf and pre-push gate 7 clippy each one, the reduced points clippy each one without a feature, and
-the test census of `nondefault-tests-gate.sh` lists the tests each one builds. A set builds every
+the census `nondefault-tests-census.sh` lists the tests each one builds. A set builds every
 target unless it declares `clippy-targets`, a list of cargo target selectors. That is for a set
 whose test targets cannot be built on its own configuration: a dev-dependency follows its own
 features and not the crate's, or the tests name the heap the set gives up. The manifest says why

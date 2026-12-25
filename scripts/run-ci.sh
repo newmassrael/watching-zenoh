@@ -6372,7 +6372,7 @@ layer_c0_test_discipline() {
     # are named by no guarded `--lib` filter, and the number is meaningless
     # because `--workspace` runs them. The hazard its two finds actually shared
     # is "runs in NO lane", and that splits: feature-only-reachable tests are
-    # already covered by `nondefault-tests-gate.sh --census` (derived
+    # already covered by `nondefault-tests-census.sh --census` (derived
     # population, leg-or-SKIPS, 11 crates / 2568 tests), and default-reachable
     # ones by this `--workspace` call — except for what it excludes. This is
     # that corner.
@@ -14845,7 +14845,7 @@ _c1cn_stand_in_build() {
 # changed-crate filter cannot see a crate broken by a change elsewhere.
 layer_c1cn_nondefault_features() {
     # Hosted CI shards the census (WZ_CENSUS_SHARD of WZ_CENSUS_SHARDS, see the
-    # census in nondefault-tests-gate.sh); with the layer unsplit, the two builds
+    # census, nondefault-tests-census.sh); with the layer unsplit, the two builds
     # that are not the census run once, in the LAST shard, and every shard runs
     # its slice of the census. Unset means unsharded, which is shard 0 of 1 and so
     # the last.
@@ -14869,7 +14869,7 @@ layer_c1cn_nondefault_features() {
         census) ;;
         builds) _shard0=1; _census=0 ;;
         join)
-            bash scripts/lib/nondefault-tests-gate.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
+            bash scripts/lib/nondefault-tests-census.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
             return 0
             ;;
         *)
@@ -14896,7 +14896,7 @@ layer_c1cn_nondefault_features() {
     # table does -- so this line is now the thing that keeps it closed, not a
     # report on how open it is.
     if [[ $_census -eq 1 ]]; then
-        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-gate.sh --census
+        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-census.sh --census
     fi
     # R3335 -- the BUILD half of the domain bundles: the census reads their
     # names, and nothing built one until this line.
@@ -14915,7 +14915,7 @@ layer_c1cn_nondefault_features() {
 layer_c1i_cargo_test_scouting() {
     # The classifier's own six unit tests are NOT here: they live in
     # `wz-session-core` behind `codec-scout` / `codec-hello`, and
-    # `nondefault-tests-gate.sh --census` reports that crate 1333/1333 run by a
+    # `nondefault-tests-census.sh --census` reports that crate 1333/1333 run by a
     # leg — its `wz-session-core` row is `hook`-scoped and already carries both
     # codecs, so pre-push runs them. That was ASKED of the census rather than
     # worked out by hand, which is the point of having it.

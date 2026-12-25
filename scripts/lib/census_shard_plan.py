@@ -12,7 +12,7 @@ which test legs a hosted Layer C1bnl shard runs, and which cases a hosted Layer 
 
 ## Why this exists
 
-The census of `nondefault-tests-gate.sh --census` lists every member twice and is the whole
+The census of `nondefault-tests-census.sh --census` lists every member twice and is the whole
 clock of a C1cn census job. It used to take the members whose position in the member list is
 congruent to the shard number. Run 44778189472 measured what that does: the 44 members cost
 2,389 s together, and five of them cost 1,483 s (wz-runtime-tokio 569, wz-capi-pico 348,
@@ -46,7 +46,7 @@ cancelled at the 1800 s timeout after 1,625 s and 1,584 s of census with its leg
 No weight splits a member, so the census is dealt in UNITS (`--units`): a member's population
 (its listings at default features and with every feature) and each group of its legs that name
 one feature set, which build once and so stay in one shard. Each shard lists its units and writes
-them out; the verdict (`nondefault-tests-gate.sh --census-join`) reads every shard's units and
+them out; the verdict (`nondefault-tests-census.sh --census-join`) reads every shard's units and
 judges each member whole.
 
 A unit weighs the sum of its keys' rows: `<crate>:population` for a population, each leg's key
@@ -148,7 +148,7 @@ POPULATION = ":population"
 
 
 def read_units(text: str) -> list[tuple[str, str, list[str]]]:
-    """`<unit> <crate> <key>...` lines, as `nondefault-tests-gate.sh` prints the census's units."""
+    """`<unit> <crate> <key>...` lines, as `nondefault-tests-census.sh` prints the census's units."""
     units: list[tuple[str, str, list[str]]] = []
     seen_units: set[str] = set()
     seen_keys: set[str] = set()
