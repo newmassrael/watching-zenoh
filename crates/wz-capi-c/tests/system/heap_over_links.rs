@@ -6,9 +6,13 @@
 //!
 //! What a session allocates for its operations is read in the simulated world
 //! (`src/heap_after_open.rs`), whose links are none of the host's; here a link's own reader and
-//! writer are the subject. The sessions run on threads of their own, so a reading counts the whole
-//! process: the allocator that counts is this executable's one global allocator, and each test of the
-//! executable that opens a session holds [`ALONE`], which a reading would else count too.
+//! writer are the subject.
+//!
+//! An executable of its own, beside the crate's one of the tests of the host. The sessions run on
+//! threads of their own, so a reading counts the whole process through its one global allocator, and
+//! a session that another test of the same process holds open would be counted with it. The two
+//! tests here hold [`ALONE`] for the same reason.
+#![cfg(all(feature = "os-host", feature = "peer"))]
 
 use std::ffi::{c_void, CStr, CString};
 use std::io::Write as _;

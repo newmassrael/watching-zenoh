@@ -1506,8 +1506,8 @@ pub enum StatementNotHonoured {
     AdmissionRetry,
     /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
     AtomicTx,
-    /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
-    /// `targeted-publication`) is addressed to.
+    /// The one node a query or a liveliness get (policy `targeted-query`), a publish or a
+    /// publisher (policy `targeted-publication`) is addressed to.
     TargetPeer,
     /// The set of nodes a publish is addressed to, all of them or none (policy
     /// `targeted-publication`).
@@ -1599,6 +1599,15 @@ impl StatementNotHonoured {
             Ok(())
         }
     }
+
+    /// The answer of an engine that asks no one node's link alone for its liveliness tokens: a get
+    /// of the tokens addressed to `node` is refused, and one addressed to none passes.
+    pub fn of_tokens(node: Option<&wz_session_core::session_zid::SessionZid>) -> Result<(), Self> {
+        match node {
+            Some(_) => Err(Self::TargetPeer),
+            None => Ok(()),
+        }
+    }
 }
 
 impl From<LinksNotHonoured> for StatementNotHonoured {
@@ -1623,7 +1632,8 @@ impl core::fmt::Display for StatementNotHonoured {
                  (policy multi-route-atomic-tx)"
             }
             Self::TargetPeer => {
-                "this engine does not address a query, a publish or a publisher to one node \
+                "this engine does not address a query, a liveliness get, a publish or a publisher \
+                 to one node \
                  (policy targeted-query or targeted-publication)"
             }
             #[cfg(feature = "publish-targets")]
@@ -1733,7 +1743,11 @@ pub enum FilteredWrite<'a> {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). An
     /// entity whose writes carry more than its row's facts (a time, a retry, metadata) states it
     /// in options of its own.
-    Bare(&'a FilterFacts),
+    ///
+    /// `OwnLevels::NONE` beside them for a put that rides as they say, and the levels it rides by
+    /// for a put that states its own, which its caller makes of the facts' with what the put states laid
+    /// over: their destination is the facts'. The plain way the row keeps stays the entity's.
+    Bare(&'a FilterFacts, wz_session_core::qos::OwnLevels),
 }
 
 /// What a put through a write filter did.
@@ -3206,6 +3220,12 @@ mod tests {
                 target_peer: Some(node),
                 ..QueryAsk::PLAIN
             }),
+            Err(StatementNotHonoured::TargetPeer)
+        );
+        let every = GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Reply);
+        assert_eq!(StatementNotHonoured::of_tokens(every.tokens_node()), Ok(()));
+        assert_eq!(
+            StatementNotHonoured::of_tokens(Some(&node)),
             Err(StatementNotHonoured::TargetPeer)
         );
         assert_eq!(

@@ -403,8 +403,8 @@ sharing's:
   for a client face too, whose admission moves no graph. `register` and `deregister` of the
   linkstate tables now say whether the face moved a graph, and only such a face reconciles. What
   the forwarder told each region of tokens (`advertised_tokens`) was a hash map of hash sets, so a
-  token's declaration under B copied it whole; it is now the index of the interest stores
-  (`crates/wz-router-core/src/keyexpr_index.rs`) with the region for its member, read before it is
+  token's declaration under B copied it whole; it is now, for each mesh region, a set of keys on the
+  tables' own key tree (`crates/wz-router-core/src/key_tree.rs`), read before it is
   written, since a write copies the leaves it touches even when it changes nothing.
 
 On pc2, p50 by band of faces already up. Before is the tree of round 4350 with the instrument, two

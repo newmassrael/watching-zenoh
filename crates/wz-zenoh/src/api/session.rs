@@ -2077,10 +2077,10 @@ impl Engine {
                             &wz_capi_port::GetOrder::plain(
                                 key,
                                 wire,
-                                wz_capi_port::GetOf::Tokens {
+                                wz_capi_port::GetOf::tokens(
                                     timeout_ms,
-                                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
-                                },
+                                    wz_session_core::reply_sink::DeadlineTold::Reply,
+                                ),
                             ),
                             token,
                             reply,

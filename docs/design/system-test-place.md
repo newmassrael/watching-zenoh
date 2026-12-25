@@ -19,6 +19,10 @@ with a `[[test]]` table naming the target `<package>_system` (a `-` of the packa
 of it is `files::<name>::<test>`, and `wz_test_args <crate> <name>` finds the file there as it does
 under `tests/it`. It is a process of its own, so nothing of it shares a libtest run with a unit test.
 
+A test there that counts what its whole process allocates is an executable of its own beside that one,
+`tests/system/<name>.rs` named `<package>_<name>`: a process has one global allocator, and a session
+another test holds open would be counted with its own.
+
 Every other test module is the unit layer: `src/`, `tests/it/`, `tests/*.rs`. A bench is excepted,
 whose subject is a time and which judges none: what stands in a `benches/` directory, the crate's or
 one among its unit tests for what only a private item shows. There is no second place and no list of

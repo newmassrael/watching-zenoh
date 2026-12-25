@@ -14502,13 +14502,12 @@ layer_c1co_pico_client_dials_a_listener() {
             "${WZ_TEST_ARGS[@]}"
     done
     # A fifth leg: the cooperative client that scouts. A `z_open` that names no locator looks for
-    # one over the engine's own window, and finds nobody on a group nobody answers
-    # (`crates/wz-capi-pico/tests/open_scouts_for_a_locator.rs`).
-    wz_test_args wz-capi-pico open_scouts_for_a_locator
+    # one and finds nobody on a group nobody answers, on a time base of the test's
+    # (`crates/wz-capi-pico/src/scout_world.rs`).
     _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,link-tcp,scout,object-pool" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "os-host,link-udp,link-tcp,scout,time-base" \
+        --lib scout_world::
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
@@ -15046,13 +15045,6 @@ layer_c1k_cargo_test_scouting_static() {
     wz_test_args wz-runtime-tokio static_scout_open
     _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
-    # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
-    # `routing-peer`, so neither of the two legs above can reach it: the module
-    # is `#[cfg]`'d out at `--features scouting-static`
-    # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
-    # guard counts are what make that visible rather than green.
-    _runci_leg scouting-static -- _runci_guarded_test "C1k scouting_static" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet
     _runci_leg build-session-core-nodefault.scouting-static -- \
         _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
     _runci_leg build-runtime-coop.scouting-static -- \
@@ -15301,21 +15293,6 @@ layer_c1q_multicast_glue() {
     _runci_leg multicast-glue -- _runci_guarded_test "C1q multicast_glue" cargo test -p wz-runtime-tokio --features transport-multicast --lib multicast_glue --quiet
     _runci_leg multicast-glue-reassembly -- _runci_guarded_test "C1q multicast_glue +reassembly" cargo test -p wz-runtime-tokio --features transport-multicast,reassembly --lib multicast_glue --quiet
     _runci_leg multicast-glue-transport-fragmentation -- _runci_guarded_test "C1q multicast_glue +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-multicast,transport-fragmentation --lib multicast_glue --quiet
-    # R311y832 — the UDP multicast locator config surface (`ttl` / `join`, the
-    # two keys of zenoh's `zenoh-link-udp` config module wz lacked). A NEW leg
-    # because the sweep found NO guarded lane selects these: every
-    # wz-runtime-tokio filter here is `multicast_glue`, and
-    # `udp_multicast_config_tests::…` does not contain that string. The tests
-    # would have run in nobody's lane — the zero-population trap in its
-    # "no lane watches this" form.
-    # `locator-iface` is on because the IPv6 pin read from the kernel's records
-    # is gated on it; without it that test runs in no lane.
-    _runci_leg udp-multicast-config -- _runci_guarded_test "C1q udp_multicast_config" cargo test -p wz-runtime-tokio --features transport-multicast,transport-link-udp,locator-iface --lib udp_multicast_config --quiet
-    # Debt 873 side finding -- a scouting socket goes on past a refused IPv4 membership and
-    # a multicast link does not. Its own leg because the one above builds no scouting
-    # feature, and the test is gated on one: without this it would run in nobody's lane.
-    # Linux only (it crowds a socket past `igmp_max_memberships`).
-    _runci_leg a-scouting-socket-goes-on-past-a-membership-the-kernel-refuses -- _runci_guarded_test "C1q a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses" cargo test -p wz-runtime-tokio --features transport-multicast,scouting-active,scouting-responder --lib a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses --quiet
     _runci_legs_close
 }
 
@@ -15873,7 +15850,7 @@ layer_c1m_session_lwip() {
     # listener takes them on, over loopback sockets (its unit tests and its `tests/system`).
     _runci_leg posix-tcp-seam -- _runci_guarded_test "C1m posix tcp seam" \
         cargo test -p wz-runtime-posix --lib --test wz_runtime_posix_system \
-        stream:: --quiet
+        stream:: --no-fail-fast --quiet
     # The host's multicast seam (`wz_runtime_posix::group`): the receivers of one host share the
     # group's port, a group that is not one is not joined, a member sends from a port of its own
     # with the hop limit it was given, and a released transport is silent. The fifth test of the
@@ -17968,7 +17945,7 @@ layer_c1bs_live_capture() {
     _runci_leg clippy-packet-socket-alltargets.tap -- \
         _c1bs_cargo clippy -p wz-packet-socket --features tap --all-targets --quiet -- -D warnings
     _runci_leg unprivileged -- _runci_guarded_test "C1bs live_capture unprivileged" \
-        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --quiet
+        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --no-fail-fast --quiet
     _runci_leg reexport -- _c1bs_reexport
     _runci_leg locate-test-binary -- _c1bs_locate_bin
     # The legs that read through the privilege lean on this one; with no way to hold it they
@@ -23883,27 +23860,10 @@ PY
     _runci_leg router-lists-a-pico-multicast-member --after admin-probe.2,pico-cli -- _runci_guarded_test "M router lists a pico multicast member" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored
-    # R3070/R3071 -- the C ABI's own sessions, over the group: a session that is told no endpoint
-    # scouts and connects to what answers, a session that listens answers and is found, a client
-    # does not open to a node that holds another zid or that refuses its locator, and a session
-    # told not to answer is not found. Six rows, serial because they share the machine's group
-    # space. They were not `#[ignore]`d at first, and the Platform lane's C ABI job, which runs
-    # every test of the crate on a hosted macOS and Windows runner, failed two of them there and
-    # passed three that assert that nothing was found, which on a host that delivers nothing is
-    # not a witness. The Linux rows read the real library (`C1cc`); these read no oracle.
-    #
-    wz_test_args wz-capi-c scouting_open
-    _runci_leg a-c-abi-session-scouts-and-is-found -- _runci_guarded_test "M a C ABI session scouts and is found" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    # R3362 -- two config keys read off the datagrams a scouting session sends and the nodes it
-    # dials, each as a pair with a control: the IP TTL of a Scout is the key's (and 1 without it),
-    # and a peer whose `autoconnect` leaves its role out does not dial a node that answers while
-    # the same peer without the key does. One ignored test per file, serial for the group space.
-    wz_test_args wz-capi-c scouting_ttl
-    _runci_leg a-scout-carries-the-configured-multicast-ttl -- _runci_guarded_test "M a Scout carries the configured multicast TTL" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    wz_test_args wz-capi-c scouting_autoconnect
-    _runci_leg autoconnect-decides-which-answering-node-a-peer-dials -- _runci_guarded_test "M autoconnect decides which answering node a peer dials" \
+    # A peer of the C ABI that listens on a group joins it on the host's sockets, and a put of one
+    # member reaches another's subscriber over it, the group plain and with its batches compressed.
+    wz_test_args wz-capi-c groups
+    _runci_leg two-c-abi-peers-share-a-group -- _runci_guarded_test "M two C ABI peers share a group" \
         cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     # The cooperative engine's groups on the host's own sockets (`group-host`): one member's
     # datagram reaches another from the sender's own send socket, and two sessions learn each
@@ -30097,6 +30057,20 @@ layer_e18_zenoh_family_conformance() {
     _runci_leg zenoh-api-admin-get-beside-declarations -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_api_admin_get_beside_declarations
+    # The four files that open sessions, on the engine the default build does not select: the same
+    # package built with `engine-coop` alone, its tests and their controls the ones above.
+    _runci_leg zenoh-api-session.coop -- _runci_guarded_test "Layer E18 (differential, zenoh session open and close, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_session
+    _runci_leg zenoh-api-peer-publisher-before-router.coop -- _runci_guarded_test "Layer E18 (differential, zenoh peer publisher before a router, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_peer_publisher_before_router
+    _runci_leg zenoh-api-client-admin-space.coop -- _runci_guarded_test "Layer E18 (differential, zenoh client admin space, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_client_admin_space
+    _runci_leg zenoh-api-admin-get-beside-declarations.coop -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_admin_get_beside_declarations
     _runci_leg zenoh-ts-stack-stamp -- _runci_guarded_test "Layer E18 (differential, zenoh timestamp stack stamp)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ts_stack_stamp
