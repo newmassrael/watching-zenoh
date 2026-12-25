@@ -7653,6 +7653,56 @@
       "carry_forward_bullets": [
         "None"
       ]
+    },
+    "Round 7640": {
+      "decision_summary": "ze_advanced_publisher_put and ze_advanced_publisher_delete send the timestamp their options state, and the publisher's cache keeps the sample with it. Both let go of it and stamped the sample with the publisher's own time, as zenoh-pico does; the header states the option as the sample's timestamp. A write that states none is stamped by the publisher as before. The source info stays the publisher's, since its subscribers order and recover by that number. The cells ze_advanced_publisher_put 0 scene-timestamp and ze_advanced_publisher_delete 0 scene-timestamp record zenoh-pico's side as its defect.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: the rows of the two advanced doors read the timestamp, and the delete door passes its options on",
+        "crates/wz-ext-pubsub: AdvancedPutOptions::lent takes the timestamp the caller states",
+        "crates/wz-capi-pico, advanced_publisher_timestamp: a put and a delete, live and from the cache, carry the stated time and clock, and a put that states none carries the publisher's",
+        "crates/wz-integration-tests, tests/system: pico_dropped_facts_twice_and_diff runs a second program on both libraries; the stated timestamp arrives from wz alone",
+        "deploy/capi-pico-differential/cells.toml: the two rows above, defects of zenoh-pico",
+        "scripts/lib/pico_option_field_reader_gate.py: the delete's timestamp is no longer listed as unread",
+        "docs/design/zenoh-ext-on-the-session-engine.md: the paragraph that said the timestamp is not read"
+      ],
+      "verification_bullets": [
+        "advanced_publisher_timestamp: failed before the change (all four stated samples had the publisher's stamp), 1 passed after it",
+        "the row test of the advanced doors: 1 passed; the lib tests named timestamp: 16 passed",
+        "both programs of pico_dropped_facts_twice_and_diff against the real libzenohpico.so: 2 passed",
+        "clippy, all targets, warnings denied: exit 0 for wz-capi-pico by default and with object-pool, app-transport, time-base, session-step, config-drive and advanced, for wz-ext-pubsub by default and with all features, and for wz-integration-tests",
+        "The tests and clippy ran on fdd5a15969e, whose sources of the crates are this commit's; only the gate's list differs",
+        "pico_option_field_reader_gate.py: --selftest and --check exit 0",
+        "Flash against the merge base 22db093c05: nostd +0, pdef +0, api +128, all of it the read in write_family; RAM +0 in all three",
+        "land_preflight.py --tip: rc 0",
+        "Not run: Layer E as a whole, the forms of C1bf, and the size of the ship image"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "crates/wz-capi-c/src/advanced.rs: the zenoh-c doors ze_advanced_publisher_put and ze_advanced_publisher_delete read none of the timestamp, encoding and attachment their options hold, on the ground of a citation of zenoh-pico, which says nothing of zenoh-c."
+      ]
+    },
+    "Round 7641": {
+      "decision_summary": "A selftest that needs a repository makes one of its own, commits a few files and removes it seconds later. It was made in the system's temporary directory, which on a workstation is the disk. git waits for the disk at every object it writes, so the selftest of land_preflight.py alone wrote 1.1 GB for repositories nobody keeps.\n\ngit_tree.py now makes them in memory (PassingDir): in a directory of the user's own under /dev/shm, or under XDG_RUNTIME_DIR, and in the old place where neither has a gigabyte free or lets a file run. WZ_PASSING_DIR names another. land_preflight.py runs its selftest in a scope (temporaries_passing) that has every script it runs make its temporaries there too.\n\nThat these are small is held and not said: one that holds more than 64 MiB as it goes fails the test that made it. What a killed run leaves in memory is removed by a later one once it is a day old.",
+      "changes_bullets": [
+        "git_tree.py has PassingDir and temporaries_passing, and Fixture makes its repository in one",
+        "land_preflight.py runs its selftest with every temporary in memory"
+      ],
+      "verification_bullets": [
+        "git_tree.py --selftest passes its 68 cases, four of them new: the place, the size refused and the reader's own error kept; what was left removed; a child's temporary; the place the user's alone",
+        "land_preflight.py --selftest passes its 284 cases with the repositories in memory and on the disk",
+        "write_bytes of /proc/self/io of land_preflight.py --selftest: 1,148 MB on the disk, 354 MB with the repositories in memory, 0.1 MB with every temporary there",
+        "Its seconds on a machine with a load near 45: 149 on the disk, 122 to 144 in memory",
+        "land_preflight.py --tip exits 0 with every gate judged",
+        "Not run: Layer C0, and the selftests of the other modules that use Fixture but for those the door asked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The door still writes its trees to the disk: the merge it judges, and main's beside it where an arm is asked of both"
+      ]
     }
   },
   "inventory_entries": {
