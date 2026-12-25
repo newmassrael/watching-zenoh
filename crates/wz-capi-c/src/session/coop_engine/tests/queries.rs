@@ -273,6 +273,51 @@ unsafe extern "C" fn keep(
     }
 }
 
+/// A queryable of [`ON`] on `session` that puts each query it is asked in `kept`.
+#[cfg(feature = "query")]
+fn keeping(session: &z_owned_session_t, kept: &'static Kept) -> crate::abi::z_owned_queryable_t {
+    on_key(ON, |ke| {
+        // SAFETY: the closure and the queryable are locals handed on; the context is 'static, and
+        // the session and the key stand for the call.
+        unsafe {
+            let mut closure: crate::abi::z_owned_closure_query_t = std::mem::zeroed();
+            crate::query::z_closure_query(
+                &mut closure,
+                Some(keep),
+                None,
+                (kept as *const Kept).cast_mut().cast(),
+            );
+            let mut queryable: crate::abi::z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                crate::query::z_declare_queryable(
+                    z_session_loan(session),
+                    &mut queryable,
+                    ke,
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<crate::abi::z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            queryable
+        }
+    })
+}
+
+/// Let go of the queries in `kept`.
+#[cfg(feature = "query")]
+fn let_go_of(kept: &Kept) {
+    for mut query in kept.lock().drain(..) {
+        // SAFETY: a query the callback kept, let go of once.
+        unsafe {
+            crate::query::z_query_drop(
+                (&mut query as *mut crate::abi::z_owned_query_t)
+                    .cast::<crate::abi::z_moved_query_t>(),
+            );
+        }
+    }
+}
+
 /// What a get is under way in: `run` is handed the session that asks, its querier of [`ON`], and how
 /// a get it is given is brought to the other session's queryable, which keeps the query.
 #[cfg(feature = "query")]
@@ -281,49 +326,54 @@ fn with_a_query_kept(
 ) {
     across(|world, asking, answering| {
         let kept: &'static Kept = Box::leak(Box::default());
-        let queryable = on_key(ON, |ke| {
-            // SAFETY: the closure and the queryable are locals handed on; the context is 'static,
-            // and the session and the key stand for the call.
-            unsafe {
-                let mut closure: crate::abi::z_owned_closure_query_t = std::mem::zeroed();
-                crate::query::z_closure_query(
-                    &mut closure,
-                    Some(keep),
-                    None,
-                    (kept as *const Kept).cast_mut().cast(),
-                );
-                let mut queryable: crate::abi::z_owned_queryable_t = std::mem::zeroed();
-                assert_eq!(
-                    crate::query::z_declare_queryable(
-                        z_session_loan(answering),
-                        &mut queryable,
-                        ke,
-                        (&mut closure as *mut crate::abi::z_owned_closure_query_t)
-                            .cast::<crate::abi::z_moved_closure_query_t>(),
-                        std::ptr::null_mut(),
-                    ),
-                    Z_OK
-                );
-                queryable
-            }
-        });
+        let queryable = keeping(answering, kept);
         let querier = querier_of(asking, ON);
         world.turns_to_rest();
         run(asking, querier, &|asked| {
             assert_eq!(asked, Z_OK);
             world.turns_until("the query is kept", || kept.lock().len() == 1);
         });
-        for mut query in kept.lock().drain(..) {
-            // SAFETY: a query the callback kept, let go of once.
-            unsafe {
-                crate::query::z_query_drop(
-                    (&mut query as *mut crate::abi::z_owned_query_t)
-                        .cast::<crate::abi::z_moved_query_t>(),
-                );
-            }
-        }
+        let_go_of(kept);
         undeclare_queryable(queryable);
     });
+}
+
+/// A get whose call states no timeout ends when the `queries_default_timeout` its session's
+/// configuration states has passed, to the millisecond of the world's time, and after upstream's ten
+/// seconds where it states none (the CONTROL): the queryable that was asked keeps the query, so
+/// nothing but the timeout ends the get. Turned red by an open that leaves the key out of the
+/// session's defaults, or a get that times itself by another.
+#[cfg(all(feature = "query", feature = "time-base"))]
+#[test]
+fn a_get_that_states_no_timeout_waits_as_long_as_its_session_states() {
+    for (stated, ms) in [(Some(1_234), 1_234), (None, 10_000)] {
+        let entries: Vec<_> = stated
+            .iter()
+            .map(|ms: &u64| ("queries_default_timeout", ms.to_string()))
+            .collect();
+        let (world, answering, asking) = super::pair::met(&[], &entries);
+        let kept: &'static Kept = Box::leak(Box::default());
+        let queryable = keeping(&answering, kept);
+        world.turns_to_rest();
+        let answered: &'static Answered = Box::leak(Box::default());
+        let asked_at = world.now_ms();
+        assert_eq!(
+            get(&asking, reply_closure(answered), |options| {
+                options.timeout_ms = 0;
+            }),
+            Z_OK
+        );
+        world.turns_until("the get ends", || answered.ended.load(SeqCst) == 1);
+        assert_eq!(
+            kept.lock().len(),
+            1,
+            "CONTROL: the query was asked and kept"
+        );
+        assert_eq!(world.now_ms() - asked_at, ms, "{stated:?}");
+        let_go_of(kept);
+        undeclare_queryable(queryable);
+        world.end([asking, answering]);
+    }
 }
 
 /// The undeclaration of a querier ends the gets it asked that are under way, as upstream's removes

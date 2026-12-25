@@ -196,6 +196,51 @@ pub(super) fn face_link(row: &FaceRow) -> FaceLink {
     row.peer.face_link()
 }
 
+/// The slot of a face's link where a put with nothing of the session held reads it (`face_link` is
+/// read under the session's lock): told as the link comes up, and read beside the node the face's
+/// facts tell (`Session::narrow_kept`). Holds nothing in a build that numbers no link.
+#[cfg(wz_kept_reports)]
+pub(super) struct SlotWord {
+    /// `0` for a link of no slot, else the slot's number and one.
+    #[cfg(feature = "link-sets")]
+    code: crate::atomic::AtomicU8,
+}
+
+#[cfg(wz_kept_reports)]
+impl SlotWord {
+    /// Of no link yet.
+    pub(super) const fn new() -> Self {
+        Self {
+            #[cfg(feature = "link-sets")]
+            code: crate::atomic::AtomicU8::new(0),
+        }
+    }
+
+    /// Tell that the face's link is `link`.
+    pub(super) fn tell(&self, link: FaceLink) {
+        #[cfg(feature = "link-sets")]
+        self.code.store(
+            link.slot().map_or(0, |slot| slot.get().wrapping_add(1)),
+            crate::atomic::Ordering::Release,
+        );
+        #[cfg(not(feature = "link-sets"))]
+        let _ = link;
+    }
+
+    /// The face's link, by its slot alone.
+    pub(super) fn link(&self) -> FaceLink {
+        #[cfg(feature = "link-sets")]
+        {
+            let code = self.code.load(crate::atomic::Ordering::Acquire);
+            FaceLink::of(code.checked_sub(1).and_then(LinkSlot::new))
+        }
+        #[cfg(not(feature = "link-sets"))]
+        {
+            FaceLink::UNNAMED
+        }
+    }
+}
+
 /// A link a reader that answers link by link is handed, beside the link a set names it by
 /// ([`face_link`]): what the one walk of the numbering hands each such reader
 /// (`Session::each_link_in`). A part only one reader reads is in the builds of that reader

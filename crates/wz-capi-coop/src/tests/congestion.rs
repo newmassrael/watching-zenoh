@@ -1078,30 +1078,43 @@ fn a_send_past_a_full_generation_waits_outside_every_line() {
     assert_eq!(counted(&rooms, 1), (0, 0));
 }
 
-/// The session's counters are its links': puts it sent on the link it holds are counted there and
-/// reported through the engine, and a session that dropped nothing reports no drop. Run in the
-/// simulated world under each seed of its list.
+/// The session's counters are its links': the handshake's messages and bytes both ways, and each put
+/// it sent on the link it holds, one network message on the network and one user put of its payload's
+/// bytes and of nothing else, are counted there and reported through the engine; a session that
+/// dropped nothing reports no drop. Turned red by a handshake left uncounted, or a put counted under
+/// another medium, space or message, or by its envelope's bytes. Run in the simulated world under
+/// each seed of its list.
 #[cfg(feature = "transport-stats")]
 #[test]
 fn the_sessions_counters_are_its_links_counters() {
     use wz_capi_port::WireKey;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::stats::{StatMedium, StatMessage, StatSpace};
 
     use super::sim::{each_seed, Sim};
     use super::CatchAll;
+
+    /// The payload of each put.
+    const PAYLOAD: &[u8] = b"twelve bytes";
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         let before = engine.transport_stats();
+        for (way, counted) in [("sent", &before.tx), ("received", &before.rx)] {
+            assert!(
+                counted.t_msgs >= 2 && counted.bytes > 0,
+                "the handshake's two messages {way}: {counted:?}"
+            );
+        }
         for _ in 0..3 {
             engine
                 .publish_on_wire_all(
                     "demo/stats",
                     &WireKey::literal(),
-                    b"v",
+                    PAYLOAD,
                     &PublishOptions::put().with_locality(Locality::Remote),
                 )
                 .expect("a put the link carries");
@@ -1114,14 +1127,36 @@ fn the_sessions_counters_are_its_links_counters() {
             after.tx.n_msgs_total()
         );
         assert_eq!(after.tx.n_dropped, 0, "nothing was dropped");
+        assert_eq!(
+            after.tx.n_msgs_on(StatMedium::Shm),
+            0,
+            "none in shared memory"
+        );
+        let moved = |message, space| {
+            let (was, is) = (
+                before.tx.payload_of(message, space),
+                after.tx.payload_of(message, space),
+            );
+            (is.msgs - was.msgs, is.pl_bytes - was.pl_bytes)
+        };
+        assert_eq!(
+            moved(StatMessage::Put, StatSpace::User),
+            (3, 3 * PAYLOAD.len()),
+            "three user puts of their payloads' bytes"
+        );
+        assert_eq!(moved(StatMessage::Put, StatSpace::Admin), (0, 0));
+        for other in [StatMessage::Del, StatMessage::Query, StatMessage::Reply] {
+            assert_eq!(moved(other, StatSpace::User), (0, 0), "{other:?}");
+        }
     });
 }
 
-/// The session's message reading is its links': what the router sent in the handshake is counted,
-/// the engine answers it through the port as `Some`, and the reading does not fall from one read
+/// The session's message reading is its links': each message the router sent in the handshake is
+/// counted and each after the first is spaced from the one before it by the session's clock, the
+/// engine answers it through the port as `Some`, and the reading does not fall from one read
 /// to the next. Turned red by an engine that leaves `wz_capi_port::SessionApi::message_reading` to the
-/// port's provided `None`, or by a link that counts nothing it receives. Run in the simulated
-/// world under each seed of its list.
+/// port's provided `None`, by a link that counts nothing it receives, or by one that spaces its
+/// first message from the clock's start. Run in the simulated world under each seed of its list.
 #[cfg(feature = "resource-snapshot")]
 #[test]
 fn the_sessions_message_reading_counts_what_its_link_received() {
@@ -1134,8 +1169,19 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
         let engine = sim.open(sim.config());
         let own = engine.message_reading();
         assert!(
-            own.messages >= 1,
-            "the router's answer to the handshake was received and counted: {own:?}"
+            own.messages >= 2,
+            "the router's two answers to the handshake were received and counted: {own:?}"
+        );
+        assert_eq!(
+            own.intervals.iter().sum::<u64>(),
+            own.messages - 1,
+            "the first message has none before it: {own:?}"
+        );
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            own.messages,
+            engine.transport_stats().rx.t_msgs as u64,
+            "one seam counts the messages of both"
         );
         let ported = wz_capi_port::SessionApi::message_reading(&*engine)
             .expect("an engine built with the snapshot answers a reading");

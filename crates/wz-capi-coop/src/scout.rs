@@ -302,12 +302,19 @@ fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bo
     let hops = sockets.ttl.is_none_or(|ttl| {
         u8::try_from(ttl).is_ok_and(|hops| socket.set_multicast_hops(hops).is_ok())
     });
-    let looped = match sockets.loopback.in_build() {
-        MulticastLoopback::OsDefault => true,
-        MulticastLoopback::On => socket.set_multicast_loopback(true).is_ok(),
-        MulticastLoopback::Off => socket.set_multicast_loopback(false).is_ok(),
-    };
+    let looped = loopback_set(sockets.loopback.in_build())
+        .is_none_or(|on| socket.set_multicast_loopback(on).is_ok());
     hops && looped
+}
+
+/// What `loopback` sets an ask socket's loopback to: `None` leaves the socket as the system made
+/// it.
+fn loopback_set(loopback: MulticastLoopback) -> Option<bool> {
+    match loopback {
+        MulticastLoopback::OsDefault => None,
+        MulticastLoopback::On => Some(true),
+        MulticastLoopback::Off => Some(false),
+    }
 }
 
 /// [`survey`] over `io`, its sockets, its clock and its rest.

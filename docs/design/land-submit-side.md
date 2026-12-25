@@ -117,6 +117,10 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
   the key of the one before, and every tip of those sources was judged by it;
 - a binary says the digest of the sources it was built from, and one that does not say the key's is
   neither kept nor run;
+- the copy is built in a directory of its own (`target/of-sources`), never in the checkout's. Cargo names a
+  package by its place under its workspace and judges a library by the times of the files it was built from,
+  so in one directory a `cargo test --release` of the checkout took the copy's library for its own, and from
+  2026-12-24 06:35 tested the sources of another commit, red or passed;
 - one key is made once at a time: a lock of the key, and a second caller waits for the first. An
   entry is written under a name of its writer's own and renamed in, so no caller reads half of one;
 - the slots of a build machine share the store (`[view] shared` in bx.toml), so a run in a fresh
@@ -208,22 +212,25 @@ lands before the second. A new round on such a branch is therefore allowed when 
 already in its tree is carried, the same blob at the same path, by an item the queue holds open.
 A descriptor no open item carries is the round of an item that was returned or never submitted,
 and arguments after `--` would file a second round for the same work; `bash scripts/land.sh --commit <sha>`
-with no round lands it again, as before. A call that does write a round takes such a descriptor out in
-the commit of its own (`land_preflight.py --ahead`, `rounds_left`), and says its name: the branch gained
-commits since the item came back, so the author tells the whole of it anew. Refused instead, as it
-was, each came back to its author to be taken out by hand: on 2026-12-24 two submissions of 21. What is
-taken out is what the queue's record says, never what a file looks like. A descriptor the merge base with
+with no round lands it again, as before. A call that does write a round names such a descriptor in it
+(`land_preflight.py --ahead`, `rounds_left`; `leaves`, `round_descriptor.py`), and says its name: the branch
+gained commits since the item came back, so the author tells the whole of it anew. The filing deletes what is
+named and files none of it. The item deletes nothing: until 2026-12-25 its commit did, git paired the round it
+deleted with the one it added as a rename, and of the open items whose branches held the first the ones after it
+conflicted, four that day. No merge driver helps, since git asks none where a deletion meets a rename.
+Refused instead, as it was before, each came back to its author to be taken out by hand: on 2026-12-24 two
+submissions of 21. What is left out is what the queue's record says, never what a file looks like. A descriptor the merge base with
 main holds came with an item that landed and is not asked about. One whose path an open item holds in another
 text stays and the preflight refuses it (`--check --new-round`), since this branch may hold that item's
-commit, and taken out here the round would be gone from what that item lands. Where the commit of an
+commit, and left out here the round would be gone from what that item lands. Where the commit of an
 open item cannot be read, or an item ended between the two reads of the queue, the refusal stands too.
 
 **The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
 without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
 called, one added an import main had gained at another line of the same file, and two had added one dependency to
-a manifest. The integrator finds that when the second item's turn comes, after the whole of its wait.
-So `land.sh` starts, once the item is submitted and apart from the call, a compile of the forms gate 1l
-would ask, by its judge, at the commit that holds main and every open item. One runs at a time in a
+a manifest. The compile after the landing finds that once main is red with it.
+So `land.sh` starts, once the item is submitted and apart from the call, a compile of the first forms
+the change asks for, at the commit that holds main and every open item. One runs at a time in a
 clone and one waits for it, so many submissions close together are one compile, of what is new since
 the last. A red is narrowed to the item it starts failing at and is told, never acted on: the item stays
 in the queue. `--wait` ends with it once, in 5, and `--status` shows it. The verdicts are a file of the
@@ -276,7 +283,7 @@ preflight makes git's merge of the item onto main's tip, as the integrator does 
 holds, in a checkout of its own that goes with the call, and runs the hook's gates there against main's tip,
 side by side. Which gates is read off the hook of that merge: each `# ─── gate` section is asked by itself, on
 the ref line the landing pushes, unless a line under its `grades:` says why not (`# preflight: no -- <why>`:
-0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate, 1l compiles). So a
+0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate). So a
 gate added to the hook is asked at the submission with no second list to write it in, and the selftest holds
 that each section is asked, sets up what the others read, or says why it is neither.
 

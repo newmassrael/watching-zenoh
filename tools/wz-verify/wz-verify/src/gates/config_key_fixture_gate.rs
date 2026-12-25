@@ -42,6 +42,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::rust_comments::strip_comments;
+use crate::counts::Parts;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report, Tallies, Tally, NO_BASE};
 use crate::pylib::{deepenable_audit, feature_closure, retarget_test_refs, test_sources};
 use crate::text::py_str;
@@ -50,6 +51,14 @@ use crate::text::py_str;
 pub const READS: Reads = Reads {
     graph: false,
     paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What the count of the unproven keys reads (`Gate::count_reads`).
+const COUNT_READS: Reads = Reads {
+    graph: false,
+    paths: &[EFFECT_TABLE],
     env: &[],
     outside: &[],
 };
@@ -1279,7 +1288,11 @@ impl Gate for ConfigKeyFixtureGate {
         self.tree(cx, false)
     }
 
-    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+    fn count_reads(&self) -> Option<Reads> {
+        Some(COUNT_READS)
+    }
+
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
         Some(
             unproven(tree)
                 .map(|tally| Tallies::from([("unproven honoured keys".to_string(), tally)])),
@@ -1524,7 +1537,7 @@ mod tests {
         let row = |key: &str, verdict: &str| format!("{key}\t{verdict}\t-\t-\t-\t-\t-\n");
         let counted = |rows: &str| {
             let corpus = Corpus::in_memory([(EFFECT_TABLE, format!("{header}\n{rows}"))]);
-            GATE.counts(&corpus)
+            GATE.counts(&corpus, &Parts::none())
                 .expect("the gate holds a count")
                 .map(|tallies| {
                     let held = &tallies["unproven honoured keys"].held;
@@ -1538,7 +1551,7 @@ mod tests {
         assert!(counted(&(rows + "d\tunsurveyed\n")).is_err());
         assert!(counted("").is_err());
         let none = Corpus::in_memory([("docs/a.md", "prose\n")]);
-        assert!(matches!(GATE.counts(&none), Some(Err(_))));
+        assert!(matches!(GATE.counts(&none, &Parts::none()), Some(Err(_))));
     }
 
     #[test]

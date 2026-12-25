@@ -1098,14 +1098,11 @@ mod searches {
             scope(|threads| {
                 let holding = threads.spawn(|| {
                     engine
-                        .holding_the_send_place_of(1, || {
+                        .holding_the_send_place_of(0, || {
                             held.unpark();
                             let_go.park();
                         })
-                        .expect(
-                            "the client's face holds its link at the first place past the dial \
-                             role's",
-                        );
+                        .expect("the client's face holds its link at the first place");
                     gone.unpark();
                 });
                 held.park();

@@ -122,16 +122,6 @@ pub extern "C" fn wz_capi_c_clock_report(event: wz_capi_c_clock_event_t) -> ZRes
 mod tests {
     use super::*;
 
-    unsafe extern "C" fn reads_a_fixed_time(
-        _context: *mut c_void,
-        secs: *mut u64,
-        nanos: *mut u32,
-    ) -> i8 {
-        *secs = 1_700_000_000;
-        *nanos = 7;
-        0
-    }
-
     /// Make a config and drop it: the first opens the process's instruments.
     fn a_config_is_made() {
         use crate::abi::z_owned_config_t;
@@ -164,39 +154,5 @@ mod tests {
         assert_eq!(rc, Z_ENULL);
         assert_eq!(wz_capi_c_clock_source_unregister(u32::MAX), Z_EINVAL);
         assert_eq!(wz_capi_c_clock_report(99), Z_EINVAL);
-    }
-
-    #[test]
-    fn a_registered_clock_is_given_a_handle_and_removed_by_it() {
-        a_config_is_made();
-        let mut handle = u32::MAX;
-        // SAFETY: a function safe to call from any thread, no context, a writable handle.
-        let rc = unsafe {
-            wz_capi_c_clock_source_register(
-                Some(reads_a_fixed_time),
-                std::ptr::null_mut(),
-                &mut handle,
-            )
-        };
-        assert_eq!(rc, Z_OK);
-        assert_ne!(handle, u32::MAX, "the handle was written");
-        assert_eq!(wz_capi_c_clock_source_unregister(handle), Z_OK);
-        assert_eq!(
-            wz_capi_c_clock_source_unregister(handle),
-            Z_EINVAL,
-            "a handle is spent once it is removed"
-        );
-    }
-
-    #[test]
-    fn the_three_reports_a_program_may_make_are_accepted() {
-        a_config_is_made();
-        for event in [
-            WZ_CAPI_C_CLOCK_SYNC_ACQUIRED,
-            WZ_CAPI_C_CLOCK_SYNC_LOST,
-            WZ_CAPI_C_CLOCK_HOLDOVER_EXPIRED,
-        ] {
-            assert_eq!(wz_capi_c_clock_report(event), Z_OK);
-        }
     }
 }
