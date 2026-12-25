@@ -94,7 +94,11 @@ impl Client {
             link: Mutex::default(),
             inside: Mutex::default(),
         });
-        let transport = AppTransport::over_port(AppLinkTable::new(), End(Arc::clone(&wire)), None);
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            End(Arc::clone(&wire)),
+            Some(crate::calling_thread),
+        );
         let config = config(router);
         let policy = crate::engine::resolve_policy(&config);
         let links =

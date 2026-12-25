@@ -561,8 +561,8 @@ impl AppTransport {
 
     /// Whether the calling thread is inside a call into the program made for the session whose
     /// links' calls `calls_at` counts, asked once that count holds one: bound or not, a call is
-    /// named with the thread it is made on. Never for a transport given no reader of the thread,
-    /// in a build of more than one.
+    /// named with the thread it is made on. Of a transport given no reader of the thread, a call out
+    /// is taken as the calling thread's.
     pub fn calls_program_for(&self, calls_at: CallsAt) -> bool {
         self.with(|table| table.calls_for(calls_at, self.caller()))
     }
@@ -2161,6 +2161,21 @@ mod tests {
         );
         assert!(!transport.in_program_call(transport.caller()));
         transport.release_drive(bound);
+    }
+
+    /// A transport given no reader of the thread cannot tell its callers apart, so a call out for a
+    /// session is taken as anyone's: its doors refuse, and none waits on itself. CONTROL: with the call
+    /// returned, none is. Turned red by an unnamed caller taken for another thread.
+    #[test]
+    fn a_call_out_of_a_transport_with_no_reader_is_any_callers() {
+        let (calls, transport) = transport();
+        let (session, _) = counting(&transport);
+        let at = session.calls_at;
+        let held = transport.clone();
+        let _ = opened_with(&calls, &session, move |_| {
+            assert!(held.calls_program_for(at));
+        });
+        assert_eq!(transport.calls_program_for(at), !NAMES_CALLER);
     }
 
     /// A link let go of while a call is out on it is its session's no more: the word is told there,

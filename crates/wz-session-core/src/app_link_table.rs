@@ -3531,16 +3531,17 @@ impl HeldTable<'_> {
         if !NAMES_CALLER {
             return true;
         }
-        caller != 0
-            && self.rows.iter().any(|row| {
-                let link = &row.link;
-                link.caller.word() == caller
-                    && match link.calls_out {
-                        CALL_OF_ITS_SESSION => link.calls_at == calls_at,
-                        CALL_OF_ANOTHER => true,
-                        _ => false,
-                    }
-            })
+        // No word on either side, on a transport given no reader, is the same word: a door refused
+        // beside another thread's call is safe, and one that waits on its own is not.
+        self.rows.iter().any(|row| {
+            let link = &row.link;
+            link.caller.word() == caller
+                && match link.calls_out {
+                    CALL_OF_ITS_SESSION => link.calls_at == calls_at,
+                    CALL_OF_ANOTHER => true,
+                    _ => false,
+                }
+        })
     }
 
     /// The program's close of `handle` returned.
