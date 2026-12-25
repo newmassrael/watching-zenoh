@@ -31,6 +31,8 @@
 mod apart;
 mod base_tree;
 mod change;
+#[cfg(test)]
+mod code;
 mod counts;
 mod decl;
 mod gate;
@@ -63,6 +65,12 @@ a gate is named by its Python module; `wz-verify list` names them all";
 /// The digest of the sources this was built from, which `scripts/wz-verify.sh` gives its build and
 /// asks of a binary before it keeps or runs it.
 const SOURCES: Option<&str> = option_env!("WZ_VERIFY_SOURCES");
+
+/// By what a gate's words are kept; None in a build `scripts/wz-verify.sh` did not make, which keeps
+/// nothing.
+fn code() -> Option<kept::Code> {
+    SOURCES.map(|_| gates::code_of as kept::Code)
+}
 
 fn main() -> ExitCode {
     ExitCode::from(cli(std::env::args().skip(1).collect()))
@@ -115,7 +123,7 @@ fn cli(args: Vec<String>) -> u8 {
             &root,
             gates::ALL,
             &rest,
-            counts::Kept::of_this_machine(SOURCES),
+            counts::Kept::of_this_machine(code()),
         ));
     }
     let cx = Context::new(root).keeping();
@@ -130,7 +138,7 @@ fn cli(args: Vec<String>) -> u8 {
     }
     match gate(&command) {
         Some(gate) => {
-            let mut reports = KeptReports::of_this_machine(&cx, SOURCES);
+            let mut reports = KeptReports::of_this_machine(&cx, code());
             let code = emit(reports.main(gate, &rest));
             reports.keep();
             code
@@ -198,7 +206,7 @@ fn run(cx: &Context, names: &[String]) -> u8 {
             None => return usage_error("wz-verify run", &format!("no gate is called {name}")),
         }
     }
-    let mut reports = KeptReports::of_this_machine(cx, SOURCES);
+    let mut reports = KeptReports::of_this_machine(cx, code());
     let code = gates
         .into_iter()
         .map(|gate| emit(reports.main(gate, &default_args(gate))))

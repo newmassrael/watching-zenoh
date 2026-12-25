@@ -5,7 +5,7 @@
 //! not judged by it again, whichever checkout, hook, lane or hand asks.
 //!
 //! A gate's port declares what a run of it reads and every run is held to that ([`held_main`]), so
-//! the declared content, the arguments and the sources of the binary decide what the run says. The
+//! the declared content, the arguments and the sources of the gate (`code.rs`) decide what the run says. The
 //! gates that declare a read outside the tree are run every time: no key holds what they read.
 //!
 //! Only a pass is kept, and only where the content still is what it was asked of once the run is
@@ -24,11 +24,15 @@ use crate::gate::{declared_reads, held_main, Context, Gate, Reads, Report};
 /// The reports' own directory in the planner's store.
 const NAME: &str = "gate-reports";
 
+/// The digest of the sources that decide what the gate of a name says (`crate::gates::code_of`); None
+/// for one of which nothing is kept.
+pub type Code = fn(&str) -> Option<&'static str>;
+
 /// The kept reports a process reads and makes over the tree of one context.
 pub struct KeptReports<'c> {
     cx: &'c Context,
-    /// The records, and the digest of the sources of this binary.
-    records: Option<(Records, String)>,
+    /// The records, and by which sources a gate's are named.
+    records: Option<(Records, Code)>,
     made: Vec<Made>,
 }
 
@@ -41,14 +45,13 @@ struct Made {
 }
 
 impl<'c> KeptReports<'c> {
-    /// The machine's, for a binary built of `sources`; one that does not know its sources keeps
-    /// nothing and is told nothing.
-    pub fn of_this_machine(cx: &'c Context, sources: Option<&str>) -> KeptReports<'c> {
+    /// The machine's, named by `code`; a binary that has none keeps nothing and is told nothing.
+    pub fn of_this_machine(cx: &'c Context, code: Option<Code>) -> KeptReports<'c> {
         let records = Records::of_this_machine(NAME).filter(|_| !cfg!(windows));
-        KeptReports::of(cx, records.zip(sources.map(str::to_string)))
+        KeptReports::of(cx, records.zip(code))
     }
 
-    fn of(cx: &'c Context, records: Option<(Records, String)>) -> KeptReports<'c> {
+    fn of(cx: &'c Context, records: Option<(Records, Code)>) -> KeptReports<'c> {
         KeptReports {
             cx,
             records,
@@ -59,8 +62,8 @@ impl<'c> KeptReports<'c> {
     /// [`held_main`], or what it said of the same content before.
     pub fn main(&mut self, gate: &'static dyn Gate, argv: &[String]) -> Report {
         let asked = Instant::now();
-        let kept = self.records.as_ref().and_then(|(records, sources)| {
-            let key = key(self.cx, sources, gate, argv)?;
+        let kept = self.records.as_ref().and_then(|(records, code)| {
+            let key = key(self.cx, code(gate.name())?, gate, argv)?;
             Some((records.read(&key).and_then(|text| told(&text)), key))
         });
         let naming = asked.elapsed();
@@ -105,12 +108,14 @@ impl<'c> KeptReports<'c> {
 
     /// Keep each report made, where a second reading of the tree names its content alike.
     pub fn keep(self) {
-        let Some((records, sources)) = self.records.filter(|_| !self.made.is_empty()) else {
+        let Some((records, code)) = self.records.filter(|_| !self.made.is_empty()) else {
             return;
         };
         let again = Context::new(self.cx.root().to_path_buf());
         for made in &self.made {
-            if key(&again, &sources, made.gate, &made.argv).as_ref() == Some(&made.key) {
+            let named =
+                code(made.gate.name()).and_then(|of| key(&again, of, made.gate, &made.argv));
+            if named.as_ref() == Some(&made.key) {
                 records.write(&made.key, &made.text);
             }
         }
@@ -127,8 +132,8 @@ fn told(text: &str) -> Option<Report> {
     })
 }
 
-/// The name of everything that decides what a run of `gate` over `argv` says, by a binary built of
-/// `sources`; None where its port declares no reads or one outside the tree, or the tree cannot
+/// The name of everything that decides what a run of `gate`, whose sources `sources` names, over
+/// `argv` says; None where its port declares no reads or one outside the tree, or the tree cannot
 /// be read.
 fn key(cx: &Context, sources: &str, gate: &dyn Gate, argv: &[String]) -> Option<String> {
     let reads = declared_reads(gate, argv)?;
@@ -219,7 +224,7 @@ mod tests {
     use wz_corpus::records::Records;
     use wz_corpus::scratch::{Fixture, TempDir};
 
-    use super::{hold_unless_kept, key, KeptReports};
+    use super::{hold_unless_kept, key, Code, KeptReports};
     use crate::gate::{Context, Gate, LaneRun, Origin, Reads, Report};
 
     /// A gate that says how many bytes `a.txt` holds and counts its runs.
@@ -290,12 +295,20 @@ mod tests {
         fx
     }
 
+    /// `Code` of a gate whose sources are `s1`, or `s2`.
+    fn code(sources: &str) -> Code {
+        match sources {
+            "s1" => |_| Some("s1"),
+            _ => |_| Some("s2"),
+        }
+    }
+
     /// One process of the gate over the tree at `root` with the reports kept in `dir`: what it
     /// said, its run taken for one worth keeping.
     fn asked(root: &Path, dir: &Path, sources: &str, gate: &'static Counted) -> Report {
         let cx = Context::new(root.to_path_buf());
         let records = Records::at(dir.to_path_buf());
-        let mut reports = KeptReports::of(&cx, Some((records, sources.to_string())));
+        let mut reports = KeptReports::of(&cx, Some((records, code(sources))));
         let report = reports.main(gate, &check());
         let key = key(&cx, sources, gate, &check());
         reports.made.clear();
@@ -319,7 +332,7 @@ mod tests {
         assert_eq!((again.stdout.as_str(), again.code), ("4 bytes\n", 0));
         assert!(again.stderr.contains("passed this content before"));
         assert_eq!(runs(), 1);
-        // Red when what the gate reads, uncommitted, or the binary's sources are no part of it.
+        // Red when what the gate reads, uncommitted, or the gate's sources are no part of it.
         std::fs::write(fx.root().join("a.txt"), "longer\n").unwrap();
         assert_eq!(asked(fx.root(), &dir.path, "s1", gate).stdout, "7 bytes\n");
         asked(fx.root(), &dir.path, "s2", gate);
@@ -347,7 +360,7 @@ mod tests {
         let gate = gate(ONE_FILE, 0);
         let cx = Context::new(fx.root().to_path_buf());
         let records = Records::at(dir.path.join("kept"));
-        let mut reports = KeptReports::of(&cx, Some((records, "s1".to_string())));
+        let mut reports = KeptReports::of(&cx, Some((records, code("s1"))));
         let report = reports.main(gate, &check());
         reports.made.clear();
         let key = key(&cx, "s1", gate, &check()).unwrap();
