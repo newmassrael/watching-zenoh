@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer's declaration that met a write filter also wrote the faces' tables, and that write alone owed the session a pass of its own entry: the session taken again, its ledger settled, its due computed and each matching listener's filter walked once more. The hold that judges a filter now reads its listeners' status beside the verdict, and the thread that let go of the session tells the listener, where zenoh-pico calls it. A hold whose thread tells no one, as that of a lost link, leaves the telling owed to the session's entry. The walk that read each listener's status there, in its two forms, and the count of the tables' writes it stood on are gone.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/ledger.rs: the hold that judges a filter reads its listeners, the step that read the declaration tells them as it lets go, and the ledger keeps no count of the tables' writes
+- crates/wz-session-core/src/session_state.rs, session_tables.rs: a telling owed is one mark, taken once
+- crates/wz-capi-coop/src/tests, crates/wz-session-core/src/session_tables/tests.rs: when a listener is told, read off the world's clock
+- deploy/test-sets/removed.toml: two tests of the count, replaced by the tests of the mark
+- docs/size/steps/session-declares.md, deploy/size-steps: section 6 and the row of the step
+'''
+verification = '''
+- On 790f087e5fa: cargo test --lib of the areas changed, wz-session-core ran 383 with every feature and 362 in the declaring form with lent sending alone, wz-capi-coop ran 396 with every feature and 125 in the default; none failed
+- On 790f087e5fa: clippy --all-targets with warnings denied, wz-session-core and wz-capi-coop each in the default and with every feature, exit 0
+- On 790f087e5fa: the static gates and the landing preflight, exit 0
+- Not run: the size of the images and the instruction counts
+'''
+carry = '''
+- The instructions of the step are an estimate, 800 of a subscriber declared to a session that writes the key and 1,258 with a matching listener on it; the measurement follows the landing
+- The size of the images is not read yet
+'''
