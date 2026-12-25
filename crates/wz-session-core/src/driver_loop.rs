@@ -5666,9 +5666,11 @@ mod kept_request_tests {
 
     /// A reply is handed once, its view let go of, and the end of a request's replies after it, to a
     /// host that takes what it asks so; the CONTROL, a host that does not, is handed the reply's
-    /// view. Each is of its own kind and id whichever way it is handed. Turned red by a walk that
-    /// hands a reply it left twice or not at all (`LentRecords::asked_read`), by a kind `is_left`
-    /// passes over, and by a place that hands a reply its view (`AskPlace::hand`).
+    /// view. A reply the lent form does not represent, one that carries a timestamp stack, is handed
+    /// its view by both. Each is of its own kind and id whichever way it is handed. Turned red by a
+    /// walk that hands a reply it left twice or not at all (`LentRecords::asked_read`), by a kind
+    /// `is_left` passes over, by a place that hands a reply its view (`AskPlace::hand`), and by one
+    /// that leaves a reply it could not read whole as what it says (`AskPlace::leave`).
     #[cfg(all(wz_asked_replies, feature = "query-reply"))]
     #[test]
     fn a_reply_is_handed_as_what_it_says_to_a_host_that_takes_one_so() {
@@ -5716,6 +5718,22 @@ mod kept_request_tests {
             .try_as_borrowed()
             .expect("a view")
             .encode_to_vec();
+        #[cfg(feature = "pubsub-ts-stack")]
+        {
+            use crate::ts_stack::{point, TsStack};
+            let key = crate::wire_key::WireKey::literal("demo/a").expect("a literal key");
+            let mut stack = TsStack::new(point::SEND);
+            stack.record(point::SEND, alloc::vec![5, 6], false);
+            wire.extend_from_slice(
+                &crate::response_build::ResponseReplyBuilder::new(7, key, b"v")
+                    .ts_stack(&stack)
+                    .build()
+                    .expect("build")
+                    .try_as_borrowed()
+                    .expect("a view")
+                    .encode_to_vec(),
+            );
+        }
         wire.extend_from_slice(
             &crate::response_final_build::build_response_final(6, crate::sample::QosLevel::DEFAULT)
                 .try_as_borrowed()
@@ -5749,6 +5767,8 @@ mod kept_request_tests {
                 host.handed,
                 [
                     (RecordKind::Response, 5, !takes),
+                    #[cfg(feature = "pubsub-ts-stack")]
+                    (RecordKind::Response, 7, true),
                     (RecordKind::ResponseFinal, 6, false)
                 ],
                 "takes {takes}"

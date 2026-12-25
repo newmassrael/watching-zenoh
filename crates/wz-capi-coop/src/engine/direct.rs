@@ -982,8 +982,9 @@ struct DirectSink<
     read_us: u64,
     /// Where a walk leaves the record it read last as what it asks (`EventSink::ask_place`): a
     /// link's Query, reply or Final for the program's callbacks to be called once the take of the
-    /// link's input has returned, a group's or a kept Request for its walk to hand. None while one is handed (`Self::hand_asked`),
-    /// and in a sink whose step lends no Request (`Session::resume_answer_owed`).
+    /// link's input has returned, a group's or a kept Request for its walk to hand. None while one
+    /// is handed (`Self::hand_asked`), and in a sink whose step lends no Request
+    /// (`Session::resume_answer_owed`).
     #[cfg(feature = "queryable")]
     asked: Option<&'a mut AskPlace>,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
