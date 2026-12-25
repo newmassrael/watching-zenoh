@@ -220,6 +220,80 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
     });
 }
 
+/// A turn of the driver's made while a program's blocking put waits for its link's room waits for
+/// nothing, as no turn does whatever a peer does (`wz_capi_port::DrivenSession::turn`): the clock
+/// stands where it stood, on the live session and once its links ended it, whose turn lets go of
+/// the links the put may be writing on (`Session::driven_close`). CONTROL: the put waited, and the
+/// driver ends. Turned red by a build whose put holds at that wait what the turn takes: one with
+/// `driven-reader` whose sends wait in place (no `reader-never-waits`), where the turn asks for
+/// the send lock the put holds. Run under each seed of `SEEDS`.
+#[test]
+fn a_drivers_turn_beside_a_put_that_waits_for_room_waits_for_nothing() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    /// More puts than a link's ring holds.
+    const PUTS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let peer = world_client(&sim, &endpoint, 3, 0xd3);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        let _heard = Heard::by(&peer);
+        sim.turns_to_rest();
+        let at = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let far_end = sim
+            .dialled_from(super::listen::host(3), at)
+            .expect("CONTROL: the client dialled the session");
+        sim.withhold_room(far_end);
+        let spent = Rc::new(Cell::new(None));
+        let (driver, session, clock, finds) = (
+            listener.driver_beside(),
+            listener.engine_hold(),
+            sim.clock(),
+            spent.clone(),
+        );
+        sim.beside_withheld_room(move || {
+            let turn_us = || {
+                let from_us = clock.now_us();
+                let _ = driver();
+                clock.now_us() - from_us
+            };
+            let live_us = turn_us();
+            session.end_with_links();
+            finds.set(Some((live_us, turn_us())));
+        });
+        for _ in 0..PUTS {
+            if spent.get().is_some() {
+                break;
+            }
+            let _ = listener.publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &[7; 1_000],
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+        }
+        assert_eq!(
+            spent.get(),
+            Some((0, 0)),
+            "seed {seed:#x}: the time a turn beside the put's wait took, live and ended"
+        );
+        room_again(far_end);
+        sim.turns_to_rest();
+        assert_eq!(
+            listener.driver_beside()(),
+            wz_capi_port::DrivenTurn::Stopped,
+            "seed {seed:#x}: the driver ends once the links are gone"
+        );
+    });
+}
+
 /// Where the faces go to the pool's owners the seat makes no program call: the periodic jobs that
 /// come due while it waits on its port alone are run by an owner. CONTROL: the job ran three times.
 /// Turned red by a seat that runs the due jobs itself (`Session::make_seat_calls`). Run under each

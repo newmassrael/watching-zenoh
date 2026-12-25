@@ -55,7 +55,7 @@ use crate::gate::{Context, Gate, Origin, Reads, Report};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &SOURCES,
+    paths: &["crates", "deploy", "examples"],
     env: &[],
     outside: &[],
 };
@@ -69,7 +69,7 @@ pub const SELFTEST_READS: Reads = Reads {
 };
 
 /// The directories whose Rust sources and manifests it reads.
-pub const SOURCES: [&str; 3] = ["crates", "deploy", "examples"];
+pub const SOURCES: &[&str] = READS.paths;
 
 /// The combinators that take a value by value and may drop it unkept, each with the place of that
 /// argument among the call's arguments.

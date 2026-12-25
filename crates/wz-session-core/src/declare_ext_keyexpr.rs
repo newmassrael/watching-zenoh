@@ -304,7 +304,7 @@ pub fn resolve_ext_keyexpr_into<'k, PS: crate::bounded::Storage, OS: crate::boun
     table: impl Into<MappingSpaces<'k, PS, OS>>,
     out: &'k mut crate::wireexpr_resolve::KeyexprBuf,
 ) -> Result<Option<&'k str>, crate::wireexpr_resolve::KeyexprPastBound> {
-    resolve_ext_keyexpr_in(exts, table, out)
+    resolve_ext_keyexpr_in(exts, table, out.into())
 }
 
 /// `resolve_ext_keyexpr_into` over any chain a reader can ask
@@ -318,7 +318,7 @@ pub fn resolve_ext_keyexpr_in<
 >(
     exts: Option<&'k [E]>,
     table: impl Into<MappingSpaces<'k, PS, OS>>,
-    out: &'k mut crate::wireexpr_resolve::KeyexprBuf,
+    mut out: crate::wireexpr_resolve::KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, crate::wireexpr_resolve::KeyexprPastBound> {
     use crate::wireexpr_resolve::KeyexprPastBound;
     let Some((inner_header, id, suffix_bytes)) = parse_ext_keyexpr_entry(exts) else {
@@ -341,8 +341,7 @@ pub fn resolve_ext_keyexpr_in<
     out.clear();
     out.push_str(base).map_err(|_| KeyexprPastBound)?;
     out.push_str(suffix).map_err(|_| KeyexprPastBound)?;
-    let out: &'k crate::wireexpr_resolve::KeyexprBuf = out;
-    Ok(Some(out.as_str()))
+    Ok(Some(out.into_str()))
 }
 
 #[cfg(all(test, feature = "alloc"))]
