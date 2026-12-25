@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+#[cfg(feature = "app-transport-lend")]
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::{SubscriberSink, WireKey};
@@ -74,6 +76,12 @@ struct Net {
     /// What the program calls once from inside the next write it is asked, and whose write.
     #[cfg(all(feature = "query", feature = "queryable"))]
     inside: Mutex<Option<(usize, Inside)>>,
+    /// Whether the program's stack receives a stream's bytes in the places the session at the far
+    /// end lends, and how many places it committed bytes in.
+    #[cfg(feature = "app-transport-lend")]
+    lends: AtomicBool,
+    #[cfg(feature = "app-transport-lend")]
+    committed: AtomicUsize,
 }
 
 impl Net {
@@ -133,6 +141,42 @@ impl Net {
         if let Some((_, run)) = asked {
             run();
         }
+    }
+
+    /// Receive `bytes` for stream `at` of `transport`'s in the places its session lends, one after
+    /// the other, as a stack handed its buffer ahead does, and give the last back unwritten.
+    #[cfg(feature = "app-transport-lend")]
+    fn receives_in_place(
+        &self,
+        transport: &AppTransport,
+        at: LinkHandle,
+        bytes: &[u8],
+    ) -> ProgramSend {
+        let mut lent = match transport.lend_place(at) {
+            Ok(place) => Some(place),
+            Err(InboundRefusal::Full) => return ProgramSend::WouldBlock,
+            Err(_) => return ProgramSend::Closed,
+        };
+        let mut wrote = 0;
+        while let Some(place) = lent {
+            let part = bytes.len().min(wrote + place.len) - wrote;
+            // SAFETY: the place is lent to this stack for `place.len` bytes, which `part` is within,
+            // until the commit below, and `bytes` holds `part` more past `wrote`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(bytes[wrote..].as_ptr(), place.at.as_ptr(), part)
+            };
+            wrote += part;
+            self.committed
+                .fetch_add(usize::from(part > 0), Ordering::SeqCst);
+            match transport
+                .commit_place(at, place.loan, part)
+                .expect("the loan is out")
+            {
+                Ok(next) => lent = next,
+                Err(_) => return ProgramSend::Closed,
+            }
+        }
+        ProgramSend::Wrote(wrote)
     }
 
     /// Take `writes` more writes of `session`'s, and none past them, as a full socket takes none.
@@ -217,6 +261,10 @@ impl AppPort for End {
         let Some((to, at)) = far else {
             return ProgramSend::Closed;
         };
+        #[cfg(feature = "app-transport-lend")]
+        if net.lends.load(Ordering::SeqCst) {
+            return net.receives_in_place(&net.transport(to), at, bytes);
+        }
         match net.transport(to).received(at, bytes, None) {
             Ok(()) => ProgramSend::Wrote(bytes.len()),
             Err(InboundRefusal::Full) => ProgramSend::WouldBlock,
@@ -595,13 +643,52 @@ fn a_step_report_is_due_at_once_while_a_links_queue_holds_what_the_next_step_rea
     }
 }
 
+/// What the program's stack receives in the places a session lends is heard whole and in the order
+/// it was sent, in every form the session's locks take: puts that fit one place, puts that fill
+/// both, and more than both hold, whose sender is told once there is room. CONTROL: the bytes came
+/// by the places. Turned red by a place's bytes read twice or never, and by a sender told full and
+/// never told it drained.
+#[cfg(feature = "app-transport-lend")]
+#[test]
+fn what_a_stack_receives_in_a_lent_place_is_heard_in_order() {
+    for (puts, bytes) in [(4_usize, 20_usize), (16, 1_400), (200, 1_400)] {
+        let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+        world.net.lends.store(true, Ordering::SeqCst);
+        let heard = world.subscribed();
+        let before = world.net.committed.load(Ordering::SeqCst);
+        let case = format!("{puts} puts of {bytes} bytes");
+        for at in 0..puts {
+            let payload = vec![at as u8; bytes];
+            let mut tries = 0;
+            while !world.peers[0].try_put(&payload) {
+                tries += 1;
+                assert!(tries < STEPS, "STALL: {case}: put {at} was never taken");
+                world.subject.steps_until_not_due(&case);
+                world.peers[0].steps_until_not_due(&case);
+            }
+        }
+        world.settles("every put to be heard", |_| {
+            heard.lock().unwrap().len() >= puts
+        });
+        assert_eq!(
+            *heard.lock().unwrap(),
+            (0..puts).map(|at| at as u8).collect::<Vec<_>>(),
+            "{case}"
+        );
+        assert!(
+            world.net.committed.load(Ordering::SeqCst) > before,
+            "CONTROL: {case}: the bytes came by the places"
+        );
+    }
+}
+
 /// A link whose read stopped for room (the program takes nothing the session sends, and the
 /// Requests read meanwhile fill what the session keeps of them) holds queries in its queue and is
 /// not due at once for them, step after step, so a program that sleeps for the report rests; once
 /// the program takes bytes again the same steps read every query. Turned red by a report that asks
 /// the link's queue apart from whether the link is read (`DirectFace::tell_facts`, `stopped`), and
 /// by a step that reads nothing of a stopped link telling the link holds nothing once it is let go
-/// (`ReadFacts::after_step`).
+/// (`face_read`'s walk of `ThroughInput::Serve`, whose end answers `Walked::Held`).
 #[cfg(all(feature = "query", wz_owes_answers))]
 #[test]
 fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {

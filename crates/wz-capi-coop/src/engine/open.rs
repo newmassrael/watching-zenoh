@@ -158,7 +158,7 @@ pub(in crate::engine) struct Lent<
     /// The rows of the engine's own tables, written by nothing yet: each table's maker takes its
     /// own.
     #[cfg(wz_engine_tables)]
-    pub(in crate::engine) engine_rows: table_rows::EngineRows<Abi>,
+    pub(in crate::engine) engine_rows: table_rows::EngineTableRows<Abi>,
     /// The room of the waits the session's read makes at once, which its reader holds for the
     /// session's life (`direct::ReaderOwn`): over rows of the arena where it holds the tables,
     /// which the image gives back with them, and over `wait_rows` where they take their memory on

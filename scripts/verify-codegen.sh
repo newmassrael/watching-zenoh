@@ -139,11 +139,19 @@ BACKENDS=("rust" "cpp" "kotlin" "go" "c11" "python")
 #             lowers a map in an algorithm on Rust and C11 only (`ALGORITHM_MAP_BACKENDS` in
 #             vendor/sce/sce-build/src/forge/codegen_matrix.rs; docs/adr/0108, D10). wz builds
 #             it for Rust; C11 emits too.
+#   request -- its Query arm is crossed by a build without `request-query` (`unbuilt="cross"`,
+#             vendor/sce/docs/adr/0072, the amendment of 2026-12-15), and the C++ printer prints no
+#             crossing yet (`prints_crossed_arm` in vendor/sce/sce-build/src/forge/generator.rs).
+#   network_message -- it imports `request`, whose refusal it carries.
 declare -A UNLOWERED_ON=(
     [take_generation]="cpp kotlin go python"
+    [request]="cpp"
+    [network_message]="cpp"
 )
 declare -A UNLOWERED_BECAUSE=(
     [take_generation]="does not lower a map or a set in an algorithm yet (docs/adr/0108, D10)"
+    [request]="is crossed by a build without its feature (unbuilt=\"cross\"), which has no Cpp lowering yet"
+    [network_message]="is crossed by a build without its feature (unbuilt=\"cross\"), which has no Cpp lowering yet"
 )
 
 # sce-codegen Go backend wants an import-path prefix; supply a stable
@@ -397,6 +405,9 @@ hold_document_digest() {
 #               (the C11 test-vector sidecar, which passes the line to
 #               its log seam as an argument instead of writing it into
 #               a message, so the `SCXML L<N>:` form never reaches it)
+#             - `report.differs(<N>U,` → `report.differs(<L>U,`, and
+#               `report.failed(` alike (the C++ test-vector sidecar,
+#               which hands the line to its caller's report)
 #           These differ between wz and SCE inputs because wz adds a
 #           5-line SPDX header block, shifting every subsequent line.
 #
@@ -469,6 +480,7 @@ normalize_tree() {
             -e 's/_l[0-9]\{1,\}(/_l<L>(/g'
             -e 's/__STEM__L[0-9]\{1,\}(/__STEM__L<L>(/g'
             -e 's/\(sce_forge_test_vector_line([^)]*, \)[0-9]\{1,\}u)/\1<L>u)/g'
+            -e 's/\(report\.\(differs\|failed\)(\)[0-9]\{1,\}U,/\1<L>U,/g'
         )
         sed -i "${sed_args[@]}" "$f"
 
@@ -516,6 +528,28 @@ normalize_tree() {
         ' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
     done
 }
+
+# The differences of the listing `diff -rq` wrote to $1: each pair of files that differ compared a
+# word a line, as normalize_tree has joined a body into lines too long to read a difference in.
+differences() {
+    local line a b
+    while IFS= read -r line; do
+        printf '%s\n' "$line"
+        if [[ "$line" == "Files "*" and "*" differ" ]]; then
+            a="${line#Files }"
+            a="${a%% and *}"
+            b="${line##* and }"
+            b="${b% differ}"
+            diff -U3 --label input --label upstream \
+                <(tr -s '[:space:]' '\n' <"$a") <(tr -s '[:space:]' '\n' <"$b") || true
+        fi
+    done <"$1"
+}
+
+# What each row that is not a pass left, printed under the table: the generator's words whole, and
+# the first lines of the differences. A log is all that is kept of a run, and a note holds neither.
+DETAILS="$WORK/details"
+: >"$DETAILS"
 
 n_pass=0
 n_fail=0
@@ -586,6 +620,9 @@ for be in "${BACKENDS[@]}"; do
             n_fail=$((n_fail+1))
             note="${note:+$note; }not the refusal UNLOWERED_BECAUSE[$INPUT_STEM] names"
         fi
+        if [[ "$layer1" == fail* ]]; then
+            { echo "verify-codegen: $be, exit $code_in:"; cat "$in_dir/.stderr"; } >>"$DETAILS"
+        fi
     elif [[ "$code_in" -eq 0 && "$files_in" -gt 0 ]]; then
         layer1="ok"
         n_pass=$((n_pass+1))
@@ -594,6 +631,7 @@ for be in "${BACKENDS[@]}"; do
         n_fail=$((n_fail+1))
         if [[ -s "$in_dir/.stderr" ]]; then
             note="${note:+$note; }stderr: $(head -1 "$in_dir/.stderr" | cut -c1-50)"
+            { echo "verify-codegen: $be, exit $code_in:"; cat "$in_dir/.stderr"; } >>"$DETAILS"
         fi
     fi
 
@@ -626,7 +664,7 @@ for be in "${BACKENDS[@]}"; do
             # length. -w correctly classifies this as match. Layer 2
             # is about body equivalence, not literal byte equality
             # (literal byte equality is wire-bytes territory — Layer 3).
-            if diff -wrq \
+            if LC_ALL=C diff -wrq \
                     --exclude=".stderr" \
                     "$in_dir" "$WORK/upstream/$be" \
                     >"$WORK/$be.diff" 2>&1; then
@@ -636,6 +674,10 @@ for be in "${BACKENDS[@]}"; do
                 layer2="MISMATCH"
                 n_diff_mismatch=$((n_diff_mismatch+1))
                 note="${note:+$note; }diff: $(head -1 "$WORK/$be.diff" | cut -c1-50)"
+                {
+                    echo "verify-codegen: $be, the first 40 lines of the difference:"
+                    differences "$WORK/$be.diff" | sed -n '1,40p'
+                } >>"$DETAILS"
             fi
         fi
     fi
@@ -657,6 +699,7 @@ if [[ -n "$UPSTREAM" ]]; then
     printf " | golden match=%d mismatch=%d" "$n_diff_match" "$n_diff_mismatch"
 fi
 echo
+cat "$DETAILS"
 
 # Layer 3 — wire-interop against zenoh-pico. For each input SCXML
 # this script invokes the matching `layer3_<stem>.rs` cargo test in

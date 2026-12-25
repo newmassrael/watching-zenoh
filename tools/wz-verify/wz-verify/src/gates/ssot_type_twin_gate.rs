@@ -55,7 +55,7 @@ pub const READS: Reads = Reads {
         "crates",
         "deploy/crate_layers.toml",
         "deploy/size-steps/register",
-        ssot::TABLE,
+        "deploy/ssot_census.toml",
     ],
     env: &[],
     outside: &[],
@@ -447,7 +447,7 @@ mod tests {
     /// the table.
     #[test]
     #[ignore = "prints the census of this repository: run it by name"]
-    fn ssot_type_twin_census_of_this_repository() {
+    fn ssot_type_twin_prints_its_census_and_judges_nothing() {
         crate::ssot::print_census(&TypeTwinGate, &TypeTwin);
     }
 }

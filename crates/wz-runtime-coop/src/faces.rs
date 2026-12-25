@@ -1505,16 +1505,18 @@ impl ReadFacts {
     };
 
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
+    /// which `holds_input` to read at once as the walk of it ended (`face_read::Walked::Held`),
     /// whose session is `established` and staged the Close its word `close_word` names
     /// (`CloseReason::word_of`).
     pub fn of_link<L: ?Sized + SessionDatagramLink>(
         link: &L,
+        holds_input: bool,
         established: bool,
         close_word: u64,
     ) -> Self {
         Self {
             established,
-            holds_input: link.holds_input(),
+            holds_input,
             waits_for_buffer: waits_for_buffer(link),
             waits_for_place: false,
             waits_for_room: false,
@@ -1527,18 +1529,6 @@ impl ReadFacts {
     /// The Close the link's session staged, read off its word ([`Self::close_word`]).
     pub fn close_reason(&self) -> Option<CloseReason> {
         CloseReason::of_word(self.close_word)
-    }
-
-    /// The facts as a step that read the link's input and took `took` (a unit of it, or none)
-    /// leaves them: a step that took nothing leaves no input to read at once, whatever the link
-    /// says it holds, so the next read waits on the link instead of reading at once for nothing
-    /// again, as zenoh-pico's read waits on its socket after a read that brought nothing
-    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-    /// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`).
-    #[must_use]
-    pub fn after_step(mut self, took: bool) -> Self {
-        self.holds_input &= took;
-        self
     }
 
     /// The facts as one word, written at once.
@@ -4819,6 +4809,8 @@ impl<
     /// says it lies. A dial for a face past the table is let go of.
     pub fn put_dial<P: FacePlaces<K, N>>(&mut self, faces: &mut P, at: usize, dial: Dial<L::Dial>) {
         if let Some(place) = self.relink(faces, at, Link::Dialing) {
+            #[cfg(feature = "link-times")]
+            place.life.dial_addresses(dial.begun.walk.left());
             place.dial.put(dial);
         }
     }
@@ -5116,8 +5108,10 @@ impl<
         let left = dial.begun.walk.left();
         let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts, late);
         let Some(answer) = answer else {
-            // Each address of a host is given the time the first was, which the life counts from
-            // the report of the dial's first ask.
+            #[cfg(feature = "link-times")]
+            row.life.dial_addresses(dial.begun.walk.left());
+            // The next address of a host is given its time by the life, which gives the first its
+            // own at the report of the dial's first ask.
             if let Some(now) = now_us.filter(|_| dial.begun.walk.left() != left) {
                 row.life.dial_passed(now);
             }
@@ -10471,40 +10465,6 @@ mod tests {
             facts.read(),
             ReadFacts::default(),
             "a word told over another"
-        );
-    }
-
-    /// A step that took no unit of its link's input leaves no input to read at once, and changes
-    /// nothing else; a step that took one leaves the facts as the link tells them.
-    ///
-    /// # Control
-    ///
-    /// A step that took a unit keeps the input the link holds. An `after_step` that kept
-    /// `holds_input` whatever the step took reds the second assertion.
-    #[test]
-    fn a_step_that_took_nothing_leaves_no_input_to_read_at_once() {
-        let told = ReadFacts {
-            established: true,
-            holds_input: true,
-            waits_for_buffer: true,
-            waits_for_place: true,
-            waits_for_room: true,
-            reads_stopped: true,
-            peer_closed: true,
-            close_word: CloseReason::word_of(Some(CloseReason::Generic)),
-        };
-        assert_eq!(
-            told.after_step(true),
-            told,
-            "CONTROL: a step that took a unit"
-        );
-        assert_eq!(
-            told.after_step(false),
-            ReadFacts {
-                holds_input: false,
-                ..told
-            },
-            "no input to read at once"
         );
     }
 

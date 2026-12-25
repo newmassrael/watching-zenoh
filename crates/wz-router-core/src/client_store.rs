@@ -35,7 +35,7 @@ use wz_session_core::queryable_info::QueryableInfo;
 use crate::declared_rows::DeclaredRows;
 pub use crate::declared_rows::{Held, Holders};
 use crate::face::FaceId;
-use crate::key_tree::{AskedKey, HeldKey, KeyTree};
+use crate::key_tree::{AskedKey, KeyTree, TreeKey};
 
 /// How many changed keys the log keeps. A cache consulted by every message is never this far behind;
 /// one that is drops its routes instead.
@@ -49,7 +49,7 @@ const LOG_CHUNK: usize = 64;
 const _: () = assert!(LOG_CAPACITY.is_power_of_two() && LOG_CAPACITY.is_multiple_of(LOG_CHUNK));
 
 /// One logged change: the version it produced and the key it moved.
-type LogEntry = (u64, HeldKey);
+type LogEntry = (u64, TreeKey);
 
 /// The keys changed, each under the version its change produced, by the order they were logged in:
 /// the entries numbered from `first` up to before `next`, at most [`LOG_CAPACITY`] of them. A
@@ -89,7 +89,7 @@ impl ChangeLog {
     }
 
     /// Log `keyexpr` under `version`, in the slot of the oldest entry once the log is full.
-    fn push(&mut self, version: u64, keyexpr: HeldKey) {
+    fn push(&mut self, version: u64, keyexpr: TreeKey) {
         if self.next.wrapping_sub(self.first) == LOG_CAPACITY as u64 {
             self.floor = self.entry(self.first).0;
             self.first = self.first.wrapping_add(1);
@@ -167,7 +167,7 @@ impl<V: Held> ClientStore<V> {
         id: u64,
         keyexpr: &(impl AskedKey + ?Sized),
         value: V,
-    ) -> Option<HeldKey> {
+    ) -> Option<TreeKey> {
         let (key, displaced) = self.rows.insert(keys, face, id, keyexpr, value);
         if let Some(old) = displaced.as_ref().filter(|old| ***old != *key) {
             self.record(old.clone());
@@ -177,11 +177,11 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// Withdraw `id` of `face`, returning the key it named.
-    pub fn remove_id(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<HeldKey> {
+    pub fn remove_id(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<TreeKey> {
         self.remove(keys, face, id).map(|(removed, _)| removed)
     }
 
-    fn remove(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<(HeldKey, bool)> {
+    fn remove(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<(TreeKey, bool)> {
         let removed = self.rows.remove(keys, face, id)?;
         self.record(removed.0.clone());
         Some(removed)
@@ -232,7 +232,7 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// One change that moved `keyexpr`.
-    fn record(&mut self, keyexpr: HeldKey) {
+    fn record(&mut self, keyexpr: TreeKey) {
         self.version = self.version.wrapping_add(1);
         self.log.push(self.version, keyexpr);
     }

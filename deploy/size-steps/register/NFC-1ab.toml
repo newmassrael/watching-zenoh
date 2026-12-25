@@ -9,7 +9,7 @@ cases = ["*"]
 owner = "router-swap-1223"
 # Step 1 of 4 of the replacement node-on-first-client, its parts a and b, judged with the
 # replacement finished: a face takes no block of the heap. Of the four left beside the first of its
-# region, step 3 deletes FaceRuntime, FaceMarks and AliasRoutes, as routes name faces by place, and
+# region, step 3 deletes FaceRuntime, HolderMarks and AliasRoutes, as routes name faces by place, and
 # the rows of the face table its entry. What it takes back is heap a face of a node, 624 bytes to 512 beside the
 # first of its region (the note, section 10), and no image of the verdict carries a router.
 deletes = [
