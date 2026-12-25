@@ -8287,6 +8287,92 @@
         "the keep-alive test that counts in the simulated world waits for its own item",
         "the last rows of the tokio-backed crate's tests are written and wait for their own item"
       ]
+    },
+    "Round 7671": {
+      "decision_summary": "A build whose read team owns faces, with the advanced subscriber and the gets, was refused by clippy: the word of room for a get was noted by an index into a table of two bits, and an index may panic. Each of the two words is now a bit with a name of its own, noted and taken back by a condition.",
+      "changes_bullets": [
+        "wz-capi-coop owners: OWED_ROOM is one bit and OWED_NO_ROOM the other; owe and take_owed name them; the_word_of_room_for_a_get_is_taken_as_it_was_owed is new"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, features advanced,ticker,query,queryable,liveliness,push,read-team,listen: clippy with -D warnings, all targets, rc 0; owners::tests::the_word_of_room, owners::tests::a_call and get_room, 7 passed",
+        "The static gates and the landing preflight of the tip pass",
+        "Not run: the facade's own form that was red, which reaches the same lines by the same features",
+        "Not measured: the size of the images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7672": {
+      "decision_summary": "Two runs of one library read 2.18 and 2.44 waits an open, and the functions that moved between them were those of a wait and the turn after it, where the open's own work moved by no instruction. The answer to a message of the handshake lay in the socket before the program's thread looked for it in some opens and came after it in others. The counted program already holds poll and select itself, so it holds the answers too: on the program's thread, inside the open, an answer is read past one look that finds nothing and one wait, there early or not, and a connection begun without waiting is made before the open goes on. No relay lies in the open's line for it.",
+      "changes_bullets": [
+        "scripts/host-bench/op_probe.c: connect, recv and poll of the program's thread in an open's handshake go by the answer's arrival; heard= says what the read task was sent",
+        "scripts/pico-compare.sh: the open's rule stated where the counts are explained"
+      ],
+      "verification_bullets": [
+        "the three calls against a loopback peer, its answer there 100 ms early and 300 ms late: the same returns in both orders",
+        "op_probe.c read by the compiler with -Wall -Wextra: no finding; shellcheck: exit 0; the static gates a branch runs: exit 0",
+        "the open was not counted with it yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "debt-counts-open-op-follows-the-scheduler stands: ten runs of one commit that read the same to the character, the open's cells and the waits judged"
+      ]
+    },
+    "Round 7673": {
+      "decision_summary": "A step that was told only of a mark had a wait and a loop of its own, step_asks and turn_marked, beside\nthe pump and the wait every other read uses. Every step now waits by the one wait and turns its rows in\nthe pump's one loop, which passes the rows no mark names. The look a turning step was made by is left to\nthe steps after it until the earliest due of what it turned. Beside it, zp_read asked for a single read\nhanded out every message one read of the link had brought; it now takes one packet. zenoh-pico answers\nsuch a read with an error and hands nothing, so the two differ here on purpose.",
+      "changes_bullets": [
+        "engine/direct.rs: step_asks, turn_marked and nine more bodies are gone, 198 product lines fewer",
+        "links_tell asks the links' stack which rows hold input where a step waits for nothing",
+        "zp_read with single_read hands out one packet; the rows after it keep their input for the next read",
+        "in a build with threads the flag of a single read is ignored, as the reader's thread reads",
+        "one-read.md 6.1 and the register row one-read-5b carry what went and what 5c and 5d still owe"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop: step 91 pass with the step's features, app_step 22 pass with --all-features",
+        "wz-capi-coop --all-features listen, quiet_read, direct_receive, group, read_task, owners: 681 pass, 1 fails",
+        "The one that fails is an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write, attributed to a8f80274054",
+        "wz-capi-pico session_check: 9 pass in one thread; it failed with [3, 3, 3] for [1, 2, 3] before the fix",
+        "wz-session-core group_step: 23 pass",
+        "clippy -D warnings, rc 0: wz-capi-coop in four forms, wz-capi-pico in three, wz-capi-port, wz-session-core --all-features",
+        "size-verdict.sh rc 1: nostd +144 (the single read), pdef -16, api -16, ship +96, RAM 0",
+        "Not measured: instructions and L1 misses of a message"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "5c and 5d of one-read, which owe pdef 96 and api 144 and write the pump and its wait again",
+        "the instructions and L1 misses of a message on the measurement host"
+      ]
+    },
+    "Round 7674": {
+      "decision_summary": "What a test case asks of a requirement is now written word by word. A purpose quotes the words of\neach requirement its verdict rests on, and conformance/suite/unasked.toml has the words no test case\nasks, each with why. The check refuses a word that neither has, so a test case can no longer name a\nrequirement and leave a part of it out unsaid. Writing it down for the 52 purposes added 42\nrows, of parts of requirements no row had named. Where a case asks words only on one side,\nits row names the case and says what is left.",
+      "changes_bullets": [
+        "purposes/*.toml, format version 2: `asks` quotes the words of a requirement in place of `requirements`, which named it alone.",
+        "unasked.toml: 115 rows where there were 76; `beside` names the cases that ask the words a row is of; two rows of what cases have taken up since are gone.",
+        "coverage: every word of a requirement is asked or has its row; the table gives a sentence only the cases that ask some of it.",
+        "wz-conformance-suite: a module that finds quoted words in a requirement, refusing words it lacks, has twice or cuts.",
+        "TP-REQ-4 no longer names B-REQ-3: its verdict does not rest on whether an id fits its resolution."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 163 passed.",
+        "cargo test -p wz-conformance-run tests: 72 passed, before main was merged; the records of every case after it: 4 passed.",
+        "clippy -D warnings of wz-conformance-suite; the static gates; land_preflight.py --tip exits 0.",
+        "The live run was not repeated: no case, component or expected verdict changed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Whether a verdict rests on the words its purpose quotes is read in the case: nothing checks it.",
+        "A purpose written before this in `requirements` does not parse; a branch that adds one turns it into `asks` as it merges."
+      ]
     }
   },
   "inventory_entries": {
