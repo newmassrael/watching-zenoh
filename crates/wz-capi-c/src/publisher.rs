@@ -26,7 +26,7 @@
 //!
 //! A publisher is its write filter's row, as zenoh-pico's is: the row keeps its key and the
 //! declaration it names the key by, the options it was declared with and what its declaration
-//! stated, and the handle keeps the session's engine and the filter alone ([`PublisherState`]).
+//! stated, and the handle keeps the session's engine and the filter alone (`PublisherState`).
 //! Every write of it goes through the filter (`SessionApi::publish_filtered`), which names the
 //! key as the row keeps it, and the sibling `wz-capi-pico` keeps its publisher the same way.
 

@@ -2564,7 +2564,7 @@ where
     /// session: the engine asks between its steps and gives the open up at its own open deadline,
     /// on the session's clock, in place of the `OPEN_WAIT_MS` a waiting open is held to. The place
     /// is not written: the link is placed once the program reports it up ([`PendingDial::poll_in`]).
-    /// The program is handed the endpoint's own text ([`handed_text`]), as zenoh-pico's open takes
+    /// The program is handed the endpoint's own text (`handed_text`), as zenoh-pico's open takes
     /// its locator's text and reads the address out of it (`vendor/zenoh-pico/src/link/link.c` @
     /// `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`):
     /// these links resolve no name, so `to` is the address that text names. One that states a

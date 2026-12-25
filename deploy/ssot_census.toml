@@ -4,9 +4,9 @@
 # (`bash scripts/wz-verify.sh ssot_<kind>_gate --no-new`): an item this file does not list, a row
 # no item matches, and an item stated in more places than its row counts each fail. An item
 # stated in fewer places passes its row, so a step that removes one copy leaves the row; the step
-# that removes the last copy removes the row. The red items (those no `allow` names) and the bytes
-# of their copies are counted, and a landing raises neither past main's
-# (`scripts/lib/held_counts.py`): no number of them is written here. `--check` lists every item
+# that removes the last copy removes the row. A landing brings no red item (one no `allow` names)
+# and none of those differences that main does not have, though it takes another away, and raises
+# the bytes of their copies by none (`scripts/lib/held_counts.py`): no number is written here. `--check` lists every item
 # still red; `--table` prints a section as the tree computes it, to replace the one here;
 # `--fold <entity>` fails while an item whose `folds` names the entity is left.
 #
@@ -6357,21 +6357,6 @@ sites = [
 source = "crates/wz-session-core/src/query_sink.rs"
 register = ["F5-5"]
 why = "11 field(s) copied by of"
-
-[[second_form]]
-key = "form:wz-session-core::query::pinned::PinnedQuery~wz-session-core::query_sink::QueryRef"
-count = 2
-bytes = 3613
-linked = { api = 105, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["query"]
-sites = [
-  "crates/wz-session-core/src/query/pinned.rs:54",
-  "crates/wz-session-core/src/query_sink.rs:70",
-]
-source = "crates/wz-session-core/src/query/pinned.rs"
-register = ["F5-5"]
-why = "11 field(s) copied by record, run_peer_queryable"
 
 [[second_form]]
 key = "form:wz-session-core::query_sink::QueryRef~wz-zenoh::api::queryable::QueryInner"
