@@ -1094,10 +1094,10 @@
             "reply-ext-chain": {
               "description": "What a node does with a Reply whose own extension chain carries an extension.",
               "enum": [
-                "refuse",
-                "read-past"
+                "read-past",
+                "refuse"
               ],
-              "default": "refuse",
+              "default": "read-past",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

@@ -16,6 +16,23 @@ use core::cell::Cell;
 use core::ptr::NonNull;
 use std::vec::Vec;
 
+impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// The next write filter at or after `cursor` whose status moved for its listeners, with the
+    /// status it moved to: the filters asked one after another, as a hold that judges them does.
+    fn next_matching_change(
+        &self,
+        cursor: &mut usize,
+        peers: &impl PeerDeclarations,
+    ) -> Option<(WriteFilterHandle, bool)> {
+        while let Some((handle, row)) = self.next_kept_write_filter(cursor) {
+            if self.matching_moved(row, peers) {
+                return Some((handle, row.matching()));
+            }
+        }
+        None
+    }
+}
+
 /// A test's callback the tables call only while they are held.
 macro_rules! called_while_held {
     ($($ty:ty),*) => {$(
@@ -4042,6 +4059,36 @@ fn a_matching_listener_is_told_each_change_once() {
         tables.next_matching_change(&mut cursor, &peers),
         Some((filter, true))
     );
+}
+
+/// The status of the one filter a listener is declared on is read by the listener's own handle, the
+/// new one recorded as owed; another filter's change is left for its own reading, and a listener
+/// undeclared reads none. Turned red by a reading that walks to another filter's row, or that
+/// records nothing.
+#[test]
+fn a_listeners_own_filter_is_read_by_its_handle() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = || {
+        tables
+            .declare_write_filter(Plane::Subscribers, "k", false)
+            .unwrap()
+            .handle
+    };
+    let (one, other) = (filter(), filter());
+    let listener = tables.declare_matching_listener(one, 3).unwrap();
+    tables.declare_matching_listener(other, 4).unwrap();
+    let peers = Peers::default();
+    assert!(!tables.read_listened(listener, &peers), "nothing declared");
+    peers.declares.set(true);
+    peers.written.set(1);
+    assert!(tables.read_listened(listener, &peers));
+    assert!(!tables.read_listened(listener, &peers), "read once");
+    let matching = |filter| tables.write_filters().get(filter).unwrap().matching();
+    assert_eq!((matching(one), matching(other)), (true, false));
+    let _ = tables.undeclare_matching_listener(listener);
+    peers.declares.set(false);
+    peers.written.set(2);
+    assert!(!tables.read_listened(listener, &peers), "undeclared");
 }
 
 /// A listener's verdict is read and recorded through a shared borrow of the tables, so an engine

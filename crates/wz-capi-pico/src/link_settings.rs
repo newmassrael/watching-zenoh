@@ -677,8 +677,7 @@ pub unsafe extern "C" fn zext_config_set_path(
 #[cfg(feature = "app-transport")]
 pub(crate) fn rides_program(cfg: &ConfigState, locator: &str) -> bool {
     cfg.link_settings
-        .of(Some(locator))
-        .carrier()
+        .carrier_of(locator)
         .rides_program(cfg.transport.is_some())
 }
 
@@ -2105,6 +2104,15 @@ mod tests {
         handed(&mut cfg);
         assert_eq!(
             read(&cfg),
+            Err(OpenRefused::NotCarried(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
+        );
+        // A `tcp/` one that names no address is no link of the transport's either, though its scheme
+        // is one it carries, and is refused as such before it is refused as an endpoint unread.
+        let mut unread = ConfigState::default();
+        assert_eq!(unread.insert(Z_CONFIG_CONNECT_KEY, "tcp/"), Z_OK);
+        handed(&mut unread);
+        assert_eq!(
+            read(&unread),
             Err(OpenRefused::NotCarried(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
         );
         let named = alloc::ffi::CString::new(unknown).unwrap();

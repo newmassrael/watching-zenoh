@@ -87,9 +87,10 @@ const BELOW_CORE: [(&str, &[&str]); 2] = [
     ("wz-heap", &["wz-host-sync", "wz-runtime-core"]),
 ];
 
-/// The members a crate below the core may use in its tests alone: the host's test fixtures, which
-/// name no member of the workspace themselves ([`grade`] holds them to it).
-const TEST_FIXTURES: [&str; 1] = ["wz-host-test-support"];
+/// The members a crate below the core may use in its tests alone: the host's test fixtures, and
+/// what ends a test process where a thread that is no test's panics. They name no member of the
+/// workspace but each other ([`grade`] holds them to it).
+const TEST_FIXTURES: [&str; 2] = ["wz-host-test-support", "wz-test-panics"];
 
 /// The fuzz workspace, by its directory beside the crates: every target of it is built on the
 /// product, on a toolchain of its own.
@@ -611,10 +612,11 @@ fn grade(meta: &Value, in_core: &[&str], tree: &Tree) -> Result<(Vec<String>, St
         };
         for dep in dependencies(pkg) {
             let name = str_of(dep, "name").unwrap_or("");
-            if pkgs.contains_key(name) {
+            if pkgs.contains_key(name) && !TEST_FIXTURES.contains(&name) {
                 findings.push(format!(
                     "{fixtures} has a {} dependency on {name}: a crate below the core uses it in \
-                     its tests (TEST_FIXTURES), so it names no member of the workspace",
+                     its tests (TEST_FIXTURES), so it names no member of the workspace outside \
+                     that list",
                     dep_kind(dep)
                 ));
             }
@@ -2200,6 +2202,24 @@ fn rows() -> Vec<(&'static str, Fixture, bool, &'static str)> {
             "",
         ),
         (
+            "the platform's tests end the process a panic is off its tests in",
+            platform(
+                vec![d("wz-host-sync"), dep("wz-test-panics", Some("dev"), None)],
+                vec![],
+            ),
+            false,
+            "",
+        ),
+        (
+            "the host fixtures name another of the fixtures",
+            upper(vec![(
+                "wz-host-test-support",
+                vec![dep("wz-test-panics", Some("dev"), None)],
+            )]),
+            false,
+            "",
+        ),
+        (
             "the platform is built on the host fixtures",
             platform(vec![d("wz-host-test-support")], vec![]),
             true,
@@ -3037,7 +3057,7 @@ mod tests {
     fn layer_direction_gate_graph_and_source_rows_hold() {
         let mut report = Report::default();
         assert_eq!(graph_rows(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 32 + 4);
+        assert_eq!(report.stdout.lines().count(), 34 + 4);
     }
 
     #[test]

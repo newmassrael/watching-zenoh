@@ -354,6 +354,14 @@ impl FaceLink {
         }
     }
 
+    /// The bit of the link's slot in a set of slots, `0` for an unnamed one: [`Self::slot`] read
+    /// without a branch, for a walk that asks it of every link.
+    #[cfg(feature = "link-sets")]
+    #[inline]
+    pub const fn slot_bit(self) -> u64 {
+        bit_of_code(self.code)
+    }
+
     /// The slot of the link, `None` for an unnamed one.
     #[cfg(feature = "link-sets")]
     pub const fn slot(self) -> Option<LinkSlot> {
@@ -362,6 +370,15 @@ impl FaceLink {
             None => None,
         }
     }
+}
+
+/// The bit of the slot a byte of [`FaceLink`] codes, a slot's number and one: none for a byte that
+/// codes no slot.
+#[cfg(feature = "link-sets")]
+#[inline]
+const fn bit_of_code(code: u8) -> u64 {
+    let slot = code.wrapping_sub(1);
+    ((slot < LINK_SLOTS) as u64) << (slot % LINK_SLOTS)
 }
 
 /// The links that hold a token on one key beside the token a piece of news tells of: what a row
@@ -540,11 +557,11 @@ impl RowLinks {
         }
     }
 
-    /// Whether the set names the link of `slot`: every link for a row of no set, and no link
-    /// that has no slot for a set.
+    /// Whether the set names a slot of `bits` ([`FaceLink::slot_bit`]): every link for a row of no
+    /// set, and no link that has no slot, whose bits are none, for a set.
     #[cfg(feature = "link-sets")]
-    const fn names(self, slot: Option<LinkSlot>) -> bool {
-        self.restriction().allows(slot)
+    const fn names(self, bits: u64) -> bool {
+        self.how & RESTRICTED == 0 || self.mask & bits != 0
     }
 
     /// Whether the row may be reached through, and told to, the face of `face`: by the slot of
@@ -558,11 +575,7 @@ impl RowLinks {
         }
         #[cfg(feature = "link-sets")]
         {
-            self.names(face.slot())
-                || match face.peer_slot() {
-                    Some(peer) => self.names(Some(peer)),
-                    None => false,
-                }
+            self.names(face.slot_bit() | bit_of_code(face.peer))
         }
         #[cfg(not(feature = "link-sets"))]
         {
@@ -592,11 +605,11 @@ impl RowLinks {
     /// registered peers alone.
     #[cfg(feature = "entity-link-rules")]
     const fn admits_both(self, face: FaceLink) -> bool {
-        let path = self.how & HAS_PATH == 0 || self.names(face.slot());
+        let path = self.how & HAS_PATH == 0 || self.names(face.slot_bit());
         let open = self.how & PEERS_OPEN != 0;
         let registered_only = self.rule().registered_only();
         let peer = match face.peer_slot() {
-            Some(slot) => open || self.names(Some(slot)),
+            Some(_) => open || self.names(bit_of_code(face.peer)),
             None if face.names_unregistered_peer() => !registered_only,
             None => open && !registered_only,
         };
@@ -1588,6 +1601,25 @@ mod tests {
         assert_eq!(named.with_peer(None), port, "the peer's name goes alone");
         assert!(!only(1).admits(FaceLink::UNNAMED.with_peer(slot(9))));
         assert!(only(9).admits(FaceLink::UNNAMED.with_peer(slot(9))));
+    }
+
+    /// The bit of a link's slot is the bit the set of that slot holds, at both ends of the range,
+    /// and an unnamed link's is none, nor has a peer no table names a slot's. Turned red by a shift
+    /// one place off, or by a byte that codes no slot read as one.
+    #[cfg(feature = "link-sets")]
+    #[test]
+    fn a_links_bit_is_the_one_its_slots_set_holds() {
+        for n in 0..LINK_SLOTS {
+            let link = FaceLink::of(slot(n));
+            let set = LinkRestriction::only([n]).expect("one slot");
+            assert_eq!(set, LinkRestriction::Only(link.slot_bit()), "slot {n}");
+            let peer = FaceLink::UNNAMED.with_peer(slot(n)).peer;
+            assert_eq!(bit_of_code(peer), link.slot_bit(), "peer {n}");
+        }
+        assert_eq!(FaceLink::UNNAMED.slot_bit(), 0);
+        for code in (LINK_SLOTS + 1)..=u8::MAX {
+            assert_eq!(bit_of_code(code), 0, "{code} codes no slot");
+        }
     }
 
     #[cfg(feature = "link-sets")]
