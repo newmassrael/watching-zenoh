@@ -1177,6 +1177,17 @@
 "wz-capi-coop:aggregation:::a72a5f06 listen" = ""
 "wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
 
+# The arena's tests where a session's block is the system's pages (`host-pages`) and its links are
+# a program's: the plan lays out every row a build has, the engine's own tables' and the links'
+# queues apart among them, which no whole-crate leg of `host-pages` does (its chains grow).
+"wz-capi-coop:arena:::94ad4ae9" = "wz-capi-coop|hook|arena::|"
+"wz-capi-coop:arena:::94ad4ae9 app-transport" = ""
+"wz-capi-coop:arena:::94ad4ae9 commit-rows" = ""
+"wz-capi-coop:arena:::94ad4ae9 group" = ""
+"wz-capi-coop:arena:::94ad4ae9 host-pages" = ""
+"wz-capi-coop:arena:::94ad4ae9 listen" = ""
+"wz-capi-coop:arena:::94ad4ae9 memory-rows" = ""
+
 # The arena's tests in a build with no standard library and none of the defaults, where the
 # tables lie in the session's arena: the one leg that compiles the crate's own tests without
 # `std`, so a test that reads a part of the arena only a `std` build keeps is seen to fail.
@@ -4629,7 +4640,8 @@
 "wz-capi-pico:--test-target=it:a33780ce unstable-api" = ""
 
 # The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
-# the port it takes, in the build of the leg `link_settings::` below, whose door its file reads.
+# the port it takes, in the build of the leg `link_settings::` below, whose door one file reads. The
+# other, the pages an open writes, is read in the leg `session_memory` too, whose build has no pool.
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4" = "wz-capi-pico|hook|--test-target=wz_capi_pico_system|"
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 app-transport" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-drive" = ""
@@ -6145,7 +6157,7 @@
 # (`link-times`): the door's unit
 # tests, the integration file that reads it on the wire (`files::link_settings::` of `it`) in the
 # simulated world, whose doors it needs, and the one of a session over both stacks on the host's
-# sockets (`files::link_settings::` of `system`), both targets built with `object-pool`. The one
+# sockets (`files::link_settings::` of `system`), both built with `object-pool`. The one
 # filter names all three.
 "wz-capi-pico:link_settings:::b81a045f" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::b81a045f app-transport" = ""
@@ -6521,7 +6533,7 @@
 # The most memory a session holds (`zext_session_get_memory`, `_row`): the unit tests of the
 # process's rows and of how a row is handed over (`session_memory::`), and the doors over a
 # listener and a session that dials it (`files::session_memory_door::`) and against what an open
-# maps of the host (`tests/region_pages.rs`): the filter names them all.
+# maps of the host (`tests/system/files/region_pages.rs`): the filter names them all.
 # With the document door, a session whose document lowers the batch size reports the lowered
 # size.
 "wz-capi-pico:session_memory:b337b76f" = "wz-capi-pico|hook|session_memory|"

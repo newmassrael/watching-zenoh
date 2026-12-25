@@ -1,0 +1,39 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A face's row was written whole when its face was made, the places a dial of its link and its link lie in among them, so a row no link was placed in took every page it lies on. The fields a face's making writes now stand at the front of the row, and what a dial, a link or a refusal of one leaves is written by that dial, that link or that refusal. Each part of a session's arena answers who writes it first, the plan's head, the open, a link or a later use, and the plan takes the section a part lies in from that answer alone. It is a step of the replacement that has a session take its memory at its open and keeps what the open writes in one run of pages.
+
+A session over a transport the program supplies wrote a row for every link it may hold as it opened, on pages past every other row of its block, and mapped the queue of its first link apart. The rows now lie in the run the open writes, ahead of the faces' rows, each written by the link that takes it, and the first link's queue is the block's, so that link is never refused for want of memory after the open. The queues of further links are the arena's last row, which a memory of the host's pages does not reserve. Two sessions joined over such a transport hold 30 pages where they held 34. The design note states the next rule: every head an open writes, then the first rows, then the arrays.
+'''
+changes = '''
+- crates/wz-session-core/src/peer_row.rs and session_state: a peer's row states the bytes its making writes, and its later parts are written by the call that needs them
+- crates/wz-capi-coop/src/engine/direct.rs: a face is made in the front of its row, held to 4,096 bytes when the build is compiled
+- crates/wz-capi-coop/src/arena.rs: ArenaPart::run answers who writes each part first, and the plan lays the part out by it
+- deploy/size-steps/register/AO-face-front.toml and its pending record; docs/size/steps/tables-at-open.md section 6.8 and docs/size/steps/listener-face-at-open.md section 8.13 state what was read
+- crates/wz-session-core/src/app_link_table/rows.rs: one door gives a link its queue and takes it back, and a lent row is written by the link that first takes it
+- crates/wz-capi-coop/src/arena.rs: the rows of a program's links, the first link's queue and the further ones are rows of their own where a memory may give a link its queue
+- crates/wz-capi-coop/src/engine.rs: the links' rows are laid ahead of the faces' rows, held to a bound of their own as the build is compiled
+- crates/wz-capi-pico/tests/region_pages.rs: a reading of the pages of two sessions over a program's transport
+- crates/wz-capi-pico/src/process_pool.rs, crates/wz-heap/src/tlsf.rs: the pools' bytes are read off the table they lay, and a control is laid by two fills
+- docs/size/steps/tables-at-open.md: sections 6.11 and 6.12, with their rows in deploy/size-steps
+- `crates/wz-capi-pico/tests/region_pages.rs`: the seven sleeps became waits for what the program says, its faces and its other threads all waiting
+'''
+verification = '''
+- At b0d6e9ebf0f, named tests, 0 failed: wz-capi-coop with listen, group, memory-rows, commit-rows and host-pages 91, with one thread 61, with tables-on-use, listen and group 59; wz-session-core with every feature 59
+- clippy with all targets, exit 0, at ca54505cd19 and after: two forms of wz-capi-coop and one of wz-session-core that nondefault_legs.py forms lists for the change; at 458ec2f1045, before main was merged: wz-capi-coop default, every feature, runtime-plan with host-pages, and tables-on-use, wz-session-core default and every feature, wz-runtime-coop every feature, wz-capi-pico in the package form
+- Sizes of ca54505cd19 against main bd451fe66a: nostd +64, pdef +128, api +352, ship +256, and no byte of RAM; the commit after it changes one register row alone
+- A joined dialler holds 12 pages of its block and its listener 16, before the step and after it, region_pages in a release build with the comparison's features and limits, read at 63bba682eb4
+- The static gates of a lane exit 0; fact_owner_gate --entities exits 2, its argument unknown to the tool of this tree
+- Not run: a whole test suite, the other forms of the list, and a 32-bit target
+- wz-capi-coop, the engine's arena, region and link tests: 236 in the host's pages, 133 in the form that walks a config, 115 with tables on use
+- wz-session-core app_link 106, wz-runtime-coop app_link 53, wz-heap tlsf 20
+- wz-capi-pico in the features and limits of the comparison: 65 of the pools and the memory rows, the memory door's one and the reservation's one, the last in the default limits too
+- pages read by the_pages_of_two_sessions_over_a_programs_transport_measured before and after: 34 and 30
+- sizes against main: nostd +64, pdef +128, api +304, ship +208 and no RAM, the growth of the step this one stands on
+- On main 4eaeb3c1b3b, the arena and region tests of wz-capi-coop in the host-pages form with the application transport: 131 passed. The test that lays every row did not lay the engine rows main had added and does now
+'''
+carry = '''
+- The step takes no page by itself: the first row of a face still ends on pages its link writes. The links' one table, designed next, is what lays that row against the run the open writes.
+- The four images grow by it, which the finished replacement repays.
+- a link past a session's first takes its queue as it comes and may be refused then; a limit of the links that hold a queue at once would end it, and is the owner's to rule on
+- the pages of an open are to come to 17 or fewer for two sessions, by the rule of section 6.12
+'''
