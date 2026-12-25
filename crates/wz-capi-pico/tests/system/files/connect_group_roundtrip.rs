@@ -29,7 +29,7 @@
 //! test is about. The group is a real one on the loopback interface, so the test
 //! needs a multicast route on the host, as every group test of the host's sockets does.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 
 use wz_capi_pico::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;
 use wz_capi_pico::{
@@ -91,15 +91,11 @@ fn a_client_connecting_to_a_group_dials_it_and_fails_as_an_unanswered_dial() {
     {
         return;
     }
-    let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket of the loopback");
-    let unanswered = CString::new(format!(
-        "udp/127.0.0.1:{}#iface=lo",
-        silent.local_addr().expect("its address").port()
-    ))
-    .unwrap();
+    // The network is this child's own, so the port is nobody else's.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:7448").expect("a socket of the loopback");
     unsafe {
         assert_eq!(
-            client_open_code(unanswered.as_c_str()),
+            client_open_code(c"udp/127.0.0.1:7448#iface=lo"),
             Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
             "CONTROL: nobody answers the socket"
         );
