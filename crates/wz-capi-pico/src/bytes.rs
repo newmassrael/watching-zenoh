@@ -708,6 +708,10 @@ const CHAIN: usize = 1 << (usize::BITS - 1);
 /// any holder reads them ([`ByteBuf::standing`]), where a lent one's stand until it is let go of.
 const STANDING: usize = 1 << (usize::BITS - 2);
 
+/// The most bytes a payload counts beside its marks, more than any object has. A longer length is
+/// refused where one is given, for want of room: kept, its high bits would read as the marks.
+const LEN_MAX: usize = !(CHAIN | STANDING);
+
 /// The bytes of a table's count word, after which its pieces lie.
 const WORD: usize = core::mem::size_of::<usize>();
 
@@ -2199,13 +2203,14 @@ unsafe fn slice_from(
         }
         // A null source left here counts no bytes, so it is read as an empty one.
         let start = NonNull::new(data.cast_mut()).unwrap_or(NonNull::dangling());
-        // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
-        let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
         // A payload, a slice and a string are each stored by one body (`store_bytes`); a copy
         // and an alias are already of the form a slice or a string keeps, one piece from the start
         // of a block of its own.
         let made = match (mode.makes, mode.copies) {
+            (Makes::Bytes | Makes::Slice | Makes::String, _) if len > LEN_MAX => Err(NoRoom),
             (makes @ (Makes::Bytes | Makes::Slice | Makes::String), true) => {
+                // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
+                let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
                 // SAFETY: the lent payload is let go before this returns, and `bytes` outlive it.
                 unsafe { ByteBuf::lent(bytes) }.copy_range(
                     0,
@@ -2355,6 +2360,10 @@ pub(crate) unsafe fn bytes_from_static_buf(
         // SAFETY: the caller's: `bytes` is not null, so writable as an owned payload.
         None => return unsafe { refuse_owned(bytes) },
     };
+    if len > LEN_MAX {
+        // SAFETY: as above.
+        return unsafe { store_bytes(bytes, Err(NoRoom)) };
+    }
     // SAFETY: the caller's, both of the place and of the bytes. The tag word is cleared, as an owned
     // payload's is, and the payload lies in the words before it.
     unsafe {
@@ -5262,6 +5271,55 @@ mod slice_from_tests {
             assert!(held.block.is_none(), "a payload of them stands");
             z_slice_drop(z_slice_move(&mut slice));
             z_string_drop(z_string_move(&mut string));
+            z_bytes_drop(z_bytes_move(&mut bytes));
+        }
+    }
+
+    /// A length no object has is refused by every door that would count it, the value left null and
+    /// the buffer handed with a deleter let go of once; the longest a payload counts is kept whole.
+    /// Turned red by a length kept with its high bits read as the payload's marks.
+    #[test]
+    fn a_length_past_what_a_payload_counts_is_refused() {
+        unsafe extern "C" fn let_go(_data: *mut c_void, context: *mut c_void) {
+            // SAFETY: the test hands its own counter.
+            unsafe { *context.cast::<usize>() += 1 };
+        }
+        let source = *b"abc";
+        let at = source.as_ptr().cast_mut();
+        let none = core::ptr::null_mut();
+        for len in [LEN_MAX + 1, usize::MAX - 1, usize::MAX] {
+            let mut gone = 0_usize;
+            let context = core::ptr::from_mut(&mut gone).cast::<c_void>();
+            let mut bytes = z_owned_bytes_t::null_value();
+            let mut slice = z_owned_slice_t::null_value();
+            let refused = Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            // SAFETY: each place is this frame's; no door reads a buffer it refuses the length of.
+            unsafe {
+                assert_eq!(
+                    z_bytes_from_buf(&mut bytes, at, len, Some(let_go), context),
+                    refused
+                );
+                assert_eq!(
+                    z_slice_from_buf(&mut slice, at, len, Some(let_go), context),
+                    refused
+                );
+                assert_eq!(*context.cast::<usize>(), 2, "each buffer let go of once");
+                assert_eq!(z_bytes_from_buf(&mut bytes, at, len, None, none), refused);
+                assert_eq!(z_slice_from_buf(&mut slice, at, len, None, none), refused);
+                assert_eq!(z_slice_copy_from_buf(&mut slice, at, len), refused);
+                assert_eq!(
+                    crate::platform::z_bytes_from_static_buf(&mut bytes, at, len),
+                    refused
+                );
+                assert!(!z_internal_bytes_check(&bytes), "no payload is made");
+                assert!(!z_internal_slice_check(&slice), "nor a slice");
+            }
+        }
+        let mut bytes = z_owned_bytes_t::null_value();
+        // SAFETY: as above; nothing reads the bytes, whose length alone is asked.
+        unsafe {
+            assert_eq!(z_bytes_from_buf(&mut bytes, at, LEN_MAX, None, none), Z_OK);
+            assert_eq!(z_bytes_len(z_bytes_loan(&bytes)), LEN_MAX);
             z_bytes_drop(z_bytes_move(&mut bytes));
         }
     }
