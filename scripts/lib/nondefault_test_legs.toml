@@ -5896,20 +5896,24 @@
 "wz-capi-pico:files::serial_link_roundtrip:::44b748a3 transport-link-serial" = ""
 
 # The cooperative engine without a read task (no `multi-thread`), as the row above builds it:
-# the entry points of that arm answer a closed and an open session, a closed session refuses
-# its entities with a listener the program steps on its own thread (`files::session_check::`,
-# with `peer` and `query`), and its FIFO drops the newest and never blocks
-# (`handlers::tests::`). Without `single-thread` the host's locks are the threaded ones, so the
-# harness's threads may share the build. One build for the two rows, the lane's: 5 and 9
-# passed in 3 s and 1 s through bx on a 32-core host (2026-12-03).
+# the entry points of that arm answer a closed and an open session and a dialler over a stream and
+# over datagrams, a closed session refuses its entities (`files::session_check::`, with `peer`,
+# `query` and the doors of the simulated world its sessions run in), and its FIFO drops the newest
+# and never blocks (`handlers::tests::`). Without `single-thread` the host's locks are the threaded
+# ones, so the harness's threads may share the build. One build for the two rows, the lane's.
 "wz-capi-pico:files::session_check:::015a9756" = "wz-capi-pico|lane|files::session_check::|"
 "wz-capi-pico:files::session_check:::015a9756 -default" = ""
+"wz-capi-pico:files::session_check:::015a9756 app-transport" = ""
+"wz-capi-pico:files::session_check:::015a9756 config-drive" = ""
 "wz-capi-pico:files::session_check:::015a9756 link-tcp" = ""
 "wz-capi-pico:files::session_check:::015a9756 link-udp" = ""
 "wz-capi-pico:files::session_check:::015a9756 object-pool" = ""
 "wz-capi-pico:files::session_check:::015a9756 os-host" = ""
 "wz-capi-pico:files::session_check:::015a9756 peer" = ""
 "wz-capi-pico:files::session_check:::015a9756 query" = ""
+"wz-capi-pico:files::session_check:::015a9756 session-step" = ""
+"wz-capi-pico:files::session_check:::015a9756 time-base" = ""
+"wz-capi-pico:files::session_check:::015a9756 udp-listen" = ""
 
 # A session in several groups over the program's transport, driven by the program on its own time
 # in the simulated world of `it` (`files::session_groups::`): the groups' doors, the program's
@@ -5991,12 +5995,17 @@
 "wz-capi-pico:gossip:::6a346b52 gossip" = ""
 "wz-capi-pico:handlers::tests:::015a9756" = "wz-capi-pico|lane|handlers::tests::|"
 "wz-capi-pico:handlers::tests:::015a9756 -default" = ""
+"wz-capi-pico:handlers::tests:::015a9756 app-transport" = ""
+"wz-capi-pico:handlers::tests:::015a9756 config-drive" = ""
 "wz-capi-pico:handlers::tests:::015a9756 link-tcp" = ""
 "wz-capi-pico:handlers::tests:::015a9756 link-udp" = ""
 "wz-capi-pico:handlers::tests:::015a9756 object-pool" = ""
 "wz-capi-pico:handlers::tests:::015a9756 os-host" = ""
 "wz-capi-pico:handlers::tests:::015a9756 peer" = ""
 "wz-capi-pico:handlers::tests:::015a9756 query" = ""
+"wz-capi-pico:handlers::tests:::015a9756 session-step" = ""
+"wz-capi-pico:handlers::tests:::015a9756 time-base" = ""
+"wz-capi-pico:handlers::tests:::015a9756 udp-listen" = ""
 
 # The `link_history` member of an advanced subscriber's options and the `link_history_ms` member of
 # an advanced publisher's (`link-history-gate`): the doors' reading of them and their refusals.

@@ -68,8 +68,7 @@ mod group_peers;
 #[cfg(all(
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive",
-    any(feature = "multi-thread", feature = "single-thread")
+    feature = "config-drive"
 ))]
 #[path = "../support/program_world.rs"]
 mod world;
@@ -94,8 +93,7 @@ mod still_program;
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive",
-    any(feature = "multi-thread", feature = "single-thread")
+    feature = "config-drive"
 ))]
 #[path = "../support/program_streams.rs"]
 mod streams;
@@ -105,8 +103,7 @@ mod streams;
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive",
-    any(feature = "multi-thread", feature = "single-thread")
+    feature = "config-drive"
 ))]
 #[path = "../support/program_wire.rs"]
 mod wire;
