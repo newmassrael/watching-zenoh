@@ -852,6 +852,8 @@ impl QuerySink for NoSink {
 impl DeclSink for NoSink {
     const OBSERVES: bool = false;
 
+    type Own = ();
+
     fn on_declared(&mut self, _decl: &dyn crate::decl_sink::DeclView) {
         match *self {}
     }
@@ -3562,7 +3564,8 @@ mod tests {
     /// of it (`LentDeclare::names_own_space`, `LentDeclare::declares_under_an_id`), or a key's
     /// record handed to the planes (`SlotObserverOf::dispatch_declare_record` without its return),
     /// or returned before its alias is bound.
-    #[cfg(feature = "rx-control")]
+    // The key the filter meets is a pattern.
+    #[cfg(all(feature = "rx-control", feature = "keyexpr-wildcard-single"))]
     #[test]
     fn a_declares_own_entry_moves_the_filters_only_where_its_key_meets_one() {
         use crate::session_tables::Plane;
@@ -5426,6 +5429,8 @@ mod placed_tests {
         struct Watch;
 
         impl DeclSink for Watch {
+            type Own = ();
+
             fn on_declared(&mut self, _decl: &dyn crate::decl_sink::DeclView) {}
         }
 
