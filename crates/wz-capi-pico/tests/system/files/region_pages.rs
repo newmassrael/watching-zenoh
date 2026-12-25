@@ -43,7 +43,8 @@
 //! left out).
 //!
 //! The form of the open is the build's: the same features measured at two commits compare the two
-//! forms. The test is `#[ignore]`d, a MEASUREMENT: it asserts only that each step answers `Z_OK`
+//! forms. The listener's config states one policy, `listen-port-zero`, for a port of the host's
+//! choosing. The test is `#[ignore]`d, a MEASUREMENT: it asserts only that each step answers `Z_OK`
 //! and that the peer admits a face. Linux only: the pages are read from `/proc`.
 
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
@@ -84,8 +85,8 @@ const MOST_CLIENTS: usize = 10;
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const MEASURED: &str = "files::region_pages::a_listening_sessions_resident_pages_measured";
 
-/// A port of the host's choosing, which the listener keeps from the moment it has it
-/// ([`listen_read`] reads which).
+/// A port of the host's choosing, which the listener keeps from the moment it has it: taken by a
+/// config that says so, and read by [`listen_read`].
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const ANY_PORT: &str = "tcp/127.0.0.1:0";
 
@@ -573,7 +574,20 @@ unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn listen_read() -> (Opened, String) {
     let before = own_ports();
-    let peer = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, ANY_PORT) };
+    let peer = unsafe {
+        open_read_with(|| {
+            let mut cfg = config(c"peer", Z_CONFIG_LISTEN_KEY, ANY_PORT);
+            assert_eq!(
+                wz_capi_pico::config_policy::zext_config_set_policy(
+                    z_config_loan_mut(&mut cfg),
+                    c"listen-port-zero".as_ptr(),
+                    c"on".as_ptr(),
+                ),
+                Z_OK
+            );
+            cfg
+        })
+    };
     let mut ports = own_ports();
     ports.retain(|port| !before.contains(port));
     let [port] = ports[..] else {
