@@ -5604,6 +5604,25 @@
         "The status text of land.sh is a line or more for each red unit; it is to be one table by reason.",
         "The counts' unit is to say which functions a red cell rose by, and to name the landing's item and branch."
       ]
+    },
+    "Round 7545": {
+      "decision_summary": "A selftest of the gates' wrapper links the wrapper into a tree of its own with ln, and the reader of a lane's inputs took the word after the wrapper's name for a gate a variable names. Every unit that calls the wrapper was then keyed by the whole tree, so any landing asked for it again. A command that links, copies, moves or removes files is now read as running none of them.",
+      "changes_bullets": [
+        "scripts/lib/lane_digest.py: the operands of cp, ln, mv and rm are no run of the gates' wrapper; a run put in such a command, or beside it, still is",
+        "scripts/lib/lane_digest.py: a gate's run between backticks is read, where it was missed"
+      ],
+      "verification_bullets": [
+        "lane_digest.py --select over a commit that adds one file nothing names: 231 units with the reader of 26a1334d81, 146 with this one",
+        "lane_digest selftest 576 cases; taking the rule out, or letting it take a command put in the operands, turned a case red, each alone",
+        "land_preflight.py --tip at 846191257d onto 4800609de6 ended 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no gate says yet, at the door, that an item leaves a lane keyed by the whole tree",
+        "units that build or read a source whose test code names scripts/lib still hold every file of it"
+      ]
     }
   },
   "inventory_entries": {
