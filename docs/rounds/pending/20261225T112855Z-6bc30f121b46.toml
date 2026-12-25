@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open whose peer's answer is refused names the cause and tells that peer why, and one held by a silent endpoint answers at the time its program stated, as zenoh-pico's own documents promise and its code does not.
+'''
+changes = '''
+- wz-session-core: a handshake's end keeps which answer of the peer was refused, its sizes or the message itself, so z_open answers -101 or -117 as zenoh-pico does
+- policy establishment-failure: the default is close-with-reason; no original states a value of its own
+- wz-capi-coop, wz-capi-c, zenoh: a closed session's publisher and querier match nothing, answered by the engine
+- cells.toml: z_open 0 scene-refused-answer and z_open 0 scene-silent-endpoint-first, pico-defect each
+- wz-integration-tests: the system test pico_open_answers_twice_and_diff runs both scenes on both libraries
+- wz-capi-pico: the test of a group that names no interface states that its program refuses groups
+- wz-capi-c: the helpers of the refusals' tests stand unused in a build that leaves nothing off
+- size register: judged-answers, the bytes the judged answers owe
+'''
+verification = '''
+- system test of both scenes against the real library: 2 passed; pico_open_failure_on_wz_capi, before the scenes moved out of it: 5 passed
+- the runner test of the cells: 1 passed
+- named tests: wz-session-core 501 and, after the last edit, 228 of the policies; wz-capi-pico 454 in the default form and 25 with the program's transport; wz-session-mcu 1, wz-session-lwip 2, wz-runtime-tokio 4, wz-capi-c 1, wz-ap-demo 1, wz-capi-coop 1; none failed
+- clippy: 9 forms of the 51 the change selects, no warning; the other 42 were not run
+- 14 static gates exit 0; the preflight of the tip exits 0 with nothing left not judged; fact_owner_gate, facade_forward_gate, prose_feature_gate and deterministic_test_layer_gate exit 0 two commits before the tip
+- flash of e745fe536e8 against its merge base: nostd +144, pdef +128, api +128, ship +64 bytes; RAM +0; the commits after it move tests, comments and the register
+- the stack of the open was not measured
+'''
+carry = '''
+- a publisher or querier kept past the drop of its session answers no key where zenoh-pico answers it: a losing answer, the change after the close's
+- an InitAck of a higher patch level: zenoh-pico answers -128 and does not retry, wz answers -102 and retries while a stated timeout lasts; not run
+- the stack of the open path with the two new causes is not measured
+- 523 functions are left in not-compared.toml, and 28 values of the options' enums have no scene
+'''
