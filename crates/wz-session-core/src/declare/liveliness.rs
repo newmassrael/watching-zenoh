@@ -116,7 +116,8 @@ impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, Profile> {
 
 impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// How many token declarations were refused for a keyexpr past the bounded
-    /// buffer (`crate::wireexpr_resolve::KeyexprBuf`) and so not announced. Only
+    /// buffer (`crate::wireexpr_resolve::KeyexprBuf`) and so not announced to the
+    /// listeners there are. Only
     /// the slot profile's receive path, which resolves into that buffer, can
     /// refuse; a refusal is counted, never a truncated keyexpr announced.
     pub fn oversize(&self) -> u32 {
@@ -173,6 +174,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// Number of installed `on_token_undeclared` callbacks.
     pub fn on_undecl_len(&self) -> usize {
         self.observers.undecl_len()
+    }
+
+    /// Whether a listener on declarations or on undeclarations is installed: with none a dispatch
+    /// tells nothing, so its caller hands it no record.
+    #[cfg(all(feature = "codec-declare", wz_lent_records))]
+    pub(crate) fn is_listened_to(&self) -> bool {
+        self.on_decl_len() != 0 || self.on_undecl_len() != 0
     }
 
     /// Route an inbound `Declare` envelope's inner body through the
