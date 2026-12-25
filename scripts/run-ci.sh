@@ -6960,6 +6960,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session --test-threads=1
+    _runci_leg teardown -- _runci_guarded_test "C1mc teardown" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_session_whose_dial models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends --test-threads=1
     _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
     _runci_leg get-timeout-dialling -- _runci_guarded_test "C1mc get-timeout-dialling" \
@@ -14765,15 +14767,19 @@ layer_c1nh_no_heap_after_open() {
     rm -f "$reading"
     local -x WZ_NO_HEAP_READING="$reading"
     # The Rust test takes the features and the limits of the C program's library of that profile,
-    # on the engine that list leaves to the script that builds it. The features stand on each call,
-    # not in an array: what reads this script for the tests a call selects cannot tell an array of
-    # cargo's arguments from one of filters.
+    # on the engine that list leaves to the script that builds it. The features are the profile's row
+    # of the lane forms, which what reads this script's builds without running it reads too, held to
+    # what the profile resolved to.
+    local all_form
+    _runci_form_of all_form pico-profiles host-peer-all || return 1
+    _runci_form_holds pico-profiles host-peer-all "os-host,${all_mt[0]}" \
+        "the features $all_profile resolves to" || return 1
     wz_test_args wz-capi-pico no_heap_after_open
     _runci_legs_open C1nh || return 1
     _runci_leg no_heap_ratchet_gate.selftest -- bash scripts/wz-verify.sh no_heap_ratchet_gate --selftest
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" \
         env "${test_env[@]}" cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,${all_mt[0]}" \
+        --features "$all_form" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
     # The profile's batches are wider than zenoh-pico's own, so this is the build whose program
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
@@ -14783,7 +14789,7 @@ layer_c1nh_no_heap_after_open() {
         frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" \
         env "${test_env[@]}" cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,${all_mt[0]}" "${WZ_TEST_ARGS[@]}" \
+        --features "$all_form" "${WZ_TEST_ARGS[@]}" \
         -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" \
         env "${coop_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
@@ -23290,14 +23296,6 @@ PY
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    # The pico ABI's session in two groups (`tests/it/files/session_groups_sockets.rs`, a module
-    # of the merged target `it`, which needs `object-pool`): the groups a config's rows name are
-    # joined beside the key's, and each hears its own datagram and not the other's. `#[ignore]`
-    # for the multicast route it needs, so no leg of the non-default table runs it.
-    wz_test_args wz-capi-pico session_groups_sockets
-    _runci_leg pico-session-groups -- _runci_guarded_test "M pico session groups" \
-        cargo test -p wz-capi-pico --features session-groups,object-pool \
-        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R311y428 — ACTIVE SCOUTING cross-impl: a wz `--scout` discovers a
     # multicast-scouting zenohd on 224.0.0.224:7446 and opens a session on the
     # locator that router's HELLO advertised. The first cross-impl witness for

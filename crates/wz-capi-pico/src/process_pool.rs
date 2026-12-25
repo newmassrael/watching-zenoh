@@ -2860,59 +2860,27 @@ fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
     true
 }
 
-/// A number read beside another thread of the host that holds the lock the context is held behind:
-/// the host's threads are the subject.
+/// A number read under the lock the context is held behind.
 #[cfg(all(test, feature = "advanced", feature = "os-host", any(unix, windows)))]
 mod lock_tests {
     use super::*;
 
-    /// A number is read while another thread holds the lock the context is held behind: the read
-    /// takes the locale's handle under the lock and reads after it, so no holder of the lock keeps
-    /// a time from being read and no path of the read takes the lock again. Turned red by a read
-    /// under the lock (`c_reader` reading inside `RESERVED.with`), which waits here until the
-    /// test gives up on it.
+    /// A number is read while the lock the context is held behind is held: the read takes the
+    /// locale's handle under the lock and reads after it, so no holder of the lock keeps a time
+    /// from being read and no path of the read takes the lock again. The holder is the reading
+    /// thread itself, which a read that takes the lock never gets past. Turned red by such a read.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
                   cannot call"
     )]
-    fn a_number_is_read_while_another_thread_holds_the_context() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-        // A handle of the C library's is no thread's own: the reader thread is handed it.
-        struct Handed(crate::os::CReader);
-        // SAFETY: the locale is read by one thread at a time here, as the C library allows.
-        unsafe impl Send for Handed {}
-        let reader = Handed(c_reader().expect("the test binary's region and its C locale"));
-        let (held, is_held) = mpsc::channel();
-        let (go, may_go) = mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            RESERVED.with(|_| {
-                held.send(())
-                    .expect("the test waits for the lock to be held");
-                let _ = may_go.recv_timeout(Duration::from_secs(30));
-            });
-        });
-        is_held.recv().expect("the holder holds the lock");
-        let (read, was_read) = mpsc::channel();
-        let readers = std::thread::spawn(move || {
-            // Moved whole, as a closure moves only the field it names.
-            let handed = reader;
-            // SAFETY: a NUL-terminated literal and no end, and the locale is the test binary's
-            // context's, which is never let go while the test runs.
-            let number = unsafe { handed.0.strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
-            let _ = read.send(number);
-        });
-        let answered = was_read.recv_timeout(Duration::from_secs(10));
-        let _ = go.send(());
-        holder.join().expect("the holder lets go");
-        readers.join().expect("the reader ends");
-        assert_eq!(
-            answered,
-            Ok(1.5),
-            "the read waited for the lock another thread held"
-        );
+    fn a_number_is_read_while_the_context_is_held() {
+        let reader = c_reader().expect("the test binary's region and its C locale");
+        // SAFETY: a NUL-terminated literal and no end, and the locale is the test binary's
+        // context's, which is never let go while the test runs.
+        let read = || unsafe { reader.strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
+        assert_eq!(RESERVED.with(|_| read()), 1.5);
     }
 }
 

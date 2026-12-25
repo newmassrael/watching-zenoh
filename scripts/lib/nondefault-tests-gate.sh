@@ -221,12 +221,6 @@ an Mbed TLS build's test, run by lane C1co tls handshake drop event"
 a test that starts the TLS library's memory once for its process, run by lane C1co tls memory tls_memory_door"
     "wz-capi-pico|the_library_starts_on_the_memory_a_program_provides|\
 a test that starts the TLS library's memory once for its process, run by lane C1co tls memory memory_provider_tls_door"
-    # A pico session in two multicast groups (`tests/it/files/session_groups_sockets.rs`, a module
-    # of the merged target `it`): `#[ignore]` for the multicast route it needs, so a leg of this
-    # table, which never passes `--ignored`, would run none of it. Layer M runs it with
-    # `--ignored` (`pico-session-groups`).
-    "wz-capi-pico|files::session_groups_sockets::a_session_in_two_groups_hears_each_and_the_groups_stay_apart|\
-a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
     # The C ABI's node beside a REAL zenohd (`tests/system/files/router_node_zenohd_interop.rs`, a
     # module of the target `wz_capi_c_system`, named by its path there; needs `router-node`; the last
     # three also need `advanced` and `group`): `#[ignore]` because it
@@ -394,6 +388,12 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     "wz-capi-pico|models::batched_round_trips_after_a_ping_held_past_its_timeout_come_back|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_whose_dials_are_refused_tears_down_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_whose_dial_is_never_answered_tears_down_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::an_open_its_peer_never_answers_fails_as_its_time_passes|\
 Layer C1mc's, in its part quick; a run of the model this table would run again"
