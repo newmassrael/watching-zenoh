@@ -6,3 +6,14 @@ commit = "586fc878472c5bdfe6cb5334c9964d8df6aa083c"
 base = "c1c14e058864d4f4b00361f24d0520937876b005"
 machine = "mf977c53d872e"
 at = 1798209080
+
+[return]
+reason = "derive-failed"
+detail = "item 4367 breaks the build on top of c1c14e058864: the derive actions wz-config-write file-round feature-models regen-codegen formal-transport-models crossimpl-links cargo-locks xtask-lock: regen-codegen failed (exit 1)"
+report = "m4ebcafa55b94:0000004367-584f8ae60ccc/attempt-1.log"
+at = 1798209332
+
+[[return.actions]]
+name = "regen-codegen"
+state = "fail"
+exit = 1
