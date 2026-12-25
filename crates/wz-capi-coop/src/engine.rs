@@ -46,14 +46,14 @@ use crate::arena::DroppedOn;
 use crate::arena::HandedTable;
 #[cfg(any(feature = "runtime-plan", test))]
 use crate::arena::LaidFrom;
-#[cfg(feature = "runtime-plan")]
+#[cfg(any(feature = "runtime-plan", test))]
 use crate::arena::OpenPlan;
 #[cfg(not(feature = "runtime-plan"))]
 use crate::arena::PlanFrom;
 use crate::arena::SessionArena;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, CountedRows, HeldPlaces, LaidLimits,
-    LaidOpen, OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
+    ArenaMemory, ArenaPlan, ArenaRefused, CountedRows, HeldPlaces, LaidLimits, LaidOpen,
+    OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
 };
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
@@ -11038,9 +11038,7 @@ fn refuses(outcome: &Result<usize, Declined>) -> bool {
 /// Called in the hold that decides the error, before any delivery can retire the row.
 #[cfg(feature = "query")]
 fn refuse_get_in<Abi: EngineCallbacks>(app: &App<Abi>, get: PendingGetHandle) {
-    if let Some((_, row)) =
-        tables(app).pending_get(wz_session_core::session_tables::request_of(get))
-    {
+    if let Some(row) = tables(app).kept_pending_get(get) {
         get::refuse::<Abi>(row);
     }
 }
@@ -14859,24 +14857,17 @@ wz_session_core::thin_fn! {
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// The region an open of this engine by `rows` lays out no row for ([`ShapeRegion`]): the rows
-    /// of the session's tables, and after them the places this engine keeps beside its tables and
-    /// those `held` names for the ABI, every one a size of a type of the engine or a constant of
-    /// the ABI. A `const fn`, so a build that states its region as a constant has it laid out when
-    /// it is compiled; refused as an open over a config refuses those places
+    /// The region an open of a session of `shape` under `limits` over the links of `S` lays out no
+    /// row for ([`ShapeRegion`]): the rows of the session's tables, and after them the places this
+    /// engine keeps beside its tables and those `held` names for the ABI, every one a size of a type
+    /// of the engine or a constant of the ABI. For an engine over a choice of two stacks
+    /// (`either_links::EitherLinks`), `S` is the stack the open's config chose, whose cells hold its
+    /// links and no larger. A `const fn`, so a build that states its region as a constant has it laid
+    /// out when it is compiled; refused as an open over a config refuses those places
     /// ([`ArenaPlan::holding_places`]).
-    pub const fn open_region(
-        rows: ArenaRegion,
-        held: HeldPlaces,
-    ) -> Result<ShapeRegion, ArenaRefused> {
-        Self::open_region_over::<L>(rows, held)
-    }
-
-    /// [`Self::open_region`], the links' cells laid out for the links of `S`: for an engine over a
-    /// choice of two stacks (`either_links::EitherLinks`), the region of an open whose config
-    /// chose the stack `S`, whose cells hold its links and no larger.
     pub const fn open_region_over<S: CoopLinks>(
-        rows: ArenaRegion,
+        shape: PlanShape,
+        limits: &SessionLimits,
         held: HeldPlaces,
     ) -> Result<ShapeRegion, ArenaRefused> {
         let tables = RuntimeTables;
@@ -14892,10 +14883,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds {
-            lookup: held.lookup_of(rows.shape()),
+            lookup: held.lookup_of(&shape),
             ..holds
         };
-        ShapeRegion::laid(rows, &holds)
+        ShapeRegion::laid(shape, limits, &holds)
     }
 
     /// The layout of the block an open of this engine by `region` takes for its session's image: the
@@ -14916,8 +14907,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The regions an open of this engine by them lays out no row for ([`OpenRegions`]): one for
-    /// each of `shapes`, in their order, laid out under `limits` as [`Self::open_region`] lays one
-    /// out with the ABI's places `held`. A shape refused before it came, or
+    /// each of `shapes`, in their order, laid out under `limits` as [`Self::open_region_over`] lays
+    /// one out with the ABI's places `held`. A shape refused before it came, or
     /// one the limits or the places refuse, keeps its refusal in its place. A `const fn`, so a
     /// build that states its regions as a constant has them laid out when it is compiled.
     pub const fn open_regions<const N: usize>(
@@ -14942,15 +14933,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             regions.split_at_mut_checked(at),
         ) {
             *place = match *stated {
-                Ok(shape) => match ArenaRegion::of(shape, limits) {
-                    Ok(rows) => Self::open_region_over::<S>(rows, held),
-                    Err(refused) => Err(refused),
-                },
+                Ok(shape) => Self::open_region_over::<S>(shape, &limits, held),
                 Err(refused) => Err(refused),
             };
             at = at.saturating_add(1);
         }
-        OpenRegions::laid(regions)
+        let over = crate::arena::LaidOver::of(
+            wz_runtime_coop::session_drive::LinksShape::of_type::<S, LinkCount>(),
+            #[cfg(feature = "lookup-walk")]
+            held.lookup,
+            &limits,
+        );
+        OpenRegions::laid(over, regions)
     }
 
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]): an ABI that states more than a
@@ -15003,6 +14997,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut plan = ArenaPlan::vacant();
         if lay_out_open(&mut plan, &holds, shape, limits, &CountedRows::BUILD).is_ok() {
             let rows = plan
+                .laid()
                 .bytes_before_faces()
                 .saturating_sub(Self::RUNTIME_BYTES);
             #[cfg(wz_queues_parted)]
@@ -15063,18 +15058,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links: wz_runtime_coop::session_drive::LinksShape,
         policy: &SessionPolicy,
     ) -> LaidFrom {
-        LaidFrom::of(
-            crate::arena::PlanShape::of(&input.config, input.endpoints.groups)
+        LaidFrom {
+            shape: crate::arena::PlanShape::of(&input.config, input.endpoints.groups)
                 .under_held_publish_drop(policy.held_publish_drop())
                 .over::<L>(),
-            links,
-            #[cfg(feature = "lookup-walk")]
-            input
-                .config
-                .look_ask()
-                .map(|ask| crate::look_up::lookup_place(ask.port)),
-            input.limits,
-        )
+            over: crate::arena::LaidOver::of(
+                links,
+                #[cfg(feature = "lookup-walk")]
+                input
+                    .config
+                    .look_ask()
+                    .map(|ask| crate::look_up::lookup_place(ask.port)),
+                input.limits,
+            ),
+        }
     }
 
     /// The rows of an open laid out from its config, in `laid_out`, under `limits`, which count
@@ -15083,14 +15080,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// plan is laid out where it lies, so no frame of the open moves it.
     #[cfg(any(feature = "runtime-plan", test))]
     fn from_config<'p>(
-        laid_out: &'p mut core::mem::MaybeUninit<crate::arena::RegionPlan>,
+        laid_out: &'p mut core::mem::MaybeUninit<OpenPlan>,
         asked: &LaidFrom,
         limits: &SessionLimits,
         counts: &'p Result<CountedRows, ArenaRefused>,
     ) -> Result<LaidOpen<'p>, ArenaRefused> {
         let handles = asked.shape.handles().ok_or(ArenaRefused::TooLarge)?;
         let holds = Self::open_holds(
-            asked.links,
+            asked.over.links,
             RuntimeTables
                 .placed_bytes::<C>()
                 .ok_or(ArenaRefused::TooLarge)?,
@@ -15099,7 +15096,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // states it.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds {
-            lookup: asked.lookup,
+            lookup: asked.over.lookup,
             ..holds
         };
         #[cfg(feature = "runtime-plan")]
@@ -20249,7 +20246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
                 let owes = !CoopTables::<Abi>::TOLD_KEPT || knows();
-                owes_history = owes.then(|| (handle, core.engine.transport.links.next_face_id()));
+                owes_history = owes.then_some(handle);
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
@@ -20424,10 +20421,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A liveliness subscriber is handed its history now, past the lock.
         #[cfg(feature = "liveliness")]
-        if let Some((handle, before)) = owes_history {
+        if let Some(handle) = owes_history {
             self.liveliness_subscriber_declared(
                 handle,
-                before,
                 held_back,
                 #[cfg(feature = "liveliness-to-self")]
                 known,
@@ -22636,7 +22632,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own: places.owes(registry::LOCAL_PLACE),
             ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
         };
-        let mut walk = registry::KnownWalk::new(registry::FaceId::MAX);
+        let mut walk = registry::KnownWalk::new();
         while let Some(mut held) = self.live() {
             let core = &mut held.0;
             if !walk.step(&core.app, &core.faces, known) {
@@ -23570,13 +23566,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the liveliness subscriber `handle` names ([`Self::declare_row`]) the tokens the
-    /// session knows of the peers of the faces numbered `before` it was declared, and then ask the
-    /// peers for the rest, told the declarations of its key `held_back` names with that ask.
+    /// session knew as it was declared, and then ask the peers for the rest, told the declarations
+    /// of its key `held_back` names with that ask.
     #[cfg(feature = "liveliness")]
     fn liveliness_subscriber_declared(
         &self,
         handle: LivelinessSubscriberHandle,
-        before: registry::FaceId,
         held_back: HeldBack,
         #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
     ) -> Result<(), DeclareRefusal> {
@@ -23587,7 +23582,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
         self.tell_history(
             handle,
-            before,
             #[cfg(feature = "liveliness-to-self")]
             known,
         );
@@ -26209,7 +26203,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The paths' dispatch lanes, read past the engine's lock as every task of a path is.
         #[cfg(feature = "link-dispatch")]
         let counts = wz_capi_port::SessionLinkCounts {
-            dispatch_lost: Some(self.dispatch_lost()),
+            dispatch_lost: self.dispatch_lost(),
             ..counts
         };
         counts

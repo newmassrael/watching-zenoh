@@ -107,10 +107,6 @@
       "why": "the AP engine's runtime, which no C library links; docs/c-abi-architecture.md section 3 makes it another driver of the same L2/L3"
     },
     {
-      "crate": "wz-runtime-tokio-multicast-tests",
-      "why": "tests of the AP runtime, built for no image"
-    },
-    {
       "crate": "wz-runtime-tokio-test-support",
       "why": "fixtures of the AP runtime, built only for its tests"
     }
@@ -1350,6 +1346,7 @@
         "wz-capi-pico::advanced_block::Block",
         "wz-capi-pico::drive_mode::DriveThread",
         "wz-capi-pico::last_timestamp::SessionTime",
+        "wz-capi-pico::session::OpenRoom",
         "wz-capi-pico::session::PicoSessionHandle",
         "wz-capi-pico::session_ext::PicoSessionExt",
         "wz-capi-pico::session_places::PicoPlaces",

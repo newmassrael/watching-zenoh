@@ -1121,13 +1121,6 @@ reason = "it runs zephyr, which the machine provides and the key does not hold"
 packages = [".:*"]
 
 [[lane]]
-id = "C1s"
-fn = "layer_c1s_runtime_tokio_multicast_tests"
-class = "D"
-tier = "presubmit"
-cadence = "change"
-
-[[lane]]
 id = "C1o"
 fn = "layer_c1o_keyexpr_gating_behavior"
 class = "D"

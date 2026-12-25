@@ -95,6 +95,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lane_graph import TomlError, read_toml  # noqa: E402
 from tree_counts import NO_BASE, Counts, Keep, anew, merged as counts_of_parts, tallied  # noqa: E402
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("Cargo.toml", "crates/**")}
+
 ROOT = Path(__file__).resolve().parents[2]
 
 #: The unit of a crate's tests that need no feature past its default ones, and the prefix of one

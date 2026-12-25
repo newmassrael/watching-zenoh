@@ -57,6 +57,9 @@ import crossimpl_corpus as corpus  # noqa: E402
 import retarget_test_refs  # noqa: E402
 import test_sources  # noqa: E402
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("crates/wz-integration-tests/tests/**", "scripts/run-ci.sh")}
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TEST_DIR = pathlib.Path("crates/wz-integration-tests/tests")
 RUN_CI = pathlib.Path("scripts/run-ci.sh")
@@ -296,6 +299,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", default=str(ROOT))
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--check", action="store_true", help="what it does where it is asked nothing else")
     ap.add_argument(
         "--selected",
         metavar="FAMILY",

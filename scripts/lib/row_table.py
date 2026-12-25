@@ -175,6 +175,13 @@ import tempfile
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {
+    "--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv", "deploy/**", "docs/**",
+                "tools/wz-verify/retired-scripts.tsv", "scripts/host-bench/op_stages.tsv", "bx.toml",
+                ".gitattributes", "crates/*/Cargo.toml", "crates/*/tests/**"),
+}
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 #: The legs of `scripts/lib/nondefault-tests-gate.sh`.
