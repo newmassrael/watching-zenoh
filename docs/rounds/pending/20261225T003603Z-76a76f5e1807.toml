@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that shows how both libraries send a query's target judges its two answers through the one door, by the cells that name each difference
+'''
+changes = '''
+- `crates/wz-integration-tests/tests/system/files/pico_query_target_twice_and_diff.rs`: the two answers are judged by `each_its_own` over the cells of the target ALL and of ALL_COMPLETE
+- `crates/wz-integration-tests/tests/system/files/pico_node_lists_twice_and_diff.rs`: its run asks without blocking and carries what the sessions said
+'''
+verification = '''
+- the two tests by name, 2 passed over the pinned zenoh-pico
+- clippy of wz-integration-tests, exit 0
+'''
+carry = '''
+- none
+'''
