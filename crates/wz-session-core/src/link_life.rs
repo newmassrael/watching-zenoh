@@ -150,6 +150,8 @@ impl UnicastLinkActions for LinkBinding {
 pub struct LinkTimes {
     /// How long a dial, and the handshake that follows it, may take, in milliseconds.
     pub open_timeout_ms: u64,
+    /// Whether the two share that time or each have it.
+    pub open_counts: OpenCounts,
     /// How long the session waits to dial its endpoints again once none answered, in
     /// milliseconds; `None` for a session that dials none again. Never zero, so the wait and
     /// its absence share one word: a schedule that states no wait is dialled again at the
@@ -173,6 +175,42 @@ pub struct LinkTimes {
     /// `.peers_connector_retry(peers_to_retry, false)`). Read only for the dial role's face before
     /// its link was ever up, in a build that carries it (`carries-connect-holds-endpoint`).
     pub holds_retried_endpoint: bool,
+}
+
+/// What the time an open of an endpoint is given counts from: its dial, the handshake having what
+/// that left of it, or each of the two from its own beginning, so that a connection slow to come
+/// leaves the handshake no less. Only a build with `link-times` tells them apart, and holds which;
+/// in another each has the whole time and this is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenCounts {
+    #[cfg(feature = "link-times")]
+    from_dial: bool,
+}
+
+impl OpenCounts {
+    /// Each of the two has the whole time, as zenoh-pico's handshake has.
+    pub const APART: Self = Self {
+        #[cfg(feature = "link-times")]
+        from_dial: false,
+    };
+
+    /// As the open of `dialect`'s original counts it (`WireDialect::open_counts_from_the_dial`).
+    pub const fn of(dialect: crate::wire_dialect::WireDialect) -> Self {
+        #[cfg(not(feature = "link-times"))]
+        let _ = dialect;
+        Self {
+            #[cfg(feature = "link-times")]
+            from_dial: dialect.open_counts_from_the_dial(),
+        }
+    }
+
+    const fn is_from_dial(self) -> bool {
+        #[cfg(feature = "link-times")]
+        let from_dial = self.from_dial;
+        #[cfg(not(feature = "link-times"))]
+        let from_dial = false;
+        from_dial
+    }
 }
 
 /// How a session that dials its endpoints again after its established link was lost paces those
@@ -924,6 +962,7 @@ enum DialStage {
 #[derive(Debug, Clone, Copy)]
 struct TimesUs {
     open_us: u64,
+    counts: OpenCounts,
     /// A wait `LinkTimes` holds never zero, kept here with its tag: a niche in the link's life
     /// would move where the face row lays the life out, and every reader of the row pays for it.
     redial_us: Option<u64>,
@@ -953,6 +992,7 @@ impl TimesUs {
     fn of(times: LinkTimes) -> Self {
         Self {
             open_us: us_of_ms(times.open_timeout_ms),
+            counts: times.open_counts,
             redial_us: times.redial_ms.map(|ms| us_of_ms(ms.get())),
             #[cfg(feature = "retry-schedule")]
             redial_ms: times.redial_ms.map(NonZeroU64::get),
@@ -996,8 +1036,13 @@ struct LinkData {
     stage: DialStage,
     /// When the dial under way, and the handshake after it, are given up.
     deadline_us: u64,
-    /// When a wait to dial again is over.
+    /// When a wait to dial again is over; while a dial whose time its handshake shares is under
+    /// way ([`OpenCounts`]), when that whole time is, `deadline_us` being the address's share.
     until_us: u64,
+    /// How many addresses its host has past the one the dial is under way to, which share what is
+    /// left of its time ([`UnicastLink::dial_addresses`]).
+    #[cfg(feature = "link-times")]
+    addresses_left: u8,
     /// Whether the link has been up: only then does the session dial again after its dials all
     /// failed at `redial_ms`; before, it does while its open's retry lasts (`pace`).
     has_been_up: bool,
@@ -1166,6 +1211,21 @@ impl LinkData {
         self.has_been_up && self.times.redial_us.is_some()
     }
 
+    /// The dial under way is given up whole at `deadline_us`: keep that, and give the address it
+    /// is under way to its share of the time from `now_us` to then. Nothing where the handshake has
+    /// a time of its own, each address having the whole.
+    fn share_time(&mut self, now_us: u64) {
+        #[cfg(feature = "link-times")]
+        if self.times.counts.is_from_dial() {
+            self.until_us = self.deadline_us;
+            let shares = u64::from(self.addresses_left).saturating_add(1);
+            let left_us = self.until_us.saturating_sub(now_us);
+            self.deadline_us = now_us.saturating_add(left_us.div_ceil(shares));
+        }
+        #[cfg(not(feature = "link-times"))]
+        let _ = now_us;
+    }
+
     /// When a deadline set at `now_us` passes.
     fn deadline_from(&self, now_us: u64) -> u64 {
         // A dial after a loss is given the session's attempt timeout where it states one; an
@@ -1277,6 +1337,8 @@ impl UnicastLink {
                 stage: DialStage::Owed,
                 deadline_us: 0,
                 until_us: 0,
+                #[cfg(feature = "link-times")]
+                addresses_left: 0,
                 has_been_up: false,
                 pace: RetryPace::ended(times.pace),
                 #[cfg(feature = "retry-schedule")]
@@ -1401,6 +1463,11 @@ impl UnicastLink {
     /// report, not what is left of the lookup's.
     pub fn walk_over(&mut self, rows: usize) {
         self.data.endpoints = rows;
+        // The lookup is no host's address, and the dial begun in its place tells its own.
+        #[cfg(feature = "link-times")]
+        {
+            self.data.addresses_left = 0;
+        }
         if self.dial_under_way() {
             self.data.stage = DialStage::Owed;
         }
@@ -1414,6 +1481,7 @@ impl UnicastLink {
     pub fn hold_dial_until(&mut self, deadline_us: u64) {
         if self.dial_under_way() {
             self.data.deadline_us = deadline_us;
+            self.data.share_time(0);
         }
     }
 
@@ -1423,12 +1491,29 @@ impl UnicastLink {
         self.dial_under_way().then_some(self.data.deadline_us)
     }
 
+    /// The host of the dial just begun, or passed to its next address, has `left` addresses past
+    /// that one. Where the open's time counts from the dial, the addresses share it: each is given
+    /// an even part of what is left as it is begun, and the last all of it, so an address that
+    /// answers nothing neither keeps the dial from the next nor lengthens the open, which zenoh
+    /// bounds whole (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `tokio::time::timeout(self.config.unicast.open_timeout, async {`).
+    #[cfg(feature = "link-times")]
+    pub fn dial_addresses(&mut self, left: usize) {
+        self.data.addresses_left = u8::try_from(left).unwrap_or(u8::MAX);
+    }
+
     /// The dial under way passed at `now_us` to another address of the host it dials, which is
-    /// given the open's timeout of its own, as the first was. Nothing for a link with no dial
-    /// under way.
+    /// given its share of what is left of the open's time ([`Self::dial_addresses`]), or, where
+    /// the handshake has a time of its own, the open's timeout again, as the first was. Nothing
+    /// for a link with no dial under way.
     pub fn dial_passed(&mut self, now_us: u64) {
         if self.dial_under_way() {
-            self.data.deadline_us = self.data.deadline_from(now_us);
+            if self.data.times.counts.is_from_dial() {
+                self.data.deadline_us = self.data.until_us;
+            } else {
+                self.data.deadline_us = self.data.deadline_from(now_us);
+            }
+            self.data.share_time(now_us);
         }
     }
 
@@ -1816,13 +1901,18 @@ impl UnicastLink {
         match input {
             LinkInput::DialPending if stage == DialStage::Owed => {
                 self.data.deadline_us = self.data.deadline_from(now_us);
+                self.data.share_time(now_us);
                 self.data.stage = DialStage::Pending;
                 None
             }
             LinkInput::DialMade if stage != DialStage::Made => {
-                // The handshake is given the open's timeout from the link: a connection slow to
-                // come leaves it no less, whether the dial was answered at once or later.
-                self.data.deadline_us = self.data.deadline_from(now_us);
+                // Of a dial answered at once the two are one instant.
+                self.data.deadline_us =
+                    if stage == DialStage::Pending && self.data.times.counts.is_from_dial() {
+                        self.data.until_us
+                    } else {
+                        self.data.deadline_from(now_us)
+                    };
                 self.data.stage = DialStage::Made;
                 Some(UnicastLinkEvent::DialMade)
             }
@@ -2214,6 +2304,12 @@ impl FaceLife {
         self.0.dial_deadline()
     }
 
+    /// [`UnicastLink::dial_addresses`].
+    #[cfg(feature = "link-times")]
+    pub fn dial_addresses(&mut self, left: usize) {
+        self.0.dial_addresses(left);
+    }
+
     /// [`UnicastLink::dial_passed`].
     pub fn dial_passed(&mut self, now_us: u64) {
         self.0.dial_passed(now_us);
@@ -2490,6 +2586,7 @@ mod state_look_tests {
 
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1000,
+        open_counts: OpenCounts::APART,
         redial_ms: NonZeroU64::new(5000),
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
@@ -3350,6 +3447,7 @@ mod tests {
     const MS: u64 = 1000;
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1000,
+        open_counts: OpenCounts::APART,
         redial_ms: NonZeroU64::new(5000),
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
@@ -3449,6 +3547,7 @@ mod tests {
         );
         let endless = LinkTimes {
             open_timeout_ms: u64::MAX,
+            open_counts: OpenCounts::APART,
             redial_ms: Some(NonZeroU64::MAX),
             dial_look_ms: u64::MAX,
             accept_timeout_ms: u64::MAX,
@@ -3502,6 +3601,74 @@ mod tests {
         assert!(late.ends_session());
         link.dial_passed(2000 * MS);
         assert_eq!(link.dial_deadline(), None, "no dial is under way");
+    }
+
+    /// The addresses of a host share the one time of an open that counts from its dial: of 1200 ms
+    /// the first of three has 400, the next half of what is left when the first is refused at 100,
+    /// the last all of it, and the handshake what the dials left. The CONTROL is a session whose
+    /// handshake has its own time, each address given the whole. Turned red by an address given the
+    /// whole, by a share of the whole rather than of what is left, or by a handshake given its
+    /// address's share alone (`LinkData::share_time`).
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn the_addresses_of_a_host_share_the_opens_time() {
+        use crate::wire_dialect::WireDialect;
+
+        for (dialect, passes, over_ms) in [
+            (WireDialect::Zenoh, [400, 650, 1200], 1200),
+            (WireDialect::Pico, [1200, 1300, 1850], 1900),
+        ] {
+            let mut slot = MaybeUninit::uninit();
+            let times = LinkTimes {
+                open_timeout_ms: 1200,
+                open_counts: OpenCounts::of(dialect),
+                ..TIMES
+            };
+            let link = made(&mut slot, times, 1);
+            let given = |link: &UnicastLink| link.dial_deadline().map(|at| at / MS);
+            link.input(LinkInput::Open, 0);
+            link.dial_addresses(2);
+            link.input(LinkInput::DialPending, 0);
+            assert_eq!(given(link), Some(passes[0]), "{dialect:?}");
+            link.dial_addresses(1);
+            link.dial_passed(100 * MS);
+            assert_eq!(given(link), Some(passes[1]), "{dialect:?}");
+            link.dial_addresses(0);
+            link.dial_passed(650 * MS);
+            assert_eq!(given(link), Some(passes[2]), "{dialect:?}");
+            link.input(LinkInput::DialMade, 700 * MS);
+            link.input(LinkInput::HandshakeBegun, 700 * MS);
+            assert!(link.input(LinkInput::Tick, over_ms * MS - 1).is_empty());
+            let over = link.input(LinkInput::Tick, over_ms * MS);
+            assert_eq!(over.end_handshake(), Some(0), "{dialect:?}");
+        }
+    }
+
+    /// Where the open's time counts from the dial, the handshake has what the dial left of it, and is
+    /// given up at its end: a dial that took 600 ms of 1000 leaves 400. The CONTROL is a session
+    /// whose times count from the link. Turned red by a handshake timed from its link whatever the
+    /// times say (`LinkInput::DialMade` in `dialing`).
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_handshake_has_what_its_dial_left_where_the_open_counts_from_the_dial() {
+        use crate::wire_dialect::WireDialect;
+
+        for (dialect, over_ms) in [(WireDialect::Zenoh, 1000), (WireDialect::Pico, 1600)] {
+            let mut slot = MaybeUninit::uninit();
+            let times = LinkTimes {
+                open_counts: OpenCounts::of(dialect),
+                ..TIMES
+            };
+            let link = made(&mut slot, times, 2);
+            link.input(LinkInput::Open, 0);
+            link.input(LinkInput::DialPending, 0);
+            assert!(link.input(LinkInput::DialMade, 600 * MS).begin_handshake());
+            assert!(link.input(LinkInput::HandshakeBegun, 600 * MS).is_empty());
+            assert!(link.input(LinkInput::Tick, over_ms * MS - 1).is_empty());
+            let over = link.input(LinkInput::Tick, over_ms * MS);
+            assert_eq!(over.end_handshake(), Some(0), "{dialect:?}");
+            assert_eq!(over.dial(), Some(1), "{dialect:?}");
+        }
     }
 
     /// A dial answered at once gives its handshake `open_timeout_ms` from the time the answer

@@ -6434,18 +6434,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // `keyexpr` is the whole key the declaration names; the bundle names it by that
             // declaration from its own record.
             let actions = self.actions();
-            match actions.named_by(keyexpr, mapping_id).and_then(|key| {
-                actions.send_plain_put_qos(
-                    key,
-                    payload,
-                    params.qos,
-                    wz_session_core::session_actions::SendAs {
-                        reliable: params.reliable,
-                        express: params.express,
-                        priority: params.priority,
-                    },
-                )
-            }) {
+            match actions
+                .named_by(keyexpr, mapping_id)
+                .and_then(|key| actions.send_plain_put_qos(key, payload, params.qos, params.send))
+            {
                 Some(sent) => Ok(sent?),
                 None => Err(PublishError::ExceedsCapacity),
             }
@@ -7058,9 +7050,11 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     // off this GET's Request: the request default where the
                     // GET states none.
                     let envelope = wz_session_core::query::QueryEnvelope {
-                        rid,
-                        target: opts.effective_target(),
-                        qos: opts.effective_qos(),
+                        request: wz_session_core::query::RequestEnvelope {
+                            rid,
+                            target: opts.effective_target(),
+                            qos: opts.effective_qos(),
+                        },
                         reply_keys: self.reply_keys,
                     };
                     // Each reply the session's own queryable makes is handed to the get where

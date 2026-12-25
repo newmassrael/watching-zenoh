@@ -1,7 +1,9 @@
 title = "what a process makes once for its sessions, on one page"
 design = "docs/size/steps/tables-at-open.md"
 section = "6.9"
-status = "not-started"
+status = "branch"
+branch = "ao-image-hot-1225"
+change = "I9084beaa633f364a08e8ee8cd5a3bc8d4e612a65"
 families = ["open-close"]
 cases = ["*"]
 owner = "alloc-open-1223"
@@ -10,6 +12,12 @@ owner = "alloc-open-1223"
 # writes 600 B on three pages, and the first engine's row lies in a mapping of its own, so four
 # pages hold what one can: 12 KiB. Estimates, but for the 600 B and the pages of the region. The
 # other 36 KiB (the heap, a malloc arena, the library's data) are read by place first.
+# A step of AO-one-place too: the log's places lie at the region's end and the head beside the first slots,
+# a process of two sessions has its engines' rows in static data where its rows are the host's
+# pages, and the clocks' places at the region's end are written by the first clock registered.
+# Read with AO-rows-made at b88f99c69ef: nostd -48, pdef +192, api +32, and 40 B of .bss in pdef and
+# api for the two engine rows, which take a page of a process of two sessions away.
+# Three pages of the six outside the sessions at 7105f524875; the pages are not read again yet.
 estimate = [-256, 256]
-deletes = ["the pages the object pools' region writes past its head as it is reserved", "the mapping an engine's first row is taken in"]
+deletes = ["the pages the object pools' region writes past its head as it is reserved", "the mapping an engine's first row is taken in", "the empty mark in each place of the clock registry, and `ClockRegistry::lend_unwritten`"]
 after = ["AO-link-page"]

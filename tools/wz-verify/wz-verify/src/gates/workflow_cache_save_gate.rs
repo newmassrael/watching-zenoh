@@ -79,7 +79,7 @@ pub fn declared_readers(registry: &Y) -> Readers {
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[""],
+    paths: &[".github", "scripts"],
     env: &[],
     outside: &[],
 };
@@ -827,10 +827,7 @@ pub fn concurrency_check(docs: &Docs) -> (Vec<String>, usize) {
 /// The workflows and actions of the tree, as `yaml.safe_load` reads each (`or {}`).
 pub fn load_tree(corpus: &Corpus) -> Result<Docs, String> {
     let mut docs = Docs::new();
-    for (path, entry) in corpus.entries() {
-        if !entry.is_blob() {
-            continue;
-        }
+    for path in corpus.under(".github") {
         let workflow = path
             .strip_prefix(".github/workflows/")
             .is_some_and(|name| !name.contains('/') && name.ends_with(".yml"));
@@ -838,13 +835,12 @@ pub fn load_tree(corpus: &Corpus) -> Result<Docs, String> {
         if !workflow && !action {
             continue;
         }
-        let text = corpus
-            .text(path)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
+        let Some(text) = corpus.text(&path).map_err(|e| e.to_string())? else {
+            continue;
+        };
         let doc = yaml::safe_load(text).map_err(|e| format!("{path}: {e}"))?;
         docs.insert(
-            path.clone(),
+            path,
             if doc.truthy() {
                 doc
             } else {

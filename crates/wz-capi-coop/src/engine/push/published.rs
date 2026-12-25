@@ -39,7 +39,7 @@ use wz_platform::os;
 use wz_session_core::caps::MAX_SUBSCRIPTIONS;
 use wz_session_core::session_tables::RowsPublished;
 
-use crate::engine::table_rows::{EngineTable, TableRows};
+use crate::engine::table_rows::{EngineTable, UnmadeRows};
 
 /// The spins a writer waits for a reader of the side it turned the readers from, for each row a
 /// reader's walk reads there and once more for a walk of none, before it sleeps on the gate: a
@@ -77,7 +77,7 @@ pub(crate) struct PublishedRows<Row> {
 }
 
 /// The rows of one list: each a row it names, and that row's place.
-pub(in crate::engine) type NamedRows<Row> = TableRows<(usize, *const Row), MAX_SUBSCRIPTIONS>;
+pub(in crate::engine) type NamedRows<Row> = UnmadeRows<(usize, *const Row), MAX_SUBSCRIPTIONS>;
 /// The rows of the two lists, which the engine's open hands their maker.
 pub(in crate::engine) type ListRows<Row> = [NamedRows<Row>; 2];
 
@@ -408,7 +408,7 @@ mod tests {
 
     /// Rows of other bytes for the two lists.
     fn rows() -> ListRows<u32> {
-        [TableRows::for_a_test(0xa5), TableRows::for_a_test(0xa5)]
+        [UnmadeRows::for_a_test(0xa5), UnmadeRows::for_a_test(0xa5)]
     }
 
     /// Lists made in place, as the engine makes them.
