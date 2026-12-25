@@ -45,7 +45,7 @@ pub(super) fn until_said(child: &ChildGuard, output: &mut File, line: &str) -> S
 }
 
 /// A client of the router at `router` that looks for nobody.
-fn client_of(router: &str) -> Session {
+pub(super) fn client_of(router: &str) -> Session {
     zenoh::open(
         Config::from_json5(&format!(
             r#"{{ mode: "client",
@@ -59,7 +59,7 @@ fn client_of(router: &str) -> Session {
 }
 
 /// Fails where one of `of` has ended.
-fn all_run(of: &mut [&mut ChildGuard], what: &str) {
+pub(super) fn all_run(of: &mut [&mut ChildGuard], what: &str) {
     for child in of {
         let status = child
             .child_mut()
