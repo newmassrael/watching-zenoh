@@ -18977,6 +18977,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match row.site.try_hold_send() {
                 Lend::Lent(send) => return Ok(Some(send)),
                 Lend::Empty => return Ok(None),
+                // The send that holds it is below on this thread: room changes nothing.
+                Lend::Held if self.is_in_program_call() => return Err(true),
                 Lend::Held => {}
             }
             match self.behind_held_place(row, at) {

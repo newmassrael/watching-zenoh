@@ -1506,9 +1506,9 @@ mod tests {
         assert_eq!(woken.0.load(Ordering::SeqCst), 1, "the session is woken");
         assert_eq!(transport.commit_place(link, next.loan, 0), Some(Ok(None)));
         assert_eq!(transport.commit_place(link, next.loan, 0), None);
-        assert!(calls.drained.lock().unwrap().is_empty());
+        assert!(calls.drained.lock().is_empty());
         transport.perform(other, left);
-        assert_eq!(calls.drained.lock().unwrap().as_slice(), [other]);
+        assert_eq!(calls.drained.lock().as_slice(), [other]);
     }
 
     /// Two sessions over one transport each open in the rows of their own storage, and the one
@@ -2041,7 +2041,7 @@ mod tests {
         session: &SessionTransport,
         inside: impl FnOnce(LinkHandle) + Send + 'static,
     ) -> LinkHandle {
-        *calls.on_open.lock().unwrap() = Some(Box::new(inside));
+        *calls.on_open.lock() = Some(Box::new(inside));
         session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
             .expect("a row of the heap")
@@ -2057,17 +2057,12 @@ mod tests {
         let (session, word) = counting(&transport);
         let (other, others) = counting(&transport);
         let read = move |transport: &AppTransport, session: CallsAt| {
-            let elsewhere = std::thread::scope(|scope| {
-                scope
-                    .spawn(|| transport.calls_program_for(session))
-                    .join()
-                    .expect("the other thread")
-            });
+            let beside = elsewhere(|| transport.calls_program_for(session));
             let seen = word.load(Ordering::Acquire);
             assert!(SessionWord::calls(seen) && SessionWord::stage(seen) == 0);
             assert_eq!(others.load(Ordering::Acquire), 0);
             assert!(transport.calls_program_for(session));
-            assert_eq!(elsewhere, !NAMES_CALLER, "another thread is not inside it");
+            assert_eq!(beside, !NAMES_CALLER, "another thread is not inside it");
             transport.in_program_call(transport.caller())
         };
         let (at, beside) = (session.calls_at, other.calls_at);
@@ -2086,7 +2081,7 @@ mod tests {
         let bound = transport.bind_drive().expect("binds");
         let (held, inner) = (transport.clone(), transport.clone());
         let word_inside = word;
-        *calls.on_close.lock().unwrap() = Some(Box::new(move || {
+        *calls.on_close.lock() = Some(Box::new(move || {
             assert!(read(&inner, at), "bound to this thread");
             assert_eq!(word_inside.load(Ordering::Acquire), 2 * SessionWord::CALL);
         }));
@@ -2138,11 +2133,7 @@ mod tests {
             assert_eq!(word.load(Ordering::Acquire), 0, "let go of with the link");
         });
         assert_eq!(word.load(Ordering::Acquire), 0);
-        assert_eq!(
-            calls.closes.lock().unwrap().len(),
-            1,
-            "closed once its open ended"
-        );
+        assert_eq!(calls.closes.lock().len(), 1, "closed once its open ended");
         assert_eq!(transport.link_count(), 0);
     }
 
@@ -2520,12 +2511,9 @@ mod tests {
             let _ = table.read_stream(link, &mut buf, None);
             table.take_drained()
         });
-        assert!(
-            calls.drained.lock().unwrap().is_empty(),
-            "told only by perform"
-        );
+        assert!(calls.drained.lock().is_empty(), "told only by perform");
         transport.perform(link, effects);
-        assert_eq!(calls.drained.lock().unwrap().as_slice(), [link]);
+        assert_eq!(calls.drained.lock().as_slice(), [link]);
         transport.received(link, b"e", None).unwrap();
     }
 
@@ -2774,7 +2762,7 @@ mod tests {
                 assert_eq!(held.port.send(9, b"ab"), sent);
             }
             held.port.drained(9);
-            assert_eq!(script.drained.lock().unwrap().as_slice(), [9]);
+            assert_eq!(script.drained.lock().as_slice(), [9]);
             let other = held.clone();
             assert!(
                 TransportHold::ptr_eq(&held, &other),
