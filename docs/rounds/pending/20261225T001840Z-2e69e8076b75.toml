@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three marks of a whole session lay as bits in the word of its dial role's row: that some row owes the parts of a joined link, that a read found the send lock held, and that a read sorted input behind the pass's walk. Every turn read that row for them, so a session that dials nobody had to make a row it never uses. They are flags of the engine now, each in the builds that use it, in the room its other flags left. No RAM grows and no page goes yet: the row itself is the next step's.
+
+The two tells are one type, Tell: left by any thread with no lock held, taken by one. The orders are what they were, sequentially consistent on both sides, with the fence of its own the send lock's pair keeps. The parts' mark is written under the session's lock as before.
+
+The receive tests also run in the build that joins groups and listens on no port, in the form the group's tests already build.
+'''
+changes = '''
+- crates/wz-capi-coop/src/atomic.rs: Tell, with its test
+- crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/image_layout.rs: owes_parts, send_told and sort_told, and every reader and writer of the old bits
+- crates/wz-session-core/src/face_read.rs: the three bits, their masks, their eight methods and one test are gone
+- deploy/test-sets/removed.toml: that test, seven rows, with the test that stands for it
+- scripts/lib/nondefault_test_legs.toml: tests::direct_receive in the form 5925a59e
+- docs/design/read-life-by-events.md section 4, docs/size/steps/listener-face-at-open.md section 8.18, deploy/size-steps: the row AO-session-tells with its pending record
+'''
+verification = '''
+- At c8c9c31fa52, before the merges, wz-capi-coop: the tell's test in four forms (send lock, each face's own place, both with udp ports); the send lock's tell to its reader, 1; input sorted behind the walk, 2; parts of a joined link owed and paid, 2; tests::direct_receive in the new leg's form, 52 passed; wz-session-core face_read, 2 passed
+- At 5ef819d2131, over the face row that writes its front alone: the arena's order of rows and the open that writes no kept row, 2 passed
+- clippy with warnings denied at b5dfaf3344d, exit 0: wz-session-core and wz-capi-coop, default and all features, and two listed forms of wz-capi-coop (e0f31c71, 329fc648)
+- Images at b5dfaf3344d against main d930f3885dd: nostd +160, pdef -608, api -352 flash, +0 RAM. The steps under it were read as nostd +128, pdef -608, api -352 together, so this one is at most +32 in nostd and 0 in the other two; ship not measured
+- 18 static gates exit 0
+'''
+carry = '''
+- The open's instructions are not counted: it writes at most three zero bytes more, beside the flags it wrote already.
+- The dial role's row is still made in a session that dials nobody; the next step leaves its place free for the first face.
+'''

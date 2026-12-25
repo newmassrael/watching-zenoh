@@ -5129,7 +5129,7 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 #[cfg(wz_face_spans)]
 #[test]
 fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
-    use crate::arena::ArenaPart;
+    use crate::arena::{ArenaPart, ArenaRun};
     let faces = crate::arena::admitted_faces(&SessionLimits::defaults()).expect("the build's");
     for max_faces in [0, faces] {
         let config = client_config().with(|config| CoopConfig {
@@ -5146,13 +5146,12 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             .iter()
             .position(|name| matches!(name, ArenaPart::FaceRows))
             .expect("CONTROL: the plan lays the faces' rows out");
+        let opened = |name: &ArenaPart| name.run() == ArenaRun::Opened;
         assert!(
-            body[..faces].iter().all(|name| match name {
-                ArenaPart::AbiPlaces(per) => per.with_the_open(),
-                name => matches!(name, ArenaPart::FaceClaims | ArenaPart::LinkAdmissionRows),
-            }),
-            "only what the open and the first link write lies ahead of the faces' rows"
+            body[..faces].iter().all(opened) && !body[faces..].iter().any(opened),
+            "what the open writes whole lies ahead of the faces' rows, and nothing else: {body:?}"
         );
+        assert_eq!(ArenaPart::FaceRows.run(), ArenaRun::Front);
         let session = plan.session();
         let (rows, _) = session.face_rows_at();
         assert!(rows.is_body());

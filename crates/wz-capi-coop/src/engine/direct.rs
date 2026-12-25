@@ -8140,10 +8140,11 @@ fn a_held_place_gives_no_leave_to_write_and_an_empty_one_does() {
     assert!(LinkWriter::of(&Lend::<Sent>::Empty).is_some());
 }
 
-/// A row is made in its front (`PeerRow::MADE_BYTES`), which is under a page: its making writes
-/// nothing of the rooms a dial of its link and its link will lie in, which end the row, so a row
-/// no link is placed in takes the page its front lies on and none for its end. Turned red by a part
-/// a row's making writes declared after those rooms, or by a making that writes a room.
+/// A row's first face is made in the row's front (`PeerRow::MADE_BYTES`), which is under a page:
+/// its making writes nothing of what a dial, a link or a refusal of one leaves in the row, which
+/// end it, so a row no link is placed in takes the page its front lies on and none for its end.
+/// Turned red by a part a row's making writes declared after those, or by a making that writes one
+/// of them.
 #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_rows_making_writes_its_front_alone() {
@@ -8154,14 +8155,23 @@ fn a_rows_making_writes_its_front_alone() {
         wz_runtime_posix::host::Clock,
         wz_capi_port::PortCallbacks,
     >;
+    // An index of the compiler's, not an assertion: a form that fails it is refused as it is
+    // checked, with the bytes its front comes to.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "read by the compiler alone, whose refusal of the index states the bytes"
+    )]
+    const _: () = [(); 4096 + 1][Row::MADE_BYTES];
     let bytes = size_of::<Row>();
-    let mut place = std::boxed::Box::<MaybeUninit<Row>>::new_uninit();
+    let mut place = std::boxed::Box::<MaybeUninit<Row>>::new_zeroed();
     let at = place.as_mut_ptr().cast::<Row>();
-    // SAFETY: the place is the box's, of a row's bytes and aligned for one; the row made there is
-    // read as bytes alone, those past its front written just before, and never dropped: it holds
-    // no link, and so nothing to give back.
+    // SAFETY: the place is the box's, of a row's bytes, aligned for one and zero to the end of its
+    // front; the row made there is read as bytes alone, those past its front written just before,
+    // and never dropped: it holds no link, and so nothing to give back.
     let past = unsafe {
-        at.cast::<u8>().write_bytes(LEFT, bytes);
+        at.cast::<u8>()
+            .add(Row::MADE_BYTES)
+            .write_bytes(LEFT, bytes - Row::MADE_BYTES);
         Row::init_at(
             NonNull::new_unchecked(at),
             1,
@@ -8182,10 +8192,8 @@ fn a_rows_making_writes_its_front_alone() {
     );
     assert!(
         offset_of!(Row, body) >= Row::MADE_BYTES,
-        "both rooms end the row"
+        "the rooms of a link end the row"
     );
-    let front = Row::MADE_BYTES;
-    assert!(front <= 4096, "a row's front is {front} B");
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
@@ -8286,6 +8294,34 @@ fn print_the_fields_of_a_face_row() {
         let end = parts.get(index + 1).map_or(total, |(_, next)| *next);
         std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
     }
+    let held = [
+        (
+            "read slot",
+            size_of::<
+                RowSlot<
+                    crate::tests::HostLinks,
+                    wz_runtime_posix::host::Clock,
+                    wz_capi_port::PortCallbacks,
+                >,
+            >(),
+        ),
+        ("face row", size_of::<registry::FaceRow>()),
+        #[cfg(feature = "connectivity")]
+        ("link row", size_of::<wz_session_core::face::FaceLinkRow>()),
+        #[cfg(feature = "connectivity")]
+        ("end names", size_of::<wz_session_core::face::EndNames>()),
+        #[cfg(feature = "connectivity")]
+        ("up facts", size_of::<super::UpFacts>()),
+        #[cfg(feature = "told-link-facts")]
+        (
+            "snapshot facts",
+            size_of::<wz_session_core::face::SnapshotFacts>(),
+        ),
+    ];
+    for (name, bytes) in held {
+        std::println!("{name:<24} {bytes:>7} B");
+    }
+    std::println!("a row's front: {} B", Row::MADE_BYTES);
     std::println!(
         "the read half's column: {} B",
         size_of::<
@@ -8375,6 +8411,23 @@ pub(super) fn with_dial_row<
     table
 }
 
+/// Write the locked part of the row at `at` zero, as an arena's rows lie before their first face
+/// (`PeerLocked::write_parts`): an allocation of a row's own is given with any bytes.
+///
+/// # Safety
+/// `at` is the place of a row no face was made in, valid for writes and reached by nothing else.
+#[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
+unsafe fn zero_face_place<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    at: NonNull<DirectFace<L, C, Abi>>,
+) {
+    // SAFETY: the caller's contract; the part lies in the row.
+    unsafe { DirectFace::<L, C, Abi>::locked_at(at.as_ptr()).write_bytes(0, 1) };
+}
+
 /// The rows of the table where the session's tables take their memory on use, `rows` of them and
 /// one at least, the dial role's alone made: its face in the row `0`, with a Router of its own
 /// under `policy` where faces hold one, staging its chains as `chains` says. Each other row's face is made at its
@@ -8398,6 +8451,7 @@ pub(super) fn count_face_rows<
     // keeps where it lies until the table is dropped.
     let dial = unsafe {
         table.made(0, |place| {
+            zero_face_place(place);
             DirectFace::<L, C, Abi>::init_at(
                 place,
                 0,
@@ -8432,6 +8486,8 @@ fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     // dropped; the session's lock lets one make run at a time.
     unsafe {
         rows.store().made(at, |place| {
+            #[cfg(wz_on_use)]
+            zero_face_place(place);
             DirectFace::<L, C, Abi>::init_at(
                 place,
                 at,
@@ -9218,7 +9274,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 && matches!(refused.why, Refusal::Link(link)
                     if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared));
         if let Some(place) = state.faces.get_mut(at) {
-            place.up.refusal = Some(why);
+            place.up.refusal.put(why);
             if !retries {
                 place.life.end_retry();
             }
@@ -9528,7 +9584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many rows owe the parts of a joined link they lost to the place of the face it joined
-    /// (`Left::JoinedOwed`), and whether the table is marked so (`FaceMarks::owes_parts`).
+    /// (`Left::JoinedOwed`), and whether the session is marked so (`Session::owes_parts`).
     #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
     pub(crate) fn rows_owing_joined_parts(&self) -> (usize, bool) {
         (
@@ -9536,7 +9592,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .iter()
                 .filter(|row| row.words.left.get() == Left::JoinedOwed)
                 .count(),
-            self.direct.dial().words.read.marks.owes_parts(),
+            self.owes_parts.load(Ordering::Acquire),
         )
     }
 
@@ -10175,7 +10231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         let came = came || own.waits.any(SessionWaits::ASKS_PORTS);
         #[cfg(all(feature = "threads", feature = "udp-listen"))]
-        let came = came || self.direct.dial().words.read.marks.sort_told();
+        let came = came || self.sort_told.told();
         if read.is_ok() && came {
             leaves = false;
             read = self
@@ -12535,16 +12591,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A read of another link took input of the `udp/` link of row `at` off the socket the two
-    /// share (`Self::input_wake_raw`): where the pass's walk has passed the row already, the table's
-    /// first row is told so (`FaceMarks::leave_sort_tell`), and the pass turns the row before it
-    /// ends (`Self::turn_sorted`), rather than a pass after it waiting bounded at nothing for that
-    /// input. A row still ahead of the walk is stepped by the walk itself, its input owing the
-    /// step (`Self::step_owed`), and a sort between passes by the next walk: neither is told.
+    /// share (`Self::input_wake_raw`): where the pass's walk has passed the row already, the pass is
+    /// told so (`Session::sort_told`) and turns the row before it ends (`Self::turn_sorted`),
+    /// rather than a pass after it waiting bounded at nothing for that input. A row still ahead of
+    /// the walk is stepped by the walk itself, its input owing the step (`Self::step_owed`), and a
+    /// sort between passes by the next walk: neither is told.
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
     fn tell_sorted_behind(&self, at: usize) {
         let walk_at = self.walk_at.load(Ordering::Relaxed);
         if (at as u64) < u64::from(walk_at) {
-            self.direct.dial().words.read.marks.leave_sort_tell();
+            self.sort_told.leave();
             #[cfg(test)]
             if walk_at != u32::MAX {
                 self.takes.sorts_behind_walk.fetch_add(1, Ordering::Relaxed);
@@ -12553,9 +12609,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The end of the sorts behind the pass's walk (`Self::end_pass`), or before a pass's wait
-    /// of those behind the steps of the faces the last pass claimed (`Self::lead`): while the
-    /// table's first row holds a tell of one (`Self::tell_sorted_behind`), each face whose link
-    /// holds input turned at the pass's reading `pass`, or one made now over the rows `ready`
+    /// of those behind the steps of the faces the last pass claimed (`Self::lead`): while a tell
+    /// of one is left (`Self::tell_sorted_behind`), each face whose link holds input turned at the pass's reading `pass`, or one made now over the rows `ready`
     /// where none is given, its step owed by that input (`Self::step_owed`); a turn that sorts
     /// another's input behind leaves the tell again. A row `lent` to another read, or whose read
     /// slot another taker holds, is that read's to turn. One load where nothing was sorted behind.
@@ -12569,7 +12624,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: Option<&QuietPass<'_>>,
         ready: &ReadyRows,
     ) -> Result<bool, SessionClosed> {
-        if !self.direct.dial().words.read.marks.sort_told() {
+        if !self.sort_told.told() {
             return Ok(false);
         }
         let made;
@@ -12589,7 +12644,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             None,
         );
-        'tells: while self.direct.dial().words.read.marks.take_sort_tell() {
+        'tells: while self.sort_told.take() {
             for face in self.direct.walked() {
                 let marks = &face.words.read.marks;
                 if marks.kind() != RowKind::Face
@@ -12692,7 +12747,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A row owes the parts of a joined link it lost: the tell its owing left to the place it
         // waits on woke this pass, from whichever thread let that place go (`Self::pay_joined`).
         #[cfg(wz_joins_apart)]
-        if self.direct.dial().words.read.marks.owes_parts() {
+        if self.owes_parts.load(Ordering::Acquire) {
             return 0;
         }
         // A publish dropped behind a send on one face is kept for the others from a thread that
@@ -12921,7 +12976,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     fn serve_session(&self, core: &mut EngineState<L, C, Abi>, now_us: u64) -> SessionServed {
         #[cfg(wz_joins_apart)]
-        if self.direct.dial().words.read.marks.owes_parts() {
+        if self.owes_parts.load(Ordering::Acquire) {
             self.pay_owed_parts(core, now_us);
         }
         let matching = self.serve_ledger(core, now_us);
@@ -16774,7 +16829,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     _ => Refused::Endpoint,
                 };
                 if let Some(place) = state.faces.get_mut(face.at()) {
-                    place.up.refusal = Some(refused);
+                    place.up.refusal.put(refused);
                 }
                 LinkInput::HandshakeRefused(why)
             }
@@ -16904,7 +16959,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// left the face and keep while it waits for the session's lock: the parts go only once that
     /// place was free after the link left. Found free by this try, they go now, through the row's
     /// own place, at once or by its holder (`FaceSite::empty_or_next`). Found held, the row owes
-    /// them (`Left::JoinedOwed`), the table is marked (`FaceMarks::owes_parts`) and a tell is left
+    /// them (`Left::JoinedOwed`), the session is marked (`Session::owes_parts`) and a tell is left
     /// to the held place, whose holder wakes that place's reader as it lets go; the session's own
     /// entry of the pass that wakening brings (`Self::session_came`) tries again
     /// (`Self::pay_owed_parts`). The payment waits for no send: the session's lock is held, which a
@@ -16920,7 +16975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Marked before the tell is left: the tell may be made at once, on this thread, and
             // the pass it brings reads the mark.
             face.words.left.set(Left::JoinedOwed);
-            self.direct.dial().words.read.marks.set_owes_parts(true);
+            self.owes_parts.store(true, Ordering::Release);
             kernel.site.tell_reader_or_next();
             return false;
         }
@@ -16931,13 +16986,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Pay the parts each row owes of a joined link it lost (`Self::pay_joined`), under the
-    /// session's lock `core` at `now_us`, and let go of the table's mark once none owes any. A row
+    /// session's lock `core` at `now_us`, and let go of the session's mark once none owes any. A row
     /// paid that holds a face is looked at now, and where its life owes a dial whose begin waited
     /// for the parts (`Self::dial_in_room`), that look begins it (`Self::dial_left`): the tell
     /// left to the place the row owed is what woke the read for it, and nothing else does. No
     /// record of such a row holds a made link: none is written in a row that owes parts
     /// (`Self::room_takes_link`). Out of line and cold: the session's own entry runs it only while
-    /// the table is marked.
+    /// the session is marked.
     #[cfg(wz_joins_apart)]
     #[cold]
     #[inline(never)]
@@ -16957,7 +17012,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         if !owed {
-            self.direct.dial().words.read.marks.set_owes_parts(false);
+            self.owes_parts.store(false, Ordering::Release);
         }
     }
 
@@ -19852,13 +19907,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let engine = core::ptr::from_ref(self) as usize;
         let dial = core::ptr::from_ref(self.direct.dial()) as usize;
         (engine..engine.saturating_add(core::mem::size_of::<Self>())).contains(&dial)
-    }
-
-    /// The marks of the table's first row, which every table holds for its life: where a read
-    /// that found the session's send lock held leaves its tell (`FaceMarks::leave_send_tell`).
-    #[cfg(all(wz_send_lock, wz_owes_answers))]
-    pub(super) fn tell_marks(&self) -> &FaceMarks<ReadWord> {
-        &self.direct.dial().words.read.marks
     }
 
     /// The rows a read walks (`PumpRows::walked`): the dial role's, and each past it up to the

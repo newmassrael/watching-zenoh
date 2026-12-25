@@ -3471,6 +3471,20 @@ pub struct Session<
     /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
     dial_opened: AtomicBool,
+    /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
+    /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
+    /// whether any does. Written under the session's lock.
+    #[cfg(wz_joins_apart)]
+    owes_parts: AtomicBool,
+    /// Left by a read that found the session's send lock held, for the lock's holder to wake the
+    /// session's reader as it lets go (`SendTell`).
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    send_told: crate::atomic::Tell,
+    /// Left by a read that sorted input of a `udp/` link off the socket the link shares with its
+    /// port, for a row the pass's walk had passed, which the pass turns before it ends
+    /// (`direct::Session::tell_sorted_behind`, `direct::Session::turn_sorted`).
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    sort_told: crate::atomic::Tell,
     /// Where the read's walk of the rows stands in the pass under way, for a read of a `udp/` link
     /// that sorts another link's input off the socket they share (`direct::Session::walk_reaches`):
     /// the rows below it passed, `u32::MAX` once the walk is over, 0 from the next wait's start.
@@ -7396,11 +7410,11 @@ struct SendHeld<'a> {
 }
 
 /// What a hold of the session's send lock does as it lets go, after the lock: a read that found
-/// the lock held left its tell on the table's first row and returned
-/// (`Session::try_send_for_read`), and is woken here, the tell taken by one holder alone.
+/// the lock held left its tell and returned (`Session::try_send_for_read`), and is woken here, the
+/// tell taken by one holder alone.
 #[cfg(all(wz_send_lock, wz_owes_answers))]
 struct SendTell<'a> {
-    marks: &'a wz_session_core::face_read::FaceMarks<direct::ReadWord>,
+    told: &'a crate::atomic::Tell,
     wake: Option<&'a core::task::Waker>,
     #[cfg(test)]
     taken: &'a core::sync::atomic::AtomicUsize,
@@ -7413,7 +7427,7 @@ impl Drop for SendTell<'_> {
         // and a load of two words, as the read's tell and its second try are: with a fence on
         // each side, either the read takes the lock or this holder finds its tell.
         core::sync::atomic::fence(Ordering::SeqCst);
-        if self.marks.take_send_tell() {
+        if self.told.take() {
             #[cfg(test)]
             self.taken.fetch_add(1, Ordering::SeqCst);
             if let Some(wake) = self.wake {
@@ -8766,39 +8780,6 @@ struct UpFacts {
     /// face of this engine holds one link, so it is the face's one row.
     #[cfg(feature = "connectivity")]
     row: Option<FaceLinkRow>,
-    /// The NICs the link's stack named for its own end as it came up, as its subject keeps them,
-    /// copied here as the rest is: a program that holds the link's row past the session's lock
-    /// reads them back by the place the row names (`Telling::said_link`), and the link is not lent
-    /// for it.
-    #[cfg(feature = "link-accessors")]
-    interfaces: Option<wz_session_core::link::InterfaceNames>,
-    /// The common name of the certificate the link's peer presented, as its subject keeps it,
-    /// read back as the NICs are.
-    #[cfg(feature = "link-accessors")]
-    cert_common_name: Option<wz_session_core::credential_identity::CommonName>,
-    /// The priorities the link serves, as its handshake settled them ([`link_priorities`]),
-    /// read back as the NICs are.
-    #[cfg(feature = "link-accessors")]
-    priorities: Option<(u8, u8)>,
-}
-
-/// The priorities a link serves, as upstream's link reports them (`zenoh/src/api/info.rs` @
-/// `let priorities = if is_qos {`): for a session whose handshake negotiated QoS, the band it
-/// settled from the `prio=` an endpoint states (`session-extqos`), and every priority from
-/// `Control` to `Background` where it settled none; none for a session that negotiated no QoS.
-/// Each priority is its number on the wire, the first the highest.
-#[cfg(feature = "link-accessors")]
-fn link_priorities<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-) -> Option<(u8, u8)> {
-    #[cfg(feature = "session-extqos")]
-    let band = actions
-        .qos_link_metadata()
-        .priorities
-        .map(|band| (band.start().wire_byte(), band.end().wire_byte()));
-    #[cfg(not(feature = "session-extqos"))]
-    let band = None;
-    wz_session_core::qos::reported_priorities(actions.negotiated_qos(), band)
 }
 
 /// What a link said of itself as it came up, read back by where its row names it
@@ -8825,8 +8806,8 @@ struct SaidApart<'a> {
     names: &'a mut EndNames,
     /// What the link said beyond the row, as a snapshot of its face says it. Kept for a link no
     /// watcher is told of too: one that starts watching while it stands is told of its loss.
-    #[cfg(feature = "told-link-facts")]
-    said: &'a mut Option<SnapshotFacts>,
+    #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
+    said: &'a mut wz_session_core::bounded::ZeroOption<SnapshotFacts>,
     of: core::marker::PhantomData<&'a mut ()>,
 }
 
@@ -8844,14 +8825,12 @@ impl UpFacts {
         let SaidApart {
             #[cfg(feature = "connectivity")]
             names,
-            #[cfg(feature = "told-link-facts")]
+            #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
             said,
             of: _,
         } = apart;
-        #[cfg(feature = "told-link-facts")]
-        {
-            *said = Some(SnapshotFacts::of_actions(actions));
-        }
+        #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
+        said.put(SnapshotFacts::of_actions(actions));
         // With the face's row the peer's facts are read several times over (the row reads them
         // again): every one in one hold of the session's facts, which each read below shares.
         #[cfg(feature = "connectivity")]
@@ -8893,16 +8872,6 @@ impl UpFacts {
             axes: wz_session_core::handshake_axes::NegotiatedAxes::of(actions),
             #[cfg(feature = "connectivity")]
             row,
-            #[cfg(feature = "link-accessors")]
-            interfaces: actions.with_link_subject(|subject| {
-                subject.and_then(|subject| subject.interfaces.clone())
-            }),
-            #[cfg(feature = "link-accessors")]
-            cert_common_name: actions.with_link_subject(|subject| {
-                subject.and_then(|subject| subject.cert_common_name.clone())
-            }),
-            #[cfg(feature = "link-accessors")]
-            priorities: link_priorities(actions),
         }
     }
 
@@ -14479,12 +14448,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(place) = self.engine.transport.links.face_mut(faces, at) {
             // The names are kept as the link joins: its arrival is told by them whenever it is
             // handed out.
-            place.told.joined = Some((row, names.clone()));
+            place.told.joined.put(row);
             // A joined link is told by its row alone.
-            #[cfg(feature = "told-link-facts")]
-            {
-                place.told.said = None;
-            }
+            #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
+            place.told.said.clear();
             place.up.names = names;
             if watched {
                 watchers.came(&mut place.told.links, told::RowAt::Link(at).seat());
@@ -14509,17 +14476,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(place) = self.engine.transport.links.face_mut(faces, at) else {
             return;
         };
-        let Some((mut row, texts)) = place.told.joined.take() else {
+        let Some(mut row) = place.told.joined.take() else {
             return;
         };
         row.cause = cause;
+        let names = core::mem::take(&mut place.up.names);
         // A joined link that ends its face is told, and counted, as the face's own
         // (`lose_face_link`).
         if !ends_face {
             if watched {
                 watchers.went(
                     &mut place.told.links,
-                    (row, texts),
+                    (row, names),
                     told::RowAt::Link(at).seat(),
                 );
             }
@@ -14527,7 +14495,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.count_link_lost(face_at);
             return;
         }
-        let names = core::mem::take(&mut place.up.names);
         if let Some(face) = self.engine.transport.links.face_mut(faces, face_at) {
             if let Some(facts) = face.facts.get_mut() {
                 facts.row = Some(FaceLinkRow {
@@ -14737,7 +14704,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let apart = SaidApart {
             #[cfg(feature = "connectivity")]
             names: &mut place.up.names,
-            #[cfg(feature = "told-link-facts")]
+            #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
             said: &mut place.told.said,
             of: core::marker::PhantomData,
         };
@@ -16851,6 +16818,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
+            #[cfg(wz_joins_apart)]
+            addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
+            #[cfg(all(wz_send_lock, wz_owes_answers))]
+            addr_of_mut!((*at).send_told).write(crate::atomic::Tell::new());
+            #[cfg(all(feature = "threads", feature = "udp-listen"))]
+            addr_of_mut!((*at).sort_told).write(crate::atomic::Tell::new());
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
             addr_of_mut!((*at).walk_at).write(crate::atomic::AtomicU32::new(0));
             addr_of_mut!((*at).links_held).write(AtomicU8::new(held::NONE));
@@ -17045,6 +17018,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 closed: _,
                 closing: _,
                 dial_opened: _,
+                #[cfg(wz_joins_apart)]
+                    owes_parts: _,
+                #[cfg(all(wz_send_lock, wz_owes_answers))]
+                    send_told: _,
+                #[cfg(all(feature = "threads", feature = "udp-listen"))]
+                    sort_told: _,
                 #[cfg(all(feature = "threads", feature = "udp-listen"))]
                     walk_at: _,
                 links_held: _,
@@ -18600,7 +18579,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_send_lock, wz_owes_answers))]
     fn send_tell(&self) -> SendTell<'_> {
         SendTell {
-            marks: self.tell_marks(),
+            told: &self.send_told,
             wake: self.reader_wake.as_ref(),
             #[cfg(test)]
             taken: &self.takes.send_tells,
@@ -18608,14 +18587,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's send lock for the read, which waits on no send: `None` while another send
-    /// holds it, a tell left on the table's first row for its holder, who wakes the session's
-    /// reader as it lets go (`SendTell`, I15).
+    /// holds it, a tell left for its holder, who wakes the session's reader as it lets go
+    /// (`SendTell`, I15).
     #[cfg(all(wz_send_lock, wz_owes_answers))]
     fn try_send_for_read(&self) -> Option<SendHeld<'_>> {
         if let Some(held) = self.try_send_held() {
             return Some(held);
         }
-        self.tell_marks().leave_send_tell();
+        self.send_told.leave();
         // I15: the tell before this and the try after it are a store and a load of two words, as
         // the holder's let go and its read of the tell are: a fence on each side.
         core::sync::atomic::fence(Ordering::SeqCst);
@@ -28388,12 +28367,6 @@ mod up_facts_tests {
                 false,
             ),
             row: Some(row),
-            #[cfg(feature = "link-accessors")]
-            interfaces: None,
-            #[cfg(feature = "link-accessors")]
-            cert_common_name: None,
-            #[cfg(feature = "link-accessors")]
-            priorities: None,
         };
         (facts, texts)
     }

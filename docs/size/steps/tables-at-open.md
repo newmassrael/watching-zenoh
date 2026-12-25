@@ -716,6 +716,15 @@ fit; the place is judged by the widest one and not by them. Once `AO-face-head` 
 end the place is judged again, and that reading is a condition of the finished replacement: the bare
 session's 24 KiB count one page for the two buffers and no page for a row that ends past the run.
 
+**Read with `AO-face-front` built.** A face's making writes the front of its row alone, 2,506 of its
+7,576 bytes with a listener and its groups, and leaves what a dial or a link puts in it later. No page
+goes with it: over the same scene a joined dialler holds 12 pages of its block before the step and
+after it, and its listener 16. Each part of the arena answers now who writes it first
+(`ArenaPart::run`), and the plan takes the section a row lies in from that answer. Read off a dialling
+session of 1,000 faces, over memory said zero, the open leaves every row zero that says its first user
+writes it. Two rows ahead of them are long for what the open writes of them, the waits of a read, 6
+bytes not zero of 24,048, and the faces' claims, none of 32,032: they are the links' one table's.
+
 Every figure of this section not said to be read is an estimate. Nothing here allocates
 past the open: each place is in the open's one block. The order is `AO-link-page`, `AO-engine-tail`,
 `AO-image-hot`, `AO-face-head`, with `AO-rx-stack` apart from them, and the pages are read after each.

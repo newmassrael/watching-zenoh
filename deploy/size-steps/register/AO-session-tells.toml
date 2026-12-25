@@ -1,0 +1,16 @@
+title = "the marks of a whole session leave its dial role's row"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.18"
+status = "branch"
+branch = "ao-dial-row-1225"
+change = "I252bc2b2af63804539c06d6418c4a7f5d965fbc7"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-1222"
+# The first half of the step that leaves the dial role's row unmade in a session that dials nobody:
+# three marks of the whole session were bits of that row's word, which every turn reads. They are
+# flags of the engine now, each in the builds that use it, beside the flags it had. No page goes
+# before the second half does.
+estimate = [-64, 64]
+deletes = ["the bits, the methods and the masks of the session's three marks in a face row's word"]
+after = ["AO-face-front"]
