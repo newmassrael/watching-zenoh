@@ -2898,9 +2898,11 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
     let params = wz_session_core::publish_options::PlainPutParams {
         destination: Locality::Remote,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: wz_session_core::qos::Priority::DEFAULT,
+        send: wz_session_core::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: wz_session_core::qos::Priority::DEFAULT,
+        },
     };
     assert_eq!(
         SessionApi::put_plain_filtered(session, filter, b"v", &params),

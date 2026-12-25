@@ -33,7 +33,7 @@ use wz_session_core::transport_profile::owned::DeclareOwned;
 use crate::client_store::{ClientStore, Held};
 use crate::face::{zid_of_wire, FaceId};
 use crate::face_io::FaceIo;
-use crate::key_tree::{HeldKey, KeyTree};
+use crate::key_tree::{KeyTree, TreeKey};
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{ExpiredQuery, QueryReturn};
 use crate::route_cache::{RouteCache, RouteInputs};
@@ -704,7 +704,7 @@ pub fn complete_query_directions(candidates: &[QueryCandidate]) -> Vec<Zid> {
 /// (`local_psid_of(self) == 0` leaves a self-sourced declaration self-originated).
 pub fn re_advertise_interest_into<V: Clone>(
     psid_of: impl Fn(&Zid) -> Option<u16>,
-    pairs: Vec<(HeldKey, Zid, V)>,
+    pairs: Vec<(TreeKey, Zid, V)>,
     new_children: &[(Zid, Vec<Zid>)],
     build: impl Fn(&str, &V) -> Result<DeclareOwned, CodecError>,
     mut flood: impl FnMut(&[Zid], &DeclareOwned),

@@ -108,7 +108,7 @@ impl<T: Default> Default for Lock<T> {
 /// host's `Lock` is a flag. In every other build of a host it is the same lock.
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub struct ThreadsLock<T> {
-    inner: wz_host_sync::in_place::Mutex<T, wz_host_sync::RawLock>,
+    inner: wz_host_sync::ThreadsMutex<T>,
 }
 
 /// A value the program's own threads reach at any moment, beside the library's calls: the critical
@@ -121,7 +121,7 @@ impl<T> ThreadsLock<T> {
     /// `value`, behind the lock.
     pub const fn new(value: T) -> Self {
         Self {
-            inner: wz_host_sync::in_place::Mutex::const_new(wz_host_sync::RawLock::new(), value),
+            inner: wz_host_sync::ThreadsMutex::for_threads(value),
         }
     }
 

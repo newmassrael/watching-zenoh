@@ -166,6 +166,23 @@ impl<R, B> FaceRead<R, B> {
         }
     }
 
+    /// [`Self::new`] written at `at` part by part, `rx` writing the receive and `beside` what the
+    /// hands are made of where each lies: a value of them would lie in the frame of its making, and
+    /// what neither writes of its room would come with it.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. Each maker writes a whole valid value at the pointer it is given.
+    pub unsafe fn write_at(at: *mut Self, rx: impl FnOnce(*mut R), beside: impl FnOnce(*mut B)) {
+        write_fields!(
+            at,
+            FaceRead { taken: 0 } in_place {
+                rx => rx,
+                beside => beside,
+            }
+        );
+    }
+
     /// The face's receive.
     pub fn rx(&self) -> &R {
         &self.rx
