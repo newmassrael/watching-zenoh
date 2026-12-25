@@ -4779,17 +4779,17 @@ choice WZ_POLICY_LINK_ACTIVATION
 	prompt "link-activation"
 	default WZ_POLICY_LINK_ACTIVATION_AT_OPEN
 	help
-	  When a session whose read task does not start with its open opens its links:
-	  its listeners, its groups and its dials. `at-open` is upstream's and
-	  zenoh-pico's: the open binds, joins and dials before it returns, and fails
-	  when the session's links do not come up. `at-first-run` holds them back until
-	  the read task first runs, and opens them on the thread that runs it: the
-	  program's run of a task it armed, or the start of the library's read task,
-	  which then answers what the open would have. A task withdrawn before it runs
-	  leaves the session with no link, and its close has none to end. What the
-	  program declared meanwhile goes out in each link's first replay. A session
-	  whose read task starts with its open, and one the application drives, open
-	  their links at the open under either value.
+	  When a session opens its links: its listeners, its groups and its dials.
+	  `at-open` is upstream's and zenoh-pico's: the open binds, joins and dials
+	  before it returns, and fails when the session's links do not come up.
+	  `at-first-run` has the open return before them, once it judged the config and
+	  took the session's memory: the first step made of the session begins them and
+	  the steps after it complete them, on the thread that makes each, the library's
+	  read task, a task the program runs or a step or a read of the program's. Links
+	  that do not come up then close the session, and the time the config gives its
+	  connection counts from the first step. A session never stepped, as one whose
+	  task is withdrawn before it runs, has no link, and its close has none to end.
+	  What the program declared meanwhile goes out in each link's first replay.
 	  Upstream: Opens the session's links in its open: the runtime's start binds its
 	  listeners and dials its connect endpoints before the open returns
 	  (`zenoh/src/api/session.rs` @ `runtime.start().await?;`).
