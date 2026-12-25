@@ -882,7 +882,9 @@ refused against the other width's table, since every kernel entry of a 32-bit pr
 
 **A run.** On Linux, in a checkout of the commit the package was built from: `windows-plan` derives arm P's
 switches from this tree's declaration, feature table and pinned pico, and refuses a package whose commit differs
-from the tree in any of them. Arm W is zenoh-pico's preset, as on Linux, so the package is the
+from the tree in any of them. Each package's DLL is laid out by the plan of its own build, as arm W is on Linux
+(docs/design/rss-parity.md section 7.7): `--build` is given it (`--plan`), and a run on the fleet takes the two that
+`bx --command pico-windows-plans` made of the same tree. Arm W is zenoh-pico's preset, as on Linux, so the package is the
 `package-windows-preset` artifact of that commit's Platform run (`pico_windows_package.py --build OUT --preset
 zenoh-pico --arch x64`: x64, the single library without `std`, the library's one form,
 `docs/c-abi-engine-and-memory.md` E7, of configs/zenoh-pico_defconfig alone). Its manifest states `preset`
