@@ -314,7 +314,7 @@ impl ChunkPool {
 }
 
 /// A table of chunks of `N` classes over a span of memory: a pool for each class
-/// ([`ChunkPool`]), laid one after another, and the index of each pool's first chunk among the
+/// (`ChunkPool`), laid one after another, and the index of each pool's first chunk among the
 /// table's. The span is the memory's owner's, which lends it for as long as the table and every
 /// chunk taken from it live.
 #[derive(Debug)]

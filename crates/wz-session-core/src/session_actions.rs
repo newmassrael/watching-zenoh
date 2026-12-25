@@ -2936,8 +2936,9 @@ pub struct PushParts<'a> {
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Clone, Copy)]
 enum PushForm<'a> {
-    /// A plain Put written from its payload.
-    Plain,
+    /// A plain Put written from its payload. It borrows nothing: it names the lifetime for a build
+    /// whose only form it is (no `transport-tx-lend`).
+    Plain(core::marker::PhantomData<&'a ()>),
     /// A Put or a Del written with its metadata's fields.
     #[cfg(feature = "transport-tx-lend")]
     Publication(
@@ -2953,7 +2954,7 @@ impl PushParts<'_> {
     /// `transport-tx-lend`), which its sender then sends as the owned message.
     fn form(&self) -> Option<PushForm<'_>> {
         if self.kind == crate::sample::SampleKind::Put && self.meta.is_plain_apart_from_qos() {
-            return Some(PushForm::Plain);
+            return Some(PushForm::Plain(core::marker::PhantomData));
         }
         #[cfg(feature = "transport-tx-lend")]
         return Some(PushForm::Publication(self.kind, self.meta));
@@ -3058,7 +3059,7 @@ impl PushWire<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let (mapping_id, suffix) = self.named;
         match self.form {
-            PushForm::Plain => {
+            PushForm::Plain(_) => {
                 crate::lent_push::write_plain_put(out, mapping_id, suffix, self.value, self.qos)
             }
             #[cfg(feature = "transport-tx-lend")]
@@ -12160,9 +12161,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        // What this sender counts lost where no frame took its message.
-        #[cfg(feature = "link-loss-count")]
-        let messages = u64::from(conduit.rides.messages());
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -12268,7 +12266,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     lane_held: held_dropped,
                     of_group: of_group,
                     droppable: droppable,
-                    messages: messages,
+                    messages: u64::from(conduit.rides.messages()),
                 )
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -12288,7 +12286,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost(messages, &route, wire_reliability, priority);
+                self.count_lost(
+                    u64::from(conduit.rides.messages()),
+                    &route,
+                    wire_reliability,
+                    priority,
+                );
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -13868,7 +13871,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Without the fragmentation no message is cut.
         #[cfg(not(feature = "transport-fragmentation"))]
         let frames = {
-            let _ = form;
+            let _ = (key, form);
             Ok(1)
         };
         let promised =
@@ -15339,7 +15342,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
         // dispatch's own run of the writer refuses it with the same error, which it reports.
         let size = crate::transport_tx::size_hint(|| match write.form {
-            PushForm::Plain => {
+            PushForm::Plain(_) => {
                 let (mapping_id, suffix) = write.named;
                 crate::lent_push::plain_put_len(mapping_id, suffix, value, qos)
             }

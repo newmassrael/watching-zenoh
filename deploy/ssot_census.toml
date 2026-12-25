@@ -6360,21 +6360,6 @@ register = ["F5-5"]
 why = "11 field(s) copied by of"
 
 [[second_form]]
-key = "form:wz-session-core::query::pinned::PinnedQuery~wz-session-core::query_sink::QueryRef"
-count = 2
-bytes = 3613
-linked = { api = 105, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["query"]
-sites = [
-  "crates/wz-session-core/src/query/pinned.rs:54",
-  "crates/wz-session-core/src/query_sink.rs:70",
-]
-source = "crates/wz-session-core/src/query/pinned.rs"
-register = ["F5-5"]
-why = "11 field(s) copied by record, run_peer_queryable"
-
-[[second_form]]
 key = "form:wz-session-core::query_sink::QueryRef~wz-zenoh::api::queryable::QueryInner"
 count = 2
 bytes = 448

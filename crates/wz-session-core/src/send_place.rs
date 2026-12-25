@@ -599,36 +599,37 @@ impl<C: CellFlag, W: PlaceWire + ?Sized> BatchLend<W> for RingBatch<'_, '_, C> {
 
 /// How a message rides the frame of its conduit, beside the lane it asks for: one byte that goes
 /// with the message from its sender to its place, as no message is more than one of these.
+///
+/// Its bits are what is read of it, so no read of it compares: the lowest says whether a hold of the
+/// replies takes it, and what lies above counts the messages its body lays out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Rides {
     /// One message, held by nothing but its conduit's windows.
-    Alone,
+    Alone = 1 << 1,
     /// A reply that may wait in its conduit's open frame while a link's read holds its replies, so
     /// that it leaves with the `Final` after it. A group holds none.
     #[cfg(feature = "transport-batching")]
-    HeldReply,
+    HeldReply = 1 << 1 | 1,
     /// A body that lays out two messages of the session's, a key expression's beside the one made
     /// on it (`SessionLinkActions::dispatch_beside`): both are lost with their frame
     /// ([`LostMessages::all`]).
     #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-    Pair,
+    Pair = 2 << 1,
 }
 
 impl Rides {
     /// Whether the message is a reply its link's read may hold.
     #[cfg(feature = "transport-batching")]
+    #[inline(always)]
     pub const fn is_held(self) -> bool {
-        matches!(self, Self::HeldReply)
+        self as u8 & 1 != 0
     }
 
     /// How many messages the body lays out.
-    #[inline]
+    #[inline(always)]
     pub const fn messages(self) -> u32 {
-        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-        if matches!(self, Self::Pair) {
-            return 2;
-        }
-        1
+        (self as u8 >> 1) as u32
     }
 }
 

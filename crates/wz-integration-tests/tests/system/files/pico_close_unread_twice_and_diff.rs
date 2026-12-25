@@ -224,6 +224,7 @@ fn heard(program: &Path, from: &str) -> Heard {
 /// A `z_close` with something of the peer's unread cuts the peer's stream short on zenoh-pico, which
 /// lets go of its socket at once, and hands the peer the last put on wz. Turned red by a wz close
 /// that lets go of a link before its peer has what the program put.
+// wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]

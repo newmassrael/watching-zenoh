@@ -393,6 +393,20 @@ fn execution_of<'a>(
                 purpose.configuration
             )
         })?;
+    Ok(Execution {
+        purpose,
+        configuration,
+        selection: selection_of(configuration, purpose)?,
+        guard: ats.guards.get(&purpose.id).unwrap_or(&ats.guard),
+    })
+}
+
+/// What selects a test case of `purpose`: the selection of `configuration`, in which it runs, and
+/// its own.
+pub(crate) fn selection_of(
+    configuration: &Configuration,
+    purpose: &Purpose,
+) -> Result<Option<Selection>, String> {
     let mut joined: Option<Selection> = None;
     for text in configuration
         .selection
@@ -405,12 +419,7 @@ fn execution_of<'a>(
             Some(left) => Selection::And(Box::new(left), Box::new(parsed)),
         });
     }
-    Ok(Execution {
-        purpose,
-        configuration,
-        selection: joined,
-        guard: ats.guards.get(&purpose.id).unwrap_or(&ats.guard),
-    })
+    Ok(joined)
 }
 
 /// The time a guard states: a duration of the profile, whole seconds, milliseconds or
