@@ -303,9 +303,9 @@ fn an_id_declared_again_and_again_names_the_key_of_each_row_held_and_no_more_is_
         let name = NAMES[step % 3];
         tap.send(&declare_kexpr(7, name));
         sent.push(None);
-        // One message or two, so that the ceiling falls now before a declaration
+        // One message to three, so that the ceiling falls now before a declaration
         // and now after it.
-        for _ in 0..1 + step % 2 {
+        for _ in 0..1 + step % 3 {
             // Never the zero a writer leaves out.
             tap.pose(step as i64 + 1);
             sent.push(Some(name));

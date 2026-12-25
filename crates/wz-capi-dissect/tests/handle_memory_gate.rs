@@ -1013,9 +1013,25 @@ fn long_flows(packets: usize) -> Vec<(&'static str, Vec<u8>)> {
 /// a buffer does not.
 #[test]
 fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
-    let spans = [FIRST, 2 * FIRST, 4 * FIRST].map(|end| end / 2..end + 1);
+    assert_no_growth(FIRST, long_flows(4 * FIRST));
+}
+
+/// The same over eight times as many packets, of all the traffic together: whether what still
+/// moves at the last doubling above is a table turning over or one that grows.
+#[test]
+#[ignore = "a measurement by hand of 192,000 packets"]
+fn a_tap_at_its_row_ceiling_measured_over_a_long_run() {
+    let mut flows = long_flows(32 * FIRST);
+    let all = flows.pop().expect("all of the traffic together, last");
+    assert_no_growth(8 * FIRST, vec![all]);
+}
+
+/// Asserts that no door holds more over `flows`, each four times `first` packets, for the
+/// packets doubled the last time.
+fn assert_no_growth(first: usize, flows: Vec<(&'static str, Vec<u8>)>) {
+    let spans = [first, 2 * first, 4 * first].map(|end| end / 2..end + 1);
     let mut grew = Vec::new();
-    for (flow, file) in &long_flows(4 * FIRST) {
+    for (flow, file) in &flows {
         for at in 0..=DOORS.len() {
             let (name, doors) = match DOORS.get(at) {
                 Some(door) => (door.0, core::slice::from_ref(door)),
