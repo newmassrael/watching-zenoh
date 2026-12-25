@@ -62,6 +62,11 @@ above which library and what keeps the others out.
    - `X-IUT-LOCATORS`: where the implementation listens, for a case whose link has the end `Dials`.
      Both are `tcp/<ip>:<port>` with a numeric address and port, and the test case tells the upper
      tester to use them;
+   - `X-GROUP-LOCATOR` and `X-LT-GROUP-INTERFACE`: the multicast group both join, for a case whose
+     link has the end `Group`. The first is `udp/<group>:<port>` as the implementation takes it, its
+     metadata and configuration included, and the test case tells the upper tester to open it; the
+     second is the lower tester's own interface, by an address for an IPv4 group and by its index for
+     an IPv6 one. Nobody else may be a member of the group during the run;
    - `X-IUT-BATCH-UNICAST` and `X-IUT-LEASE`: what the implementation is configured with, where its
      PICS says a value is read from its configuration.
 4. **The check.** `prepare(id, &pics, &pixit)` opens nothing. It gives a `Prepared`, or a `Refused`
@@ -134,4 +139,13 @@ The **record** is what crossed the lower tester's ports, one line of canonical J
 
 Run again with `Over::Recorded`, and the PICS and PIXIT it was made with, it ends with the verdict it
 ended with. A record that a changed test case no longer sends is refused with `At::Record`.
-`conformance/suite/ats/records` holds one for a run of each test case.
+`conformance/suite/ats/records` holds one for a run of each test case, by the upper tester it was
+above.
+
+## The verdicts of the libraries here
+
+`conformance/suite/ats/expected/<id>.toml` says of one test case which verdict each library of this
+repository's upper testers has (`excluded` where its answers do not select the case), and why with the
+sources that show it where a library does not pass. The tests of the suite hold the libraries, the
+records and the executor to these files, so a file that is wrong turns a test red
+(`crates/wz-conformance-suite/src/expected.rs` reads them).

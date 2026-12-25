@@ -7,6 +7,8 @@
 //! session of the demo does once its arguments are read is asked of its library, in the crate's
 //! own tests.
 
+use wz_test_panics as _;
+
 mod files;
 #[cfg(any(
     unix,

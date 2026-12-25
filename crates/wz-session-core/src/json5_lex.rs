@@ -319,15 +319,22 @@ impl<'a> Lexer<'a> {
         self.take(n);
     }
 
-    /// Consume one byte, which the caller has just peeked.
+    /// Consume one byte, which the caller has just peeked and which is a character of its own; a
+    /// byte of a longer one is not consumed. Taken as the character it is, not cut out as a byte:
+    /// where the caller has matched the byte, no test of where a character ends is left to make.
+    #[inline]
     pub fn bump(&mut self) {
-        self.advance(1);
+        if self.peek().is_some_and(|byte| byte.is_ascii()) {
+            let mut ahead = self.rest.chars();
+            ahead.next();
+            self.rest = ahead.as_str();
+        }
     }
 
     /// Consume `byte` or fail naming `expected`.
     pub fn consume(&mut self, byte: u8, expected: &'static str) -> Result<(), Json5Error> {
         if self.peek() == Some(byte) {
-            self.advance(1);
+            self.bump();
             Ok(())
         } else {
             Err(self.err(expected))
@@ -346,9 +353,8 @@ impl<'a> Lexer<'a> {
     #[inline(never)]
     pub fn skip_trivia(&mut self) -> Result<(), Json5Error> {
         loop {
-            let bytes = self.rest.as_bytes();
-            let ahead = past(bytes, |byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
-            self.advance(bytes.len().saturating_sub(ahead.len()));
+            self.skip_space();
+            let ahead = self.rest.as_bytes();
             let after = match ahead {
                 [b'/', b'/', line @ ..] => past(line, |byte| *byte != b'\n'),
                 [b'/', b'*', body @ ..] => {
@@ -367,12 +373,22 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Past the whitespace ahead.
+    #[inline]
+    fn skip_space(&mut self) {
+        while let Some(b' ' | b'\t' | b'\r' | b'\n') = self.peek() {
+            self.bump();
+        }
+    }
+
     /// [`Self::skip_trivia`] where the next byte may begin some, and nothing done where it begins a
-    /// token: what a walk asks for between two tokens, most of which touch.
+    /// token: what a walk asks for between two tokens. Most of them touch or lie a space apart,
+    /// so the call is made for a comment alone.
     #[inline]
     pub(crate) fn next_token(&mut self) -> Result<(), Json5Error> {
+        self.skip_space();
         match self.peek() {
-            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => self.skip_trivia(),
+            Some(b'/') => self.skip_trivia(),
             _ => Ok(()),
         }
     }
@@ -422,7 +438,7 @@ impl<'a> Lexer<'a> {
         self.next_token()?;
         match self.peek() {
             Some(b'}') => {
-                self.advance(1);
+                self.bump();
                 return Ok(None);
             }
             None => return Err(self.err("} closing an object")),
@@ -466,7 +482,7 @@ impl<'a> Lexer<'a> {
         let Some(quote @ (b'"' | b'\'')) = self.peek() else {
             return Err(self.err("a quoted string"));
         };
-        self.advance(1);
+        self.bump();
         let at = self.pos();
         let body = self.rest;
         let run = self.run_to(quote);
@@ -746,6 +762,22 @@ mod tests {
         assert_eq!(start.since(&lex), "", "a place further than this one");
     }
 
+    /// One byte is consumed where it is a character of its own, whatever follows it, and none
+    /// where it begins a longer one or nothing is left. Turned red by a character of several bytes
+    /// taken for the byte it begins with.
+    #[test]
+    fn a_byte_is_consumed_where_it_is_a_character_of_its_own() {
+        for (doc, past) in [("{}", 1), ("}\u{e9}", 1), ("\u{e9}}", 0), ("}", 1), ("", 0)] {
+            let mut lex = Lexer::new(doc);
+            lex.bump();
+            assert_eq!(lex.pos(), past, "{doc}");
+        }
+        let mut lex = Lexer::new("\u{e9}");
+        assert!(lex.consume(b'e', "an e").is_err());
+        assert_eq!(lex.consume(0xc3, "its first byte"), Ok(()));
+        assert_eq!(lex.pos(), 0);
+    }
+
     /// What lies between two tokens is passed over whole, blanks and both forms of comment, a
     /// comment's characters of several bytes among them; a comment nothing closes is refused where
     /// it opens, and a slash that opens none is left. Turned red by a comment that ends at a star or
@@ -766,6 +798,9 @@ mod tests {
             lex.skip_trivia().unwrap();
             assert_eq!(lex.pos(), doc.len() - rest.len(), "{doc}");
             assert_eq!(lex.at_end(), rest.is_empty(), "{doc}");
+            let mut between = Lexer::new(doc);
+            between.next_token().unwrap();
+            assert_eq!(between.pos(), lex.pos(), "{doc}: between two tokens");
         }
         for (doc, offset) in [("/*", 0), (" /* \u{e9}", 1), ("1/*/", 1), ("//\n/* *", 3)] {
             let mut lex = Lexer::new(doc);

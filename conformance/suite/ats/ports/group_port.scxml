@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester's end of the test link when the link is a multicast group: each datagram is one
+  batch, with no length before it (B-BATCH-2), both ways.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-port-type" name="group_port">
+  <sce:import kind="codec" src="../../codecs/wire/batch.scxml" as="Batch"/>
+  <sce:message type="Batch" direction="inout"/>
+</scxml>

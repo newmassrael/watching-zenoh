@@ -1783,9 +1783,9 @@ pub const KEY_LOAN_WORDS: usize = 5;
 /// The loan of an entity's key, kept in the entity's row and read by the ABI that declared it where
 /// it lies while the row stands: the key a door hands out a pointer to, laid out as [`LentKey`]
 /// says. The core writes it as the row is put ([`Self::lend`]), from the key the row keeps and
-/// the declaration the row holds, so the ABI keeps no copy of either; the ABI writes its one word
-/// of its own, the owner (the fourth word), which the core never reads. It stands at one
-/// address while the row does, since a row of the slot map never moves.
+/// the declaration the row holds, so the ABI keeps no copy of either; the owner (the fourth word) is
+/// the ABI's own, written as its declaration states it ([`Self::own`]) and never read by the core. It
+/// stands at one address while the row does, since a row of the slot map never moves.
 #[repr(transparent)]
 pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
 
@@ -1798,7 +1798,7 @@ struct LentKey {
     text: *const u8,
     len: usize,
     at: Option<core::ptr::NonNull<KeyexprFacts>>,
-    owner: usize,
+    owner: *const (),
     held: Option<KeyexprHandle>,
 }
 
@@ -2058,6 +2058,17 @@ impl KeyLoan {
         }
     }
 
+    /// Write `owner`, the declaring ABI's own word, beside what [`Self::lend`] wrote: under the take
+    /// that put the row, so no reader of the session finds a loan with no owner and a close, which
+    /// takes the row, writes beside no one.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s, for the words alone.
+    pub unsafe fn own(&self, owner: *const ()) {
+        // SAFETY: the caller's: the words are this call's alone, laid out as a `LentKey` is.
+        unsafe { (*self.0.get().cast::<LentKey>()).owner = owner };
+    }
+
     /// The key the loan at `words` lends: its text where the row keeps it.
     ///
     /// # Safety
@@ -2088,8 +2099,7 @@ impl KeyLoan {
 
 impl core::fmt::Debug for KeyLoan {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // The words are read by the ABI where they lie, its owner word written through their
-        // pointer: nothing of them is read here.
+        // The words are read by the ABI where they lie: nothing of them is read here.
         f.write_str("KeyLoan")
     }
 }
@@ -4097,6 +4107,19 @@ pub struct DeclaredEntity {
     pub loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
+impl DeclaredEntity {
+    /// Name `owner` in the loan of this entity's key ([`KeyLoan::own`]), or no one where the
+    /// declaration states none (null). Called where the row was just written, under the take that
+    /// wrote it.
+    fn owned_by(&self, owner: *const ()) {
+        if !owner.is_null() {
+            // SAFETY: the words are a `KeyLoan`'s, transparent over them, of the row the caller
+            // wrote under this take, so it stands and no loan of it was handed out.
+            unsafe { self.loan.cast::<KeyLoan>().as_ref().own(owner) };
+        }
+    }
+}
+
 /// A key expression declared, or found declared already and held once more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyexprDeclared {
@@ -5154,7 +5177,13 @@ fn admit_key<P: Storage>(
             _ => Some((own.handle, keyexprs.declared(own.handle)?.held_at())),
         })
     });
-    let key = KeyMaker::key(keys, text).map_err(unkept)?;
+    // The declaration of the entity's own key keeps the text already, so its key is this row's too,
+    // with no search of the keys the session keeps.
+    let own = named.map(|(_, at)| KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast()));
+    let key = match own.filter(|own| own.key() == text) {
+        Some(own) => own.row().key.clone(),
+        None => KeyMaker::key(keys, text).map_err(unkept)?,
+    };
     let id = match ids.as_deref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,

@@ -384,7 +384,10 @@ fn a_batch_whose_job_panics_is_settled() {
     queue.stage(Box::new(|| panic!("a callback that panics")));
     let panicking = {
         let queue = queue.clone();
-        std::thread::spawn(move || queue.drain(&serializer()))
+        std::thread::spawn(move || {
+            let _expected = wz_test_panics::expected();
+            queue.drain(&serializer())
+        })
     };
     assert!(panicking.join().is_err());
     let (_, mark) = queue.drain_marked(&serializer());

@@ -380,10 +380,11 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("link_came_up", offset_of!(Half, link_came_up)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
-    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
     #[cfg(not(wz_prepared_puts))]
     half.push(("plans_at", offset_of!(Half, plans_at)));
-    half.push(("let_go_at", offset_of!(Half, let_go_at)));
+    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    half.push(("due_at", offset_of!(Half, due_at)));
     #[cfg(all(test, feature = "std"))]
     half.push(("let_go_runs", offset_of!(Half, let_go_runs)));
     #[cfg(all(test, feature = "std"))]
@@ -449,6 +450,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("router_tick_us", offset_of!(Half, router_tick_us)));
     #[cfg(feature = "router")]
     half.push(("hushed", offset_of!(Half, hushed)));
+    #[cfg(feature = "router")]
+    half.push(("role_ahead", offset_of!(Half, role_ahead)));
     #[cfg(feature = "router")]
     half.push(("routed_matches", offset_of!(Half, routed_matches)));
     #[cfg(feature = "scout-answer")]

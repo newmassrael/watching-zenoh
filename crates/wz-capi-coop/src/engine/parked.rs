@@ -13,7 +13,8 @@
 //! stream, and the link is read again once it owes nothing or the kept ones are dispatched
 //! (`KeptRequests::takes_another`). The store is that batch and room for one Request of the most
 //! bytes past it, so the Request a read hands before it is asked again is always kept, and none
-//! is refused for want of room. It is shared by every link of the session; each Request takes its
+//! is refused for want of room; one longer than that, which a build whose chains grow may rejoin, is
+//! not read while its link owes (`too_long`). It is shared by every link of the session; each Request takes its
 //! bytes, its key's and a head's. A Request kept lies where it was
 //! written until it is let go of: the store moves those after one let go of down only while none is
 //! lent to a dispatch, so the bytes a dispatch reads, with the store's lock let go of, are written
@@ -40,13 +41,21 @@ const BATCH: usize = caps::PICO_UNICAST_BATCH_BYTES;
 /// The most bytes one kept Request takes: its head, the longest key the session resolves
 /// (`caps::MAX_KEYEXPR_BYTES`), and the longest message it reads, a batch or one rejoined from its
 /// fragments (`caps::PICO_FRAG_MAX_BYTES`).
-const REQUEST_MOST: usize = HEAD
-    + caps::MAX_KEYEXPR_BYTES
-    + if caps::PICO_FRAG_MAX_BYTES > BATCH {
-        caps::PICO_FRAG_MAX_BYTES
-    } else {
-        BATCH
-    };
+const REQUEST_MOST: usize = HEAD + caps::MAX_KEYEXPR_BYTES + MESSAGE_MOST;
+/// The longest message the store is sized to keep.
+const MESSAGE_MOST: usize = if caps::PICO_FRAG_MAX_BYTES > BATCH {
+    caps::PICO_FRAG_MAX_BYTES
+} else {
+    BATCH
+};
+
+/// Whether a Request of `wire` bytes is longer than the store keeps, whatever it holds: one a link
+/// rejoins in a build whose chains go past the store (`caps::REJOINS_PAST_A_STORE`), or whose length
+/// its head has no bits for. Its last fragment is left in the stream while its link owes answers
+/// (`DirectSink::leaves_long_request`), so it is never handed to be kept.
+pub(super) const fn too_long(wire: usize) -> bool {
+    caps::REJOINS_PAST_A_STORE && (wire > MESSAGE_MOST || wire > u16::MAX as usize)
+}
 
 /// The bytes the kept Requests share: a batch, and room past it for the one Request a read hands
 /// before it is asked whether it takes another (`KeptRequests::takes_another`).

@@ -297,7 +297,7 @@ pub unsafe extern "C" fn z_query_source_info(
 ) -> *const crate::pubsub::z_source_info_t {
     crate::ffi::guard_val(|| {
         #[cfg(feature = "queryable")]
-        let read = query_marshal(query).and_then(|marshal| marshal.source_info.as_ref());
+        let read = query_marshal(query).and_then(|marshal| marshal.source_info.checked());
         #[cfg(not(feature = "queryable"))]
         let read: Option<&crate::pubsub::z_source_info_t> = unmade(query);
         read.map_or(core::ptr::null(), |info| {

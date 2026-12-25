@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-FRAG-2 (purposes/transport.toml): a message with a Fragment missing is dropped, and the session goes on.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_frag_2"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_frag_2_configuration.scxml"
+              as="Configuration"/>
+</scxml>

@@ -55,6 +55,9 @@
 //! kept because the dependence it removes is a property of the stack, not of
 //! the session.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Fixed-memory step S9c -- under `fixed-memory` the crate does not link `alloc` at all
 // (its frames are written into buffers on the stack, its session state is in statics
 // the image declares), so a use that crept back would be a compile error and not a

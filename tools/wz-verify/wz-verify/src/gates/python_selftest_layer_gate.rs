@@ -530,8 +530,7 @@ impl World {
     /// Every tracked `.py` file under scripts/.
     fn tracked(corpus: &Corpus) -> World {
         let files: Vec<&SourceFile> = corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{SCOPE}/**/*.py")])
             .filter(|f| is_script(f.path()))
             .collect();
         let scripts = corpus.par_map(&files, |f| Some(Script::new(f.path(), f.text().ok()?)));

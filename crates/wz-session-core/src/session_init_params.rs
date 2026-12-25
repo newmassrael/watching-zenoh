@@ -691,9 +691,8 @@ pub struct TxQueueConf {
     /// held (`false`), as zenoh-pico's close writes nothing on its transport
     /// (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`).
     /// What the link holds is written before its stream ends either way, and the machine's own
-    /// closes (a lease's expiry among them) are not this setting's. The wire dialect's, not a key
-    /// of a zenoh configuration: the queue of a session that speaks a dialect is built in it
-    /// ([`Self::spoken_in`]).
+    /// closes (a lease's expiry among them) are not this setting's. The `close-tells-peers` policy
+    /// of the snapshot the queue is built from.
     pub tells_its_end: bool,
     /// The `droppable` policy: which messages the queue may drop when their link has no room
     /// within their wait ([`Self::drops`]). Held in no byte where the build's domain is one
@@ -782,21 +781,24 @@ pub struct TxQueueSizeOutOfRange {
 }
 
 impl TxQueueConf {
-    /// Upstream's queue sizes and waits, with the three policies the queue carries
-    /// (`tx-no-progress-deadline`, `tx-expiry-keeps-session`, `droppable`) as `policy` holds them: the queue a
+    /// Upstream's queue sizes and waits, with the four policies the queue carries
+    /// (`tx-no-progress-deadline`, `tx-expiry-keeps-session`, `close-tells-peers`, `droppable`) as
+    /// `policy` holds them: the queue a
     /// creator builds beside the snapshots it hands the session in [`SessionInitParams::policy`]
     /// and [`SessionInitParams::limits`], whose `TX_NO_PROGRESS_WINDOW_US` is the window.
     pub const fn of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
         Self {
             no_progress_us: no_progress_us(policy, limits),
             expiry_keeps_session: policy.tx_expiry_keeps_session(),
+            tells_its_end: policy.close_tells_peers(),
             droppable: crate::policy_binding::Bound::inside(policy.droppable()),
             ..Self::upstream()
         }
     }
 
-    /// Upstream's queue sizes and waits, with the three policies the queue carries at upstream's
-    /// behaviour: no window but the total wait, an expiry that closes the session, and a
+    /// Upstream's queue sizes and waits, with the four policies the queue carries at upstream's
+    /// behaviour: no window but the total wait, an expiry that closes the session, a close that
+    /// tells the peer, and a
     /// best-effort message dropped for want of room as one whose congestion control is drop.
     ///
     /// This is the queue a zenoh configuration's `transport/link/tx/queue` section describes
@@ -851,23 +853,12 @@ impl TxQueueConf {
     ///
     /// The policies the queue carries, `tx-fragment-credit`, which decides whether its chains
     /// end as zenoh's do, `tx-held-wait`, which decides what a held conduit costs,
-    /// `query-replies-with-final`, which decides whether replies wait for their `Final`, and
-    /// `droppable`, which decides what may be dropped for want of room, are taken from
+    /// `query-replies-with-final`, which decides whether replies wait for their `Final`,
+    /// `close-tells-peers`, which decides whether a close is told, and `droppable`, which decides what may be dropped for want of room, are taken from
     /// `policy`, and the queue size and the window of
     /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
     /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
-        Self::pico_of_snapshot_in(policy, limits, crate::wire_dialect::WireDialect::Zenoh)
-    }
-
-    /// [`Self::pico_of_snapshot`] of a session that speaks `dialect` ([`Self::spoken_in`]),
-    /// built whole in one literal: an engine of one dialect builds its queue so, and the tell is
-    /// written where the queue is made rather than into a copy of it after.
-    pub const fn pico_of_snapshot_in(
-        policy: &SessionPolicy,
-        limits: &SessionLimits,
-        dialect: crate::wire_dialect::WireDialect,
-    ) -> Self {
         Self {
             sizes: [pico_queue_size(limits); crate::qos::Priority::NUM],
             wait_before_drop_us: WAIT_BEFORE_CLOSE_US,
@@ -886,20 +877,8 @@ impl TxQueueConf {
             fragment_credit: policy.tx_fragment_credit(),
             replies_with_final: policy.query_replies_with_final(),
             answers_block: true,
-            tells_its_end: dialect.tells_peers_of_a_close(),
+            tells_its_end: policy.close_tells_peers(),
             droppable: crate::policy_binding::Bound::inside(policy.droppable()),
-        }
-    }
-
-    /// This queue as a session that speaks `dialect` runs it: a link's end tells its peer with a
-    /// Close where the dialect's close does
-    /// ([`WireDialect::tells_peers_of_a_close`](crate::wire_dialect::WireDialect::tells_peers_of_a_close)).
-    /// The queue is not the dialect, so an engine whose dialect is zenoh's may run pico's queue,
-    /// and its session's builder says the dialect where it builds the queue.
-    pub const fn spoken_in(self, dialect: crate::wire_dialect::WireDialect) -> Self {
-        Self {
-            tells_its_end: dialect.tells_peers_of_a_close(),
-            ..self
         }
     }
 
@@ -1675,39 +1654,39 @@ mod no_progress_tests {
         }
     }
 
-    /// Every queue tells the peer of a link's end with a Close until it is built in a dialect that
-    /// says nothing (`TxQueueConf::spoken_in`), and nothing else of the queue moves with the
-    /// dialect: the queue is not the dialect, and an engine whose dialect is zenoh's may run pico's
-    /// queue. Turned red by a queue whose constructor decides the tell, or by `spoken_in` reading
-    /// anything but the dialect or moving another field.
+    /// Both queues tell the peer of a link's end with a Close as the `close-tells-peers` policy of
+    /// their snapshot says, which is on unless a program states off, and nothing else of the queue
+    /// moves with it. Turned red by a queue whose constructor decides the tell, or by a default
+    /// that tells nothing.
     #[test]
-    fn every_queue_tells_the_peer_of_a_links_end_until_its_dialect_says_otherwise() {
-        use crate::wire_dialect::WireDialect;
+    fn every_queue_tells_the_peer_of_a_links_end_as_its_policy_says() {
+        use crate::policy::CloseTellsPeers;
         assert!(TxQueueConf::upstream().tells_its_end);
-        assert!(zenoh_queue().tells_its_end);
-        assert!(pico_queue().tells_its_end);
-        assert_eq!(
-            TxQueueConf::pico_of_snapshot_in(
-                &SessionPolicy::defaults(),
-                &SessionLimits::BUILD,
-                WireDialect::Pico
-            ),
-            TxQueueConf::pico_of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD)
-                .spoken_in(WireDialect::Pico),
-            "a queue built in a dialect is the queue spoken in it"
-        );
-        for queue in [TxQueueConf::upstream(), pico_queue()] {
-            assert_eq!(queue.spoken_in(WireDialect::Zenoh), queue, "zenoh's tells");
-            let untold = queue.spoken_in(WireDialect::Pico);
-            assert!(!untold.tells_its_end, "pico's says nothing");
-            assert_eq!(
-                TxQueueConf {
-                    tells_its_end: true,
-                    ..untold
-                },
-                queue,
-                "and nothing else moves"
-            );
+        assert!(SessionPolicy::defaults().close_tells_peers());
+        let limits = SessionLimits::BUILD;
+        for value in [CloseTellsPeers::On, CloseTellsPeers::Off] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_close_tells_peers(value).is_err() {
+                continue;
+            }
+            for (queue, default) in [
+                (TxQueueConf::of_snapshot(&policy, &limits), zenoh_queue()),
+                (
+                    TxQueueConf::pico_of_snapshot(&policy, &limits),
+                    pico_queue(),
+                ),
+            ] {
+                assert_eq!(queue.tells_its_end, value == CloseTellsPeers::On);
+                assert_eq!(
+                    TxQueueConf {
+                        tells_its_end: default.tells_its_end,
+                        ..queue
+                    },
+                    default,
+                    "nothing else moves under {value:?}"
+                );
+            }
         }
     }
 

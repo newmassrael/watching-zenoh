@@ -17,7 +17,8 @@
  * An owned element is a cell (`Cell` in src/abi.rs): the Rust layer's handle in its first word,
  * after it the fields of pico's element a program reads as fields, and inert padding. A query, a
  * reply and an error reply are the handle alone, so what they need of the program's storage is
- * that word. A sample's cell also holds the payload a program reads as `sample->payload`, so it
+ * that word. An advanced publisher and an advanced subscriber are the words of their blocks
+ * (`AdvPubBlock` and `AdvBlock` in src/advanced.rs). A sample's cell also holds the payload a program reads as `sample->payload`, so it
  * needs the words up to that field's end, and the field has to sit where pico's header puts it.
  */
 
@@ -50,6 +51,14 @@ WZ_PIN_WORDS(z_view_string_t, 4);
 WZ_PIN_WORDS(z_owned_encoding_t, 5);
 WZ_PIN_WORDS(z_owned_sample_t, 10);
 WZ_PIN_FIELD(_z_sample_t, payload, 6);
+
+/* The advanced publisher holds its key's loan past its session, beside the two words of each. */
+#if Z_FEATURE_ADVANCED_PUBLICATION == 1
+WZ_PIN_WORDS(ze_owned_advanced_publisher_t, 3);
+#endif
+#if Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
+WZ_PIN_WORDS(ze_owned_advanced_subscriber_t, 2);
+#endif
 
 #if Z_FEATURE_QUERYABLE == 1
 WZ_PIN_WORDS(z_owned_closure_query_t, 3);

@@ -134,7 +134,8 @@ The branches are:
   and its check go in `crates/wz-conformance-suite`, beside its `tmp` one.
 - The LT system adapter goes in `crates/wz-conformance-lt`, which is host only and has `std`. It
   implements `SystemAdapter` for three system ports:
-  - `link`: TCP, dialling or accepting as `configurations.toml`'s `end` says;
+  - `link`: TCP, dialling or accepting as `configurations.toml`'s `end` says, or the multicast
+    group of an `end` `group`, whose datagrams cannot be split;
   - `ut`: the TMP channel, framed as `tmp_stream_frame`;
   - `ac`: the state above.
 - No crate of wz held an LT system adapter before this one, so it is where every case's wire and

@@ -32,6 +32,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Decision D2 of docs/session-lifecycle-intent.md: a lifecycle verb is accepted
 // only from a peer whose key a secure channel proved, so a build with no such
 // channel has no peer it could accept one from. It fails here, closed, rather
@@ -1351,6 +1354,11 @@ pub mod send_wire_error;
 // callsite compatibility.
 #[cfg(feature = "storage-profile")]
 pub mod sample;
+
+// Who sent a message, as the bytes the wire writes it by: what a sample, a query and a reply name
+// their source by (`sample::SourceInfo` re-exports it).
+#[cfg(feature = "storage-profile")]
+pub mod source_info;
 
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
 // rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine

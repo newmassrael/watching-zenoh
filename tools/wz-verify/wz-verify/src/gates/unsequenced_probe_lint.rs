@@ -90,8 +90,7 @@ fn outside_target(path: &str) -> bool {
 /// `#include`, then every `.c` file.
 fn c_probe_sources(corpus: &Corpus) -> Vec<Probe> {
     let under: Vec<&SourceFile> = corpus
-        .files()
-        .iter()
+        .files_in(&["crates/**"])
         .filter(|f| f.path().starts_with("crates/") && outside_target(f.path()))
         .collect();
     let mut found = Vec::new();

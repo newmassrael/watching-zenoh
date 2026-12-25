@@ -224,8 +224,7 @@ fn places(corpus: &Corpus, crates: &BTreeMap<String, String>) -> Result<Vec<Plac
     for (name, src) in crates {
         let prefix = format!("{src}/");
         let mut files: Vec<&str> = corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{prefix}**/*.rs")])
             .map(|f| f.path())
             .filter(|p| p.starts_with(&prefix) && p.ends_with(".rs"))
             .collect();

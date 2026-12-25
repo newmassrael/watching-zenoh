@@ -1949,6 +1949,17 @@ where
     if leaves_last_fragment(step.may_stop, more, on_event) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
+    if crate::caps::REJOINS_PAST_A_STORE
+        && leaves_long_request(
+            step.may_stop,
+            more,
+            rejoin.staged(reliable),
+            unit.len().saturating_sub(payload_at),
+            on_event,
+        )
+    {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
     let follows = match admit_fragment(read_for, engine, &head, step.received_ms, on_event) {
         HeadAdmission::Admitted { follows } => follows,
         HeadAdmission::Dropped => {
@@ -2661,6 +2672,27 @@ fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop && !more && on_event.leaves_request()
 }
 
+/// [`leaves_last_fragment`] of a Request too long for the host to keep: `staged` is what its chain
+/// holds, whose first byte says which message it is, and `last` the bytes its last fragment adds. No
+/// other message is asked of, so the read of a peer's answers goes on past one.
+#[cfg(feature = "reassembly")]
+fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
+    may_stop: bool,
+    more: bool,
+    staged: &[u8],
+    last: usize,
+    on_event: &mut F,
+) -> bool {
+    /// The bits of a network message's first byte that name it.
+    const ID: u8 = 0x1f;
+    may_stop
+        && !more
+        && staged
+            .first()
+            .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
+        && on_event.leaves_long_request(staged.len().saturating_add(last))
+}
+
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
 /// slot from where it lies ([`dispatch_datagram_reassembling`]).
 // Cold and out of line: a datagram's unit is a Frame on the traffic's path, and inlined the stage
@@ -2756,6 +2788,17 @@ where
             &mut crate::face_read::walk::Around(on_event),
         );
         return (DatagramPath::FragmentClosed, unit.len(), false);
+    }
+    if crate::caps::REJOINS_PAST_A_STORE
+        && leaves_long_request(
+            may_stop,
+            more,
+            reasm.staged(&plan),
+            fragment.payload.len(),
+            on_event,
+        )
+    {
+        return (DatagramPath::FragmentInPlace, 0, true);
     }
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
     // its channel's chain, as the copying loop's report does.
@@ -4560,6 +4603,56 @@ mod walk_frame_tests {
             [false, false],
             "CONTROL: a walk in no frame lends none"
         );
+    }
+}
+
+#[cfg(all(test, feature = "reassembly"))]
+mod long_request_tests {
+    use super::leaves_long_request;
+    use crate::driver_loop::{EventSink, IterationEvent};
+    use wz_codecs::wire_const::{N_MID_PUSH, N_MID_REQUEST};
+
+    /// A host that keeps no Request past `most` bytes, and notes the lengths it was asked of.
+    struct Keeps {
+        most: usize,
+        asked: std::vec::Vec<usize>,
+    }
+
+    impl EventSink for Keeps {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn leaves_long_request(&mut self, wire: usize) -> bool {
+            self.asked.push(wire);
+            wire > self.most
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// The host is asked of the last fragment of a Request in a unit its link keeps, whatever
+    /// flags its header has, and told the whole length; of no other message, no fragment before
+    /// the last, no chain that begins with it, and no unit the link does not keep. Turned red by a
+    /// Push asked of, which would stop the read at a peer's long put, or a length that leaves out
+    /// the last fragment.
+    #[test]
+    fn a_host_is_asked_of_a_requests_last_fragment_alone() {
+        let mut host = Keeps {
+            most: 4,
+            asked: std::vec::Vec::new(),
+        };
+        let request = [N_MID_REQUEST | 0xe0, 1, 2];
+        assert!(leaves_long_request(true, false, &request, 2, &mut host));
+        assert!(!leaves_long_request(true, false, &request, 1, &mut host));
+        assert_eq!(host.asked, [5, 4]);
+        for (kept, more, staged) in [
+            (true, false, &[N_MID_PUSH, 1, 2][..]),
+            (true, true, &request),
+            (true, false, &[]),
+            (false, false, &request),
+        ] {
+            assert!(!leaves_long_request(kept, more, staged, 9, &mut host));
+        }
+        assert_eq!(host.asked, [5, 4], "none of them asked of");
     }
 }
 

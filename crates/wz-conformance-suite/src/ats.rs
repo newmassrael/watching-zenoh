@@ -443,6 +443,7 @@ pub fn guard_duration(text: &str) -> Option<Duration> {
 /// The port type documents a system port of a test case may be of.
 const TMP_PORT_FILE: &str = "tmp_port.scxml";
 const WIRE_PORT_FILE: &str = "wire_port.scxml";
+const GROUP_PORT_FILE: &str = "group_port.scxml";
 const AC_PORT_FILE: &str = "ac_port.scxml";
 
 /// What a test case needs of the test system that runs it, as its documents state it.
@@ -524,7 +525,7 @@ fn needs_of(configuration: &str, components: &[&str]) -> Result<CaseNeeds, Strin
             Some(TMP_PORT_FILE) if needs.upper_tester.is_none() => {
                 needs.upper_tester = Some(id.to_string());
             }
-            Some(WIRE_PORT_FILE) => needs.links.push(id.to_string()),
+            Some(WIRE_PORT_FILE | GROUP_PORT_FILE) => needs.links.push(id.to_string()),
             // The adapter of the link holds it, and it asks nothing of the environment.
             Some(AC_PORT_FILE) => controls += 1,
             _ => {
@@ -822,7 +823,7 @@ pub fn check_cases(dir: &Path, structure: &Structure, ats: &AtsFile) -> CaseChec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structure::{ASP, CONFIGURATIONS, PURPOSE_FILES, TMP};
+    use crate::structure::{LinkKind, ASP, CONFIGURATIONS, PURPOSE_FILES, TMP};
 
     fn edit(base: &str, from: &str, to: &str) -> String {
         assert!(base.contains(from), "the text holds no {from:?}");
@@ -941,6 +942,12 @@ guard = "60s"
                 imports_of(&format!("ats/cases/{name}.scxml"), "test-configuration").unwrap(),
                 [format!("ats/configurations/{name}_configuration.scxml")]
             );
+            let configuration = format!("ats/configurations/{name}_configuration.scxml");
+            let ports = imports_of(&configuration, "test-port-type").unwrap();
+            let grouped = ports.iter().any(|port| port.ends_with(GROUP_PORT_FILE));
+            let lower = &execution.configuration.lower;
+            let on_group = lower.iter().any(|lt| lt.link == LinkKind::Multicast);
+            assert_eq!(grouped, on_group, "{id}: a group's batches have no length");
         }
         let refused = imports_of("ats/cases/none.scxml", "test-component").unwrap_err();
         assert!(refused.contains("is no document"), "{refused}");

@@ -41,6 +41,7 @@ cc = "1"
 [dev-dependencies]
 # The compiler `tests/tick_rate.rs` reads a config with, as the build script does.
 cc = "1"
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

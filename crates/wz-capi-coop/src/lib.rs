@@ -76,6 +76,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 // The engine is the session shell's heap profile: a build that unified the per-session slot
