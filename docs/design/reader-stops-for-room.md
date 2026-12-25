@@ -65,7 +65,7 @@ not a thread: the decided deviation (`docs/upstream-parity.md`, section 7).
 
 A unit (a batch) is walked a record at a time. The hand of a face's read answers
 `takes_another() == false` after a record that left its face owing; the walk stops before the
-next record, and the stream link keeps the batch where it lies (`SessionDatagramLink::keep`)
+next record, and the stream link keeps the batch where it lies (`AfterUnit::Keep`)
 with the transport's resume point (`UnicastRx::resumes_datagram`: the unit's offset and the next
 record's), the mechanism a read that runs out of delivery room already uses. While the face owes,
 its walk took no unit and it was waited on for its room alone. Section 5 replaces that stop: the

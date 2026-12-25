@@ -184,6 +184,9 @@
 "wz-ap-demo:coop_demo:::e1e7c838" = "wz-ap-demo|hook|coop_demo::|"
 "wz-ap-demo:coop_demo:::e1e7c838 advanced" = ""
 "wz-ap-demo:coop_demo:::e1e7c838 engine-coop" = ""
+"wz-ap-demo:coop_storage_host:::e1e7c838" = "wz-ap-demo|hook|coop_storage_host::|"
+"wz-ap-demo:coop_storage_host:::e1e7c838 advanced" = ""
+"wz-ap-demo:coop_storage_host:::e1e7c838 engine-coop" = ""
 "wz-ap-demo:sessions_coop:::e1e7c838" = "wz-ap-demo|hook|sessions_coop::|"
 "wz-ap-demo:sessions_coop:::e1e7c838 advanced" = ""
 "wz-ap-demo:sessions_coop:::e1e7c838 engine-coop" = ""
@@ -2976,6 +2979,7 @@
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f queryable" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f read-team" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f reader-never-waits" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f transmit-hold" = ""
 
 # The same search of a read that answers its client's Interest, in the send-lock form.
 "wz-capi-coop:tests::link_interest::searches:::ec7f4203" = "wz-capi-coop|lane|tests::link_interest::searches::|"
@@ -3249,6 +3253,11 @@
 "wz-capi-coop:tests::namespace:::85532859 query" = ""
 "wz-capi-coop:tests::namespace:::85532859 queryable" = ""
 "wz-capi-coop:tests::namespace:::85532859 routing-namespace" = ""
+
+# What a listening peer takes of the heap as it becomes a node after its open, by its faces.
+"wz-capi-coop:tests::node_heap:::3feac5e3" = "wz-capi-coop|hook|tests::node_heap::|"
+"wz-capi-coop:tests::node_heap:::3feac5e3 host-pages" = ""
+"wz-capi-coop:tests::node_heap:::3feac5e3 router" = ""
 
 # The pipeline's source where the tables take their memory on use: sized to the session's batch.
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef" = "wz-capi-coop|hook|tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap|"
@@ -6863,6 +6872,11 @@
 "wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2" = "wz-ext-pubsub|hook|advanced_subscriber::host::tests::link_gates::|"
 "wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2 link-history-gate" = ""
 
+# The subscriber's state machine in a build that recovers nothing (`advanced-subscriber` alone):
+# a gap is reported by its size and delivered past, which a build with recovery never does.
+"wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::|"
+"wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056 advanced-subscriber" = ""
+
 # zenoh-ext's group membership: the union a C session reads one group as, and its tests (one
 # member seen through two copies, a copy gone, a retired copy, the leader, a callback that
 # reads the view, a waiter), compiled only with `group-membership`. NOT YET MEASURED.
@@ -7116,6 +7130,11 @@
 "wz-open-plan:*:ed6c05ae transport-unicast" = ""
 "wz-open-plan:*:ed6c05ae zenoh-config" = ""
 
+# The plan of a session's open in a build of no link's own features (`open-plan` alone), whose
+# refusals of a document it cannot act on every wider build lacks.
+"wz-open-plan:open_plan::tests:::0b8d3072" = "wz-open-plan|hook|open_plan::tests::|"
+"wz-open-plan:open_plan::tests:::0b8d3072 open-plan" = ""
+
 # ── the two config-surface legs R2153 and the round before it added ──
 #
 # `zenoh_config::` is the module the two instruments live in; the filter is
@@ -7142,6 +7161,11 @@
 # task polled and a closure run on another thread after the span was left both find it current.
 "wz-platform:caller_span:::95a1ff24" = "wz-platform|hook|caller_span::|"
 "wz-platform:caller_span:::95a1ff24 tracing-instrument" = ""
+
+# The kernel arm of the platform's `os`, which only a build with neither `std` nor `os-sys`
+# compiles, over the image's functions made on the host.
+"wz-platform:image_stand_in::tests:::43253f51" = "wz-platform|hook|image_stand_in::tests::|"
+"wz-platform:image_stand_in::tests:::43253f51 -default" = ""
 
 # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
 # library without `std` runs its read task and holds its locks on: a test build with `std`
@@ -7587,6 +7611,15 @@
 # compiles, so a test added to one of them is run by its module's row.
 "wz-runtime-coop:locator_text::tests:::1ed0b3c0" = "wz-runtime-coop|hook|locator_text::tests::|"
 "wz-runtime-coop:locator_text::tests:::1ed0b3c0 quic" = ""
+
+# The readers of an endpoint's text in a build that reads no metadata span (the crate without its
+# defaults, which carry `endpoint-metadata`): an endpoint that states one is refused.
+"wz-runtime-coop:locator_text::tests:::3c8c9534" = "wz-runtime-coop|hook|locator_text::tests::|"
+"wz-runtime-coop:locator_text::tests:::3c8c9534 -default" = ""
+"wz-runtime-coop:locator_text::tests:::3c8c9534 alloc" = ""
+"wz-runtime-coop:locator_text::tests:::3c8c9534 session-unicast" = ""
+"wz-runtime-coop:locator_text::tests:::3c8c9534 session-unicast-accept" = ""
+"wz-runtime-coop:locator_text::tests:::3c8c9534 session-unicast-open" = ""
 
 # The link of QUIC datagrams alone (`quic-datagram`): `rel=0` and `quic-datagram/` read as it
 # and written back with `rel=0`, and a link over a connection of datagrams carrying every frame
@@ -8186,22 +8219,13 @@
 "wz-runtime-tokio:--test=session_close_query:433b7d03 session-close-ingress" = ""
 "wz-runtime-tokio:--test=session_close_query:433b7d03 transport-link-tls" = ""
 
-# A `TokioTime` over a time base the program supplies (`program-time`): the integration file
-# `tests/it/files/session_program_time.rs` (its readings, waits, timeouts and bounds on the
-# program's time, a session's lease timed by it in the drive loop), whose target covers every
-# test of the file, and the session's own test of the wait for stable declarations on that
-# time, by its path. The two rows share one feature set, so they share one build.
-"wz-runtime-tokio:--test=session_program_time:af7d6dfc" = "wz-runtime-tokio|hook|--test=session_program_time|"
-"wz-runtime-tokio:--test=session_program_time:af7d6dfc program-time" = ""
-
-# The storage manager driven through its public path over a loopback TCP link
-# (`tests/storage_manager_hosts_a_storage_e2e.rs`, its other gates default features):
-# the one executing test outside
-# the module that names `storage_manager_service`, which is what the catalog's A3
-# reads as the `storage-mgr-multi-storage-host` atom's witness since the manager's
-# kernel left the core. The target covers the file by construction.
-"wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1" = "wz-runtime-tokio|hook|--test=storage_manager_hosts_a_storage_e2e|"
-"wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1 storage-mgr-multi-storage-host" = ""
+# The storage manager driven through its public path (`tests/it/files/storage_manager_public_path.rs`,
+# its other gates default features): the one executing test outside the module that names
+# `storage_manager_service`, which is what the catalog's A3 reads as the
+# `storage-mgr-multi-storage-host` atom's witness since the manager's kernel left the core. The
+# target covers the file by construction.
+"wz-runtime-tokio:--test=storage_manager_public_path:417cffb1" = "wz-runtime-tokio|hook|--test=storage_manager_public_path|"
+"wz-runtime-tokio:--test=storage_manager_public_path:417cffb1 storage-mgr-multi-storage-host" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf" = "wz-runtime-tokio|hook|accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node|"
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf router-connect-reconcile" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf routing-accept" = ""
@@ -8307,6 +8331,9 @@
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa liveliness-token" = ""
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa remote-declaration-watch" = ""
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa session-reconnect" = ""
+
+# The session's wait for stable declarations over a time base the program supplies
+# (`program-time`), by its path.
 "wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc" = "wz-runtime-tokio|hook|session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes|"
 "wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc program-time" = ""
 
@@ -11020,6 +11047,11 @@
 "wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
 "wz-storage-host:*:8338adeb storage-placement" = ""
 
+# A declared volume in a build with no loader of libraries and no filesystem backend: a library is
+# refused by the name of the feature that loads one. No filter, as the rows below.
+"wz-storage-volumes:*:0622c9e3" = "wz-storage-volumes|hook||"
+"wz-storage-volumes:*:0622c9e3 adminspace-config-hotreload" = ""
+
 # The volume a host of the storage manager resolves a name to (`wz-storage-volumes`): the builder
 # of a named backend and of a declared volume, and the volume loaded from a library at run time
 # (whose tests skip, as this table does not build the example library; Layer C1bv builds it and
@@ -11178,10 +11210,10 @@
 "zenoh-ext:*:3f76efba unstable" = ""
 
 # The Rust API's gate of each link an advanced publisher's puts go on (`link-history-gate`): the
-# wait's reading, the words of its refusals, and the declaration on a session of the tokio engine,
-# which keeps no gate.
-"zenoh-ext:advanced_publisher::tests::link_gates:::140143c2" = "zenoh-ext|hook|advanced_publisher::tests::link_gates::|"
-"zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 link-history-gate" = ""
+# wait's reading and the words of its refusals, and, in the system layer, the declaration on a session
+# of the tokio engine, which keeps no gate.
+"zenoh-ext:link_gates:::140143c2" = "zenoh-ext|hook|link_gates::|"
+"zenoh-ext:link_gates:::140143c2 link-history-gate" = ""
 
 # zenoh-ext's serializer held to the process's quota (`serialize-quota`, wz's own door beside
 # upstream's `serialize`): a value past it refused whole by `try_serialize`, and `serialize`
@@ -11314,18 +11346,6 @@
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
 
-# The scouting tests on the cooperative engine, in the build of the session's tests on it
-# (`api::session::tests:::393d45d5`): who answers a scout and where it listens, its windows,
-# its end, which the default build runs on the tokio engine. 7 tests, 3 s.
-"zenoh:api::scouting::tests:::393d45d5" = "zenoh|hook|api::scouting::tests::|"
-"zenoh:api::scouting::tests:::393d45d5 -default" = ""
-"zenoh:api::scouting::tests:::393d45d5 engine-coop" = ""
-"zenoh:api::scouting::tests:::393d45d5 internal" = ""
-"zenoh:api::scouting::tests:::393d45d5 shared-key-ids" = ""
-"zenoh:api::scouting::tests:::393d45d5 transport_tcp" = ""
-"zenoh:api::scouting::tests:::393d45d5 transport_udp" = ""
-"zenoh:api::scouting::tests:::393d45d5 unstable" = ""
-
 # What a session lends `zenoh-ext` (`advanced-host`, wz's own addition, which `WZ_EXTENSION` in
 # `feature_public_surface_census.py` holds to this table): a closed session refused, a peer and
 # a node lending their engine, the clock stamping as the configuration says, and the readings of
@@ -11385,45 +11405,6 @@
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 -default" = ""
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 engine-coop" = ""
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 transport_tcp" = ""
-
-# The cooperative engine's tls/ and quic/ links made of the document's certificate material
-# (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
-# refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn. Built
-# with `unstable`, so the engine's type the doors of that feature name is checked against these
-# links too. MEASURED: 18 passed, two of them the refusals of `links::family_tests`; the
-# secure listener's tests went with its material to `wz-capi-coop`'s `secure_material`.
-"zenoh:api::session::coop_engine::links:::17453042" = "zenoh|hook|api::session::coop_engine::links::|"
-"zenoh:api::session::coop_engine::links:::17453042 -default" = ""
-"zenoh:api::session::coop_engine::links:::17453042 engine-coop" = ""
-"zenoh:api::session::coop_engine::links:::17453042 transport_quic" = ""
-"zenoh:api::session::coop_engine::links:::17453042 transport_tcp" = ""
-"zenoh:api::session::coop_engine::links:::17453042 transport_tls" = ""
-"zenoh:api::session::coop_engine::links:::17453042 transport_udp" = ""
-"zenoh:api::session::coop_engine::links:::17453042 unstable" = ""
-
-# The cooperative engine's ws/, serial/ and unixpipe/ links beside the host's sockets
-# (`coop_engine::links`): a put crosses each after the same put over tcp/. The legs without
-# them run the module's refusals of their endpoints instead, and a unixpipe listener's FIFO is
-# made with the document's mode. MEASURED: 6 passed, two of them the refusals of
-# `links::family_tests`.
-"zenoh:api::session::coop_engine::links:::323764d9" = "zenoh|hook|api::session::coop_engine::links::|"
-"zenoh:api::session::coop_engine::links:::323764d9 -default" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 engine-coop" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_serial" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_tcp" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_udp" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_unixpipe" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_ws" = ""
-
-# The cooperative engine's `unixsock-stream/` links (`transport_unixsock-stream`): a put crosses
-# one each way between a peer and a client; the same module's refusal of a `vsock/` endpoint
-# runs here too on Linux. The `vsock/` link needs the kernel's loopback transport and runs in
-# `bx vsock-loopback`. MEASURED: 2 passed.
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f" = "zenoh|hook|api::session::coop_engine::links::family_tests::|"
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f -default" = ""
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f engine-coop" = ""
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_tcp" = ""
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_unixsock-stream" = ""
 
 # A document's plugin section passed over by the cooperative engine's open, in the build of the row
 # of `api::plugins::`.
@@ -11489,29 +11470,6 @@
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 time-base" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
-
-# The span witness on the tokio engine with `tracing-instrument` on. The default build runs the
-# tokio engine's control. The faces' test of the same form is the leg of its name.
-"zenoh:api::session::span_witness:::95a1ff24" = "zenoh|hook|api::session::span_witness::|"
-"zenoh:api::session::span_witness:::95a1ff24 tracing-instrument" = ""
-
-# The span an open and a close are called in, carried onto the engine's threads and the
-# facade's close exactly when `tracing-instrument` is on (`span_witness::`): on the cooperative
-# engine without the feature, the control, in the build of the `a_face_` and `a_port_` legs, and
-# with it in the leg beside this one.
-"zenoh:api::session::span_witness:::be04c196" = "zenoh|hook|api::session::span_witness::|"
-"zenoh:api::session::span_witness:::be04c196 -default" = ""
-"zenoh:api::session::span_witness:::be04c196 engine-coop" = ""
-"zenoh:api::session::span_witness:::be04c196 transport_tcp" = ""
-"zenoh:api::session::span_witness:::be04c196 unstable" = ""
-
-# The span witness on the cooperative engine with `tracing-instrument` on.
-"zenoh:api::session::span_witness:::e90a09c9" = "zenoh|hook|api::session::span_witness::|"
-"zenoh:api::session::span_witness:::e90a09c9 -default" = ""
-"zenoh:api::session::span_witness:::e90a09c9 engine-coop" = ""
-"zenoh:api::session::span_witness:::e90a09c9 tracing-instrument" = ""
-"zenoh:api::session::span_witness:::e90a09c9 transport_tcp" = ""
-"zenoh:api::session::span_witness:::e90a09c9 unstable" = ""
 
 # The session's tests module on the cooperative engine (`engine-coop`), which a build that also
 # names `engine-tokio` does not run, so the leg builds without the default features; the tokens
@@ -11596,10 +11554,18 @@
 "zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
 "zenoh:api::time_base::tests:::0a17fd74 time-base" = ""
 
+# The sessions of the tokio engine whose subject is the host itself (`tests/system/`): a scout on
+# its multicast, the time it gives what crosses a link, and the control of the span witness, whose
+# feature the leg `zenoh:files::spans:::04183806` has on.
+"zenoh:files:::3f76efba" = "zenoh|hook|files::|"
+"zenoh:files:::3f76efba unstable" = ""
+
 # The sessions of the cooperative engine whose subject is the host itself (`tests/system/`): the
-# receive runtime's threads, the ports, buffers and NICs of its sockets, a multicast group and a
-# driver on the program's thread, in the build a program takes, which turns no policy feature on.
-# The filter is the module every file of the target is in, and no other target has one of the name.
+# receive runtime's threads, the ports, buffers and NICs of its sockets, a multicast group, a scout
+# and a driver on the program's thread, a link of its TCP stack and the refusal of each link the
+# build does not carry, and the control of the span witness, in the build a program takes, which
+# turns no policy feature on. The filter is the module every file of the target is in, and no other
+# target has one of the name.
 "zenoh:files:::9c18b97a" = "zenoh|hook|files::|"
 "zenoh:files:::9c18b97a -default" = ""
 "zenoh:files:::9c18b97a engine-coop" = ""
@@ -11608,9 +11574,54 @@
 "zenoh:files:::9c18b97a transport_udp" = ""
 "zenoh:files:::9c18b97a unstable" = ""
 
+# The span an open and a close are called in, carried onto the engine's threads and the facade's
+# close where `tracing-instrument` is on (`files::spans`), on the tokio engine. The faces' test of
+# the same form is the leg of its name.
+"zenoh:files::spans:::04183806" = "zenoh|hook|files::spans::|"
+"zenoh:files::spans:::04183806 tracing-instrument" = ""
+"zenoh:files::spans:::04183806 unstable" = ""
+
+# The same on the cooperative engine.
+"zenoh:files::spans:::e90a09c9" = "zenoh|hook|files::spans::|"
+"zenoh:files::spans:::e90a09c9 -default" = ""
+"zenoh:files::spans:::e90a09c9 engine-coop" = ""
+"zenoh:files::spans:::e90a09c9 tracing-instrument" = ""
+"zenoh:files::spans:::e90a09c9 transport_tcp" = ""
+"zenoh:files::spans:::e90a09c9 unstable" = ""
+
 # The simulated world as a crate above this one has it, through `zenoh::test_support` alone: the
 # feature names what the world needs, so no other door is named beside it.
 "zenoh:from_outside:::298af32d" = "zenoh|hook|from_outside::|"
 "zenoh:from_outside:::298af32d -default" = ""
 "zenoh:from_outside:::298af32d test-support" = ""
 "zenoh:from_outside:::298af32d transport_tcp" = ""
+
+# The cooperative engine's tls/ and quic/ links made of the document's certificate material
+# (`files::secure_links`): two sessions meet over each, and material that cannot make a channel
+# refuses the open; with them the words of a PEM error and the place each link's sockets have
+# (`coop_engine::links`). Its own leg, so the module's wide legs do not build rustls and quinn.
+"zenoh:links:::1b663ecf" = "zenoh|hook|links::|"
+"zenoh:links:::1b663ecf -default" = ""
+"zenoh:links:::1b663ecf engine-coop" = ""
+"zenoh:links:::1b663ecf transport_quic" = ""
+"zenoh:links:::1b663ecf transport_tcp" = ""
+"zenoh:links:::1b663ecf transport_tls" = ""
+"zenoh:links:::1b663ecf transport_udp" = ""
+"zenoh:links:::1b663ecf unstable" = ""
+
+# The cooperative engine's ws/, serial/, unixpipe/ and unixsock-stream/ links beside the host's IP
+# sockets (`files::links`): a put crosses each both ways, and a unixpipe listener's FIFO is made
+# with the document's mode. The legs without them run the refusals of their endpoints instead. The
+# `vsock/` link's put is built here and reported as ignored: it needs the kernel's loopback
+# transport and runs in `bx vsock-loopback`.
+"zenoh:links:::2043d774" = "zenoh|hook|links::|"
+"zenoh:links:::2043d774 -default" = ""
+"zenoh:links:::2043d774 engine-coop" = ""
+"zenoh:links:::2043d774 transport_serial" = ""
+"zenoh:links:::2043d774 transport_tcp" = ""
+"zenoh:links:::2043d774 transport_udp" = ""
+"zenoh:links:::2043d774 transport_unixpipe" = ""
+"zenoh:links:::2043d774 transport_unixsock-stream" = ""
+"zenoh:links:::2043d774 transport_vsock" = ""
+"zenoh:links:::2043d774 transport_ws" = ""
+"zenoh:links:::2043d774 unstable" = ""

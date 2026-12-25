@@ -12,6 +12,7 @@ use core::sync::atomic::Ordering;
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
 
+use crate::result::Z_ERR_NULL;
 use crate::sim_world::{Node, World};
 use crate::{
     z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
@@ -491,7 +492,7 @@ fn a_reply_is_sent_under_the_key_it_is_handed() {
 /// The three reply doors answer through one body: a Put and a Del under a key the query covers
 /// are sent as their kinds, a Del the engine refuses for its key is answered
 /// `Z_ERR_KEYEXPR_NOT_MATCH` and a null key `Z_ERR_NULL`, an Err names no key and is sent, and
-/// a null query is `Z_EINVAL` with its moved payload consumed. Every reply names the listener's
+/// a null query is `Z_ERR_NULL` with its moved payload consumed. Every reply names the listener's
 /// session, with entity id 0, as zenoh-pico names itself on every reply
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_msg_make_reply_ok_put(&z_msg, &zn->_local_zid,`).
 /// Turned red by a body that judges an Err's key (the Err with a null key refused), one that
@@ -540,7 +541,7 @@ fn each_reply_door_answers_through_one_body() {
             Z_ERR_KEYEXPR_NOT_MATCH,
             Z_ERR_NULL,
             Z_OK,
-            Z_EINVAL
+            Z_ERR_NULL,
         ]
     );
     assert!(consumed, "the refused reply's payload is consumed");
@@ -561,10 +562,10 @@ fn each_reply_door_answers_through_one_body() {
 }
 
 /// What a reply door was moved is consumed whatever it answers: refused for a null query, a null
-/// key, a key outside the query, in canon form or not, or no payload, a Put has spent its
-/// payload, its attachment and its encoding, a Del its attachment and an Err its encoding, each a
-/// value that frees once. The CONTROL is each door's reply answered, which spends the same and is
-/// heard. Turned red by a refusal read before what the door was moved is taken (`send_reply`), as
+/// key or a key outside the query, in canon form or not, a Put has spent its payload, its
+/// attachment and its encoding, a Del its attachment and an Err its encoding, each a value that
+/// frees once. The CONTROL is each door's reply answered, which spends the same and is heard, a
+/// Put and an Err of no payload among them. Turned red by a refusal read before what the door was moved is taken (`send_reply`), as
 /// a split of the two may leave it.
 #[test]
 fn a_refused_reply_consumes_everything_it_was_moved() {
@@ -598,10 +599,10 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
             // A query, a key, whether a payload is moved, and what the door answers.
             for (query, key, paid, want) in [
                 (query, own, true, Z_OK),
-                (null, own, true, Z_EINVAL),
+                (null, own, true, Z_ERR_NULL),
                 (query, core::ptr::null(), true, Z_ERR_NULL),
                 (query, crooked, true, Z_ERR_KEYEXPR_NOT_MATCH),
-                (query, own, false, Z_ERR_NULL),
+                (query, own, false, Z_OK),
             ] {
                 let (mut value, mut attachment, mut coding) =
                     (payload(c"p"), payload(c"a"), encoding());
@@ -626,7 +627,7 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
             }
             for (query, key, want) in [
                 (query, own, Z_OK),
-                (null, own, Z_EINVAL),
+                (null, own, Z_ERR_NULL),
                 (query, core::ptr::null(), Z_ERR_NULL),
                 (query, crooked, Z_ERR_KEYEXPR_NOT_MATCH),
                 (query, other, Z_ERR_KEYEXPR_NOT_MATCH),
@@ -642,8 +643,8 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
             }
             for (query, paid, want) in [
                 (query, true, Z_OK),
-                (null, true, Z_EINVAL),
-                (query, false, Z_ERR_NULL),
+                (null, true, Z_ERR_NULL),
+                (query, false, Z_OK),
             ] {
                 let (mut value, mut coding) = (payload(c"e"), encoding());
                 let mut err: z_query_reply_err_options_t = core::mem::zeroed();
@@ -667,7 +668,7 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
     });
     answering.end();
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(heard.len(), 3, "the three replies answered");
+    assert_eq!(heard.len(), 5, "the five replies answered");
 }
 
 /// Each reply door reads its options through its own row: a Put's attachment is moved into its

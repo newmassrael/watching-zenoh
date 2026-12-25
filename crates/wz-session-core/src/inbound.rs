@@ -2395,7 +2395,15 @@ pub(crate) fn read_control<'a>(
 }
 
 /// [`read_control`] for a test, which holds the read message itself.
-#[cfg(all(test, feature = "codec-frame", feature = "session-unicast"))]
+#[cfg(all(
+    test,
+    feature = "codec-frame",
+    feature = "session-unicast",
+    any(
+        feature = "alloc",
+        all(feature = "codec-join", feature = "codec-keep-alive")
+    )
+))]
 pub(crate) fn control_read_of(
     rules: crate::ext_admit::ChainRules,
     bytes: &[u8],
