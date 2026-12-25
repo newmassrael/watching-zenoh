@@ -1318,3 +1318,41 @@ decides.
 
 **A refusal that takes the declaration back** (a client's) is found under the take in both forms, and is answered to the
 operation as the plan's write answered it.
+
+## 15. An undeclaration received, its id found without a walk: DRX-14
+
+One cell of the received declarations still costs more instructions than the reference where both name a declared entity
+by its whole key: a liveliness token undeclared, the session that watches the space, many threads, 4,963 against 4,217 (M,
+main `0db17f6ad93`). The steps below take back 799 (E), 53 more than the 746 it is over. Each is one body that goes, and
+none of them makes a second one beside it.
+
+| step | what goes | read on (M) | taken back (E) |
+|---|---|---|---:|
+| ids | the walk of a peer's rows for an id it has just made, or names while it is the newest | `find_id` 62, `bind_place` 144 of a token declared | 15 here, 120 for a token declared |
+| token | the subscriber table's body and the listeners' for a record of a token | `dispatch_declare_record` 187, `dispatch_record_unclaimed` 75 | 150 |
+| chain | the general walk of a chain that holds the one entry the document knows, and the second read of its body | 525 | 425 |
+| record | the second lending of a run of records | `lend_view` 394 to 443 | 70 |
+| pins | the kind asked of each row of a watch | 268 | 78 |
+| detach | the next place and the drop asked of a row that is taken out | `detach` 106, `take_lent_id` 94 | 40 |
+| state | a state of the walk read twice | `walk_read` 105, `take_held` 61 | 21 |
+
+The chain's step leans on the codec runtime and lands with the pin that carries it. The figures of the undeclarations are
+read again on the released profile's form, which also names a retraction by its whole key, before the table is closed.
+
+### 15.1 The ids
+
+A peer's rows of one kind hang on a chain in the order it made them. The chain's head held the first row and the last,
+so to find an id was to walk from the first; a peer that numbers its declarations as it makes them names the newest most
+often, at the far end.
+
+The head holds the last row and the count, and the last row's link leads to the first, so the chain is a circle and holds
+both ends in the room of one. A bit of the count says the ids do not climb.
+
+| case | before | after |
+|---|---|---|
+| the newest row's id | the whole chain | the first row read |
+| an id past the newest, where ids climb | the whole chain, to find that no row holds it | the first row read, and none held |
+| a row between | the walk | the walk, one body of it (`place_of_id`) |
+| an id of a chain whose ids do not climb | the walk | the walk |
+
+Memory: the head is as large as it was and a row's link is the one it had, so no table grows.
