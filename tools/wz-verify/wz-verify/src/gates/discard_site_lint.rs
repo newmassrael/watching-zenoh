@@ -746,7 +746,7 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/agg.rs",
         "table.retain(|_, history| {",
-        at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
         "a key id that names nothing now and named nothing for any row still held (`KeyexprSpaces::forget_unread`): what it named was read by rows a ceiling took, and each was counted as lost when it was. An id that names something stays",
     ),
     (

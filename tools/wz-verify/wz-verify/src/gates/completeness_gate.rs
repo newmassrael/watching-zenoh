@@ -2148,7 +2148,7 @@ mod tests {
         let report = selftest();
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report.stdout.ends_with("completeness selftest: OK\n"));
-        assert_eq!(report.stdout.matches(": ok\n").count(), 58);
+        assert_eq!(report.stdout.matches(": ok\n").count(), 59);
         assert!(!report.stdout.contains("FAIL"));
     }
 
