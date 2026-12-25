@@ -231,6 +231,8 @@ impl KeyFacts {
     /// that makes a key's facts asks here, and each carried the scan of the generated document.
     #[inline(never)]
     pub fn of(text: &str) -> Self {
+        #[cfg(any(test, feature = "walk-count"))]
+        KEYS_READ.with(|keys| keys.set(keys.get() + 1));
         let facts =
             generated::key_facts::key_facts(text.as_bytes(), REFUSES_DEEP_KEYS, CHUNK_BOUND);
         Self {
@@ -307,6 +309,14 @@ pub fn keyexpr_intersects_asked(
 #[cfg(any(test, feature = "walk-count"))]
 std::thread_local! {
     static INTERSECT_WALKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    static KEYS_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// How many times the facts of a key's text were read ([`KeyFacts::of`]) on the calling thread: a
+/// test reads the difference to tell a key asked for its facts from one that was not.
+#[cfg(feature = "walk-count")]
+pub fn keys_read() -> usize {
+    KEYS_READ.with(core::cell::Cell::get)
 }
 
 /// How many times [`keyexpr_intersects`] has walked two keys on the calling thread: a test reads
