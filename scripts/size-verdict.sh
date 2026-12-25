@@ -53,7 +53,8 @@
 # Prints, per image, its flash and RAM at the base and at HEAD with the parts that moved, what is
 # not judged (the other allocated sections, the sum of the symbols), the symbols that grew most when
 # the image grew, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff, beside the
-# receipts read, $WZ_SIZE_RECEIPTS/<tree>/<image>.r3.<key>.
+# receipts read, $WZ_SIZE_RECEIPTS/<tree>/<image>.r3.<key>. That directory keeps what was used last, up
+# to a limit (scripts/lib/plan_store.py, LIMITS), and lets go of the rest as a receipt is written.
 #
 # With SIZE_VERDICT_ASM set to an extended regular expression, the code of each function whose name
 # objdump gives (demangled) it matches is written of the base's image and of the head's beside the

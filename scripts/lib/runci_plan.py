@@ -200,6 +200,9 @@ Layer E19 is the third: its legs are the differential tests of the top crate on 
 engine, one test program each, and none leans on another, so a red one says which exchange broke
 and leaves the others their verdicts.
 
+Layer C0wv has two parts, the tests of the gates' workspace and each gate held to the reads it
+declares, neither leaning on the other.
+
 Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
@@ -313,6 +316,7 @@ import armed_oracle_census as census  # noqa: E402
 import fixtures  # noqa: E402
 import git_tree  # noqa: E402
 import lane_decl  # noqa: E402
+import leg_words  # noqa: E402
 import wz_config  # noqa: E402
 
 RUNCI = Path("scripts/run-ci.sh")
@@ -535,6 +539,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/runci_plan.py", "--scope-parts", "deploy/mutation_ratchet.json"]),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
+    "C0wv": ("WZ_C0WV_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0wv"]),
     "C1ay": ("WZ_C1AY_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1ay"]),
     "C1mc": ("WZ_C1MC_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1mc"]),
     "E19": ("WZ_E19_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "E19"]),
@@ -568,7 +573,7 @@ def scope_parts(text: str) -> list[str]:
 
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
-LEG_PARTED = ("C0", "C1ay", "C1mc", "E19")
+LEG_PARTED = ("C0", "C0wv", "C1ay", "C1mc", "E19")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
@@ -1075,35 +1080,6 @@ def leg_parts(body: str) -> dict[str, list[str]]:
         if name not in members:
             members.append(name)
     return parts
-
-
-#: The lines a leg ledger prints when it closes red (`_runci_legs_close`, scripts/run-ci.sh): one
-#: a failed leg, then their count. A log of a run in which a parted lane ran whole (a hosted job)
-#: names which of its parts failed through them (`failed_legs`, `leg_parts`).
-LEGS_FAILED = "runci legs failed"
-LEGS_CLOSED = "runci legs closed"
-
-
-def failed_legs(log: str, lane: str) -> list[str] | None:
-    """The legs a run's log says the ledger of `lane` failed, in the order printed, read from its
-    last close; None when the log does not hold them whole: no count, a count other than the legs
-    printed before it, or legs printed after the last count. A line may carry a prefix (a hosted
-    log's time stamp)."""
-    row = re.compile(re.escape(LEGS_FAILED) + r": (\S+) (\S+)\s*$")
-    count = re.compile(re.escape(LEGS_CLOSED) + r": (\S+) (\d+)\s*$")
-    got: list[str] = []
-    whole: list[str] | None = None
-    for line in log.splitlines():
-        m = row.search(line)
-        if m is not None:
-            if m.group(1) == lane:
-                got.append(m.group(2))
-            continue
-        m = count.search(line)
-        if m is not None and m.group(1) == lane:
-            whole = got if int(m.group(2)) == len(got) else None
-            got = []
-    return None if got else whole
 
 
 def part_legs(body: str, part: str) -> str:
@@ -1879,15 +1855,29 @@ def selftest() -> int:
     # lane's legs are taken, or if a time stamp before a line hides it.
     log = ("2026-12-13T00:00:00Z runci legs failed: C0 a\nrunci legs failed: C9 z\n"
            "runci legs failed: C0 b\nrunci legs closed: C9 1\nx runci legs closed: C0 2\n")
-    assert failed_legs(log, "C0") == ["a", "b"] and failed_legs(log, "C9") == ["z"], failed_legs(log, "C0")
-    assert failed_legs(log.replace("runci legs failed: C0 b\n", ""), "C0") is None
-    assert failed_legs(log.replace("x runci legs closed: C0 2\n", ""), "C0") is None
-    assert failed_legs(log + "runci legs failed: C0 c\n", "C0") is None
-    assert failed_legs("runci legs closed: C0 0\n", "C0") == [] and failed_legs("", "C0") is None
+    assert leg_words.failed_legs(log, "C0") == ["a", "b"] and leg_words.failed_legs(log, "C9") == ["z"]
+    assert leg_words.failed_legs(log.replace("runci legs failed: C0 b\n", ""), "C0") is None
+    assert leg_words.failed_legs(log.replace("x runci legs closed: C0 2\n", ""), "C0") is None
+    assert leg_words.failed_legs(log + "runci legs failed: C0 c\n", "C0") is None
+    assert leg_words.failed_legs("runci legs closed: C0 0\n", "C0") == [] and leg_words.failed_legs("", "C0") is None
+    # Red if a leg said as it fails and again at the close is counted twice.
+    assert leg_words.failed_legs("runci legs failed: C0 a\nrunci legs passed: C0 b\n" + log, "C0") == ["a", "b"]
+    # Red if a cut run's log loses a red it had, takes a pass for one that undoes it, or says nothing of the
+    # leg it was in or of those it never reached.
+    cut = ("T runci legs began: C0 a\nT runci legs failed: C0 a\nrunci legs passed: C0 a\nrunci legs began: C0 b\n"
+           "half a linerunci legs passed: C0 b\nrunci legs skipped: C0 a.after\nrunci legs began: C9 z\n"
+           "runci legs began: C0 c\n")
+    words = leg_words.legs_said(cut, "C0")
+    assert words == {"a": "failed", "b": "passed", "a.after": "skipped", "c": "began"}, words
+    assert leg_words.legs_unknown(words, ["a", "b", "a.after", "c", "d"]) == ["c", "d"]
+    cases += 1
     # Red if the ledger stops printing the lines this reads, in the form read here.
     said = (Path(__file__).resolve().parents[2] / RUNCI).read_text(encoding="utf-8")
-    assert f'echo "{LEGS_FAILED}: ${{_rl_lane}} ${{_rl_leg}}"' in said \
-        and f'echo "{LEGS_CLOSED}: ${{_rl_lane}} ${{_rl_failed}}"' in said, "run-ci.sh prints no leg lines"
+    assert f'echo "{leg_words.LEGS_FAILED}: ${{_rl_lane}} ${{_rl_leg}}"' in said \
+        and f'echo "{leg_words.LEGS_CLOSED}: ${{_rl_lane}} ${{_rl_failed}}"' in said \
+        and said.count('echo "runci legs $1: $2 $3"') == 2 \
+        and all(re.search(rf"(_runci_legs_say |_rl_said=){word}\b", said) for word in leg_words.LEG_WORDS), \
+        "run-ci.sh prints no leg lines"
     cases += 1
     # Red if a slice keeps another part's leg, drops a continuation line of its own, or drops a
     # line that is not a leg (the open and the close run in every part).
