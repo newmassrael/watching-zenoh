@@ -713,16 +713,6 @@ impl<P: Storage> Default for HeldReplies<P> {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl HeldReplies<crate::bounded::OnUse> {
-    /// Hold a hold that holds nothing to at most `rows` rows, under the build's bound, their memory
-    /// taken at the first reply it holds: what an open writes over a hold where it lies, whose zero
-    /// bytes are a hold of the build's bound.
-    pub fn count_to(&mut self, rows: usize) {
-        self.rows.count_to(rows);
-    }
-}
-
 // SAFETY: its rows are a column of a policy whose columns are empty at all zero bytes
 // (`ZeroSeqs`), and a hold that refused nothing is a zero count.
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for HeldReplies<P> {}

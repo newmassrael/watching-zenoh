@@ -1882,7 +1882,7 @@ impl KeyHold {
     /// # Safety
     /// `at` is where `row` lies ([`KeyexprRow::held_at`]), and the row stays there while it
     /// stands and the session's tables do: the engine's table keeps its rows apart from itself (a
-    /// region, what it was lent, or the on-use and the growable policies' pages, [`Keyexprs`]'
+    /// region, what it was lent, or the growable policy's pages, [`Keyexprs`]'
     /// [`ROWS_STAY_APART`](crate::slot_map::SlotMap::ROWS_STAY_APART)), so no borrow of the tables
     /// reaches the row but through where it lies.
     pub unsafe fn taken(row: KeyexprHandle, at: core::ptr::NonNull<KeyexprFacts>) -> Self {
@@ -9269,54 +9269,8 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
-    /// The tables of a session, each of at most the rows `rows` gives it, under the build's bound,
-    /// none of them holding memory until its first row, their keys counted against the session's
-    /// key budget (`keys`): what an open that takes its memory on use makes, from the limits it
-    /// resolved. Nothing is taken, so nothing is refused here: a declaration past a table's count,
-    /// or one the allocator or the budget has no room for, is refused when it is made.
-    pub fn counted(keys: crate::on_use::BudgetKeys, rows: &TableRows) -> Self {
-        // SAFETY: the on-use tables are `ZeroEmpty`: all zero bytes are tables of no rows.
-        let mut tables: Self = unsafe { core::mem::zeroed() };
-        tables.count_to(keys, rows);
-        tables
-    }
-
-    /// Count tables of all zero bytes where they lie, as [`Self::counted`] makes them: each table
-    /// held to the rows `rows` gives it, their keys counted against `keys`. What an open whose
-    /// image is taken zero writes, the build's bound being every count's zero.
-    pub fn count_to(&mut self, keys: crate::on_use::BudgetKeys, rows: &TableRows) {
-        self.keys = keys;
-        self.key_gate = KeyGate::of_build();
-        self.published.gated(!self.key_gate.is_closed());
-        self.keyexprs.count_to(rows.keyexprs);
-        self.subscribers.count_to(Self::subscriber_rows(rows));
-        self.subscriber_bounds = SubscriberBounds::of(rows);
-        if let Some(filters) = <F::FilterPresence as Presence>::get_mut::<
-            WriteFilters<crate::bounded::OnUse>,
-        >(&mut self.write_filters)
-        {
-            filters.count_to(rows.write_filters());
-        }
-        self.plane_bounds = PlaneBounds::of(rows);
-        if let Some(gets) = <F::GetPresence as Presence>::get_mut::<
-            PendingGets<F, crate::bounded::OnUse>,
-        >(&mut self.pending_gets)
-        {
-            gets.count_to(rows.pending_gets());
-        }
-        #[cfg(feature = "liveliness-get")]
-        {
-            self.get_bounds = GetBounds::of(rows);
-        }
-        self.held.count_to(rows.held_replies);
-    }
-}
-
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
-// is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
-// zero is no budget): the ids are counts of ids handed out, the generation floor of zero is the
+// is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
 // first, a zero expression id is minted as 1, the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),

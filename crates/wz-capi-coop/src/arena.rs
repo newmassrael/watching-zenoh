@@ -4758,19 +4758,13 @@ const _: () = assert!(MAX_FACE_SETS <= FACE_SLOT_WORDS * u64::BITS as usize);
 #[cfg(wz_face_sets)]
 pub(crate) type DroppedOn = wz_session_core::handed::FaceSlots<FACE_SLOT_WORDS>;
 
-/// The publishes a session keeps for the faces they were not dropped on, of the storage of the
-/// session's state (`crate::StatePolicy`): lent from its arena.
+/// The publishes a session keeps for the faces they were not dropped on, lent from its arena.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-pub(crate) type HandedTable =
-    wz_session_core::handed::HandedLegs<FACE_SLOT_WORDS, crate::StatePolicy, LinkCellFlag>;
+pub(crate) type HandedTable = wz_session_core::handed::HandedLegs<FACE_SLOT_WORDS, LinkCellFlag>;
 
 /// One publish a session keeps for its other faces, in a row its arena lends.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-pub(crate) type Handed = wz_session_core::handed::HandedLeg<
-    FACE_SLOT_WORDS,
-    wz_session_core::bounded::Lent,
-    LinkCellFlag,
->;
+pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS, LinkCellFlag>;
 
 /// The groups a session's plan counts at most: none in a build that joins no group; one, the
 /// session's transport, in a build whose session holds one group or its links, as zenoh-pico's

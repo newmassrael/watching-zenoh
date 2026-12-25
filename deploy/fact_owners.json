@@ -141,10 +141,6 @@
       "at": "crates/wz-session-core/src/id_map.rs"
     },
     {
-      "name": "CountedIdMap",
-      "at": "crates/wz-session-core/src/id_map.rs"
-    },
-    {
       "name": "GrowableIdMap",
       "at": "crates/wz-session-core/src/id_map.rs"
     },
@@ -178,10 +174,6 @@
     },
     {
       "name": "LentRows",
-      "at": "crates/wz-session-core/src/row_pool.rs"
-    },
-    {
-      "name": "CountedSeq",
       "at": "crates/wz-session-core/src/row_pool.rs"
     },
     {

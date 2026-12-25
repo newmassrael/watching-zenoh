@@ -547,54 +547,6 @@ impl<W: WordCell> GateTable<W> {
     }
 }
 
-/// The gates of a [`GateTable`] in an allocation of the heap, for a session whose tables take their
-/// memory on use: allocated once at the session's open, never moved, and given back only when this
-/// owner goes, which its session keeps after every holder of a place on them.
-#[cfg(feature = "alloc")]
-pub struct HeapGates<W: WordCell> {
-    gates: NonNull<RowGate<W>>,
-    len: usize,
-}
-
-#[cfg(feature = "alloc")]
-impl<W: WordCell> HeapGates<W> {
-    /// `len` gates that hold no link, in an allocation of their own. `None`, nothing kept, when
-    /// the heap has no room for them.
-    pub fn try_new(len: usize) -> Option<Self> {
-        let mut gates: alloc::vec::Vec<RowGate<W>> = alloc::vec::Vec::new();
-        gates.try_reserve_exact(len).ok()?;
-        gates.extend((0..len).map(|_| RowGate::empty()));
-        let gates = alloc::boxed::Box::into_raw(gates.into_boxed_slice());
-        // SAFETY: `Box::into_raw` never answers null.
-        let at = unsafe { NonNull::new_unchecked(gates) };
-        Some(Self {
-            gates: at.cast::<RowGate<W>>(),
-            len,
-        })
-    }
-
-    /// The table of the gates.
-    ///
-    /// # Safety
-    ///
-    /// The table and every place it hands out are let go of before this owner is.
-    pub unsafe fn table(&self) -> GateTable<W> {
-        // SAFETY: the gates are written whole and lie in the allocation this owner keeps, reached
-        // through the table alone; the caller lets the table and its places go before it.
-        unsafe { GateTable::over(self.gates, self.len) }
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<W: WordCell> Drop for HeapGates<W> {
-    fn drop(&mut self) {
-        let slice = core::ptr::slice_from_raw_parts_mut(self.gates.as_ptr(), self.len);
-        // SAFETY: the allocation was made by `Box::into_raw` of a boxed slice of `len` gates, and
-        // nothing reaches it once its owner goes (`Self::table`).
-        drop(unsafe { alloc::boxed::Box::from_raw(slice) });
-    }
-}
-
 // SAFETY: the table hands out places on its gates and reads their words, as a shared reference
 // to the gates would: it is `Send` and `Sync` where the gates are `Sync`.
 unsafe impl<W: WordCell + Sync> Send for GateTable<W> {}
@@ -1131,27 +1083,6 @@ mod tests {
         assert_eq!(again.resolve().map(|link| link.name), Some(2));
         assert_eq!(second.resolve().map(|link| link.name), Some(2));
         assert_eq!(drops.get(), 0, "the table drops no link");
-    }
-
-    /// The heap's gates make a table of as many gates, each holding no link, and are given back
-    /// with their owner. Turned red by an owner that makes fewer gates than asked, or gates that
-    /// hold a link at first.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_heaps_gates_make_a_table_of_gates_holding_no_link() {
-        let drops = Cell::new(0);
-        let link = counted(4, &drops);
-        let owner = HeapGates::<Cell<u64>>::try_new(3).expect("the heap has room");
-        // SAFETY: the table and its places are let go of before the owner, at the test's end.
-        let table = unsafe { owner.table() };
-        assert_eq!((table.len(), table.live()), (3, 0));
-        // SAFETY: the link lies here for the whole test.
-        let place = unsafe { table.place(NonNull::from(&link)) }.expect("a gate is free");
-        assert_eq!(place.resolve().map(|link| link.name), Some(4));
-        assert_eq!(table.live(), 1);
-        assert!(place.retire());
-        drop(owner);
-        assert_eq!(drops.get(), 0);
     }
 
     /// A handle retires the link it names and no other: after the gate placed the next link, the
