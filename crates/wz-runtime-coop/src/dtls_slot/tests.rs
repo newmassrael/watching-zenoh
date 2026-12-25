@@ -55,11 +55,19 @@ impl DatagramSocket for Plain {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
@@ -122,11 +130,19 @@ impl DatagramSocket for Sealing {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
@@ -196,11 +212,19 @@ impl DatagramSocket for Port {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 

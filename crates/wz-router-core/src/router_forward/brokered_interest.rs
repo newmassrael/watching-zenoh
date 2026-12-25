@@ -153,7 +153,7 @@ fn interest_kinds_of(body: &InterestBodyOwned) -> Option<InterestKinds> {
 /// (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub fn decl_key(`, which declares one
 /// whenever the face's interests asked for keyexprs), and the same id means nothing, or
 /// something else, on the link to the client. So the token is resolved in the gateway face's
-/// key spaces ([`RouterFaceState::key_spaces`]) and rebuilt as a literal reply under the client's own interest id.
+/// key spaces ([`Face::key_spaces`]) and rebuilt as a literal reply under the client's own interest id.
 ///
 /// Subscriber and queryable answers never reach this: they are ingested rather than relayed.
 ///
@@ -884,7 +884,12 @@ impl<
         if !finalized {
             return false;
         }
-        let Some(zid) = self.tables.faces.get(&face).and_then(|s| s.peer_zid) else {
+        let Some(zid) = self
+            .tables
+            .faces
+            .get(&face)
+            .and_then(|s| s.runtime.peer_zid)
+        else {
             return true;
         };
         let Some(hat) = self.mesh_hat(NORTH_REGION) else {

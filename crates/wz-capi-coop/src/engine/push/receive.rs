@@ -160,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // share of that buffer.
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = self.rx_shares.cell_of(sample.payload);
+            sample.payload_cell = self.rx_shares.cell();
         }
         #[cfg(feature = "stamp-received")]
         if !self.stamp_received(sample, &mut stamp) {
@@ -372,7 +372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = self.rx_shares.cell_of(sample.payload);
+            sample.payload_cell = self.rx_shares.cell();
         }
         // As the hand with the session held stamps it, before any subscriber is handed it.
         #[cfg(feature = "stamp-received")]
@@ -403,7 +403,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let (Some(repeats), true, Some(call)) = (repeats, whole && open, calls.only()) {
             repeats.note(record, sample, call, reached_at);
         }
-        let reached = self.call_pinned(&mut calls, whole, Walk::Sample(sample, &mut fan), false);
+        let reached = self.call_pinned(
+            &mut calls,
+            whole,
+            &mut Walk::Sample(sample, &mut fan),
+            false,
+        );
         #[cfg(test)]
         {
             self.takes.pushes_apart.fetch_add(1, Ordering::Relaxed);

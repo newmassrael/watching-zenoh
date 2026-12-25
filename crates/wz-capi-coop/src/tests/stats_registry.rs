@@ -16,7 +16,7 @@ use wz_session_core::stats_registry::{
 };
 use wz_session_core::WhatAmI;
 
-use super::sim::{Sim, SimEngine, StandIn};
+use super::sim::{Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::{CoopConfig, SessionStats};
 
@@ -180,6 +180,61 @@ fn a_links_transport_is_counted_under_its_filters_kept_lost_and_retired() {
         !document(&after).contains(r#"disconnected="true""#),
         "{}",
         document(&after)
+    );
+}
+
+/// The series of a session's link name what its handshake and its dial learned: the peer's zid and
+/// role on the transport's, the address dialled on the link's, its protocol on the session's, where
+/// the messages both ways, the two puts and their payloads' bytes are counted. Turned red by a
+/// link whose endpoints or whose peer the partition is not given, or by a put counted off its
+/// link's protocol.
+#[test]
+fn a_links_series_name_the_peer_and_the_address_it_reached() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
+        stats: counted(),
+        ..config
+    }));
+    put(&engine, "demo/b");
+    put(&engine, "demo/b");
+    sim.steps_until(&engine, 10, "the stand-in to receive both puts", || {
+        router.seen(|s| s.samples.iter().filter(|(k, _)| k == "demo/b").count() == 2)
+    });
+    let doc = document(&engine.stats_registry().expect("the registry is kept"));
+    let series = |name: &str, labels: &[&str]| -> u64 {
+        let open = format!("{name}{{");
+        let found: Vec<&str> = doc
+            .lines()
+            .filter(|line| line.starts_with(&open) && labels.iter().all(|l| line.contains(l)))
+            .collect();
+        let [line] = found.as_slice() else {
+            panic!("one `{name}` of {labels:?}, not {found:?}:\n{doc}");
+        };
+        let count = line.rsplit(' ').next().expect("a count");
+        count.trim_end_matches(".0").parse().expect("a number")
+    };
+    let peer = [r#"remote_zid="c3c3c3c3""#, r#"remote_whatami="router""#];
+    assert!(series("zenoh_tx_per_transport_bytes_total", &peer) > 0);
+    let at = format!("dst_locator=\"udp/{STAND_IN_AT}\"");
+    assert!(series("zenoh_tx_per_link_bytes_total", &[&at]) > 0);
+    let udp = r#"protocol="udp""#;
+    for (name, least) in [
+        ("zenoh_tx_bytes_total", 1),
+        ("zenoh_rx_bytes_total", 1),
+        ("zenoh_tx_transport_message_total", 3),
+        ("zenoh_rx_transport_message_total", 2),
+    ] {
+        assert!(series(name, &[udp]) >= least, "{name}:\n{doc}");
+    }
+    let user_put = [r#"priority="data""#, r#"message="put""#, r#"shm="false""#];
+    let on_link = [udp, user_put[0], user_put[1], user_put[2]];
+    assert_eq!(series("zenoh_tx_network_message_total", &on_link), 2);
+    let of_user = [r#"space="user""#, user_put[0], user_put[1], user_put[2]];
+    assert_eq!(
+        series("zenoh_tx_network_message_payload_bytes_sum", &of_user),
+        2 * b"counted".len() as u64,
+        "the payloads' own bytes:\n{doc}"
     );
 }
 
