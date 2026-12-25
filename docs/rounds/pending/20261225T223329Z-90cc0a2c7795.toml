@@ -1,0 +1,32 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link called its session back from inside its own receive for every unit it read, so what a record left
+behind had to be kept for the way out of that call. The walk now asks the link for its next unit and says
+when it is over, and a take ends at the record it leaves: the walk hands that record with the take's frames
+gone, and the next take reads on in the unit the link still holds.
+'''
+changes = '''
+- session_drive.rs: SessionDatagramLink::next_unit and unit_over; OnUnit, lend and lends_until_next_receive are gone
+- session_drive.rs, engine/direct.rs, walk.rs: a take ends at a record it leaves, and the walk hands it
+- stream_link.rs, udp_link.rs, stream_link/datagram.rs: a link holds its unit where it lies, and reads the front behind it at one site
+- deploy/stack_call_contracts.json: the rule link-unit-lent goes with the call it named
+- one-read.md 6.1 and the register row one-read-5d carry what went and the two steps left
+'''
+verification = '''
+- wz-runtime-coop --all-features, the modules of the links and the pump: 270 pass
+- wz-session-core --all-features face_read: 28 pass
+- wz-capi-coop direct_receive, one face with concurrent reads: 45 pass
+- wz-capi-coop --all-features direct_receive, app_step, face_routers, queryable, listen, group and the modules beside them: 987 pass, 2 fail
+- Both fail on the base 80bebc2ef57 too: a_query_too_long_to_keep_waits_in_the_stream_and_is_answered_in_its_turn, a_query_too_long_to_keep_waits_its_turn_where_routers_rejoin_it
+- wz-mcu-session-acceptor accept: 2 pass
+- clippy -D warnings, rc 0: wz-session-core, wz-runtime-coop, wz-capi-coop and wz-mcu-session-acceptor, default and all features; wz-session-mcu default; one printed form each of wz-runtime-coop and wz-capi-coop
+- wz-session-mcu --all-features does not compile, for the unused variable main carries at network_message.rs:1901
+- Images read ahead of the last commits over main f913658f9bc: nostd +192, pdef +304, api +304, RAM 0; ship not read
+- Not measured: instructions and L1 misses of a message
+'''
+carry = '''
+- 5e of one-read: a row holds its link's mark, and links_tell and ReadyRows go from a step a mark called for
+- 5f of one-read: a step with nothing to do reads one line of the session
+- the images' bytes: nostd 192, pdef 304, api 304, and from 5a pdef 96 and api 144
+- the instructions and L1 misses of a message on the measurement host
+'''
