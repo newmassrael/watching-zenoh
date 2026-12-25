@@ -7534,6 +7534,42 @@
         "build-statement.json lists every capability, so the single-threaded package's names multi-thread with supported false",
         "comments of zenoh-pico's own headers that name threads are upstream's and are carried as they are"
       ]
+    },
+    "Round 7634": {
+      "decision_summary": "A program callback that blocks on a worker of the receive runtime without saying so (a channel, a lock or a sleep of the program's own) no longer stops the links and timers of every other session. tokio 1.54.1 has one worker wait for the input of all tasks, and a worker woken by one event runs its task without waking another to wait in its place, so nobody waited while the callback blocked. A thread that runs no callback looks at the workers every 10 ms while callbacks are called and wakes another worker for one that stays inside one task: the other links wait 20 ms at the most, in place of until something else woke a worker. Two other forms were measured and not taken, since both cost every message: a second wake before each call, and the input waited for on a thread of its own.",
+      "changes_bullets": [
+        "crates/wz-zenoh/src/api/receive_watch.rs is new: the watch, read from the runtime's own park counts and busy times, with no count on the path of a turn.",
+        "crates/wz-zenoh/src/api/handlers/callback.rs: each call of a callback tells the watch, by one load.",
+        "crates/wz-zenoh/src/api/session/coop_engine.rs starts the watch with the first session's turns on a POSIX host; a host that gives no thread refuses the open.",
+        "crates/wz-zenoh/tests/system/files/read_team.rs: two tests of callbacks that block, by events and no time.",
+        "docs/design/tokio-engine-exit.md states what such a callback holds, 20 ms at the most, and while fewer block than the runtime has workers (2 unless ZENOH_RUNTIME names them).",
+        "scripts/lib/nondefault_test_legs.toml runs the watch's unit tests."
+      ],
+      "verification_bullets": [
+        "Red before the fix: without the watch, a link's message beside a blocked callback was unheard in 60 of 60 runs, and the test itself had not ended after 430 s. On the tip the read-team module passed (11 passed, 0 failed) and the watch's unit tests passed (6 passed, 0 failed); three defects put into the watch turned its unit tests red. Two arms in turn, 30 pairs of 30,000 round trips of 8 bytes on one link, on a shared machine: p50 38.34 us without and 38.34 us with the watch, p99 95.61 and 85.14 us, the watched arm the lower p99 in 12 of 30 pairs, so no difference is shown. At rest with one link open the watch's thread woke 0 times in 20 s. Clippy of zenoh passed with every feature and in the cooperative form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A program that needs 0 ms in place of 20 has no switch; what one would cost is written in the design note. A runtime of one worker is not watched, and neither is a program's own runtime under for_driver. Whether zenoh 1.10.2 stops the same way is not measured."
+      ]
+    },
+    "Round 7635": {
+      "decision_summary": "The selftest of the readings of main's landings no longer judges this tree's own register, boards and counted library. Layer C0 asks that of the same program in a leg of its own, `--check`, so the selftest answered it a second time, and the reading of the counted library's sources is what took it past its memory budget on the fleet. The budget stays where it was.",
+      "changes_bullets": [
+        "scripts/lib/perf_landings.py: the selftest keeps to what it makes up, and the committed register is `--check`'s alone"
+      ],
+      "verification_bullets": [
+        "perf_landings.py --selftest passes with 153 arms and holds 50 MB where it held 110 MB on the same machine; --check passes over 9 boards",
+        "the fleet's reading was 129 MB against a budget of 128 MB, in the gates' turn after landing 64b3542ba49f; the new figure there is not read yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
     }
   },
   "inventory_entries": {
