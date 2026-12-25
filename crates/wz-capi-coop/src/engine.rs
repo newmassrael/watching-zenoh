@@ -6862,17 +6862,12 @@ struct OwnIds<'a> {
 }
 
 impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
-    fn admits(&self, id: ExprId) -> bool {
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
         #[cfg(feature = "shared-key-ids")]
-        {
-            self.shared
-                .is_none_or(|ids| ids.next_free_id(id) == Some(id))
+        if let Some(ids) = self.shared {
+            return ids.next_free_id(from);
         }
-        #[cfg(not(feature = "shared-key-ids"))]
-        {
-            let _ = id;
-            true
-        }
+        Some(from)
     }
 }
 
