@@ -696,7 +696,9 @@ fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
             ),
         )
         .expect("the engine has queryables in this build");
-    until("the client's face", || listener.faces_up() == 1);
+    until("the client's queryable heard", || {
+        listener.peers_answering("demo/left/x") == 1
+    });
     let mut opts = remote_get();
     opts.timeout_ms = 300;
     let told: Vec<_> = (0..GETS)
@@ -3748,7 +3750,9 @@ fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row(
 fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let (mut peers, asked) = answering_peers(&endpoint);
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/back/x") == 2
+    });
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
         // The first client's link was taken into the first row.
@@ -3836,7 +3840,9 @@ fn answering_peers(endpoint: &str) -> ([Option<Stepped>; 2], [Arc<AtomicUsize>; 
 fn a_gets_request_goes_to_the_place_that_comes_free_first_while_another_stays_held() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let (_peers, asked) = answering_peers(&endpoint);
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/back/x") == 2
+    });
     let total = || {
         asked
             .iter()
@@ -3909,7 +3915,9 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
     const HELD: Duration = Duration::from_secs(1);
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let (_peers, asked) = answering_peers(&endpoint);
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/back/x") == 2
+    });
     let (spent_us, tries) = std::thread::scope(|scope| {
         let mut asking = None;
         let mut tries = 0;
@@ -3959,7 +3967,21 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
 fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let peer = client(&endpoint, 0xc1);
-    until("the face", || listener.faces_up() == 1);
+    peer.declare_entity_on_wire(
+        "demo/went/**",
+        WireKey::literal(),
+        None,
+        wz_capi_port::ListenerAsk::queryable(
+            Locality::Any,
+            false,
+            false,
+            crate::tests::answering(&peer.0, |_query, _out| {}),
+        ),
+    )
+    .expect("the engine has queryables in this build");
+    until("the peer's queryable heard", || {
+        listener.peers_answering("demo/went/x") == 1
+    });
     // The face at place 0 refuses the get's message at its write and keeps its link.
     listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     let (refused, leg) = ask(&*listener, "demo/went/x", &remote_get(), None);
@@ -4051,7 +4073,9 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
         )
         .expect("the engine has queryables in this build");
     }
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/kept/x") == 2
+    });
     // The link of the face at place 0 refuses the get's message at its write.
     listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     // A deadline past the wait's bound: a leg left owed would keep the get standing past it.
@@ -4119,7 +4143,9 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
         )
         .expect("the engine has queryables in this build");
     }
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/report/x") == 2
+    });
     // The link of the face at place 0 refuses the get's message at its write.
     listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     let reported = super::get::Reported::with_room(4);

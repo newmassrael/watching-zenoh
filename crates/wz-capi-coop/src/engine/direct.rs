@@ -16317,6 +16317,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|records| records.owed_answer.stops())
     }
 
+    /// How many faces' peers told of a queryable a query on `keyexpr` meets: what a test waits for
+    /// before a get that is asked of the peers that may answer it alone (`get-asks-answerers`).
+    #[cfg(all(test, feature = "std", feature = "listen", feature = "queryable"))]
+    pub(crate) fn peers_answering(&self, keyexpr: &str) -> usize {
+        let core = self.lock();
+        core.0
+            .faces
+            .placed()
+            .filter_map(|(at, _)| core.0.faces.face(at))
+            .filter(|face| {
+                let told = face.row.peer.remote_queryables();
+                told.answers_query(keyexpr, false)
+            })
+            .count()
+    }
+
     /// Whether the face at place `at` is owed changes of the declarations its link had no room
     /// for (`DirectFace::owes_told`), read with no lock.
     ///

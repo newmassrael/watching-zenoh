@@ -375,6 +375,9 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
             )
             .expect("the engine has queryables in this build");
         }
+        sim.turns_until("the listener to hear of both queryables", || {
+            listener.peers_answering("demo/g/*") == 2
+        });
         let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
         let ended = Arc::new(Mutex::new(0usize));
         struct End(Arc<Mutex<usize>>);
