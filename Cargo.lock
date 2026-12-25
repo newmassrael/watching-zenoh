@@ -4930,6 +4930,8 @@ dependencies = [
 name = "wz-conformance-run"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
+ "sce-forge-runtime",
  "sce-rust-runtime",
  "wz-conformance-lt",
  "wz-conformance-suite",

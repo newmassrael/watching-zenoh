@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The conformance suite's test cases are documents, and nothing of this tree ran them: SCE's generator does not take them at our pin. The runner now carries the documents itself. It reads the wire codecs, the codecs of the test management protocol, the templates, the components and the configurations as they are committed, refuses what it does not read, and gives a prepared test case's machine to the runner that was there. A test case is written once, so the units SCE generates of the same documents take the place of one module and change no text. The table of the purposes says apart what a purpose lacks to run: the PICS, the upper tester, or a test case.
+'''
+changes = '''
+- crates/wz-conformance-run: run() runs a prepared case to its verdict over the implementation or a record; src/interpreted holds the machine of the documents (codecs, templates, expressions, components)
+- crates/wz-conformance-suite: documents.rs carries every SCE document of the suite and replaces the table of the case documents; the table of purposes answers in three (PICS, upper tester, test case)
+- crates/wz-conformance-run: tests hold that listing and preparing open nothing, that a run stays on the thread that called it, and that a cancel comes from another
+'''
+verification = '''
+- wz-conformance-run lib tests interpreted: 40 passed; catalog: 12 passed; system tests 10 and it tests 3 passed before the merge of main; wz-conformance-suite lib tests upper 13, documents 6, ats 23 passed; clippy of both crates clean
+- each of the six test cases is judged in memory over an implementation whose octets are written by hand: pass where it conforms, and fail for a wrong role, version, sizes, lease, cookie, a wider InitAck taken, an optional extension refused, a mandatory one taken
+- each of those runs, replayed from its record through run(), ends with its verdict
+- not run: the six cases over wz and zenoh-pico over a real link, a build on Windows
+'''
+carry = '''
+- The runner's own machine is to be deleted when SCE's generation of the documents is at our pin; it is one module, crates/wz-conformance-run/src/interpreted
+- The six cases are to be run once each over wz's library and zenoh-pico over a real link, and their records kept for a replay with no implementation
+- SCE's record sink is Send and 'static, while the runner hands its log to a borrowed closure of the calling thread; handing the log as the run goes needs a borrowed sink
+- 19 purposes have no test case yet
+'''
