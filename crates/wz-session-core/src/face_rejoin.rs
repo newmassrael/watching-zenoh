@@ -761,7 +761,6 @@ mod tests {
             (FirstAfterGap::Restart, true),
             (FirstAfterGap::Restart, false),
         ] {
-            let at = format!("{policy:?}, follows {follows}");
             let mut table = Table::<3>::new();
             let cells = table.cells();
             let mut face = Face::new(LentStaging::over(&cells, 2));
@@ -775,7 +774,11 @@ mod tests {
                 ..f
             };
             let open = marked(true, Priority::DEFAULT, frag(true, true, b"ab"));
-            assert_eq!(read(&mut face, open), (STAGED, None), "{at}");
+            assert_eq!(
+                read(&mut face, open),
+                (STAGED, None),
+                "{policy:?}, follows {follows}"
+            );
             let next = FaceFragment {
                 follows,
                 ..marked(true, Priority::DataHigh, frag(true, true, b"cd"))
@@ -786,13 +789,13 @@ mod tests {
                     Rejoined::of(Rejoin::Staged, Some(ReassemblyDropReason::Superseded)),
                     None
                 ),
-                "{at}"
+                "{policy:?}, follows {follows}"
             );
             let last = marked(false, Priority::DataHigh, frag(true, false, b"ef"));
             assert_eq!(
                 read(&mut face, last),
                 (HANDED, Some(b"cdef".to_vec())),
-                "{at}"
+                "{policy:?}, follows {follows}"
             );
         }
     }
