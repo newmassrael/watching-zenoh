@@ -8,16 +8,24 @@
 //! threads' stacks and the allocator's heap can be told apart, and each step's resident set is
 //! read by its cells: the executable's text, data and `.bss`, the libraries, the heap, the thread
 //! stacks and the anonymous blocks. Read with `--ignored --nocapture`.
+//!
+//! An executable of its own, since what it reads is the whole process's: a session another test
+//! holds open would be read with its own.
 
 #![cfg(all(feature = "os-host", feature = "peer", target_os = "linux"))]
 
-use std::ffi::CString;
-use std::time::Duration;
+use std::ffi::{c_void, CString};
 
 use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan_mut};
+use wz_capi_c::session::{
+    info_locators, z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut,
+};
+use wz_capi_c::zid::{
+    z_closure_zid, z_id_t, z_info_peers_zid, z_moved_closure_zid_t, z_owned_closure_zid_t,
+};
+use wz_host_test_support::stall::until;
 
 /// A peer that scouts no multicast group, with `key` stated as `value` over zenoh's default
 /// document, as the parity run's `z_pong` and `z_ping` open theirs.
@@ -50,6 +58,25 @@ fn open_peer(key: &str, value: &str) -> z_owned_session_t {
         );
         session
     }
+}
+
+unsafe extern "C" fn count(_: *const z_id_t, held: *mut c_void) {
+    // SAFETY: the count `peers_of` hands its closure, called within that call alone.
+    unsafe { *held.cast::<usize>() += 1 };
+}
+
+/// How many peers `session` holds a link to.
+fn peers_of(session: &z_owned_session_t) -> usize {
+    let mut held = 0_usize;
+    // SAFETY: the closure is a local handed on by move, called within the call alone, and the
+    // session is live for it.
+    unsafe {
+        let mut closure: z_owned_closure_zid_t = std::mem::zeroed();
+        z_closure_zid(&mut closure, Some(count), None, (&raw mut held).cast());
+        let moved = (&raw mut closure).cast::<z_moved_closure_zid_t>();
+        assert_eq!(z_info_peers_zid(z_session_loan(session), moved), Z_OK);
+    }
+    held
 }
 
 /// Close and drop `session`.
@@ -255,17 +282,19 @@ fn print_mappings() {
 #[test]
 #[ignore = "a measurement: prints what a listening and a dialling peer make resident"]
 fn print_what_a_listening_and_a_dialling_peer_make_resident() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|free| free.local_addr())
-        .expect("the host has a free port")
-        .port();
-    let endpoint = format!(r#"["tcp/127.0.0.1:{port}"]"#);
     report("before any open");
-    let listener = open_peer("listen/endpoints", &endpoint);
+    let listener = open_peer("listen/endpoints", r#"["tcp/127.0.0.1:0"]"#);
+    let bound = until("the listener's port", || {
+        // SAFETY: the session is live for the call.
+        let listens = unsafe { info_locators(z_session_loan(&listener)) };
+        listens.expect("a live session").into_iter().next()
+    });
     report("the listener open");
-    let dialer = open_peer("connect/endpoints", &endpoint);
-    std::thread::sleep(Duration::from_secs(1));
-    report("the dialer open and a second on");
+    let dialer = open_peer("connect/endpoints", &format!("[{bound:?}]"));
+    until("the link at both of its ends", || {
+        peers_of(&listener) == 1 && peers_of(&dialer) == 1
+    });
+    report("the dialer open and linked");
     print_mappings();
     close(dialer);
     close(listener);

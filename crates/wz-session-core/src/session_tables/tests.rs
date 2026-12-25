@@ -11270,6 +11270,49 @@ fn a_planned_fan_pins_the_rows_its_plan_names_and_not_those_declared_between_its
     );
 }
 
+/// A message on a planned key asks the table for the rows its plan names and for no other, however
+/// many the session declared, by the pin of a read and by the tables' own delivery alike. The
+/// CONTROL is the key named by its text, whose walk asks for every row; both ask for the end. Turned
+/// red by a walk that passes a row its plan does not name (`SessionTables::walk_rows` or
+/// `PinReach::reaches` leaving the place where it stood).
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
+#[test]
+fn a_planned_walk_asks_the_table_for_the_rows_its_plan_names_alone() {
+    let mut tables = latched_tables();
+    const ROWS: u32 = 6;
+    for n in 0..ROWS {
+        let key = std::format!("a/{}", n % 3);
+        tables
+            .declare_subscriber(&key, Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    let walked = || crate::session_tables::plans::WALKED.with(core::cell::Cell::get);
+    let plan = KeyPlan::default();
+    let read = tables.read_plan("a/1", &plan);
+    for (mut fan, want, what) in [
+        (PinnedFanOut::new("a/1", None), ROWS as usize + 1, "CONTROL"),
+        (
+            PinnedFanOut::of_peer("a/1", None, read),
+            2 + 1,
+            "the plan's",
+        ),
+    ] {
+        let mut calls = BoundedVec::<_, 4, Static>::new_static();
+        let before = walked();
+        assert!(tables.pin_subscribers(&mut fan, &mut calls), "{what}");
+        assert_eq!(walked() - before, want, "{what}");
+        let mut seen = Vec::new();
+        while let Some(call) = calls.pop() {
+            seen.push(call.call());
+            assert!(!ended(call), "a live row's call marks nothing");
+        }
+        assert_eq!(seen, std::vec![4, 1], "{what}, the last first");
+    }
+    let before = walked();
+    assert_eq!(latched_planned(&mut tables, "a/1", &plan), std::vec![1, 4]);
+    assert_eq!(walked() - before, 2 + 1, "the tables' own delivery");
+}
+
 /// The walk that pins one row at a time reaches the rows a peer's fan-out reaches, in its order: a
 /// row whose locality hears no peer, or whose pattern does not meet the key, is passed. Turned red
 /// by a walk that skips a row, repeats one, or matches by another rule than the fan-out's.
