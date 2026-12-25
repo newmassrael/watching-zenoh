@@ -3200,7 +3200,7 @@ mod tests {
 
     /// A token its caller took ahead is told to the listeners on tokens and to no other plane: its
     /// declaration by its key, its undeclaration by its id, and nothing of a build's listener on
-    /// subscribers. A key past the room is counted as not told while somebody listens, and not
+    /// subscribers. A key past a fixed room is counted as not told while somebody listens, and not
     /// where nobody does, as nothing is told then. Turned red by a token's arm that tells no
     /// listener, or one that asks for a listener the registry does not hold
     /// (`LivelinessRegistry::is_listened_to`).
@@ -3260,11 +3260,15 @@ mod tests {
             fx::declare(fx::decl_token(1, 7, Some("/a")))
         ));
         assert!(!take(&mut f.observer, past()));
-        assert_eq!(f.observer.liveliness.oversize(), 1, "one not told");
-        assert_eq!(
-            *told.lock().unwrap(),
-            [(1, String::new()), (1, "theirs/x/a".to_string())]
-        );
+        // A key past the bound is refused where one is composed in a fixed buffer, and told where the
+        // buffer grows.
+        let refuses = crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+        assert_eq!(f.observer.liveliness.oversize(), u32::from(refuses));
+        let mut expected = std::vec![(1, String::new()), (1, "theirs/x/a".to_string())];
+        if !refuses {
+            expected.push((2, std::format!("theirs/x{long}")));
+        }
+        assert_eq!(*told.lock().unwrap(), expected);
         assert!(f.declared.lock().unwrap().is_empty(), "no subscriber");
     }
 
