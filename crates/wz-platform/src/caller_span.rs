@@ -42,8 +42,10 @@ use core::future::Future;
 /// The span current where a session's work crosses onto another thread or task.
 #[derive(Clone, Debug)]
 pub struct CallerSpan {
+    /// A word, whatever a span holds: it crosses in the body of a thread, whose room is the
+    /// record's (`wz_host_sync::BODY_BYTES`). Nothing where no span is current.
     #[cfg(feature = "tracing-instrument")]
-    span: tracing::Span,
+    span: Option<std::boxed::Box<tracing::Span>>,
 }
 
 impl CallerSpan {
@@ -51,7 +53,9 @@ impl CallerSpan {
     pub fn current() -> Self {
         Self {
             #[cfg(feature = "tracing-instrument")]
-            span: tracing::Span::current(),
+            span: Some(tracing::Span::current())
+                .filter(|span| !span.is_none())
+                .map(std::boxed::Box::new),
         }
     }
 
@@ -59,7 +63,8 @@ impl CallerSpan {
     pub fn carry<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
         #[cfg(feature = "tracing-instrument")]
         {
-            tracing::Instrument::instrument(future, self.span)
+            let span = self.span.map_or_else(tracing::Span::none, |span| *span);
+            tracing::Instrument::instrument(future, span)
         }
         #[cfg(not(feature = "tracing-instrument"))]
         {
@@ -70,7 +75,7 @@ impl CallerSpan {
     /// `f`, run inside this span on the calling thread.
     pub fn in_scope<R>(&self, f: impl FnOnce() -> R) -> R {
         #[cfg(feature = "tracing-instrument")]
-        let _inside = self.span.enter();
+        let _inside = self.span.as_ref().map(|span| span.enter());
         f()
     }
 }

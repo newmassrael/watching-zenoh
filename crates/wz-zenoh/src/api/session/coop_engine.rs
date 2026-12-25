@@ -258,7 +258,10 @@ fn team_on_the_receive_runtime() {
     static DRIVEN: std::sync::Once = std::sync::Once::new();
     DRIVEN.call_once(|| {
         let _ = wz_capi_coop::drive_read_team(|owner| {
-            drop(zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::owner_turns(owner)));
+            // By the runtime's own handle, so in no span: `ZRuntime::spawn` would carry the span of
+            // the session that starts the owners into every other session's turns.
+            let receive: &tokio::runtime::Handle = &zenoh_runtime::ZRuntime::RX;
+            drop(receive.spawn(wz_driver_tokio::owner_turns(owner)));
         });
     });
 }

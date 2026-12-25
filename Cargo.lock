@@ -4703,6 +4703,7 @@ dependencies = [
  "rustls",
  "sce-forge-runtime",
  "tracing",
+ "tracing-subscriber",
  "wz-admin",
  "wz-auth",
  "wz-capi-port",

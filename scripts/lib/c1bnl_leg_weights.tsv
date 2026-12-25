@@ -138,6 +138,7 @@ wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_
 wz-capi-coop:engine::link_sets::target_tests:::d050a176 0  # wz-capi-coop --features <1> engine::push::statements::target_tests::
 wz-capi-coop:engine::owners:::0eda59a7 0  # wz-capi-coop --features <6> engine::owners::
 wz-capi-coop:engine::owners:::171274a2 0  # wz-capi-coop --features <7> engine::owners::
+wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 0  # wz-capi-coop --features <7> engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in
 wz-capi-coop:engine::path_task_admission:::269711be 0  # wz-capi-coop --features <5> engine::path_task_admission::
 wz-capi-coop:engine::path_task_admission:::5d9aa174 0  # wz-capi-coop --features <1> engine::path_task_admission::
 wz-capi-coop:engine::path_task_admission:::714e0762 0  # wz-capi-coop --features <1> engine::path_task_admission::
