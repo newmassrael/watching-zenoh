@@ -2224,26 +2224,6 @@ const _: () = assert!(
         <= core::mem::size_of::<crate::query::RequestAsk<'static>>()
 );
 
-#[cfg(wz_asked_requests)]
-impl<'f> Asked<'f> {
-    /// What `record` asks or says, a Query of it not read yet (`RequestAsk::read_query`), nor what
-    /// a reply says (`ReplyAsk::read_said`).
-    #[inline(always)]
-    fn of(record: &InPlaceRecord<'_, 'f>) -> Self {
-        match record.record {
-            RecordView::Request(read) => Self::Request(crate::query::RequestAsk::envelope(
-                read,
-                record.effective_qos(),
-            )),
-            #[cfg(wz_asked_replies)]
-            RecordView::Response(read) => Self::Reply(crate::reply::ReplyAsk::envelope(read)),
-            #[cfg(wz_asked_replies)]
-            RecordView::ResponseFinal(view) => Self::End(view.clone()),
-            _ => Self::Viewed,
-        }
-    }
-}
-
 /// The memory an [`AskPlace`] leaves its record in, which its host keeps where no frame of a walk
 /// holds it. Whole whatever its bytes are: written by the first record left in it, and by nothing
 /// before.
@@ -2372,27 +2352,44 @@ impl AskPlace {
         };
         self.left = true;
         let left = room.write(LeftAsk {
-            ask: Asked::of(&record),
+            ask: Asked::Viewed,
             record,
             #[cfg(feature = "session-unicast")]
             kept,
         });
-        // Read where they lie, each kind's own arm.
-        let by_view = match (&mut left.ask, record.record) {
-            (Asked::Request(ask), RecordView::Request(read)) => {
-                ask.read_query(read);
-                cfg!(wz_request_publication) && !ask.carries_query()
+        // Each kind written where it lies by an arm of its own, its envelope and then the rest: one
+        // value of every kind would be held here and copied there.
+        let by_view = match record.record {
+            RecordView::Request(read) => {
+                left.ask = Asked::Request(crate::query::RequestAsk::envelope(
+                    read,
+                    record.effective_qos(),
+                ));
+                match &mut left.ask {
+                    Asked::Request(ask) => {
+                        ask.read_query(read);
+                        cfg!(wz_request_publication) && !ask.carries_query()
+                    }
+                    _ => true,
+                }
             }
             #[cfg(wz_asked_replies)]
-            (Asked::Reply(ask), RecordView::Response(read)) => {
-                let said = ask.read_said(read) == Ok(true);
+            RecordView::Response(read) => {
+                left.ask = Asked::Reply(crate::reply::ReplyAsk::envelope(read));
+                let said = match &mut left.ask {
+                    Asked::Reply(ask) => ask.read_said(read) == Ok(true),
+                    _ => false,
+                };
                 if !said {
                     left.ask = Asked::Viewed;
                 }
                 !said
             }
             #[cfg(wz_asked_replies)]
-            (Asked::End(_), _) => false,
+            RecordView::ResponseFinal(view) => {
+                left.ask = Asked::End(view.clone());
+                false
+            }
             _ => true,
         };
         let under_read = !leaves || by_view;
