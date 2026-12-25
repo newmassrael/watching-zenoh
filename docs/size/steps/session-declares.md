@@ -12,7 +12,6 @@ history, a publisher whose matching is watched. The bar is the reference's total
 | SD-2 | the bytes two keys share, compared twice by the relation of two keys | a subscriber, a publisher's matching |
 | SD-3 | a declaration judged twice for the watches of declarations | a history, a subscriber |
 | SD-4 | a filter's verdict and its matching status, a walk each | a publisher's matching |
-| SD-5 | the interest a publisher's filter asks and ends each time | a publisher's matching, both sessions |
 
 Instructions of the session that declares, on main of `57d5640d7da` (M):
 
@@ -49,11 +48,11 @@ news, and the walk may read it too, as before this step.
 **Images.** At `c066e15c18d` over main `2e0bf05d7b8` (M): nostd +0, pdef -64, api +0 and the DLL -96, static RAM +0
 in each.
 
-## 2. SD-5: what a publisher's matching sends
+## 2. What a publisher's matching sends, and that it stays
 
-Design, no code. A matching listener asks nothing of its own: it is a callback on the row of its
-publisher's filter (`declare_filter_matching_listener`), and reads the answer that row holds. The
-bytes are the filter's. It asks its peers for the subscribers on its key as the publisher is declared
+A matching listener asks nothing of its own: it is a callback on the row of its publisher's filter
+(`declare_filter_matching_listener`), and reads the answer that row holds. The two messages of the
+scene are the filter's. It asks its peers for the subscribers on its key as the publisher is declared
 (`put_filter`), and ends that interest as the publisher goes (`end_filter`). The scene declares and
 undeclares the two together, so both are sent each time. The reference sends neither: the figures of its
 second session are those of an empty turn.
@@ -65,15 +64,10 @@ second session are those of an empty turn.
 | declared, the second session: instructions, many / one thread | 4,186 / 3,797 | 880 / 989 |
 | undeclared, the second session: instructions, many / one thread | 3,600 / 3,212 | 880 / 989 |
 
-If neither is sent (E): about 130 lines of cache go from the first session, and all of the second
-session's work. The read of the verdicts stays, about 30 lines.
+**Both messages stay.** zenoh-pico sends them as a client, and the default is to send what it sends. An
+interest left standing past its publisher for the next one to take up would send neither, and is not
+taken for that reason.
 
-One form is on the table: a filter that goes leaves its interest standing, one a session and in the slot
-it had, and the next filter on the same key, plane and links takes it up with the answer it holds. To be
-settled before any code:
-
-- zenoh-pico ends the interest each time as a client, so a build that is to send what it sends cannot
-  leave one standing unasked;
-- whether a listener on a filter that took one up is told the standing answer at once, as one on a filter
-  answered in the usual way is;
-- the first declaration on a key asks as before.
+So these cells are narrowed by what is done around the messages: in the first session the walks of SD-4
+and the send, in the second the receive of `docs/size/steps/decl-receive.md`. The second session cannot
+reach an empty turn while it takes in a message.
