@@ -38,6 +38,8 @@
 //! wz's crate of zenoh's Rust API states its build by the features it is built with
 //! ([`Statement::of_rust_build`]), and is answered by rows of the same file.
 //!
+//! What verdict each library is expected to have of each test case is [`expected`].
+//!
 //! What each upper tester answers to each request is `upper-testers.toml`, and [`upper`] counts
 //! from it which test case can run above which library.
 //!
@@ -50,6 +52,7 @@ mod answer;
 pub mod ats;
 mod check;
 pub mod documents;
+pub mod expected;
 pub mod names;
 pub mod programs;
 mod revision;
