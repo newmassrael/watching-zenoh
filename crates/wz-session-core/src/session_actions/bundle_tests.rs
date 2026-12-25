@@ -8171,6 +8171,93 @@ mod staged_replies {
         }
     }
 
+    /// A reply of a buffer of shared memory is counted once on the handoff of the link it leaves on,
+    /// in the band of its own QoS, since the peer lowers that counter for each slice it maps; one that
+    /// does not leave is given back. The CONTROL is a reply of bytes, which opens no transaction. Turned
+    /// red by a `send_response_admitted` that opens none for the reply: the peer lowers a counter that
+    /// never counted it, and the chunk is kept confirmed by nobody while it travels.
+    #[cfg(all(
+        feature = "session-extshm",
+        feature = "query-queryable",
+        feature = "codec-frame",
+        feature = "pubsub-encoding"
+    ))]
+    #[test]
+    fn a_shared_memory_reply_is_counted_on_the_link_it_leaves_on() {
+        use crate::extshm::send_test_support::FakeSendBuffer;
+        use crate::extshm::{ShmSendHandle, ShmTxHandoff, ShmTxTransaction, SHM_PRIORITY_BANDS};
+        use alloc::boxed::Box;
+        use alloc::vec::Vec;
+
+        /// Each transaction opened on the handoff: its band, the slices declared in it, and
+        /// whether it was committed.
+        type Opened = Arc<wz_host_sync::Mutex<Vec<(usize, usize, bool)>>>;
+
+        struct Counted(Opened);
+        struct One(Opened, usize);
+
+        impl ShmTxHandoff for Counted {
+            fn counters(&self) -> [u16; SHM_PRIORITY_BANDS] {
+                [0; SHM_PRIORITY_BANDS]
+            }
+            fn begin(&self, band: usize) -> Box<dyn ShmTxTransaction> {
+                let mut opened = self.0.lock();
+                opened.push((band, 0, false));
+                Box::new(One(self.0.clone(), opened.len() - 1))
+            }
+        }
+
+        impl ShmTxTransaction for One {
+            fn on_tx(&mut self, _descriptor: &[u8]) {
+                self.0.lock()[self.1].1 += 1;
+            }
+            fn commit(self: Box<Self>) {
+                self.0.lock()[self.1].2 = true;
+            }
+        }
+
+        let (buffer, _reservations) = FakeSendBuffer::new(b"hello shm!!");
+        let handle = ShmSendHandle::new(buffer);
+        let shared = |qos| ReplyParts {
+            qos,
+            kind: PartsKind::Reply {
+                body: PartsBody::Shared(&handle),
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+            ..staged("demo/asked", None)
+        };
+        let opened = Opened::default();
+        let (actions, _link) = established_bundle();
+        let (unopened, _unopened_link) = super::bundle();
+        for actions in [&actions, &unopened] {
+            actions.set_shm_offer(true);
+            actions.negotiate_shm_against_peer(true);
+            let counted: Arc<dyn ShmTxHandoff> = Arc::new(Counted(opened.clone()));
+            assert!(actions.link.tx.replace_shm_handoff(Some(counted)).is_none());
+        }
+
+        actions.send_reply_parts(&staged("demo/asked", None));
+        assert!(
+            opened.lock().is_empty(),
+            "CONTROL: a reply of bytes names no slice"
+        );
+        let background = QosLevel::DEFAULT.with_priority(crate::qos::Priority::Background);
+        actions.send_reply_parts(&shared(QosLevel::DEFAULT));
+        actions.send_reply_parts(&shared(background));
+        // A link that is not established sends no reply.
+        unopened.send_reply_parts(&shared(QosLevel::DEFAULT));
+        let data = crate::qos::Priority::DEFAULT.wire_byte() as usize;
+        let behind = crate::qos::Priority::Background.wire_byte() as usize;
+        assert_eq!(
+            *opened.lock(),
+            [(data, 1, true), (behind, 1, true), (data, 1, false)],
+            "one slice each, in the reply's own band, kept only for a reply that left"
+        );
+    }
+
     /// A build that writes no Err counts a reply whose own bytes the codec refuses and sends
     /// nothing of it.
     ///

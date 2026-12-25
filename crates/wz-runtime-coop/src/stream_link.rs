@@ -4716,8 +4716,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // link no row lent a word promises room it does not hold.
     #[cfg(wz_room_promises)]
     pub(crate) fn lend_promises(&self, word: wz_session_core::promise_word::PromiseLend) {
-        // A datagram link's promises are trivial: it counts none.
-        if self.datagram().is_none() {
+        // A datagram link counts promises only where it may keep frames in its ring.
+        if cfg!(feature = "fragment-pacing") || self.datagram().is_none() {
             self.tx.lend_promises(word);
         }
     }
@@ -4738,10 +4738,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         frames: usize,
     ) -> Option<RoomPermit> {
-        // A datagram socket takes each datagram whole at its send, a driver with no queue, whose
-        // promise is the trivial one.
-        if self.datagram().is_some() {
-            return Some(RoomPermit::trivial());
+        if let Some(peer) = self.datagram() {
+            return self.promise_datagrams(peer, priority, frames);
         }
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
@@ -4774,7 +4772,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(always)]
     pub(crate) fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
         if self.datagram().is_some() {
-            return self.lend_datagram(want, priority);
+            return self.lend_datagram_unpromised(want, priority);
         }
         #[cfg(wz_room_promises)]
         {
@@ -4787,11 +4785,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // A frame whose room its sender holds a promise of (`Self::try_reserve_rooms_for`) is lent the
-    // room the promise holds, asking it of no one.
+    // room the promise holds, asking it of no one. A datagram's socket is told to hold the send,
+    // since the message it is of cannot be taken back once its other links were sent it.
     #[cfg(wz_room_promises)]
     #[inline(never)]
     pub(crate) fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<TxLent> {
         if self.datagram().is_some() {
+            #[cfg(feature = "app-link")]
+            self.datagram_socket().hold_next_send();
             return self.lend_datagram(want, priority);
         }
         self.lend_in(want, TxLane::of(priority))

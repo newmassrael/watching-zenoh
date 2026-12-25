@@ -212,6 +212,45 @@ fn a_put_by_a_shared_id_reaches_a_session_that_holds_the_dictionary() {
     });
 }
 
+/// A put that names a key by the dictionary's id in the receiver's space, as a peer of one
+/// dictionary may, is heard on a face the session took off its port. The CONTROL is the same put to
+/// a session with no dictionary, which declared the id to nobody and hears the literal put after it
+/// alone. Turned red by an id of the receiver's space read in the session's own declarations and
+/// not in its dictionary.
+#[test]
+#[cfg(feature = "push")]
+fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
+    each_seed(|seed| {
+        for (ids, form, expected) in [
+            (
+                Some(dictionary()),
+                KeyWireForm::Shared,
+                &["lab/rig/alpha", "lab/mark"][..],
+            ),
+            (None, KeyWireForm::Declared, &["lab/mark"]),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener(&sim, ids, form);
+            let heard = hear(&listener, "lab/**", WireKey::literal());
+            let at = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("a TCP endpoint the world bound");
+            let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+            sim.turns_until("the listener to hold the peer's face", || {
+                listener.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            peer.send(Command::PushReceiverAlias(41, b"one"));
+            peer.push("lab/mark", b"mark");
+            sim.turns_until("the listener to hear the literal put", || {
+                heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+            });
+            assert_eq!(*heard.lock().unwrap(), expected);
+        }
+    });
+}
+
 #[test]
 #[cfg(feature = "push")]
 fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {

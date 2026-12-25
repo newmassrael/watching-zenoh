@@ -46,8 +46,8 @@ use crate::reliability::Reliability;
 use crate::sample::QosLevel;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
-    resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt, KeyexprOut,
-    KeyexprPastBound, KeyexprRow, ViewedParts,
+    planned_row_of, resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt,
+    KeyexprOut, KeyexprPastBound, KeyexprRow, ViewedParts,
 };
 
 /// Why a Push read in place is delivered through its owned projection instead.
@@ -204,22 +204,27 @@ fn sample_of<'s, E>(
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
 /// set's key handle.
 impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
-    /// The key `parts` name on the peer's link, as [`Self::lend_in_place_apart`] reads a Push's, into
-    /// `key` wherever it does not lie in the frame, with its delivery plan in `plan`: for a reader that
-    /// knows the rest of the Push by its bytes ([`super::RepeatedPush::renamed_by`]). `None` for a key
-    /// no delivery is made of, or one past the row it is composed in, which the read of the whole Push
-    /// drops or counts.
-    pub fn key_in_place<'r, L: LocalSubscribers>(
+    /// The key `parts` name on the peer's link, as [`Self::lend_in_place_apart`] reads a Push's, told to
+    /// `told` where it lies, with its delivery plan in `plan`: for a reader that knows the rest of the
+    /// Push by its bytes ([`super::RepeatedPush::renamed_by`]) and keeps the key itself. What `told`
+    /// answers; `None`, told nothing, for a key no delivery is made of, or one past the row it is composed
+    /// in, which the read of the whole Push drops or counts.
+    pub fn key_in_place<L: LocalSubscribers, R>(
         &self,
         subs: &L,
-        parts: &ViewedParts<'r>,
-        key: &'r mut KeyexprRow,
+        parts: &ViewedParts<'_>,
         plan: &mut Option<crate::session_tables::Planned>,
-    ) -> Option<&'r str> {
+        told: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
         let (table, keys) = self.shared().parts();
-        SubscriberPeer::key_apart(&table.naming, keys, subs, parts, 0, key, plan)
-            .ok()
-            .flatten()
+        let spaces = table.naming.spaces(keys).from_sender(0);
+        if let Some((key, kept)) = planned_row_of(parts, &spaces) {
+            *plan = kept.and_then(|kept| subs.read_plan(key, kept));
+            return Some(told(key));
+        }
+        let mut row = KeyexprRow::new_static();
+        let key = SubscriberPeer::key_apart(&table.naming, keys, subs, parts, 0, &mut row, plan);
+        key.ok().flatten().map(told)
     }
 
     /// Lend a Push the in-place receive path read: the sample its subscribers are handed, over the
