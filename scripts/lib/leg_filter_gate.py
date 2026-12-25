@@ -23,8 +23,10 @@ The legs are those of the non-default table (`scripts/lib/nondefault_test_legs.t
 or `--test-target=` filter selects the tests of that file or target, no filter those of the package) and
 every `_runci_guarded_test` call of `scripts/run-ci.sh` whose `cargo test` names its package and a
 filter in literal words: the words before `--` that are no option's value, and those after it.
-A word the shell computes (`$features`, an array) is not read, and the count of such filters is
-printed. The tests are read from the sources (`rust_tests`, over `lane_graph`'s tokens of a Rust text): from each root of the
+A call is read as the lanes' digest reads a lane's text (`lane_digest`): a loop over the lane forms a
+set of `FORM_TABLES` holds is a call for each form, a variable its function gives one plain value is
+that value, and `WZ_TEST_ARGS` is the file of the `wz_test_args` before it. Any other word the shell
+computes is not read: the count of such filters is printed, and a leg with one is taken to run no test. The tests are read from the sources (`rust_tests`, over `lane_graph`'s tokens of a Rust text): from each root of the
 targets the leg selects (all of the package's when its words select none this reader reads), every
 module its `mod` items load, and in each the functions a test attribute marks. A filter selects
 a test when libtest would: the test's path holds it (equals it under `--exact`). An identifier a macro invoked where an item
@@ -39,8 +41,9 @@ packages its build reaches turn on of its package (`lane_graph.feature_sets`, wh
 than cargo). A test whose needs those features do not meet is in no build of the leg.
 
 A filter that names nothing of the targets its leg selects is a finding, with the leg and the
-filter, and so is one whose every test is out of the leg's build, with what the nearest of them asks.
-What this does not see: a `cfg` that asks for no feature (`not(..)`, a build script's, the target's)
+filter, and so is one whose every test is out of the leg's build, with what the nearest of them asks
+(`!room`, a feature the build is to be without); of a call in a loop, where that is so in every form.
+What this does not see: a `cfg` that asks for no feature (a build script's, the target's)
 and leaves the named test out (the judge reads that when the leg runs), a leg whose build does not
 compile, and a test a macro names by an identifier it computes. A leg whose features the shell
 computes, or whose package no workspace of the tree reads, is read without them and counted.
@@ -56,9 +59,14 @@ table whose build meets them, and is not one that leg hands off, or is a row of 
 `SKIPS`. The `cfg`s of the target are read here as the legs'
 hosts answer them (`_host_needs`), so a test of another system asks for no leg.
 
+A test of a build WITHOUT a feature (`not(feature = ..)`) is one of them where the default build has
+the feature or lacks another the test asks for: the census lists none of these, since its two builds
+are the default and every feature, so a leg or a lane that leaves the feature off is all that runs it.
+
 The census stays the judge of what this cannot read, and this never says more is run than it can
-show: a `not(feature = ..)` or a `cfg` a build script answers is taken as met, a leg's features are
-never read narrower than cargo's, and a test a macro makes under a name of its own is not read.
+show: a `cfg` a build script answers is taken as met, a leg's features are never read narrower than
+cargo's, so a feature one may turn on is not shown to be off, and a test a macro makes under a name
+of its own is not read.
 
 ## Who answers for one
 
@@ -101,6 +109,7 @@ from typing import Callable, Iterable, NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import jobs as wz_jobs  # noqa: E402 -- after the path insert
+import lane_digest  # noqa: E402
 import lane_graph  # noqa: E402
 import row_table  # noqa: E402
 import tool_memory  # noqa: E402
@@ -132,6 +141,8 @@ OWED_HEADER = ("# The tests a feature build alone compiles that no leg runs, eac
                "# feature on has it.")
 #: This module's text, which a commit that has the owed table's rule names the table in.
 SELF = "scripts/lib/leg_filter_gate.py"
+#: The tables a lane's feature lists are written in, which `_runci_forms_into` and `_runci_form_of` read.
+FORM_TABLES = ("scripts/lib/lane_forms.toml", "scripts/lib/lane_forms_derived.toml")
 #: Where the packages a leg tests are: the workspace the legs' cargo runs in. Its Rust sources and
 #: manifests are what this gate reads (`decl` of Layer C0s in `scripts/lib/lanes.toml`).
 CRATES = "crates"
@@ -231,11 +242,18 @@ def _host_needs(pred: list, holds: bool = True) -> lane_graph.Needs:
     return tuple(sorted({alt for part in parts for alt in part}))
 
 
-def _asked(asks: lane_graph.Needs) -> lane_graph.Needs:
-    """What `asks` names of the package's features that a build is to have: the builds without one,
-    and a feature a target asks of a dependency (`base/room`), are not told apart."""
-    return tuple(sorted({tuple(f for f in alt if not f.startswith(_WITHOUT) and "/" not in f) for alt in asks
-                         if not any(_WITHOUT + f in alt for f in alt)}))
+def _has(asks: lane_graph.Needs, features: frozenset[str]) -> bool:
+    """Whether a build whose package may have `features` on is shown to hold what `asks` is asked of: every
+    feature of one alternative on, and none it is to be without. `features` may name one the build leaves
+    off, so a build may hold what this does not show. A feature a target asks of a dependency (`base/room`)
+    is not read."""
+    return any(all(f[len(_WITHOUT):] not in features if f.startswith(_WITHOUT) else "/" in f or f in features
+                   for f in alt) for alt in asks)
+
+
+def _in_some_build(asks: lane_graph.Needs) -> bool:
+    """Whether some alternative of `asks` does not ask for one feature both on and off."""
+    return any(not any(_WITHOUT + f in alt for f in alt) for alt in asks)
 
 
 def _in_every_feature(asks: lane_graph.Needs) -> bool:
@@ -459,6 +477,10 @@ class Leg(NamedTuple):
     handed: frozenset[str]
     #: the features its build names and whether it builds the default set; None where they are not read
     asks: tuple[frozenset[str], bool] | None
+    #: the words of the tests it skips
+    skips: tuple[str, ...] = ()
+    #: whether a filter of it is computed, so that which tests it runs is not read
+    computed: bool = False
 
 
 def package_dirs(tree) -> dict[str, list[str]]:
@@ -603,9 +625,7 @@ def table_legs(tree, dirs: dict[str, list[str]]) -> list[Leg]:
         if eq and kind == "--test-target":
             targets, filt = frozenset({f"test:{name}"}), ""
         elif eq and kind == "--test":
-            alone = any(posixpath.join(d, f"tests/{name}.rs") in tree.entries for d in dirs.get(leg.package, ()))
-            targets = frozenset({f"root:tests/{name}.rs" if alone else "tests"})
-            filt = "" if alone else f"files::{name}::"
+            targets, filt = _of_file(tree, dirs, leg.package, name)
         asks = (frozenset(t for t in leg.tokens if t != "-default" and not t.startswith("@")),
                 "-default" not in leg.tokens)
         out.append(Leg(f"{LEGS_TABLE} leg {leg.name}", leg.package, targets, (filt,), False,
@@ -626,51 +646,117 @@ def _commands(text: str) -> Iterable[tuple[int, str]]:
         i += 1
 
 
-def guarded_legs(tree) -> tuple[list[Leg], int]:
-    """The legs of run-ci.sh's `_runci_guarded_test` calls whose package is a literal word, and the
-    number of filters this reader cannot read (a computed word, or a call whose package is)."""
+#: The command that runs one test call under the lanes' judge, and that word with the line it stands on.
+_GUARDED = "_runci_guarded_test"
+_CALL = re.compile(re.escape(_GUARDED) + r":(\d+) ")
+#: The statement that writes a test file's target and filter (`wz_test_args`, scripts/lib/test_target.sh),
+#: the word a call names them by, and the variable that holds what the paths of the file's tests start with.
+_TEST_FILE = "wz_test_args"
+_TEST_FILE_WORD = "${WZ_TEST_ARGS[@]}"
+_TEST_FILE_PREFIX = "WZ_TEST_PREFIX"
+#: A shell function's first line and its last, as run-ci.sh writes them.
+_FUNCTION = re.compile(r"(?:function )?[A-Za-z_][\w-]*\(\) \{")
+_FUNCTION_END = "}"
+
+
+def _words(command: str) -> list[str] | None:
+    """The words of the first command of a shell text, up to a redirection; None where they are not read."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+    lexer.whitespace_split = True
+    words: list[str] = []
+    try:
+        # What stands after the command may not read as words of its own: the quote that closes the
+        # substitution the command is in opens one there.
+        for word in lexer:
+            if word in _ENDS or _REDIRECT.match(word):
+                break
+            words.append(word)
+    except ValueError:
+        return None
+    return words
+
+
+def _functions(text: str) -> Iterable[str]:
+    """The functions of a shell text, and what stands between them, each a text of its commands: a
+    continuation joined, no comment, and each test call with the line it stands on (`_CALL`)."""
+    held: list[str] = []
+    for line_no, line in _commands(text):
+        if line.lstrip().startswith("#"):
+            continue
+        if _FUNCTION.match(line) and held:
+            yield "\n".join(held)
+            held = []
+        held.append(line.replace(f"{_GUARDED} ", f"{_GUARDED}:{line_no} ", 1))
+        if line == _FUNCTION_END:
+            yield "\n".join(held)
+            held = []
+    yield "\n".join(held)
+
+
+def guarded_legs(tree, dirs: dict[str, list[str]]) -> tuple[list[Leg], int]:
+    """The legs of run-ci.sh's `_runci_guarded_test` calls whose package is a literal word, a package's
+    directories in `dirs`, and the number of filters this reader cannot read (a computed word, or a call
+    whose package is). A call in a loop over the lane forms a set of `FORM_TABLES` holds is a leg for each
+    form, a variable its function gives one plain value is that value, and `WZ_TEST_ARGS` is the file of the
+    last `wz_test_args` before it, as the lanes' digest reads them (`lane_digest`)."""
     out: list[Leg] = []
     unread = 0
-    for line_no, line in _commands(tree.text(RUNCI) or ""):
-        at = line.find("_runci_guarded_test ")
-        if at < 0 or line.lstrip().startswith("#"):
+    tables = [text for text in map(tree.text, FORM_TABLES) if text is not None]
+    for function in _functions(tree.text(RUNCI) or ""):
+        if f"{_GUARDED}:" not in function:
             continue
-        try:
-            lexer = shlex.shlex(line[at:], posix=True, punctuation_chars=";&|()")
-            lexer.whitespace_split = True
-            words = list(lexer)
-        except ValueError:
-            unread += 1
-            continue
-        words = words[1:]
-        for k, w in enumerate(words):
-            if w in _ENDS or _REDIRECT.match(w):
-                words = words[:k]
-                break
-        if not words:
-            continue
-        label, words = words[0], words[1:]
-        try:
-            c = next(k for k in range(len(words) - 1) if words[k] == "cargo" and words[k + 1] == "test")
-        except StopIteration:
-            continue
-        leg = _read_call(f"{RUNCI}:{line_no} ({label})", words[c + 2:])
-        if leg is None:
-            unread += 1
-        else:
-            out.append(leg)
-            unread += sum(1 for w in leg.filters if "$" in w)
-    return [leg._replace(filters=tuple(f for f in leg.filters if "$" not in f)) for leg in out], unread
+        function = lane_digest.declared_form_values(lane_digest.declared_forms(function, tables), tables)
+        given = dict(lane_digest.text_constants(function))
+        test_file: list[str] | None = None
+        for line in function.split("\n"):
+            at = line.find(f"{_TEST_FILE} ")
+            if at >= 0 and not line[:at].strip():
+                said = [lane_digest._expand(w, given) for w in (_words(line) or ())[1:]]
+                test_file = said if 2 <= len(said) <= 3 and not any("$" in w for w in said) else None
+                given.pop(_TEST_FILE_PREFIX, None)
+                if test_file is not None:
+                    given[_TEST_FILE_PREFIX] = _of_file(tree, dirs, *test_file[:2])[1]
+                continue
+            call = _CALL.search(line)
+            if call is None:
+                continue
+            words = _words(line[call.start():])
+            if words is None:
+                unread += 1
+                continue
+            words = [lane_digest._expand(w, given) for w in words[1:]]
+            c = next((k for k in range(1, len(words) - 1) if words[k:k + 2] == ["cargo", "test"]), None)
+            if c is None:
+                continue
+            leg = _read_call(tree, dirs, f"{RUNCI}:{call.group(1)} ({words[0]})", words[c + 2:], test_file)
+            if leg is None:
+                unread += 1
+            else:
+                out.append(leg)
+                unread += sum(1 for w in leg.filters if "$" in w)
+    return [leg._replace(filters=tuple(f for f in leg.filters if "$" not in f), computed=any("$" in f for f in leg.filters))
+            for leg in out], unread
 
 
-def _read_call(where: str, args: list[str]) -> Leg | None:
-    """The leg a `cargo test` call's arguments make; None when its package is no literal word."""
+def _of_file(tree, dirs: dict[str, list[str]], package: str, name: str) -> tuple[frozenset[str], str]:
+    """The target that holds the test file `name` of `package` and what the paths of its tests start with:
+    a target of its own, or a module of a merged one (`scripts/lib/test_target.sh`)."""
+    if any(posixpath.join(d, f"tests/{name}.rs") in tree.entries for d in dirs.get(package, ())):
+        return frozenset({f"root:tests/{name}.rs"}), ""
+    return frozenset({"tests"}), f"files::{name}::"
+
+
+def _read_call(tree, dirs: dict[str, list[str]], where: str, args: list[str], test_file: list[str] | None) -> Leg | None:
+    """The leg a `cargo test` call's arguments make, `test_file` the words `wz_test_args` was given before it;
+    None when its package is no literal word."""
     package: str | None = None
     targets: set[str] = set()
     filters: list[str] = []
+    skips: list[str] = []
     features: set[str] = set()
     default = read = True
     exact = False
+    of_file = ""
     i = 0
     after = False
     while i < len(args):
@@ -687,32 +773,49 @@ def _read_call(where: str, args: list[str]) -> Leg | None:
                     package = value
                 elif flag in ("--features", "-F"):
                     features.update(value.replace(",", " ").split())
+                    read = read and "$" not in value
                 elif flag in ("--test", "--bin", "--example", "--bench"):
                     targets.add(f"{flag[2:]}:{value}")
+                    read = read and "$" not in value
+            elif w == _TEST_FILE_WORD and test_file is not None:
+                at, inside = _of_file(tree, dirs, *test_file[:2])
+                targets |= at
+                of_file = inside + "".join(test_file[2:])
+                filters.extend([of_file] if of_file else [])
             elif w in ("--lib", "--bins", "--tests", "--examples", "--benches"):
                 targets.add(w[2:])
             elif w == "--no-default-features":
                 default = False
             elif w == "--all-targets" or "$" in w and w.startswith("-") or "WZ_TEST_ARGS" in w:
                 targets.add("*")
+                read = read and "$" not in w
+            elif w == "--all-features":
+                read = False
             elif not w.startswith("-"):
                 filters.append(w)
+                read = read and "$" not in w
         else:
-            flag, eq, _ = w.partition("=")
+            flag, eq, value = w.partition("=")
             if flag in _LIBTEST_VALUES:
+                value = value if eq else args[i + 1] if i + 1 < len(args) else ""
                 i += 0 if eq else 1
+                if flag == "--skip":
+                    skips.append(value)
             elif w == "--exact":
                 exact = True
             elif not w.startswith("-"):
                 filters.append(w)
         i += 1
-    # A word the shell computes may name a feature, and every feature is named by no word.
-    read = not any("$" in w or w == "--all-features" for w in args[:args.index("--") if "--" in args else None])
+    # The path of a file's module is no test's whole name, so it selects none beside the names of a call that
+    # asks for them exactly.
+    if exact and len(filters) > 1:
+        filters = [f for f in filters if f != of_file or not f.endswith("::")]
+    # A word the shell computes may name a feature or a target, and every feature is named by no word.
     asks = (frozenset(features), default) if read else None
     if package is None or "$" in package:
         return None
     return Leg(where, package, None if not targets or "*" in targets else frozenset(targets), tuple(filters), exact,
-               frozenset(), asks)
+               frozenset(), asks, tuple(skips))
 
 
 class Built:
@@ -802,7 +905,7 @@ def _package_names(tree, dirs: list[str], targets: frozenset[str] | None, texts:
 
 def _selects(leg: Leg, test: str) -> bool:
     """Whether `leg` runs `test`, where its build has it."""
-    if test in leg.handed:
+    if test in leg.handed or leg.computed or any(s in test for s in leg.skips):
         return False
     return not leg.filters or any(f == test if leg.exact else f in test for f in leg.filters)
 
@@ -831,7 +934,7 @@ def unclaimed(tree, dirs: dict[str, list[str]], table: list[Leg], calls: list[Le
         if package not in dirs or default is None or not (only is None or package in only):
             continue
         tests = {(t, asks) for t, asks in _package_names(tree, dirs[package], TESTED, texts).tests
-                 if _asked(asks) and not lane_graph._needs_met(_asked(asks), default)}
+                 if _in_some_build(asks) and not _has(asks, default)}
         gated += len({t for t, _ in tests})
         listed = {(t, asks) for t, asks in tests if package not in apart and _in_every_feature(asks)}
         ran = [(leg, False) for leg in by_package.get(package, ())] + [(leg, True) for leg in lanes.get(package, ())]
@@ -844,7 +947,7 @@ def unclaimed(tree, dirs: dict[str, list[str]], table: list[Leg], calls: list[Le
             if lane:
                 here = here - listed
             tests -= {(t, asks) for t, asks in here if _selects(leg, t)
-                      and (features is None or lane_graph._needs_met(_asked(asks), features))}
+                      and (features is None or _has(asks, features))}
         for test, asks in sorted(tests):
             if (package, test) not in excused:
                 out.setdefault((package, test), ", ".join(min(asks, key=lambda alt: (len(alt), alt))))
@@ -909,9 +1012,9 @@ def moved_packages(base, tip) -> frozenset[str] | None:
            if any(p.startswith(d + "/") and p.endswith(".rs") for p in paths)}
     if LEGS_TABLE in paths:
         out |= {leg.package for leg in set(table_legs(base, at)) ^ set(table_legs(tip, at))}
-    if RUNCI in paths:
+    if paths & {RUNCI, *FORM_TABLES}:
         # A call that only moved in the script is the call it was.
-        calls = [{leg._replace(where="") for leg in guarded_legs(tree)[0]} for tree in (base, tip)]
+        calls = [{leg._replace(where="") for leg in guarded_legs(tree, at)[0]} for tree in (base, tip)]
         out |= {leg.package for leg in calls[0] ^ calls[1]}
     if CENSUS in paths:
         out |= {package for package, _ in skipped(base) ^ skipped(tip)}
@@ -923,9 +1026,13 @@ def moved_packages(base, tip) -> frozenset[str] | None:
 def findings(tree, only: frozenset[str] | None = None, run: Run = in_turn) -> Verdict:
     """The verdict of `tree`, of the packages `only` names where it names any, its parts read by `run`."""
     dirs = package_dirs(tree)
-    guarded, unread = guarded_legs(tree)
+    guarded, unread = guarded_legs(tree, dirs)
     built = Built(tree)
     out: list[str] = []
+    # What is wrong of each filter by the call it is of, and the filters of a call one of its builds holds a
+    # test for: a lane may pass over a form of a loop, so a call selects nothing where it does in no form.
+    empty: dict[tuple[str, int], str] = {}
+    held: set[tuple[str, int]] = set()
     read = unbuilt = 0
     names: dict[tuple[str, frozenset[str] | None], Names] = {}
     texts = Texts()
@@ -946,23 +1053,27 @@ def findings(tree, only: frozenset[str] | None = None, run: Run = in_turn) -> Ve
             names[key] = _package_names(tree, dirs[leg.package], leg.targets, texts)
         features = built.features(leg)
         unbuilt += features is None
-        for filt in leg.filters:
+        place = _CALL_LINE.match(leg.where)
+        for nth, filt in enumerate(leg.filters):
             read += 1
+            at = (place.group(0) if place else leg.where, nth)
             selected = set(names[key].selected(filt, leg.exact))
-            if any(features is None or lane_graph._needs_met(_asked(asks), features) for asks in selected):
+            if any(features is None or _has(asks, features) for asks in selected):
+                held.add(at)
                 continue
             how = "exactly " if leg.exact else ""
             of = "every target" if leg.targets is None else ", ".join(sorted(leg.targets))
             if not selected:
-                out.append(f"{leg.where}: the filter {filt!r} {how}names no test or module of {leg.package} "
-                           f"({of}): the leg would list no test")
+                empty.setdefault(at, f"{leg.where}: the filter {filt!r} {how}names no test or module of {leg.package} "
+                                     f"({of}): the leg would list no test")
                 continue
             # `cfg(any())` is met by no build, so it has no nearest set.
-            missing = min((sorted(set(alt) - features) for asks in selected for alt in asks),
+            missing = min((sorted(f for f in alt if not _has(((f,),), features)) for asks in selected for alt in asks),
                           key=lambda lacks: (len(lacks), lacks), default=["what no build has"])
-            out.append(f"{leg.where}: every test of {leg.package} ({of}) the filter {filt!r} {how}names is behind "
-                       f"a feature the leg does not build (the nearest asks {', '.join(missing)}): the leg would "
-                       "list no test")
+            empty.setdefault(at, f"{leg.where}: every test of {leg.package} ({of}) the filter {filt!r} {how}names is "
+                                 f"behind a feature the leg does not build (the nearest asks {', '.join(missing)}): the "
+                                 "leg would list no test")
+    out.extend(said for at, said in empty.items() if at not in held)
     left, gated = unclaimed(tree, dirs, table, guarded, built, names, texts, only)
     return Verdict(out, read, unread, unbuilt, left, gated, frozenset(texts.reached))
 
@@ -1255,7 +1366,7 @@ def selftest() -> int:
     expect("a leg claims what it selects in its build and nothing else",
            (left(["gate|hook|room|"]), left(["gate|hook|room|tests::", "gate|hook|room|--test=held", "gate|hook|push|apart::"]),
             left(["gate|hook|room,put||tests::split::a"]))
-           == ([turned], [turned, without], [("gate", "tests::split::a", "room")]),
+           == ([turned], [turned, without], [without, ("gate", "tests::split::a", "room")]),
            (left(["gate|hook|room|"]), left(["gate|hook|room|tests::", "gate|hook|room|--test=held", "gate|hook|push|apart::"]),
             left(["gate|hook|room,put||tests::split::a"])))
     call = '    _runci_guarded_test "a" cargo test -p gate --features {} --lib\n'
@@ -1265,8 +1376,56 @@ def selftest() -> int:
            (left([], call.format("room")), left([], call.format('"$f"'))) == (sorted([*room, turned]), left([])),
            (left([], call.format("room")), left([], call.format('"$f"'))))
     expect("a package with no build of every feature may be a lane's whole",
-           left([], call.format("room,put"), {FEATURES: 'excluded="gate"\n'}) == [("gate", "a", "room")],
+           left([], call.format("room,put"), {FEATURES: 'excluded="gate"\n'}) == [("gate", "a", "room"), without],
            left([], call.format("room,put"), {FEATURES: 'excluded="gate"\n'}))
+    # A test of a build without a feature: `push` is in the default set, so no default build has it.
+    off = {"crates/gate/src/apart.rs": ('#[cfg(all(test, not(feature = "push")))]\nmod off {\n    #[test]\n    fn a() {}\n}\n'
+                                        '#[cfg(all(feature = "push", not(feature = "push")))]\n#[test]\nfn never() {}\n')}
+    quiet = ("gate", "apart::off::a", "!push")
+    # Red if a build that has the feature is taken to hold the test, if one without is not, or if a test no
+    # build has is asked for a leg.
+    expect("a test of a build without a feature is owed a leg that leaves it off",
+           ([at for at in left(["gate|hook|room|"], "", off) if at not in room], left(["gate|hook|-default,room|"], "", off))
+           == ([quiet], []), (left(["gate|hook|room|"], "", off), left(["gate|hook|-default,room|"], "", off)))
+    # A lane's calls, read as the lane makes them.
+    lane = ('layer_x() {\n    local -a names feats\n    local base="put"\n    local wide="$base,room"\n'
+            '    _runci_forms_into names feats planes || return 1\n    wz_test_args gate held\n    for i in "${!feats[@]}"; do\n'
+            '        _runci_guarded_test "of ${names[i]}" cargo test -p gate --no-default-features --features "${feats[i]}" --lib\n'
+            '    done\n    _runci_guarded_test "file" cargo test -p gate --features "$wide" "${WZ_TEST_ARGS[@]}" -- --skip b\n'
+            '    out="$(_runci_guarded_test "held" cargo test -p gate --lib a 2>&1)" || { echo "$out"; return 1; }\n'
+            '    wz_test_args gate put\n'
+            '    _runci_guarded_test "exact" cargo test -p gate "${WZ_TEST_ARGS[@]}" -- --exact "${WZ_TEST_PREFIX}a"\n'
+            '    _runci_guarded_test "one of" cargo test -p gate --lib -- "$name"\n}\n'
+            'layer_y() {\n    _runci_guarded_test "apart" cargo test -p gate --features "$wide" "${WZ_TEST_ARGS[@]}"\n}\n')
+    forms_table = '# t\n\n"forms planes" = "p"\n"forms planes m" = "put"\n"forms planes n" = ""\n'
+    shaped = MemoryTree({**built, RUNCI: lane, FORM_TABLES[0]: forms_table})
+    legs_read, computed = guarded_legs(shaped, package_dirs(shaped))
+    line = {name: next(n for n, text in enumerate(lane.split("\n"), 1) if f'"{name}"' in text)
+            for name in ("file", "held", "exact", "one of", "apart")}
+    held_file = frozenset({"root:tests/held.rs"})
+    # Red if a form of a loop is read as none, if a variable of one value is taken for a computed word or is
+    # read in another function, if a test file's target or a call inside a substitution is lost, if the path of a
+    # file's module is asked for exactly, or if a computed filter is read as none.
+    expect("a lane's call is read with its forms, its variables and its test file", legs_read == [
+        Leg(f"{RUNCI}:8 (of m)", "gate", frozenset({"lib"}), (), False, frozenset(), (frozenset({"put"}), False)),
+        Leg(f"{RUNCI}:8 (of n)", "gate", frozenset({"lib"}), (), False, frozenset(), (frozenset(), False)),
+        Leg(f"{RUNCI}:{line['file']} (file)", "gate", held_file, (), False, frozenset(), (frozenset({"put", "room"}), True), ("b",)),
+        Leg(f"{RUNCI}:{line['held']} (held)", "gate", frozenset({"lib"}), ("a",), False, frozenset(), (frozenset(), True)),
+        Leg(f"{RUNCI}:{line['exact']} (exact)", "gate", frozenset({"tests"}), ("files::put::a",), True, frozenset(),
+            (frozenset(), True)),
+        Leg(f"{RUNCI}:{line['one of']} (one of)", "gate", frozenset({"lib"}), (), False, frozenset(), (frozenset(), True),
+            (), True),
+        Leg(f"{RUNCI}:{line['apart']} (apart)", "gate", None, (), False, frozenset(), None)] and computed == 1, legs_read)
+    expect("a call whose filter is computed, or that skips a test, is not taken to run it",
+           [_selects(leg, "b") for leg in legs_read[2:]] == [False, False, False, False, True], legs_read)
+    # Red if a form its lane passes over is a finding, or if a call no form of which lists a test is none.
+    passed = lane.replace(' --lib\n    done', ' --lib -- reader_room::\n    done')
+    none = forms_table.replace('"put"', '"room"')
+    found = [findings(MemoryTree({**built, LEGS_TABLE: row_table.legs_text(["base|hook||"]), RUNCI: passed, FORM_TABLES[0]: said})
+                      ).findings for said in (forms_table, none)]
+    expect("a call in a loop selects nothing where it does in no form",
+           [[f for f in said if RUNCI in f] for said in found] == [
+               [], [f"{RUNCI}:8 (of m): " + behind.format("lib", "reader_room::", "push")]], found)
     # Red if a row of the census's excuses is not read, or is read for another package.
     skips = 'SKIPS=(\n    # why\n    "gate|tests::split::a|\\\nrun elsewhere"\n    "base|a|run elsewhere"\n)\n'
     expect("a row of the census's SKIPS excuses its own package's test",

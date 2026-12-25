@@ -2458,3 +2458,19 @@ change = "I840f2e8d496db0bc558301321026e2d65524b254"
 [[landed]]
 step = "rxs-S2"
 change = "I4f772557d6cdde36440b837a93d04f83863c7ce8"
+
+[[landed]]
+step = "NFC-3c"
+change = "I22ab4536a0ccbfe8e3beb6a17844d43b538743bb"
+
+[[landed]]
+step = "ST-RX3-6"
+change = "Ie0bdbb4eff3ca42f86240d84289d7dbbe8902aa3"
+
+[[landed]]
+step = "ST-RX3-8"
+change = "I85aad18194d3d44b6f03aa814f820104e8a966dc"
+
+[[landed]]
+step = "ST-RX3-9"
+change = "Ib3c1269b8478397eb7bbe820edcf3e7f3c8b809c"

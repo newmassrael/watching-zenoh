@@ -2385,6 +2385,7 @@ mod tests {
     use super::*;
     use crate::erased_socket::PlacedSockets;
     use crate::link_storage::{RxRegion, TxRegion};
+    use crate::session_drive::{AfterUnit, OnUnit};
     use core::cell::Cell;
     use std::boxed::Box;
     use std::collections::VecDeque;
@@ -3404,7 +3405,7 @@ mod tests {
         );
         let shared_link = link(LinkSocket::Port(share));
         assert_eq!(shared_link.link_rx_capacity(), LENT);
-        assert!(shared_link.recv_with(&mut |_| shared_link.keep()));
+        assert!(shared_link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)));
         assert_eq!(
             received(&shared_link).as_deref(),
             Some(SYN),
@@ -4776,10 +4777,10 @@ mod tests {
         assert_eq!(link.foreign().strays, 1);
 
         let mut inner = None;
-        assert!(link.recv_with(&mut |_| {
+        assert!(link.lend(OnUnit::new(&mut |_: &[u8], _: bool| {
             inner = Some(received(&link));
-            link.keep();
-        }));
+            AfterUnit::Keep
+        })));
         assert_eq!(
             inner,
             Some(None),
@@ -5853,10 +5854,10 @@ mod tests {
         };
         let link = driver::<P>(socket);
         queued(link.looped(), b"one");
-        assert!(link.recv_with(&mut |bytes| {
+        assert!(link.lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
             assert_eq!(bytes, b"one");
-            link.keep();
-        }));
+            AfterUnit::Keep
+        })));
         assert!(link.holds_input(), "the kept datagram is input");
         queued(link.looped(), b"two");
         link.service();

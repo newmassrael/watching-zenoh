@@ -184,6 +184,9 @@
 "wz-ap-demo:coop_demo:::e1e7c838" = "wz-ap-demo|hook|coop_demo::|"
 "wz-ap-demo:coop_demo:::e1e7c838 advanced" = ""
 "wz-ap-demo:coop_demo:::e1e7c838 engine-coop" = ""
+"wz-ap-demo:coop_storage_host:::e1e7c838" = "wz-ap-demo|hook|coop_storage_host::|"
+"wz-ap-demo:coop_storage_host:::e1e7c838 advanced" = ""
+"wz-ap-demo:coop_storage_host:::e1e7c838 engine-coop" = ""
 "wz-ap-demo:sessions_coop:::e1e7c838" = "wz-ap-demo|hook|sessions_coop::|"
 "wz-ap-demo:sessions_coop:::e1e7c838 advanced" = ""
 "wz-ap-demo:sessions_coop:::e1e7c838 engine-coop" = ""
@@ -3249,6 +3252,11 @@
 "wz-capi-coop:tests::namespace:::85532859 query" = ""
 "wz-capi-coop:tests::namespace:::85532859 queryable" = ""
 "wz-capi-coop:tests::namespace:::85532859 routing-namespace" = ""
+
+# What a listening peer takes of the heap as it becomes a node after its open, by its faces.
+"wz-capi-coop:tests::node_heap:::3feac5e3" = "wz-capi-coop|hook|tests::node_heap::|"
+"wz-capi-coop:tests::node_heap:::3feac5e3 host-pages" = ""
+"wz-capi-coop:tests::node_heap:::3feac5e3 router" = ""
 
 # The pipeline's source where the tables take their memory on use: sized to the session's batch.
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef" = "wz-capi-coop|hook|tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap|"
@@ -6863,6 +6871,11 @@
 "wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2" = "wz-ext-pubsub|hook|advanced_subscriber::host::tests::link_gates::|"
 "wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2 link-history-gate" = ""
 
+# The subscriber's state machine in a build that recovers nothing (`advanced-subscriber` alone):
+# a gap is reported by its size and delivered past, which a build with recovery never does.
+"wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::|"
+"wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056 advanced-subscriber" = ""
+
 # zenoh-ext's group membership: the union a C session reads one group as, and its tests (one
 # member seen through two copies, a copy gone, a retired copy, the leader, a callback that
 # reads the view, a waiter), compiled only with `group-membership`. NOT YET MEASURED.
@@ -7116,6 +7129,11 @@
 "wz-open-plan:*:ed6c05ae transport-unicast" = ""
 "wz-open-plan:*:ed6c05ae zenoh-config" = ""
 
+# The plan of a session's open in a build of no link's own features (`open-plan` alone), whose
+# refusals of a document it cannot act on every wider build lacks.
+"wz-open-plan:open_plan::tests:::0b8d3072" = "wz-open-plan|hook|open_plan::tests::|"
+"wz-open-plan:open_plan::tests:::0b8d3072 open-plan" = ""
+
 # ── the two config-surface legs R2153 and the round before it added ──
 #
 # `zenoh_config::` is the module the two instruments live in; the filter is
@@ -7142,6 +7160,11 @@
 # task polled and a closure run on another thread after the span was left both find it current.
 "wz-platform:caller_span:::95a1ff24" = "wz-platform|hook|caller_span::|"
 "wz-platform:caller_span:::95a1ff24 tracing-instrument" = ""
+
+# The kernel arm of the platform's `os`, which only a build with neither `std` nor `os-sys`
+# compiles, over the image's functions made on the host.
+"wz-platform:image_stand_in::tests:::43253f51" = "wz-platform|hook|image_stand_in::tests::|"
+"wz-platform:image_stand_in::tests:::43253f51 -default" = ""
 
 # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
 # library without `std` runs its read task and holds its locks on: a test build with `std`
@@ -7587,6 +7610,15 @@
 # compiles, so a test added to one of them is run by its module's row.
 "wz-runtime-coop:locator_text::tests:::1ed0b3c0" = "wz-runtime-coop|hook|locator_text::tests::|"
 "wz-runtime-coop:locator_text::tests:::1ed0b3c0 quic" = ""
+
+# The readers of an endpoint's text in a build that reads no metadata span (the crate without its
+# defaults, which carry `endpoint-metadata`): an endpoint that states one is refused.
+"wz-runtime-coop:locator_text::tests:::3c8c9534" = "wz-runtime-coop|hook|locator_text::tests::|"
+"wz-runtime-coop:locator_text::tests:::3c8c9534 -default" = ""
+"wz-runtime-coop:locator_text::tests:::3c8c9534 alloc" = ""
+"wz-runtime-coop:locator_text::tests:::3c8c9534 session-unicast" = ""
+"wz-runtime-coop:locator_text::tests:::3c8c9534 session-unicast-accept" = ""
+"wz-runtime-coop:locator_text::tests:::3c8c9534 session-unicast-open" = ""
 
 # The link of QUIC datagrams alone (`quic-datagram`): `rel=0` and `quic-datagram/` read as it
 # and written back with `rel=0`, and a link over a connection of datagrams carrying every frame
@@ -11019,6 +11051,11 @@
 "wz-storage-host:*:8338adeb storage-backend-filesystem" = ""
 "wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
 "wz-storage-host:*:8338adeb storage-placement" = ""
+
+# A declared volume in a build with no loader of libraries and no filesystem backend: a library is
+# refused by the name of the feature that loads one. No filter, as the rows below.
+"wz-storage-volumes:*:0622c9e3" = "wz-storage-volumes|hook||"
+"wz-storage-volumes:*:0622c9e3 adminspace-config-hotreload" = ""
 
 # The volume a host of the storage manager resolves a name to (`wz-storage-volumes`): the builder
 # of a named backend and of a declared volume, and the volume loaded from a library at run time
