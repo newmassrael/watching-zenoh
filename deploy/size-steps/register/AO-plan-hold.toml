@@ -1,0 +1,16 @@
+title = "a plan's slot is written by a change told to a group, and by no other operation"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.19"
+status = "branch"
+branch = "ao-plan-hold-1225"
+change = "I6c401332c70e3480ae949a3f6d1b004a7cc51802"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place: a page a session whose operations tell no group a change, in a build whose
+# calls write by plans. The four images build none, so they hold the same bytes: nostd, pdef and api
+# read +0 at 11679d238e2 against main 068b7b6c718, and ship was not measured. The pages of the
+# library's own form are not read again yet.
+estimate = [0, 0]
+deletes = ["the plan's words in its slot and their write at each take (`Plan::init_at`)", "the entry of an operation's own message in the slot (`Told::Own`), and `Told`"]
+after = ["AO-region-words"]
