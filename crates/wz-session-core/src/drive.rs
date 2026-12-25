@@ -2381,7 +2381,8 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         &mut uncounted,
     )
     .unlent();
-    crate::driver_loop::walk_lending_requests(&mut walk, on_event)
+    on_event
+        .walk_lent(&mut walk)
         .map_or(payload.len(), |(read, _)| read)
 }
 
@@ -2615,7 +2616,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     #[cfg(not(feature = "rx-shared-bytes"))]
     let _ = frame;
     let mut walk = walk;
-    crate::driver_loop::walk_frame(&mut walk, on_event)
+    on_event.walk_lent(&mut walk)
 }
 
 /// Whether a fragment is left unread for the host, which takes no Request now: the last of its

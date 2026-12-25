@@ -1311,7 +1311,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 lent.reliable,
                 lent.priority,
             );
-            let _ = wz_session_core::driver_loop::walk_lending_requests(&mut walk, self);
+            let _ = self.walk_lent(&mut walk);
             drop(lent);
             if let Some(to) = self.records.refused.take() {
                 self.keep_refused(to);
