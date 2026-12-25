@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Where a liveliness token stands is read by one look at its slot. A word names a row by its table, its whole generation and its place, and the slot holds the row and the faces it is told to, so one look answers the id, the links and the told set, which were three searches. The faces are walked in the reader's own loop, where each was a visitor's call. The door writes its answer where the program holds it, and asks whether the session closed only of a read that answered nothing: asked before, a close between the two reads answered that tokens are not supported. A library of one thread takes no count of the engine for a read, since no other thread lets go of a session while one runs; a library of many threads takes one, since the last holder ends the engine with no lock.
+'''
+changes = '''
+- SessionTables::standing_token answers a token's id, links and told faces by one look at its slot (SlotMap::standing_in)
+- the token's reader and the write filter's walk the held faces in loops of their own
+- zext_liveliness_token_get_state writes its answer in place, and on one thread reads the engine with no count taken
+- deleted: Session::each_link_in, link_sets::LinkUp, link_sets::LinkVisit
+- the TKS-1 row of the size register and its design document
+'''
+verification = '''
+- on the merge with main: wz-session-core slot map, told set and table tests 385 passed; wz-capi-coop link set, matching and filter tests 98 passed; wz-capi-pico token state, link read and matching tests 14 passed
+- before the merge: wz-capi-coop with every feature 160 passed; wz-runtime-coop weak hold 2 passed on many threads and 2 on one; wz-capi-pico token state on one thread 2 passed
+- clippy exit 0: wz-capi-coop with every feature on the merge; before it wz-capi-coop in the forms filter-links and link-sets,liveliness, wz-session-core by default, wz-capi-pico with switch-doors,token-state
+- before the merge, against 490bfbd9d54: nostd, pdef, api and ship 0, RAM 0; land_preflight --tip: exit 0
+- the instructions of a read are an estimate, not measured on this change
+'''
+carry = '''
+- a token's state read over twenty link orders on both forms, against the 336 and 447 it is compared with
+- step 4 of ODT: the door's four layers as one body, with the facts of a key read once
+'''
