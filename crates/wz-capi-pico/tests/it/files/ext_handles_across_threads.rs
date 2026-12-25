@@ -39,18 +39,21 @@ use wz_capi_pico::result::{Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::{
     z_owned_string_t, z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move,
 };
+use wz_host_test_support::stall;
 
 /// How many threads share each handle, and how many calls each makes.
 const THREADS: usize = 4;
-const ROUNDS: usize = 64;
+/// Enough that the threads' rounds overlap though the wait for all of them ends for each up to a
+/// millisecond apart ([`wait_for_all`]).
+const ROUNDS: usize = 1024;
 
-/// Count this thread in and wait for the others, so the rounds of all of them overlap. No lock of
-/// the host's: a test of this file is searched by the model checker, which sees none.
+/// Count this thread in and wait for the others. No lock of the host's: a test of this file is
+/// searched by the model checker, which sees none.
 fn wait_for_all(arrived: &AtomicUsize) {
     arrived.fetch_add(1, Ordering::AcqRel);
-    while arrived.load(Ordering::Acquire) < THREADS {
-        std::thread::yield_now();
-    }
+    stall::until("every thread of the test", || {
+        arrived.load(Ordering::Acquire) == THREADS
+    });
 }
 
 /// The profile of the end-to-end doors' own tests: a 16-bit counter, a 16-bit CRC, an identifier
