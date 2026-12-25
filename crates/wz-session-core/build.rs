@@ -502,14 +502,21 @@ fn main() {
         ]
         .into_iter()
         .any(on);
-    if lend_only
+    let key_beside = lend_only
         && unicast_runtime_items
         && on("CARGO_FEATURE_ALLOC")
         && on("CARGO_FEATURE_DECLARE_KEYEXPR")
         && on("CARGO_FEATURE_DECLARE_UNDECLARE")
-        && !one_send_a_message
-    {
+        && !one_send_a_message;
+    if key_beside {
         println!("cargo:rustc-cfg=wz_key_beside");
+    }
+
+    // Whether what a frame's loss loses is read of each message the frame holds, one that lays out
+    // two or one of the data alone, and not one for each (`send_place::MessageLoss`).
+    println!("cargo:rustc-check-cfg=cfg(wz_loss_reads_message)");
+    if on("CARGO_FEATURE_LINK_LOSS_DETAIL") || (on("CARGO_FEATURE_LINK_LOSS_COUNT") && key_beside) {
+        println!("cargo:rustc-cfg=wz_loss_reads_message");
     }
 
     // Whether a session keeps the CURRENT half of a linked peer's Interest owed while the answer

@@ -608,14 +608,52 @@ pub struct PlaceMessage {
     pub express: bool,
     /// Whether it may be dropped when the socket has no room within its wait.
     pub droppable: bool,
-    /// Whether it is a control message (a declaration, an interest), whatever conduit it rides:
-    /// what its loss is told apart by ([`LostMessages::framed_data`]).
+    /// What is lost of it with the frame it joins.
+    #[cfg(wz_loss_reads_message)]
+    pub loss: MessageLoss,
+}
+
+/// What the loss of a frame loses of one message it holds: how many messages its body lays out
+/// ([`LostMessages::all`]), and whether they are data ([`LostMessages::framed_data`]).
+// One byte the send copies whole, as every message carries it: the low bits the count, the bit above
+// them the data.
+#[cfg(wz_loss_reads_message)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageLoss(u8);
+
+#[cfg(wz_loss_reads_message)]
+impl MessageLoss {
+    const COUNT: u8 = 0b011;
+    const DATA: u8 = 0b100;
+
+    /// Of a message whose body lays out two where `pair` says so, and that is a control message (a
+    /// declaration, an interest), whatever conduit it rides, where `control` does.
+    #[inline(always)]
+    pub fn of(control: bool, pair: bool) -> Self {
+        let messages = if pair { 2 } else { 1 };
+        Self(messages | if control { 0 } else { Self::DATA })
+    }
+
+    /// How many messages its body lays out.
+    #[inline(always)]
+    pub fn messages(self) -> u32 {
+        u32::from(self.0 & Self::COUNT)
+    }
+
+    /// How many data messages it is: one, or none for a control message.
     #[cfg(feature = "link-loss-detail")]
-    pub control: bool,
-    /// Whether its body lays out two messages, both lost with the frame it joins
-    /// ([`LostMessages::all`]).
-    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-    pub pair: bool,
+    #[inline(always)]
+    pub fn data(self) -> u32 {
+        u32::from(self.0 & Self::DATA != 0)
+    }
+}
+
+#[cfg(wz_loss_reads_message)]
+impl Default for MessageLoss {
+    /// One control message's.
+    fn default() -> Self {
+        Self::of(true, false)
+    }
 }
 
 #[cfg(wz_data_send)]
@@ -627,10 +665,8 @@ impl PlaceMessage {
             reliable: outbound.conduit.reliable,
             express: outbound.express(),
             droppable: outbound.droppable(queue),
-            #[cfg(feature = "link-loss-detail")]
-            control: outbound.conduit.priority == Priority::Control,
-            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-            pair: false,
+            #[cfg(wz_loss_reads_message)]
+            loss: MessageLoss::of(outbound.conduit.priority == Priority::Control, false),
         }
     }
 }
@@ -755,12 +791,9 @@ struct BatchLoss {
     fragment: Option<bool>,
     /// Whether a fragment of the chain being sent was lost, which loses its message.
     chain_lost: bool,
-    /// What the message being written adds to `data`: one, or nothing for a control message.
-    #[cfg(all(feature = "link-loss-detail", wz_data_send))]
-    writes: u32,
-    /// Whether the message being written lays out two (`PlaceMessage::pair`).
-    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-    pair: bool,
+    /// What is lost of the message being written.
+    #[cfg(all(wz_loss_reads_message, wz_data_send))]
+    writes: MessageLoss,
     /// How many data messages the batch's frame holds, or the chain being sent carries.
     #[cfg(feature = "link-loss-detail")]
     data: u32,
@@ -769,28 +802,21 @@ struct BatchLoss {
 #[cfg(wz_place_loss)]
 impl BatchLoss {
     /// The message that is written from here on is `message`.
-    #[cfg(all(feature = "link-loss-count", wz_data_send))]
+    #[cfg(all(wz_loss_reads_message, wz_data_send))]
     #[inline]
     fn writes(&mut self, message: &PlaceMessage) {
-        #[cfg(feature = "link-loss-detail")]
-        {
-            self.writes = u32::from(!message.control);
-        }
-        #[cfg(wz_key_beside)]
-        {
-            self.pair = message.pair;
-        }
-        let _ = message;
+        self.writes = message.loss;
     }
 
     /// How many messages the one being written adds to its frame.
     #[cfg(wz_data_send)]
     #[inline]
     fn adds(&self) -> u32 {
-        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-        if self.pair {
-            return 2;
+        #[cfg(wz_loss_reads_message)]
+        {
+            self.writes.messages()
         }
+        #[cfg(not(wz_loss_reads_message))]
         1
     }
 
@@ -800,7 +826,7 @@ impl BatchLoss {
         self.fragment = None;
         #[cfg(feature = "link-loss-detail")]
         {
-            self.data = self.writes;
+            self.data = self.writes.data();
         }
     }
 
@@ -808,7 +834,7 @@ impl BatchLoss {
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     fn joined(&mut self) {
         // No batch holds messages enough to wrap the count.
-        self.data = self.data.wrapping_add(self.writes);
+        self.data = self.data.wrapping_add(self.writes.data());
     }
 
     /// A fragment written, the chain's first where `first` says so, followed by more where
@@ -823,7 +849,7 @@ impl BatchLoss {
             self.chain_lost = false;
             #[cfg(feature = "link-loss-detail")]
             {
-                self.data = self.writes;
+                self.data = self.writes.data();
             }
         }
         self.fragment = Some(more);
@@ -841,7 +867,7 @@ impl BatchLoss {
         }
         #[cfg(feature = "link-loss-detail")]
         {
-            self.data = self.data.saturating_sub(self.writes);
+            self.data = self.data.saturating_sub(self.writes.data());
         }
         messages.saturating_sub(self.adds())
     }
@@ -1706,7 +1732,7 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_loss_reads_message)]
         self.loss.writes(&message);
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         if KEEPS {
@@ -2052,7 +2078,7 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_loss_reads_message)]
         self.loss.writes(&message);
         // What the place holds leaves first: a kept batch, then an open one.
         if !self.room(io, deadline) {
@@ -2997,10 +3023,8 @@ mod tests {
             reliable,
             express: false,
             droppable,
-            #[cfg(feature = "link-loss-detail")]
-            control: false,
-            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-            pair: false,
+            #[cfg(wz_loss_reads_message)]
+            loss: MessageLoss::of(false, false),
         }
     }
 
@@ -6043,7 +6067,10 @@ mod tests {
             ..ALONE
         };
         let one = message(true, false);
-        let pair = PlaceMessage { pair: true, ..one };
+        let pair = PlaceMessage {
+            loss: MessageLoss::of(false, true),
+            ..one
+        };
         for (batch, held) in [
             (&[one, one][..], 2),
             (&[pair], 2),
@@ -6070,7 +6097,7 @@ mod tests {
         let socket = Socket::with_room(8);
         socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
         let droppable = PlaceMessage {
-            pair: true,
+            loss: MessageLoss::of(false, true),
             ..message(true, true)
         };
         assert_eq!(
@@ -6182,7 +6209,7 @@ mod tests {
             ..ALONE
         };
         let control = PlaceMessage {
-            control: true,
+            loss: MessageLoss::of(true, false),
             ..message(true, false)
         };
         for (batch, data) in [
@@ -6251,7 +6278,7 @@ mod tests {
         let full = [LinkRoom::Free, LinkRoom::Congested];
         let waits = waits(0);
         let control = PlaceMessage {
-            control: true,
+            loss: MessageLoss::of(true, false),
             ..message(true, false)
         };
         assert_eq!(

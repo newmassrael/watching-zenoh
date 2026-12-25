@@ -12002,11 +12002,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        // What this sender counts lost where no frame took its message.
-        #[cfg(all(feature = "link-loss-count", wz_key_beside))]
-        let messages = if pair { 2 } else { 1 };
+        // A build that sends each message apart lays out one in each body.
         #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
-        let messages = 1;
+        let pair = false;
+        // What this sender counts lost where no frame took its message.
+        #[cfg(feature = "link-loss-count")]
+        let messages = if pair { 2 } else { 1 };
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -12021,10 +12022,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     reserved,
                     #[cfg(not(feature = "transport-qos"))]
                     express: qos.is_express(),
-                    #[cfg(feature = "link-loss-detail")]
-                    control: message_priority == Priority::Control,
-                    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-                    pair,
+                    #[cfg(wz_loss_reads_message)]
+                    loss: crate::send_place::MessageLoss::of(
+                        message_priority == Priority::Control,
+                        pair,
+                    ),
                     #[cfg(feature = "transport-lowlatency")]
                     lean,
                 },
