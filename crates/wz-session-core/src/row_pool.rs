@@ -40,12 +40,15 @@
 //! # A table
 //!
 //! A [`PooledRows`] is one table: the rows it holds in a pool, in the order they were pushed,
-//! linked through their slots. It is a head of two `u16`s, its first row and its count, and no
-//! pointer: it names its rows by index in a pool its owner reaches once and lends it for each
+//! linked through their slots in a circle. It is a head of two `u16`s, its last row and its count,
+//! and no pointer: it names its rows by index in a pool its owner reaches once and lends it for each
 //! operation ([`PooledRows::lend`]), the arena and index of a textbook arena. A head of all zero
 //! bytes is a table of no rows, which takes rows of whatever pool it is lent: no table is attached
 //! to its pool, and its owner lends it the session's (`lent_space`, through the session's key
-//! arena). A lookup walks the table's own rows; clearing the table gives back exactly its rows.
+//! arena). The last row links to the first, so a row is added, and the newest found, with no walk;
+//! any other lookup walks the table's own rows. A keyed table whose ids were bound in ascending
+//! order, as a peer counts them up, knows an id past its newest unheld without a walk. Clearing the
+//! table gives back exactly its rows.
 //!
 //! # Refusal
 //!
@@ -84,17 +87,19 @@ use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
 use crate::slot_map::{ChainCounts, ChainSlots};
 
-/// No row: the end of a list and of the free list.
-const NIL: u16 = u16::MAX;
-
-/// The `first` of a table that holds no row. A head names its first row by the row's index plus
-/// one, so a table of no rows is all zero bytes, and the word wraps to [`NIL`] as a row's index
-/// (`RawRows::first_row`).
+/// The `last` of a table that holds no row. A head names its last row by the row's index plus
+/// one, so a table of no rows is all zero bytes.
 const NO_ROW: u16 = 0;
 
 /// The most rows a pool holds: a pool is a slot table, whose rows are named by a `u16`, a table's
-/// first by its index plus one ([`crate::slot_map::MAX_CHAIN_SLOTS`]).
+/// last by its index plus one ([`crate::slot_map::MAX_CHAIN_SLOTS`]).
 pub const MAX_POOL_ROWS: usize = crate::slot_map::MAX_CHAIN_SLOTS;
+
+/// The bit of a head's count that says a row of the table may have a larger id than one after it.
+const UNORDERED: u16 = 1 << 15;
+
+/// The most rows one table holds, whatever bound it is asked under: a count below [`UNORDERED`].
+const MAX_TABLE_ROWS: usize = UNORDERED as usize - 1;
 
 /// How a kind of row is laid out, as values: all the core knows of a kind ([`RowKind::SHAPE`]).
 ///
@@ -179,14 +184,10 @@ impl RowShape {
 /// chains ([`ChainSlots`]), laid out for one shape, the one every caller of a pool passes.
 type Pool = ChainSlots;
 
-/// The row after the one at `at` in its table, or [`NIL`].
+/// The row after the one at `at` in its table's circle: itself where a row is alone in it, and where
+/// it links to none, which no row a table holds does.
 fn next_of(pool: Pool, at: u16) -> u16 {
-    pool.next(at).unwrap_or(NIL)
-}
-
-/// Make `next` follow the row at `at` in its table, [`NIL`] ending it there.
-fn set_next_of(pool: Pool, at: u16, next: u16) {
-    pool.set_next(at, (next != NIL).then_some(next));
+    pool.next(at).unwrap_or(at)
 }
 
 /// Where the tables of one kind keep their rows, untyped: a pool, or none.
@@ -203,7 +204,8 @@ impl RawSpace {
     }
 }
 
-/// Where a walk over a table stands: the row, and the one before it.
+/// Where a walk over a table stands: the row, and the one before it in the circle, the last for the
+/// first.
 #[derive(Clone, Copy)]
 struct Place {
     at: u16,
@@ -215,13 +217,15 @@ struct Place {
 /// (`space` below): a table cannot reach its rows without it, and two tables of one owner never
 /// carry a copy of where the owner's rows lie.
 ///
-/// Invariant: `first` is the index plus one of the first of the `len` rows the table holds,
-/// linked in push order, or [`NO_ROW`] while it holds none; every row the table holds holds an
+/// Invariant: `last` is the index plus one of the last of the rows the table holds, linked in push
+/// order and the last to the first, or [`NO_ROW`] while it holds none; `len` is how many they are,
+/// with [`UNORDERED`] in it unless the ids of a keyed table's rows ascend in that order; every row the table holds holds an
 /// item of the kind of the shape every caller passes it, in the pool every caller passes it: its
 /// owner's, the one it took its rows of. A head of all zero bytes is a table of no rows.
 struct RawRows {
-    /// The first row's index plus one, or [`NO_ROW`].
-    first: u16,
+    /// The last row's index plus one, or [`NO_ROW`].
+    last: u16,
+    /// How many rows the table holds, and [`UNORDERED`].
     len: u16,
 }
 
@@ -229,23 +233,22 @@ impl RawRows {
     /// A table of no rows.
     const fn new() -> Self {
         Self {
-            first: NO_ROW,
+            last: NO_ROW,
             len: 0,
         }
     }
 
     fn len(&self) -> usize {
-        usize::from(self.len)
+        usize::from(self.len & !UNORDERED)
     }
 
-    /// The first row, or [`NIL`] while the table holds none.
-    fn first_row(&self) -> u16 {
-        self.first.wrapping_sub(1)
+    fn is_empty(&self) -> bool {
+        self.last == NO_ROW
     }
 
-    /// Name `at` the first row, none for [`NIL`].
-    fn set_first_row(&mut self, at: u16) {
-        self.first = at.wrapping_add(1);
+    /// The last row, `None` while the table holds none.
+    fn last_row(&self) -> Option<u16> {
+        self.last.checked_sub(1)
     }
 
     /// A row for one more item in `space`, held by the table from now on, or `None` when the
@@ -262,21 +265,45 @@ impl RawRows {
         shape: &RowShape,
         bound: usize,
     ) -> Option<NonNull<u8>> {
-        if self.len() >= bound {
+        // The id a keyed row will start with is not read here.
+        self.add_row(space.0?, shape, bound, !shape.keyed)
+    }
+
+    /// A row taken from `pool` and linked after the table's last, or `None` as [`Self::reserve`]
+    /// answers it. `ordered`: whether the ids of the table's rows ascend with it, where they do
+    /// without it.
+    fn add_row(
+        &mut self,
+        pool: Pool,
+        shape: &RowShape,
+        bound: usize,
+        ordered: bool,
+    ) -> Option<NonNull<u8>> {
+        if self.len() >= bound.min(MAX_TABLE_ROWS) {
             return None;
         }
-        let pool = space.0?;
         let at = pool.take(shape.slot_bytes)?;
-        self.append(pool, at);
-        // Below the bound, at most `MAX_POOL_ROWS`.
-        self.len = self.len.saturating_add(1);
+        match self.last_row() {
+            None => pool.set_next(at, Some(at)),
+            Some(last) => {
+                pool.set_next(at, Some(next_of(pool, last)));
+                pool.set_next(last, Some(at));
+            }
+        }
+        // Below `MAX_CHAIN_SLOTS`, and the count below `MAX_TABLE_ROWS`.
+        self.last = at.wrapping_add(1);
+        self.len = self.len.wrapping_add(1);
+        if !ordered {
+            self.len |= UNORDERED;
+        }
         Some(pool.row(at, shape.slot_bytes))
     }
 
     /// The row of `id` to rebind, `true` beside it; or else a row for one more item, `false`
     /// beside it, held by the table from now on and linked after its last; or `None` when `id` is
     /// not held and the table holds `bound`, it is lent no pool, or its pool has no row, which the
-    /// pool counts. One walk of the table's rows for both, as a bind of a keyed table asks.
+    /// pool counts. One lookup for both ([`Self::find_id`]), which walks no row where the id is past
+    /// every one the table holds.
     ///
     /// # Safety
     /// `space` is the table's owner's, `shape` a keyed kind's (every row starts with its id, a
@@ -292,59 +319,29 @@ impl RawRows {
     ) -> Option<(NonNull<u8>, bool)> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
         let pool = space.0?;
-        let mut last = NIL;
-        let mut at = self.first_row();
-        while at != NIL {
-            let row = pool.row(at, shape.slot_bytes);
-            // SAFETY: the caller's contract; a row the table holds holds an item and starts on its
-            // alignment, at least an id's.
-            if unsafe { row.cast::<u64>().read() } == id {
-                return Some((row, true));
-            }
-            last = at;
-            at = next_of(pool, at);
-        }
-        if self.len() >= bound {
-            return None;
-        }
-        let taken = pool.take(shape.slot_bytes)?;
-        if last == NIL {
-            self.set_first_row(taken);
-        } else {
-            set_next_of(pool, last, taken);
-        }
-        // Below the bound, at most `MAX_POOL_ROWS`.
-        self.len = self.len.saturating_add(1);
-        Some((pool.row(taken, shape.slot_bytes), false))
-    }
-
-    /// Link the row at `at`, just taken from `pool`, after the table's last.
-    fn append(&mut self, pool: Pool, at: u16) {
-        let mut last = self.first_row();
-        if last == NIL {
-            self.set_first_row(at);
-            return;
-        }
-        // No tail is kept: the walk to the last row is over the table's own rows, at most its
-        // bound, as a lookup is.
-        loop {
-            let next = next_of(pool, last);
-            if next == NIL {
-                break;
-            }
-            last = next;
-        }
-        set_next_of(pool, last, at);
+        // SAFETY: the caller's.
+        let past = match unsafe { self.find_id(space, shape, id) } {
+            Ok(row) => return Some((row, true)),
+            Err(past) => past,
+        };
+        self.add_row(pool, shape, bound, past)
+            .map(|row| (row, false))
     }
 
     /// Where a walk over the rows in `space` starts.
     fn start(&self, space: RawSpace) -> Option<Place> {
-        if self.len == 0 {
-            return None;
-        }
-        space.0.map(|_| Place {
-            at: self.first_row(),
-            prev: NIL,
+        let last = self.last_row()?;
+        space.0.map(|pool| Place {
+            at: next_of(pool, last),
+            prev: last,
+        })
+    }
+
+    /// The place after `place` in a walk, `None` after the last row.
+    fn after(&self, pool: Pool, place: Place) -> Option<Place> {
+        (self.last_row() != Some(place.at)).then(|| Place {
+            at: next_of(pool, place.at),
+            prev: place.at,
         })
     }
 
@@ -359,11 +356,7 @@ impl RawRows {
     ) -> Option<(Place, NonNull<u8>)> {
         let place = (*at)?;
         let pool = space.0?;
-        let next = next_of(pool, place.at);
-        *at = (next != NIL).then_some(Place {
-            at: next,
-            prev: place.at,
-        });
+        *at = self.after(pool, place);
         Some((place, pool.row(place.at, shape.slot_bytes)))
     }
 
@@ -385,12 +378,13 @@ impl RawRows {
         None
     }
 
-    /// The row of `id` and where it lies: the place and the row [`Self::find`] would hand back for
-    /// a row that holds `id`.
+    /// The row of `id`; or, where the table holds none of it, whether `id` is past every id it
+    /// holds, as far as it knows without a walk: `true` of a table that holds no row, `false` of one
+    /// whose ids do not ascend.
     ///
-    /// Every received sample whose key a peer named by an id looks its id up here, so the walk is
-    /// one loop over the table's rows, with the compare in it: no step out of line and no call
-    /// through a predicate for each row.
+    /// Every received sample whose key a peer named by an id looks its id up here, and every
+    /// declaration binds one: the newest row is read first, and an id past it is not held where the
+    /// ids ascend. The rest is one walk.
     ///
     /// # Safety
     /// `shape` is a keyed kind's: every row starts with its id, a `u64`.
@@ -400,25 +394,50 @@ impl RawRows {
         space: RawSpace,
         shape: &RowShape,
         id: u64,
+    ) -> Result<NonNull<u8>, bool> {
+        let (Some(last), Some(pool)) = (self.last_row(), space.0) else {
+            return Err(true);
+        };
+        let row = pool.row(last, shape.slot_bytes);
+        // SAFETY: the caller's contract; a row the table holds holds an item and starts on its
+        // alignment, at least an id's.
+        let newest = unsafe { row.cast::<u64>().read() };
+        if newest == id {
+            return Ok(row);
+        }
+        if self.len & UNORDERED == 0 && newest < id {
+            return Err(true);
+        }
+        // SAFETY: the caller's.
+        unsafe { self.place_of_id(space, shape, id) }
+            .map(|(_, row)| row)
+            .ok_or(false)
+    }
+
+    /// The row of `id` and where it lies: the place and the row [`Self::find`] would hand back for
+    /// a row that holds `id`. One loop over the table's rows with the compare in it: no step out of
+    /// line and no call through a predicate for each row.
+    ///
+    /// # Safety
+    /// As [`Self::find_id`]'s.
+    #[inline(never)]
+    unsafe fn place_of_id(
+        &self,
+        space: RawSpace,
+        shape: &RowShape,
+        id: u64,
     ) -> Option<(Place, NonNull<u8>)> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
-        if self.len == 0 {
-            return None;
-        }
         let pool = space.0?;
-        let (mut at, mut prev) = (self.first_row(), NIL);
+        let mut place = self.start(space)?;
         loop {
-            let row = pool.row(at, shape.slot_bytes);
+            let row = pool.row(place.at, shape.slot_bytes);
             // SAFETY: the caller's contract; a row the table holds holds an item and starts on its
             // alignment, at least an id's.
             if unsafe { row.cast::<u64>().read() } == id {
-                return Some((Place { at, prev }, row));
+                return Some((place, row));
             }
-            let next = next_of(pool, at);
-            if next == NIL {
-                return None;
-            }
-            (prev, at) = (at, next);
+            place = self.after(pool, place)?;
         }
     }
 
@@ -437,12 +456,12 @@ impl RawRows {
         shape: &RowShape,
         id: u64,
     ) -> Option<NonNull<u8>> {
-        if self.len == 0 {
+        if self.is_empty() {
             return None;
         }
         let space = lent_raw_space(keys, slot, shape);
         // SAFETY: the caller's.
-        unsafe { self.find_id(space, shape, id) }.map(|(_, row)| row)
+        unsafe { self.find_id(space, shape, id) }.ok()
     }
 
     /// [`Self::bind_place`] in the space the session's directory names for `slot` through `keys`:
@@ -482,12 +501,12 @@ impl RawRows {
         id: u64,
         out: NonNull<u8>,
     ) -> bool {
-        if self.len == 0 {
+        if self.is_empty() {
             return false;
         }
         let space = lent_raw_space(keys, slot, shape);
         // SAFETY: the caller's.
-        let Some((place, row)) = (unsafe { self.find_id(space, shape, id) }) else {
+        let Some((place, row)) = (unsafe { self.place_of_id(space, shape, id) }) else {
             return false;
         };
         // SAFETY: the row holds an item, moved out once as its bytes, as a read of it moves it;
@@ -516,13 +535,21 @@ impl RawRows {
         drop: Option<DropRow>,
     ) -> Option<Place> {
         let pool = space.0?;
-        let next = next_of(pool, place.at);
-        if place.prev == NIL {
-            self.set_first_row(next);
+        let after = self.after(pool, place).map(|next| Place {
+            prev: place.prev,
+            ..next
+        });
+        if place.prev == place.at {
+            // The one row the table held: the head is a new one's, whose ids ascend.
+            *self = Self::new();
         } else {
-            set_next_of(pool, place.prev, next);
+            pool.set_next(place.prev, Some(next_of(pool, place.at)));
+            if after.is_none() {
+                // Below `MAX_CHAIN_SLOTS`.
+                self.last = place.prev.wrapping_add(1);
+            }
+            self.len = self.len.wrapping_sub(1);
         }
-        self.len = self.len.saturating_sub(1);
         if let Some(drop) = drop {
             // SAFETY: the row holds an item of the kind `drop` was made for, dropped once; no
             // table links to it any more, and it goes back after, so a drop that panics leaks the
@@ -531,10 +558,7 @@ impl RawRows {
         }
         // SAFETY: the row is held, holds no item now, and no table links to it.
         unsafe { pool.release(place.at) };
-        (next != NIL).then_some(Place {
-            at: next,
-            prev: place.prev,
-        })
+        after
     }
 
     /// Keep only the rows `keep` accepts, in order, each row handed to it once holding its item;
@@ -950,7 +974,7 @@ impl<K: RowKind, const N: usize> PooledRows<K, N> {
 
     /// Whether the table holds no row.
     pub fn is_empty(&self) -> bool {
-        self.raw.len == 0
+        self.raw.is_empty()
     }
 
     /// The rows, in the order they were pushed, the table lent the space `keys` names for `slot`
@@ -1129,7 +1153,7 @@ unsafe impl<K: RowKind, const N: usize> crate::bounded::ZeroEmpty for PooledRows
 impl<K: RowKind, const N: usize> fmt::Debug for PooledRows<K, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PooledRows")
-            .field("len", &self.raw.len)
+            .field("len", &self.raw.len())
             .finish()
     }
 }
@@ -1155,7 +1179,7 @@ impl<K: RowKind, const N: usize> LentRows<'_, K, N> {
 
     /// Whether the table holds no row.
     pub fn is_empty(&self) -> bool {
-        self.raw.len == 0
+        self.raw.is_empty()
     }
 
     /// Append `item`, or hand it back: the table holds `N` rows, it was lent no pool,
@@ -1258,10 +1282,11 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
     #[inline]
     pub fn get_id(&self, id: u64) -> Option<&V> {
         // SAFETY: the shape is a keyed kind's.
-        let (_, row) = unsafe {
+        let row = unsafe {
             self.raw
                 .find_id(self.space, <Keyed<V> as RowKind>::SHAPE, id)
-        }?;
+        }
+        .ok()?;
         // SAFETY: the row is one the table holds, holding an item, and the table is borrowed for as
         // long as the reference lives.
         Some(unsafe { <Keyed<V> as RowKind>::get(row) }.1)
@@ -1271,10 +1296,11 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
     #[inline]
     pub fn get_id_mut(&mut self, id: u64) -> Option<&mut V> {
         // SAFETY: the shape is a keyed kind's.
-        let (_, row) = unsafe {
+        let row = unsafe {
             self.raw
                 .find_id(self.space, <Keyed<V> as RowKind>::SHAPE, id)
-        }?;
+        }
+        .ok()?;
         // SAFETY: as `get_id`'s, the table borrowed mutably for as long.
         Some(unsafe { <Keyed<V> as RowKind>::get_mut(row) }.1)
     }
@@ -1317,7 +1343,7 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
         // SAFETY: the shape is a keyed kind's.
         let (place, row) = unsafe {
             self.raw
-                .find_id(self.space, <Keyed<V> as RowKind>::SHAPE, id)
+                .place_of_id(self.space, <Keyed<V> as RowKind>::SHAPE, id)
         }?;
         // SAFETY: the place and its row were found by a walk over this table.
         Some(unsafe { self.take_at(place, row) }.1)
@@ -1352,7 +1378,7 @@ impl<'a, K: RowKind, const N: usize> LentRowsRef<'a, K, N> {
 
     /// Whether the table holds no row.
     pub fn is_empty(&self) -> bool {
-        self.raw.len == 0
+        self.raw.is_empty()
     }
 
     /// The rows, in the order they were pushed, for as long as the table is lent.
@@ -1370,10 +1396,11 @@ impl<'a, V, const N: usize> LentRowsRef<'a, Keyed<V>, N> {
     #[inline]
     pub fn get_id(&self, id: u64) -> Option<&'a V> {
         // SAFETY: the shape is a keyed kind's.
-        let (_, row) = unsafe {
+        let row = unsafe {
             self.raw
                 .find_id(self.space, <Keyed<V> as RowKind>::SHAPE, id)
-        }?;
+        }
+        .ok()?;
         // SAFETY: the row is one the table holds, holding an item, and the table is borrowed for
         // `'a`, so the row is not written or given back meanwhile.
         Some(unsafe { <Keyed<V> as RowKind>::get(row) }.1)
@@ -1400,7 +1427,7 @@ impl<'a> RawWalk<'a> {
             raw,
             space,
             at: raw.start(space),
-            left: raw.len,
+            left: raw.len & !UNORDERED,
         }
     }
 
@@ -1414,7 +1441,7 @@ impl<'a> RawWalk<'a> {
         slot: PeerSlot,
         shape: &RowShape,
     ) -> Self {
-        let space = if raw.len == 0 {
+        let space = if raw.is_empty() {
             RawSpace::NONE
         } else {
             lent_raw_space(keys, slot, shape)
@@ -2051,32 +2078,33 @@ mod tests {
     }
 
     /// A head of all zero bytes is a table of no rows that takes rows of the pool it is lent, with
-    /// nothing done to it first: one form of table, whatever its owner's faces. It names its first
-    /// row by the row's index plus one, and is zero bytes again once its last row goes back. Turned
-    /// red by a head that refuses until it is attached, or that names its first row by the row's
+    /// nothing done to it first: one form of table, whatever its owner's faces. It names its last
+    /// row by the row's index plus one, and is zero bytes again once it holds no row. Turned
+    /// red by a head that refuses until it is attached, or that names its last row by the row's
     /// index (the pool's first row is row 0).
     #[test]
     fn a_head_of_zero_bytes_takes_rows_of_the_pool_it_is_lent() {
         let shape = <Seq<u32> as RowKind>::SHAPE;
         let pool = pool_of::<Seq<u32>>(4);
         let space = pool.space().raw;
-        let mut raw = RawRows { first: 0, len: 0 };
+        let mut raw = RawRows { last: 0, len: 0 };
         assert!(raw_push(&mut raw, space, 4, 7), "a zero head takes a row");
+        assert_eq!((raw.last, raw.len), (1, 1), "row 0, named by one");
         assert!(raw_push(&mut raw, space, 4, 8));
         assert_eq!(
-            (raw.first, raw.len),
-            (1, 2),
-            "its first row, row 0, named by one"
+            (raw.last, raw.len),
+            (2, 2),
+            "its last row, row 1, named by two"
         );
         assert_eq!(raw_values(&raw, space), [7, 8]);
         assert_eq!(pool.counts().used, 2, "of the pool");
         // SAFETY: the head holds rows of `space` alone.
         unsafe { raw.clear(space, shape, None) };
-        assert_eq!((raw.first, raw.len), (0, 0), "its last row given back");
+        assert_eq!((raw.last, raw.len), (0, 0), "its last row given back");
         assert_eq!(pool.counts().used, 0);
         let mut made = RawRows::new();
         assert_eq!(
-            (made.first, made.len),
+            (made.last, made.len),
             (0, 0),
             "a made head is the zero head"
         );
@@ -2510,7 +2538,7 @@ mod tests {
         {
             let table = lent(&mut head, &space);
             // SAFETY: the shape is a keyed kind's.
-            assert!(unsafe { table.raw.find_id(table.space, shape, 1) }.is_none());
+            assert!(unsafe { table.raw.place_of_id(table.space, shape, 1) }.is_none());
         }
         let mut table = lent(&mut head, &space);
         for id in [7u64, 3, 9, 5] {
@@ -2530,11 +2558,14 @@ mod tests {
         for (id, at, prev, row) in walked {
             // SAFETY: the shape is a keyed kind's.
             let (place, found) =
-                unsafe { table.raw.find_id(table.space, shape, id) }.expect("held");
+                unsafe { table.raw.place_of_id(table.space, shape, id) }.expect("held");
             assert_eq!((place.at, place.prev, found), (at, prev, row), "id {id}");
+            // SAFETY: as above.
+            let looked_up = unsafe { table.raw.find_id(table.space, shape, id) };
+            assert_eq!(looked_up, Ok(row), "id {id}");
         }
         // SAFETY: the shape is a keyed kind's.
-        assert!(unsafe { table.raw.find_id(table.space, shape, 4) }.is_none());
+        assert!(unsafe { table.raw.place_of_id(table.space, shape, 4) }.is_none());
         assert_eq!(table.remove_id(9), Some(90), "a middle row");
         assert_eq!(table.remove_id(5), Some(50), "the last row");
         assert_eq!(table.get_id(9), None);
@@ -2544,6 +2575,123 @@ mod tests {
         );
         table.push((11, 110)).expect("room");
         assert_eq!((table.get_id(11), table.get_id(3)), (Some(&110), Some(&30)));
+    }
+
+    /// A table whose ids were bound in ascending order answers that an id past its newest is not
+    /// held without a walk, and one that took an id below its newest, or a row pushed with no id
+    /// read, answers so only of no id: an id it holds before a smaller one is found, and bound
+    /// again in the row it has. A table that let its last row go is ordered anew. Turned red by a
+    /// bind that leaves the order said while it takes a smaller id (7 is then bound twice), and by a
+    /// head that keeps saying that its ids do not ascend once it holds none.
+    #[test]
+    fn an_id_past_the_newest_is_unheld_only_where_the_ids_ascend() {
+        let shape = <Keyed<u32> as RowKind>::SHAPE;
+        let pool = pool_of::<Keyed<u32>>(5);
+        let space = pool.space();
+        let mut head = PooledRows::<Keyed<u32>, 5>::new();
+        let mut table = lent(&mut head, &space);
+        // SAFETY: the shape is a keyed kind's.
+        let past = |table: &LentRows<'_, Keyed<u32>, 5>, id| unsafe {
+            table.raw.find_id(table.space, shape, id).err()
+        };
+        assert_eq!(past(&table, 1), Some(true), "no row is held");
+        for id in [2u64, 7] {
+            assert_eq!(table.bind_within(id, 10 * id as u32, 5).unwrap(), None);
+        }
+        assert_eq!(
+            (past(&table, 8), past(&table, 6)),
+            (Some(true), Some(false))
+        );
+        assert_eq!(table.bind_within(3, 30, 5).unwrap(), None);
+        assert_eq!(past(&table, 8), Some(false), "7 lies before 3");
+        assert_eq!(
+            table.bind_within(7, 71, 5).unwrap(),
+            Some(70),
+            "held: rebound"
+        );
+        assert_eq!(table.len(), 3);
+        for id in [3u64, 7, 2] {
+            assert!(table.remove_id(id).is_some());
+        }
+        assert_eq!((table.len(), pool.counts().used), (0, 0));
+        table.bind_within(4, 40, 5).unwrap();
+        assert_eq!(past(&table, 5), Some(true), "ordered anew");
+        table.push((9, 90)).expect("room");
+        assert_eq!(past(&table, 10), Some(false), "a push reads no id");
+    }
+
+    /// Whatever ids are bound, looked up and let go of in whatever order, a table holds what a list
+    /// of pairs does, in the order they came: over ids that ascend, that repeat and that do not
+    /// ascend, by rows taken out first, last and between, and by a retain that lets go of some.
+    /// Turned red by a row taken out that leaves the last row named, or the first linked, wrong.
+    #[test]
+    fn a_table_holds_what_a_list_of_pairs_holds() {
+        const ROWS: usize = 6;
+        let pool = pool_of::<Keyed<u32>>(ROWS);
+        let space = pool.space();
+        let mut head = PooledRows::<Keyed<u32>, ROWS>::new();
+        let mut table = lent(&mut head, &space);
+        let mut model: Vec<(u64, u32)> = Vec::new();
+        // A linear congruential step: the same choices on every run.
+        let mut state = 7u32;
+        let mut draw = |below: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % below
+        };
+        let mut newest = 0u64;
+        let mut unordered = 0u32;
+        for step in 0..4_000u32 {
+            let ascending = draw(4) != 0;
+            let id = if ascending {
+                newest + 1
+            } else {
+                u64::from(draw(newest as u32 + 2))
+            };
+            if draw(5) < 3 {
+                let held = model.iter().position(|(at, _)| *at == id);
+                let bound = table.bind_within(id, step, ROWS);
+                match held {
+                    Some(at) => {
+                        assert_eq!(bound.unwrap(), Some(model[at].1), "step {step}");
+                        model[at].1 = step;
+                    }
+                    None if model.len() < ROWS => {
+                        assert_eq!(bound.unwrap(), None, "step {step}");
+                        model.push((id, step));
+                        newest = newest.max(id);
+                    }
+                    None => assert!(bound.is_err(), "step {step}: full"),
+                }
+            } else {
+                let id = match model.len() {
+                    0 => id,
+                    held => model[draw(held as u32) as usize].0,
+                };
+                let at = model.iter().position(|(at, _)| *at == id);
+                assert_eq!(
+                    table.remove_id(id),
+                    at.map(|at| model.remove(at).1),
+                    "step {step}"
+                );
+            }
+            assert_eq!(
+                table.iter().map(|(id, v)| (id, *v)).collect::<Vec<_>>(),
+                model,
+                "step {step}"
+            );
+            for id in 0..=newest + 1 {
+                let held = model.iter().find(|(at, _)| *at == id).map(|(_, v)| v);
+                assert_eq!(table.get_id(id), held, "step {step}, id {id}");
+            }
+            unordered += u32::from(!model.is_sorted_by_key(|(id, _)| *id));
+            if model.is_empty() {
+                newest = 0;
+            }
+        }
+        assert!(
+            unordered > 100,
+            "the steps reach tables out of order: {unordered}"
+        );
     }
 
     /// An arena one byte short of a pool's span refuses it, taking nothing.
