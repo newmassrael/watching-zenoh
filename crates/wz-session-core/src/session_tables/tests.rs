@@ -77,6 +77,13 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
         .handle
 }
 
+/// How many replies the tables hold, of every get, read through what their set lends the hold.
+#[cfg(feature = "storage-profile")]
+fn rows_held(tables: &mut Tables) -> usize {
+    let lend = tables.held_lend();
+    tables.held.lend(lend).len()
+}
+
 /// The keys and payloads the standing get `get` holds back, in order, read where they lie.
 #[cfg(feature = "storage-profile")]
 fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
@@ -4597,9 +4604,13 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         [(std::string::String::from("a"), kept.to_vec())],
         "the first get holds the one of its tied replies the rule keeps, alone"
     );
-    assert_eq!(tables.held.len(), 2, "CONTROL: each get holds a row");
+    assert_eq!(rows_held(&mut tables), 2, "CONTROL: each get holds a row");
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
-    assert_eq!(tables.held.len(), 1, "what a retired get held went with it");
+    assert_eq!(
+        rows_held(&mut tables),
+        1,
+        "what a retired get held went with it"
+    );
     assert_eq!(held_by(&mut tables, first.handle).len(), 1, "and no other");
 }
 
@@ -4702,7 +4713,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
             ReplyAdmitted::Held
         ));
     }
-    let held = |tables: &mut Tables| tables.held.len();
+    let held = rows_held;
     assert_eq!(held(&mut tables), keys.len(), "CONTROL: a row a key held");
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
@@ -4980,7 +4991,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
     }
 
     let mut tables = of_build::<Calls>();
-    let held = |tables: &mut Tables| tables.held.len();
+    let held = rows_held;
     for at_deadline in [
         HeldRepliesAtDeadline::Deliver,
         HeldRepliesAtDeadline::Discard,
@@ -5493,8 +5504,13 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     );
 }
 
-/// The most bytes of keys a test's placed tables keep.
-pub(crate) const PLACED_KEY_BYTES: usize = 4096;
+/// The most bytes of keys a test's placed tables keep: the build's, and no fewer than a test of
+/// them states.
+pub(crate) const PLACED_KEY_BYTES: usize = if crate::caps::KEY_ARENA_BYTES > 4096 {
+    crate::caps::KEY_ARENA_BYTES
+} else {
+    4096
+};
 
 /// A session's tables of the region policy, their rows and their key arena, in a block of their
 /// own.
