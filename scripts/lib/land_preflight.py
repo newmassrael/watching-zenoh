@@ -37,8 +37,8 @@ before submission: nothing of them has to wait for the integrator.
      (`docs/rounds/pending`) is carried, the same blob at the same path, by an open item of the
      queue (`uncarried_rounds`), or left out of the landing (`--left`). One no open item carries is
      the round of an item that was returned or never submitted; a new round beside it would file the
-     same work twice, so `land.sh` takes those `--ahead` names (`rounds_left`) out in the commit
-     of its own round. A branch submitted again while its item is open carries
+     same work twice, so `land.sh` names those `--ahead` names (`rounds_left`) in its own round, and
+     the filing deletes them (`round_descriptor.py leave`). A branch submitted again while its item is open carries
      that item's round, which is no refusal (docs/design/land-submit-side.md, 7). A file of inventory
      edits beside them (`inventory_edits.py`) is a lane's own change and no round: it stays, unless
      main has held its path, so that the filing applied it already;
@@ -1101,31 +1101,44 @@ def added_rounds(root: Path, base: str, head: str) -> list[str]:
             and (not inventory_edits.is_edits(p) or _applied(root, base, p))]
 
 
+def _filed(root: Path, rev: str, path: str) -> str | None:
+    """The blob of the round descriptor `path` in `rev`, None where `rev` lacks it or its own round leaves it out
+    (`round_descriptor.py leave`): a landing of `rev` then deletes the file and files none of it."""
+    blob = _blob(root, rev, path)
+    if blob is None:
+        return None
+    beside = _text(root, "ls-tree", "-r", "--name-only", rev, "--", ROUNDS_PENDING).splitlines()
+    left = any(Path(path).name in inventory_edits.leaves(_text(root, "show", f"{rev}:{other}"))
+               for other in beside if other.endswith(".toml") and other != path and not inventory_edits.is_edits(other))
+    return None if left else blob
+
+
 def uncarried_rounds(root: Path, base: str, head: str, queue: list[Queued] | None) -> list[str]:
-    """The round descriptors `head` adds to `base` that no open item of `queue` carries as the same
-    blob at the same path; every one of them where the queue was not read (None)."""
-    paths = added_rounds(root, base, head)
+    """The round descriptors a landing of `head` on `base` would file that no open item of `queue` files as the
+    same blob at the same path; every one of them where the queue was not read (None)."""
     out: list[str] = []
-    for path in paths:
-        mine = _blob(root, head, path)
+    for path in added_rounds(root, base, head):
+        mine = _filed(root, head, path)
+        if mine is None:
+            continue
         carried = queue is not None and any(
-            _has_commit(root, item.commit) and _blob(root, item.commit, path) == mine for item in queue)
+            _has_commit(root, item.commit) and _filed(root, item.commit, path) == mine for item in queue)
         if not carried:
             out.append(path)
     return out
 
 
 def rounds_left(root: Path, base: str, head: str, queue: list[Queued]) -> tuple[list[str], str]:
-    """The round descriptors `head` adds to `base` whose path no open item of `queue` holds, which a
-    landing with a round of its own takes out, and why none is named where that cannot be told. A path
-    an open item holds in another text is that item's round, and this branch may hold that item's
-    commit: taken out here it would be gone from what that item lands."""
+    """The round descriptors `head` adds to `base` whose path no open item of `queue` files, which a
+    landing with a round of its own leaves out, and why none is named where that cannot be told. A path
+    an open item files in another text is that item's round, and this branch may hold that item's
+    commit: left out here it would be gone from what that item lands."""
     paths = added_rounds(root, base, head)
     lacking = [item.name() for item in queue if not _has_commit(root, item.commit)]
     if paths and lacking:
         return [], (f"whether {_some(paths)} is the round of an open item is not known: the commit of "
                     f"{', '.join(lacking)} is not in this clone")
-    return [p for p in paths if all(_blob(root, item.commit, p) is None for item in queue)], ""
+    return [p for p in paths if all(_filed(root, item.commit, p) is None for item in queue)], ""
 
 
 def queue_ahead(doc: dict) -> list[Queued]:
@@ -1546,6 +1559,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # was asked of, and refuses a round of one word.
         (root / "scripts/file-round.sh").write_text(
             '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
+            '    ! grep -qs "^leaves = .*\\"${f##*/}\\"" docs/rounds/pending/*.toml || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
         # The compiles of the queue's tip and of main outlive the call and ask the fleet (the own arms of
@@ -1732,9 +1746,10 @@ def land_script_arms(expect: Callable[..., None]) -> None:
 
         old = "docs/rounds/pending/20260101T000000Z-carried.toml"
         rc, said, took, after = land(carried, "--commit", carried, *told)
-        # Red when it is left to its author, asked of the filing, or taken out with no word.
-        expect("land.sh: a round no open item holds is taken out by the commit of the new one, and named",
-               rc == 0 and took == [after] and len(rounds_of(after)) == 1 and old not in rounds_of(after)
+        # Red when it is left to its author, asked of the filing, left out with no word, or deleted by the item.
+        expect("land.sh: a round no open item holds is left out by the new one, which names it, and the item keeps it",
+               rc == 0 and took == [after] and len(rounds_of(after)) == 2
+               and [p for p in rounds_of(after) if _filed(root, after, p) is None] == [old]
                and _text(root, "rev-parse", f"{after}^").strip() == carried and f"land: {old} is no open item's round" in said
                and f"asked of {old}" not in said and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
         lanes = f"docs/rounds/pending/lane{inventory_edits.SUFFIX}"
@@ -1742,7 +1757,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, after = land(both, "--commit", both, *told)
         # Red when the landing's own round takes a lane's edits out of the branch, or the filing is not asked of them.
         expect("land.sh: a lane's inventory edits stay beside the new round, and are asked",
-               rc == 0 and took == [after] and old not in rounds_of(after) and lanes in rounds_of(after)
+               rc == 0 and took == [after] and _filed(root, after, old) is None and _filed(root, after, lanes) is not None
                and f"asked of {lanes}" in said and f"land: {lanes}" not in said, (rc, said))
         git(root, "reset", "-q", "--hard", carried)
         rc, said, took, after = land(carried, "--commit", carried, "--ledger-only", *told)
@@ -1758,7 +1773,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, after = land(more, "--commit", more, *told)
         # Red when an open item's round is taken out of a branch that stands on it: its landing would lose it.
         expect("land.sh: a round an open item holds stays beside the new one",
-               rc == 0 and took == [after] and old in rounds_of(after) and len(rounds_of(after)) == 2
+               rc == 0 and took == [after] and _filed(root, after, old) is not None and len(rounds_of(after)) == 2
                and "no open item's round" not in said, (rc, said))
         reworded = fx.commit({old: "shaped otherwise\n"})
         rc, said, took, after = land(reworded, "--commit", reworded, *told)
@@ -1770,6 +1785,34 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                rc == 1 and took == [] and after == more and "is not known: the commit of item 8" in said
                and f"ROUND {old} " in said and (root / old).exists(), (rc, said))
         open_items(queued)
+        # Two items whose branches hold one round of a landing that came back, each telling the same work again: git
+        # pairs a round deleted with one added that reads like it. Red when either item deletes the shared one: the
+        # second of them then conflicts on it (2026-12-25, four items returned).
+        same = "".join(f"{key} = '''\n{key}\n'''\n" for key in ("decision", "changes", "verification", "carry"))
+        git(root, "reset", "-q", "--hard", own)
+        shared = fx.commit({old: f'impact = ["a/b"]\n{same}'})
+        others = []
+        for name in ("d.txt", "e.txt"):
+            git(root, "reset", "-q", "--hard", shared)
+            one = fx.commit({name: "an item's own\n"})
+            rc, said, took, after = land(one, "--commit", one, *told)
+            others += took
+        merges = subprocess.run(["git", "merge-tree", "--write-tree", *others], cwd=root, env=env, capture_output=True,
+                                text=True, check=False)
+        expect("land.sh: two items that hold one returned round merge", len(others) == 2 and merges.returncode == 0
+               and "git reads" not in said, (others, merges.stdout, said))
+        git(root, "reset", "-q", "--hard", shared)
+        by_hand = fx.commit({old: None, "d.txt": "an item's own\n"})
+        rc, said, took, after = land(by_hand, "--commit", by_hand, *told)
+        # Red when a round deleted by hand is refused, or is submitted with no word where git reads it as a rename.
+        expect("land.sh: a round deleted by hand is submitted, and said to be a rename to git",
+               rc == 0 and took == [after] and f"land: git reads {old} as renamed to docs/rounds/pending/" in said, (rc, said))
+        git(root, "reset", "-q", "--hard", shared)
+        by_hand = fx.commit({old: "nothing any round tells\n"})
+        by_hand = fx.commit({old: None, "d.txt": "an item's own\n"})
+        rc, said, took, after = land(by_hand, "--commit", by_hand, *told)
+        expect("CONTROL: one that reads like no round is submitted with no word", rc == 0 and took == [after]
+               and "git reads" not in said, (rc, said))
         # Red when a folder another process moves under the call submits what it was moved to.
         (tools / "aside").write_text(f"git reset -q --hard {queued}\n", encoding="utf-8")
         rc, said, took, _ = land(own, "--commit", own)
@@ -2906,6 +2949,16 @@ def selftest() -> int:
                    (stacked, []), (stacked, [item(20, first)]), (changed, [item(20, first)]), (stacked, [item(21, "0" * 40)]))]
                == [[r1], [], [], []]
                and "item 21" in rounds_left(root, start, stacked, [item(21, "0" * 40)])[1])
+        # Red when an open item that leaves a round out is taken to file it: the item after it would file it if the
+        # first is returned, or be refused for it.
+        r2 = f"{ROUNDS_PENDING}r2.toml"
+        at(stacked)
+        leaving = fx.commit({r2: 'leaves = ["r1.toml"]\n'})
+        expect("a descriptor an open item leaves out is not that item's", rounds_left(root, start, stacked, [item(22, leaving)])
+               == ([r1], "") and uncarried_rounds(root, start, stacked, [item(22, leaving)]) == [r1],
+               rounds_left(root, start, stacked, [item(22, leaving)]))
+        expect("one the item leaves out itself is not asked about", uncarried_rounds(root, start, leaving, []) == [r2],
+               uncarried_rounds(root, start, leaving, []))
         held_round = Report(main, stacked, rounds=[r1])
         expect("a descriptor no open item carries refuses, and says how to land it",
                held_round.refused() and any("--commit <its commit>` and no round" in ln

@@ -22,10 +22,20 @@ arguments (`write`), so the author's files become data before the commit leaves.
     verification = '''...'''
     carry        = '''...'''
 
-Exactly these five keys. An unknown key is refused because a typo would otherwise
+and, where the item's branch holds descriptors of landings that came back,
+
+    leaves       = ["<file beside this one>.toml", ...]
+
+These five keys, and `leaves` where there is something to leave. An unknown key is refused because a typo would otherwise
 file a round with a field silently missing; a missing or empty key is refused because
 `append-round.sh` refuses an entry with no prose. An impact id holding a comma or white
 space is refused: `--impact` splits at commas, and no section id holds white space.
+
+WHAT A ROUND LEAVES OUT. A branch whose item came back still holds that item's descriptor, and the round
+its next landing writes tells the same work. That one names the older under `leaves`, and the filing deletes
+what is named with what it files, unread. The item deletes nothing: a commit that takes one round out and
+adds another that tells the same work is a rename to git, and where a second branch holds the first and
+does the same the two items conflict, on a path no merge driver is asked about.
 
 These rules read the descriptor alone, so they are what `scripts/land.sh` judges of a round
 before it is submitted. Whether each id names a section, and the prose's citations and
@@ -44,6 +54,8 @@ landing's derive), against the store and the tree it lands on
                                                      --verification-file, --carry-file
                                                      and --impact, each once (`--x v` or
                                                      `--x=v`); any other is refused
+    round_descriptor.py leave <descriptor> <file>... name the files beside it that the filing
+                                                     deletes and does not file
     round_descriptor.py --selftest                   every refusal and the happy path
 
 WHOSE A REFUSAL IS. `append` files nothing when anything is refused, and ends with one line for
@@ -84,6 +96,7 @@ from typing import Callable
 # the callers run it isolated (`python3 -I`), which leaves the script's directory off the path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inventory_edits  # noqa: E402
+from inventory_edits import LEAVES  # noqa: E402
 from toml_lines import line_of  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
@@ -110,6 +123,8 @@ ROUND_ARGS = {
 #: would read back as other text.
 #: White space inside an impact id: no section id of a store holds any.
 _SPACE = re.compile(r"\s")
+#: A file beside a descriptor.
+_BESIDE = re.compile(r"[^/\s]+\.toml")
 
 _NOT_LITERAL = re.compile("'''|[\x00-\x08\x0b-\x1f\x7f\x85\U00002028\U00002029]")
 
@@ -130,9 +145,14 @@ def read(path: Path) -> dict:
         data = read_decl_toml(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as err:
         raise NotARound(f"{path}: not a TOML document: {err}") from err
-    unknown = sorted(set(data) - set(KEYS))
+    unknown = sorted(set(data) - {*KEYS, LEAVES})
     if unknown:
-        raise NotARound(f"{path}: unknown key(s) {', '.join(unknown)}; a round has exactly {', '.join(KEYS)}")
+        raise NotARound(f"{path}: unknown key(s) {', '.join(unknown)}; a round has exactly {', '.join(KEYS)}, "
+                        f"and may have {LEAVES}")
+    left = data.get(LEAVES, [])
+    if not isinstance(left, list) or any(
+            not isinstance(name, str) or not _BESIDE.fullmatch(name) or name == path.name for name in left):
+        raise NotARound(f"{path}: `{LEAVES}` must be a list of names of other .toml files beside it, not {left!r}")
     for key in KEYS:
         if key not in data:
             raise NotARound(f"{path}: key `{key}` is missing")
@@ -224,6 +244,12 @@ def _edit(edits: list[inventory_edits.Edit], store: Path, mutate: Callable[[list
             for entry_id in last if now.get(entry_id) != after[entry_id]]
 
 
+def to_file(paths: list[Path]) -> list[Path]:
+    """The files of a landing that are filed: those no descriptor among them leaves out."""
+    out = inventory_edits.left_out(paths)
+    return [path for path in paths if path not in out]
+
+
 def append(paths: list[Path], first: int | None, say: Callable[[str], None],
            ask: Callable[[list[str], Callable[[str], None]], int] = ask_append, store: Path = STORE,
            mutate: Callable[[list[str]], tuple[int, str]] | None = None) -> bool:
@@ -233,6 +259,9 @@ def append(paths: list[Path], first: int | None, say: Callable[[str], None],
     if mutate is None:
         def mutate(args: list[str]) -> tuple[int, str]:
             return ask_store(args, STORE.parents[2])
+    for path, by in inventory_edits.left_out(paths).items():
+        say(f"round_descriptor: {path} is not filed: {by} leaves it out")
+    paths = to_file(paths)
     rounds = [path for path in paths if not path.name.endswith(inventory_edits.SUFFIX)]
     refused: list[str] = []
     edits: list[inventory_edits.Edit] = []
@@ -372,8 +401,9 @@ def _toml_string(key: str, text: str) -> str:
 
 
 def render(fields: dict[str, object]) -> str:
-    """The descriptor's text for `impact` (a list of ids) and the four prose strings."""
+    """The descriptor's text for `impact` (a list of ids), the four prose strings, and what it leaves out."""
     lines = [f"impact = {_one_line(fields['impact'])}\n"]
+    lines += [f"{LEAVES} = {_one_line(fields[LEAVES])}\n"] if fields.get(LEAVES) else []
     lines += [_toml_string(key, str(fields[key])) for key in PROSE_KEYS]
     return "".join(lines)
 
@@ -392,13 +422,31 @@ def write(path: Path, args: list[str]) -> None:
             raise NotARound(f"{source}: cannot be read: {err}") from err
         fields[key] = text.strip("\n") + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(fields), encoding="utf-8")
     try:
-        back = read(path)
-        if back != fields:
-            raise NotARound(f"{path}: does not read back as it was written")
+        _put(path, fields)
     except NotARound:
         path.unlink()
+        raise
+
+
+def _put(path: Path, fields: dict[str, object]) -> None:
+    """Write `fields` at `path` and read them back; `NotARound` where they are no descriptor, or another."""
+    path.write_text(render(fields), encoding="utf-8")
+    if read(path) != fields:
+        raise NotARound(f"{path}: does not read back as it was written")
+
+
+def leave(path: Path, names: list[str]) -> None:
+    """Name the files `names` of the descriptor's folder as those its filing leaves out. A refused name leaves the
+    descriptor as it was."""
+    fields, held = read(path), path.read_bytes()
+    astray = [name for name in names if Path(name).parent != path.parent]
+    if astray:
+        raise NotARound(f"{path}: {astray[0]} is not beside it")
+    try:
+        _put(path, {**fields, LEAVES: sorted({*fields.get(LEAVES, []), *(Path(name).name for name in names)})})
+    except NotARound:
+        path.write_bytes(held)
         raise
 
 
@@ -421,6 +469,11 @@ def selftest() -> int:
         # Red when an id is resolved by its words instead of refused for its white space.
         ("white space in an id is refused", good.replace('"a/b"', '"5.4 session"'), "holds white space"),
         ("CONTROL: white space around an id is not in it", good.replace('"a/b"', '" a/b "'), None),
+        ("what a round leaves out is read", good + 'leaves = ["r.toml", "l.inventory.toml"]\n', None),
+        ("a path elsewhere is not left out", good + 'leaves = ["../r.toml"]\n', "other .toml files beside it"),
+        ("nor is anything but a descriptor", good + 'leaves = ["r.md"]\n', "other .toml files beside it"),
+        ("a round does not leave itself out", good + 'leaves = ["round.toml"]\n', "other .toml files beside it"),
+        ("what is left out is a list", good + 'leaves = "r.toml"\n', "other .toml files beside it"),
         ("an empty prose field is refused", good.replace("'''why'''", "'''  '''"), "`decision` must be"),
         ("a non-TOML file is refused", "this is = = not toml", "not a TOML document"),
     ]
@@ -674,6 +727,26 @@ def _selftest_append(root: Path) -> tuple[int, int]:
     ok, said, filed, _ = run([three[0], broken], 7)
     arm("a good round beside one that is no descriptor is not filed", not ok and filed == [], (said, filed))
 
+    # Red when a round of an item that came back is filed beside the one that tells its work again, when what is
+    # wrong with it refuses that one, or when the numbers count it.
+    told, before = descriptor("told"), three[1].read_text(encoding="utf-8")
+    leave(told, [str(three[1]), str(broken)])
+    ok, said, filed, asked = run([three[0], three[1], broken, told], 7)
+    arm("what a round leaves out is neither judged nor filed, and is said", ok and filed == [
+        "Round 7|Why one.|a/b", "Round 8|Why told.|a/b"] and three[1].read_text(encoding="utf-8") == before
+        and [f"round_descriptor: {path} is not filed: {told} leaves it out" in said for path in (three[1], broken)] == [True, True],
+        (said, filed))
+    leave(told, [str(three[2])])
+    arm("a second call adds to what is left out", read(told)[LEAVES] == ["broken.toml", "three.toml", "two.toml"], read(told))
+    held, refusals = told.read_bytes(), []
+    for name in (str(told), "elsewhere/one.toml", str(root / "one.md")):
+        try:
+            leave(told, [name])
+        except NotARound as err:
+            refusals.append(str(err))
+    arm("itself, a file elsewhere and no descriptor are refused, and the round is as it was",
+        len(refusals) == 3 and told.read_bytes() == held, refusals)
+
     (root / "full").write_text("Round 8", encoding="utf-8")
     ok, said, filed, _ = run(three, 7)
     arm("an entry the store does not take is named by its descriptor",
@@ -810,16 +883,16 @@ def main(argv: list[str]) -> int:
         paths, number = [Path(a) for a in argv[3:]], int(argv[2])
         if not append(paths, number, lambda line: print(line, flush=True)):
             return 1
-        for path in paths:
+        for path in to_file(paths):
             if path.name.endswith(inventory_edits.SUFFIX):
                 print(f"round_descriptor: {path} is in the inventory")
             else:
                 print(f"round_descriptor: {path} is ledger round {number}")
                 number += 1
         return 0
-    if len(argv) >= 2 and argv[0] == "write":
+    if len(argv) >= 2 and argv[0] == "write" or len(argv) >= 3 and argv[0] == "leave":
         try:
-            write(Path(argv[1]), argv[2:])
+            (write if argv[0] == "write" else leave)(Path(argv[1]), argv[2:])
         except NotARound as err:
             print(f"round_descriptor: REFUSED {err}", file=sys.stderr)
             return 1

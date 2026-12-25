@@ -18,6 +18,12 @@
 # script: read the store's last round, file the descriptor as the next one, delete
 # the descriptor. A candidate with no descriptor changes nothing.
 #
+# A descriptor may name others beside it that it leaves out (`leaves`,
+# `round_descriptor.py`): rounds of items that came back, which its own tells again.
+# They are deleted here with the rest and not filed. No item deletes one itself: git
+# read that deletion and the new descriptor as a rename, and an item whose branch held
+# the same old descriptor was returned for a conflict (2026-12-25).
+#
 # A gate written before its landing cannot know that number either, so its header cites
 # `R<landing> (<item>)` (`scripts/lib/gate_provenance_lint.py`, its last section), and keeps it.
 # Once the rounds are filed this writes the first of them as the row of each such gate in
@@ -133,7 +139,7 @@ last="$(wz_last_round)"
 [[ -n "$last" ]] || { echo "file-round: the store lists no ledger round" >&2; exit 1; }
 # The round the gate headers of this landing cite: the first one it files.
 first_round=$((last + 1))
-echo "file-round: filing $rounds round(s) from ledger round $first_round and $((${#files[@]} - rounds)) file(s) of inventory edits"
+echo "file-round: filing the pending rounds from ledger round $first_round, and the inventory edits beside them"
 python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --first "$first_round" "${files[@]}" || exit 1
 for descriptor in "${files[@]}"; do
     rm -- "$descriptor"

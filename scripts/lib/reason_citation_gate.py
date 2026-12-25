@@ -290,7 +290,7 @@ def counted(tree) -> Counts:
         raise ValueError(f"{STORE} of the tree holds no `inventory_entries`")
     rows = [{**entry, "id": entry_id} for entry_id, entry in entries.items()]
     with tempfile.TemporaryDirectory(prefix="wz-reason-") as tmp:
-        for path in tree.glob(f"{inventory_edits.FOLDER}*{inventory_edits.SUFFIX}"):
+        for path in tree.glob(f"{inventory_edits.FOLDER}*.toml"):
             into = Path(tmp, path)
             into.parent.mkdir(parents=True, exist_ok=True)
             into.write_bytes(tree.read(path) or b"")
@@ -648,6 +648,9 @@ def counted_failures() -> list[str]:
         ("a derived family file makes none ambiguous", {"r": bare(1)}, family, {}),
         # Red when a landing that repairs one in an edit file is refused for it.
         ("the edits the tree carries are read as filed", {"r": bare(1)}, {**two, **edit}, {}),
+        # Red when edits main applied, which a round of the tree leaves out, are applied again here.
+        ("the edits a round of the tree leaves out are not", {"r": bare(1)},
+         {**two, **edit, f"{inventory_edits.FOLDER}r.toml": f'leaves = ["e{inventory_edits.SUFFIX}"]\n'}, {"r": 1}),
         ("an edit the filing would refuse counts nothing", {"r": "nothing"}, {**two, **edit}, None),
         ("a store with no inventory counts nothing", {}, two, None),
     ]
