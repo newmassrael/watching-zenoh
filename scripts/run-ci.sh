@@ -4450,6 +4450,13 @@ layer_c0_test_discipline() {
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
     _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
+    # The locks that manifests of another workspace move (scripts/lib/cargo_locks.py): its fixtures, then
+    # each lock held to its manifests as the landing's action reads them.
+    _runci_leg cargo_locks.selftest -- python3 scripts/lib/cargo_locks.py --selftest
+    _runci_leg cargo_locks --after cargo_locks.selftest -- python3 scripts/lib/cargo_locks.py --check
+    # The derives of the landing that build nothing, asked of an item before it lands
+    # (scripts/lib/derive_rehearsal.py).
+    _runci_leg derive_rehearsal.selftest -- python3 scripts/lib/derive_rehearsal.py --selftest
     # The merge of the build profiles (scripts/lib/kconfig_fragment.py): its fixtures and the replay
     # of history's profile merges, then every profile a fragment and the driver declared.
     _runci_leg kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --selftest
@@ -6746,8 +6753,9 @@ layer_c0hb_host_bench_gates() {
     # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees.
     _runci_leg opcount_lowered.selftest -- python3 scripts/lib/opcount_lowered.py --selftest
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
-    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
-    # the sheriff over a made-up repository, and the committed register with every board's command. No run.
+    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed, a
+    # reading of a made-up repository, the counts judged after each landing, and the committed register with
+    # every board's command. No run.
     _runci_leg perf_landings.selftest -- python3 scripts/lib/perf_landings.py --selftest >/dev/null
     _runci_leg perf_landings --after perf_landings.selftest -- python3 scripts/lib/perf_landings.py --check
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
@@ -21123,35 +21131,37 @@ layer_e2_facade_subset_e2e() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E2 || return 1
-    _runci_leg e2e-binaries -- _e2_cargo build --quiet \
-        -p wz-e2e-pubsub \
-        -p wz-e2e-queryable \
-        -p wz-e2e-zget \
-        -p wz-e2e-liveliness \
-        -p wz-e2e-liveliness-token \
-        -p wz-e2e-declare-observer
+    # Each binary by a command of its own: cargo shares one feature resolution between the packages of
+    # one command, so binaries built together each carry the planes of all, and a leg would prove
+    # the union in place of the subset its binary pins.
+    _runci_leg e2e-pubsub -- _e2_cargo build --quiet -p wz-e2e-pubsub
+    _runci_leg e2e-queryable -- _e2_cargo build --quiet -p wz-e2e-queryable
+    _runci_leg e2e-zget -- _e2_cargo build --quiet -p wz-e2e-zget
+    _runci_leg e2e-liveliness -- _e2_cargo build --quiet -p wz-e2e-liveliness
+    _runci_leg e2e-liveliness-token -- _e2_cargo build --quiet -p wz-e2e-liveliness-token
+    _runci_leg e2e-declare-observer -- _e2_cargo build --quiet -p wz-e2e-declare-observer
     # One run for each file: the merged spelling of a test file is one `--test <target>` and one
     # filter (`wz_test_args`), and cargo takes one filter before `--`. In turn, each stops the
     # lane at its first failure, as the one run of the six did. Written out, one command each, and
     # not as a loop over names, because the lints that ask which lane runs which file
     # (`lane_reach_gate`, `lane_feature_membership_gate`) read the name from the command.
     wz_test_args wz-integration-tests wz_e2e_pubsub_to_zsub
-    _runci_leg wz-e2e-pubsub-to-zsub --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-pubsub-to-zsub" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-pubsub-to-zsub --after e2e-pubsub -- _runci_guarded_test "E2 wz-e2e-pubsub-to-zsub" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_queryable_to_zget
-    _runci_leg wz-e2e-queryable-to-zget --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-queryable-to-zget" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-queryable-to-zget --after e2e-queryable -- _runci_guarded_test "E2 wz-e2e-queryable-to-zget" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_zget_to_zqueryable
-    _runci_leg wz-e2e-zget-to-zqueryable --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-zget-to-zqueryable" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-zget-to-zqueryable --after e2e-zget -- _runci_guarded_test "E2 wz-e2e-zget-to-zqueryable" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_liveliness_to_zliveliness
-    _runci_leg wz-e2e-liveliness-to-zliveliness --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-liveliness-to-zliveliness" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-liveliness-to-zliveliness --after e2e-liveliness -- _runci_guarded_test "E2 wz-e2e-liveliness-to-zliveliness" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_liveliness_token_to_zget_liveliness
-    _runci_leg wz-e2e-liveliness-token-to-zget-liveliness --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-liveliness-token-to-zget-liveliness" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-liveliness-token-to-zget-liveliness --after e2e-liveliness-token -- _runci_guarded_test "E2 wz-e2e-liveliness-token-to-zget-liveliness" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_declare_observer_to_zsub
-    _runci_leg wz-e2e-declare-observer-to-zsub --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-declare-observer-to-zsub" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-declare-observer-to-zsub --after e2e-declare-observer -- _runci_guarded_test "E2 wz-e2e-declare-observer-to-zsub" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     _runci_legs_close
 }
@@ -25946,9 +25956,11 @@ layer_z_zenohd_interop() {
         # The two wz binaries are BUILT, never SKIPped on, per this file's
         # standing rule: a lane that skips green on a wz artifact it could
         # produce proves nothing.
-        _runci_leg demo.queryable -- _z_in_crates cargo build -p wz-ap-demo -p wz-e2e-queryable --quiet
+        _runci_leg demo.queryable -- _z_in_crates cargo build -p wz-ap-demo --quiet
+        # By a command of its own, which gives it its own subset and not the demo's planes too.
+        _runci_leg e2e-queryable -- _z_in_crates cargo build -p wz-e2e-queryable --quiet
         wz_test_args wz-integration-tests query_consolidation_wire_byte_divergence
-        _runci_leg consolidation-wire-byte --after demo.queryable,pico-cli -- _runci_guarded_test "Z consolidation wire byte" \
+        _runci_leg consolidation-wire-byte --after demo.queryable,e2e-queryable,pico-cli -- _runci_guarded_test "Z consolidation wire byte" \
             env WZ_ZENOHD_BIN="$zenohd" WZ_REST_PLUGIN_SO="$rest_plugin" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
@@ -29090,6 +29102,14 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --exact "${WZ_TEST_PREFIX}every_library_states_on_the_wire_what_its_pics_answers"
+    # The longest message each rejoins from fragments, which no message states: one of that length is
+    # delivered and one a byte longer is lost.
+    wz_test_args wz-integration-tests conformance_answers_on_the_wire
+    _runci_leg longest-message-rejoined --after pics-answers-on-the-wire -- _runci_guarded_test \
+        "C1cc every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them

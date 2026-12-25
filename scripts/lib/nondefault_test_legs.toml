@@ -9279,9 +9279,11 @@
 
 # A periodic job held by an engine that runs it in a task or a thread of its own (`held-tick`,
 # which the tokio engine names): a stop that waits for a run in flight on another thread and
-# not for one it is inside of (`held_tick::tests::`).
-"wz-session-core:held_tick::tests:::dc630f1e" = "wz-session-core|hook|held_tick::tests::|"
-"wz-session-core:held_tick::tests:::dc630f1e held-tick" = ""
+# not for one it is inside of (`held_tick::tests::`), under the model checker's every schedule
+# (`model`).
+"wz-session-core:held_tick::tests:::122e058d" = "wz-session-core|hook|held_tick::tests::|"
+"wz-session-core:held_tick::tests:::122e058d held-tick" = ""
+"wz-session-core:held_tick::tests:::122e058d model" = ""
 
 # The hybrid clock's one word stamped by threads and absorbing a remote time, under the model
 # checker's every schedule (`model`), which makes the word the checker's.

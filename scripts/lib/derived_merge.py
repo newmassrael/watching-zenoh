@@ -976,7 +976,100 @@ def _taken(held: dict, entry: pathlib.Path | None) -> str:
     return data.decode("utf-8", "surrogateescape")
 
 
-class GitHost:
+class CrateHost:
+    """How a lock is resolved from the crates locks pin and no others: the shapes of crates kept by
+    checksum, a directory of them as the one source cargo sees, and the resolution (the module's
+    docstring, "A lock"). It asks nothing of git, so a tree that is no checkout is resolved too
+    (cargo_locks.py)."""
+
+    def __init__(self, env: dict | None = None) -> None:
+        self.env = dict(os.environ if env is None else env)
+        self.missing: list[str] = []
+
+    def _ready(self, root: pathlib.Path) -> None:
+        """The tree at `root` is there."""
+
+    def _foreign_env(self) -> dict:
+        """The environment of a program that is not this repository's git: no variable naming
+        this repository, and none naming the nested merge."""
+        return {k: v for k, v in self.env.items() if k not in _REPO_VARS and k not in (NESTED, ASKED)}
+
+    def _home(self) -> str:
+        return self.env.get("HOME") or os.path.expanduser("~")
+
+    def _crates_kept(self, scratch: pathlib.Path) -> pathlib.Path:
+        """Where this user's shapes of crates are kept from one merge to the next; in `scratch`, for this
+        merge alone, where the user's cache takes none."""
+        kept = pathlib.Path(self.env.get("XDG_CACHE_HOME") or pathlib.Path(self._home()) / ".cache") / CRATES_KEPT
+        with contextlib.suppress(OSError):
+            kept.mkdir(parents=True, exist_ok=True)
+        if not os.access(kept, os.W_OK):
+            kept = scratch / CRATES_KEPT
+            kept.mkdir()
+        return kept
+
+    def _shapes(self, kept: pathlib.Path, crates: list) -> dict:
+        """The directory in `kept` of each of `crates` (Key -> path): there already by its checksum, or
+        made of its .crate in cargo's download cache; none for one neither holds."""
+        downloads = pathlib.Path(self.env.get("CARGO_HOME") or pathlib.Path(self._home()) / ".cargo") / "registry/cache"
+
+        def shape(package: Package) -> pathlib.Path | None:
+            at = kept / package.checksum
+            if at.is_dir():
+                return at
+            for registry in sorted(downloads.glob("*")):
+                try:
+                    data = (registry / f"{package.name}-{package.version}.crate").read_bytes()
+                except OSError:
+                    continue
+                if hashlib.sha256(data).hexdigest() == package.checksum:
+                    return _keep_crate(at, package, data)
+            return None
+
+        return {p.key: at for p in crates if (at := shape(p)) is not None}
+
+    def _pin(self, scratch: pathlib.Path, crates: list, shapes: dict) -> pathlib.Path:
+        """The configuration that has cargo take crates.io's crates from a directory of `scratch` that
+        holds the shape of each of `crates` and nothing else."""
+        pinned = scratch / "pinned"
+        pinned.mkdir()
+        for package in crates:
+            (pinned / f"{package.name}-{package.version}").symlink_to(shapes[package.key], target_is_directory=True)
+        config = scratch / "pinned.toml"
+        config.write_text(f'[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\n'
+                          f"directory = {json.dumps(str(pinned))}\n", encoding="utf-8")
+        return config
+
+    def resolve(self, root: pathlib.Path, path: str, start: str, pinned: pathlib.Path | None) -> str:
+        self._ready(root)
+        lock = root / path
+        workspace = pathlib.PurePosixPath(path).parent.as_posix()
+        lock.write_bytes(start.encode("utf-8"))
+        # A download cache of its own, empty: the fetched crates are the only ones cargo sees, so
+        # what this machine downloaded for anything else cannot become part of the merge.
+        home = root.parent / "cargo-home"
+        home.mkdir(exist_ok=True)
+        config = [] if pinned is None else ["--config", str(pinned)]
+        lay_out_in_place(root, workspace)
+        run = subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1", *config,
+                              "--manifest-path", str(lock.parent / "Cargo.toml")],
+                             cwd=lock.parent, env={**self._foreign_env(), "CARGO_HOME": str(home)},
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
+        if run.returncode != 0:
+            places = ((str(root.parent / "pinned"), "<pinned crates>"), (str(root), "<merged tree>"))
+            why = cargo_refusal(run.stderr, workspace, places, os.path.expanduser("~"))
+            if self.missing:
+                why += f" (submodules not here at the merged commit: {', '.join(self.missing)})"
+            raise Refused(why)
+        text = lock.read_bytes().decode("utf-8")
+        try:
+            parse_lock(text)
+        except Malformed as err:
+            raise Refused(f"cargo wrote a lock this merge does not read: {err}") from None
+        return text
+
+
+class GitHost(CrateHost):
     """What merge_path asks of the machine, through git, cargo and the merged tree's generator:
 
         nested() -> bool                    this run is inside the merge the driver asked for
@@ -1013,9 +1106,8 @@ class GitHost:
     """
 
     def __init__(self, env: dict | None = None, marker_size: int = MARKER_SIZE) -> None:
-        self.env = dict(os.environ if env is None else env)
+        super().__init__(env)
         self.marker_size = marker_size
-        self.missing: list[str] = []
         self.top = pathlib.Path(self._git("rev-parse", "--show-toplevel", cwd=pathlib.Path.cwd()).strip())
 
     def _git(self, *args: str, cwd: pathlib.Path | None = None, env: dict | None = None,
@@ -1027,11 +1119,6 @@ class GitHost:
             raise Refused(f"git {' '.join(args[:2])} failed (status {run.returncode}): "
                           f"{said[-1] if said else 'no word from git'}")
         return run.stdout
-
-    def _foreign_env(self) -> dict:
-        """The environment of a program that is not this repository's git: no variable naming
-        this repository, and none naming the nested merge."""
-        return {k: v for k, v in self.env.items() if k not in _REPO_VARS and k not in (NESTED, ASKED)}
 
     def nested(self) -> bool:
         return self.env.get(NESTED) == "1"
@@ -1280,48 +1367,7 @@ class GitHost:
             named = ", ".join(f"{p.name} v{p.version}" for p in lacking)
             raise Refused(f"fetch failed: {named} (cargo fetch of the merge's copies of {workspace}/{LOCK}): "
                           f"{said or 'cargo said nothing, and its download cache holds no such crate'}")
-        pinned = root.parent / "pinned"
-        pinned.mkdir()
-        for package in crates:
-            (pinned / f"{package.name}-{package.version}").symlink_to(shapes[package.key], target_is_directory=True)
-        config = root.parent / "pinned.toml"
-        config.write_text(f'[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\n'
-                          f"directory = {json.dumps(str(pinned))}\n", encoding="utf-8")
-        return config
-
-    def _home(self) -> str:
-        return self.env.get("HOME") or os.path.expanduser("~")
-
-    def _crates_kept(self, scratch: pathlib.Path) -> pathlib.Path:
-        """Where this user's shapes of crates are kept from one merge to the next; in `scratch`, for this
-        merge alone, where the user's cache takes none."""
-        kept = pathlib.Path(self.env.get("XDG_CACHE_HOME") or pathlib.Path(self._home()) / ".cache") / CRATES_KEPT
-        with contextlib.suppress(OSError):
-            kept.mkdir(parents=True, exist_ok=True)
-        if not os.access(kept, os.W_OK):
-            kept = scratch / CRATES_KEPT
-            kept.mkdir()
-        return kept
-
-    def _shapes(self, kept: pathlib.Path, crates: list) -> dict:
-        """The directory in `kept` of each of `crates` (Key -> path): there already by its checksum, or
-        made of its .crate in cargo's download cache; none for one neither holds."""
-        downloads = pathlib.Path(self.env.get("CARGO_HOME") or pathlib.Path(self._home()) / ".cargo") / "registry/cache"
-
-        def shape(package: Package) -> pathlib.Path | None:
-            at = kept / package.checksum
-            if at.is_dir():
-                return at
-            for registry in sorted(downloads.glob("*")):
-                try:
-                    data = (registry / f"{package.name}-{package.version}.crate").read_bytes()
-                except OSError:
-                    continue
-                if hashlib.sha256(data).hexdigest() == package.checksum:
-                    return _keep_crate(at, package, data)
-            return None
-
-        return {p.key: at for p in crates if (at := shape(p)) is not None}
+        return self._pin(root.parent, crates, shapes)
 
     def _side_trees(self, root: pathlib.Path, path: str, sides: list) -> tuple[list, list, list]:
         """The tree of each side's commit written out beside root as far as cargo reads it: the manifests
@@ -1381,34 +1427,6 @@ class GitHost:
         config = scratch / "pinned.toml"
         config.write_text(run.stdout, encoding="utf-8")
         return config
-
-    def resolve(self, root: pathlib.Path, path: str, start: str, pinned: pathlib.Path | None) -> str:
-        self._ready(root)
-        lock = root / path
-        workspace = pathlib.PurePosixPath(path).parent.as_posix()
-        lock.write_bytes(start.encode("utf-8"))
-        # A download cache of its own, empty: the fetched crates are the only ones cargo sees, so
-        # what this machine downloaded for anything else cannot become part of the merge.
-        home = root.parent / "cargo-home"
-        home.mkdir(exist_ok=True)
-        config = [] if pinned is None else ["--config", str(pinned)]
-        lay_out_in_place(root, workspace)
-        run = subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1", *config,
-                              "--manifest-path", str(lock.parent / "Cargo.toml")],
-                             cwd=lock.parent, env={**self._foreign_env(), "CARGO_HOME": str(home)},
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
-        if run.returncode != 0:
-            places = ((str(root.parent / "pinned"), "<pinned crates>"), (str(root), "<merged tree>"))
-            why = cargo_refusal(run.stderr, workspace, places, os.path.expanduser("~"))
-            if self.missing:
-                why += f" (submodules not here at the merged commit: {', '.join(self.missing)})"
-            raise Refused(why)
-        text = lock.read_bytes().decode("utf-8")
-        try:
-            parse_lock(text)
-        except Malformed as err:
-            raise Refused(f"cargo wrote a lock this merge does not read: {err}") from None
-        return text
 
     def generate(self, root: pathlib.Path, path: str) -> str:
         made = self._made(root)
@@ -1824,7 +1842,8 @@ def hook_modules(root: pathlib.Path) -> list[str]:
 
 def _input_files(root: pathlib.Path, pattern: str) -> Iterator[str]:
     """Each file under `root` a pattern of an action's inputs covers, by its path there: walked from
-    the part of the pattern before its first wildcard, git's own directories left out."""
+    the part of the pattern before its first wildcard, into no directory the pattern's next part does not
+    match, git's own directories left out."""
     parts = pattern.split("/")
     static: list[str] = []
     for part in parts:
@@ -1837,7 +1856,12 @@ def _input_files(root: pathlib.Path, pattern: str) -> Iterator[str]:
             yield "/".join(static)
         return
     for here, dirs, names in os.walk(base):
-        dirs[:] = [d for d in dirs if d != ".git" and d != "__pycache__"]
+        # The part a directory below here stands for: none once the pattern ended, whose match covers what
+        # is under it, or from its first `**` on, which any directory may be.
+        ahead = parts[:parts.index("**")] if "**" in parts else parts
+        depth = len(static) + len(pathlib.Path(here).relative_to(base).parts)
+        fits = glob_regex(ahead[depth]) if depth < len(ahead) else None
+        dirs[:] = [d for d in dirs if d != ".git" and d != "__pycache__" and (fits is None or fits.fullmatch(d))]
         for name in names:
             rel = pathlib.Path(here, name).relative_to(root).as_posix()
             if name != ".git" and _covered([pattern], rel):
@@ -2801,6 +2825,18 @@ def selftest() -> int:
         found = generation_findings(other_bx, top, both)
         expect("a [land] that does not derive the generated files is a finding",
                len(found) == 1 and "does not name " + GENERATE_ACTION in found[0], found)
+
+    with in_scratch("inputs") as top:
+        for rel in ("a/b/c.txt", "a/b/d/c.txt", "a/x/c.txt", "a/c.txt", "e/a/b/c.txt", "a/.git/c.txt"):
+            (top / rel).parent.mkdir(parents=True, exist_ok=True)
+            (top / rel).write_text(rel, encoding="utf-8")
+        listed = {pattern: sorted(_input_files(top, pattern))
+                  for pattern in ("a/*/c.txt", "a/b*", "a/**/c.txt", "a/?/d", "a/x", "a/c.txt", "a/z/*")}
+        # Red if the walk leaves out a directory a pattern reaches: below its match, or below its `**`.
+        expect("an input pattern lists what it covers, below its match and below its double star too",
+               listed == {"a/*/c.txt": ["a/b/c.txt", "a/x/c.txt"], "a/b*": ["a/b/c.txt", "a/b/d/c.txt"],
+                          "a/**/c.txt": ["a/b/c.txt", "a/b/d/c.txt", "a/c.txt", "a/x/c.txt"],
+                          "a/?/d": ["a/b/d/c.txt"], "a/x": ["a/x/c.txt"], "a/c.txt": ["a/c.txt"], "a/z/*": []}, listed)
 
     # The landing's derive as bx runs a kept action, on this tree: a copy that holds its inputs alone.
     if (ROOT / "vendor" / "zenoh-pico" / "include" / "zenoh-pico" / "config.h.in").is_file():
