@@ -16030,7 +16030,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many faces' peers told of a queryable a query on `keyexpr` meets: what a test waits for
     /// before a get that is asked of the peers that may answer it alone (`get-asks-answerers`).
-    #[cfg(all(test, feature = "std", feature = "listen", feature = "queryable"))]
+    // Read by the listening tests alone (`tests::listen`, `tests::listen_host`), which this names.
+    #[cfg(all(test, feature = "std", wz_host_listen_tests))]
     pub(crate) fn peers_answering(&self, keyexpr: &str) -> usize {
         let core = self.lock();
         core.0
