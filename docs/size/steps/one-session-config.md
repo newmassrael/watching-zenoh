@@ -86,10 +86,9 @@ not built for the image's size.
 
 The owner of a session's settings is the session: its policies and its limits lie in one room of
 the engine, outside its lock, written once by the open and never after; the engine's state and each
-link's kernel hold a handle on that room. A session whose open states nothing apart from the build
-has the build's constant for an owner (step 2), and what an open does state is written in the
-session's room, which then covers the constant whole: a reader follows one handle and never asks
-which of the two it reads.
+link's kernel hold a handle on that room. What an open states of either is composed over the
+build's values before the room is written, so the room holds a whole value of each and a reader
+never asks whether a session has its own.
 
 The memory of two sessions decided it, not the text of section 4. Read by field on the library's
 form of a 64-bit host, bytes a session holds of its settings:
@@ -120,11 +119,12 @@ value and takes no room (`rooms_of`): no build grows by the lend.
    engine state's copy, and `link_params`'s writes of both. Bytes on that form, computed from the
    table: each link's row 664 to 16; the engine 664 to 680, the room and its two handles. No page
    goes by this step alone.
-2. The handle points at the build's constant where the open states nothing apart from it, and the
-   room, among the engine's last fields, is not written. Deleted: the read of the config into
-   limits and policies for such an open.
-3. The report of what a session holds lays its plan again when it is asked. Deleted:
+2. The report of what a session holds lays its plan again when it is asked. Deleted:
    `HeldMemory`, 720 bytes the open writes for a reader that may never come.
+
+Not built: a handle on the build's constant where an open states nothing apart from it. A session
+that states one value, as a reconnect policy, writes its room all the same, so it takes no byte off
+the sessions that are measured.
 
 ### What keeps a copy
 

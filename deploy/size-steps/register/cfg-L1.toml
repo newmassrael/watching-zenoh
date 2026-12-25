@@ -6,7 +6,7 @@ branch = "one-config-1225"
 families = ["open-close", "peers"]
 cases = ["*"]
 owner = "alloc-open-1223"
-# Step 1 of 3 of section 5, a structural replacement for the memory a session writes at its open:
+# Step 1 of 2 of section 5, a structural replacement for the memory a session writes at its open:
 # its text is not what it is judged by.
 estimate = [0, 0]
 deletes = ["SessionCore::params policy and limits by value", "EngineHalf::policy by value", "EngineHalf::limits by value"]
