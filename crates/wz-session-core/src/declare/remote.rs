@@ -1633,6 +1633,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let Some(bound) = peer.bind(keys, kind, id, resolved, said) else {
             return self.missed(kind, peer, keys, local_matching);
         };
+        // An id held already let go of the key it named before, whose filters counted it.
+        let moved = met | bound.held;
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
         #[cfg(feature = "declaration-repeats-once")]
@@ -1640,7 +1642,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             if told != id {
                 peer.alias_insert(keys, kind, id, told);
             }
-            return met;
+            return moved;
         }
         // The key as the row just bound keeps it, so a holder that reads it past the call holds
         // its block rather than copy it.
@@ -1661,7 +1663,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // The rows changed: flip-fire the matching watches.
         #[cfg(feature = "session-matching")]
         self.reread_reach(kind, peer, keys, local_matching);
-        met
+        moved
     }
 
     /// What an undeclaration does, whichever form carried it: drop the row first (so a poll fired
