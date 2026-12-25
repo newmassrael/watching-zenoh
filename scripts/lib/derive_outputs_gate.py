@@ -161,13 +161,14 @@ OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 COUNTS_FILE_RUN = held_counts.FILE_RUN
 HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
-CODEC_GEN_RUN = "bash scripts/build-codec-gen.sh --product products/codec-gen"
+XTASK_RUNS = tuple(f"bash scripts/build-xtask.sh {program} --product products/{program}" for program in ("codec-gen", "xtask"))
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
 TRANSPORT_MODELS_RUN = f"bash {TRANSPORT_MODELS}"
 
 #: The runs that have cargo build a workspace of the tree where it stands, and that workspace.
-CARGO_RUNS = {REGEN_RUN: "xtask", CODEC_GEN_RUN: "xtask"}
+CARGO_RUNS = dict.fromkeys(XTASK_RUNS, "xtask")
+
 
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
@@ -253,7 +254,7 @@ def test_sets_writes(run: str) -> Writes:
 
 def regen_writes(script: str, xtask: str) -> Writes:
     """What scripts/regen-codegen.sh, whose text is 'script', writes through the xtask's 'xtask'."""
-    if not re.search(r"^cargo run .*--manifest-path xtask/Cargo\.toml -- regen$", script, re.M):
+    if not re.search(r'^"\$xtask" regen$', script, re.M):
         raise Unreadable("scripts/regen-codegen.sh: runs no `regen` of xtask, so what it writes cannot be read")
     m = re.search(r'^const OUT: &str = "([^"]+)";$', xtask, re.M)
     if m is None:
@@ -701,7 +702,7 @@ def selftest() -> int:
             (Path(made) / at / "src").mkdir(parents=True)
             (Path(made) / at / "src/lib.rs").touch()
             (Path(made) / at / "Cargo.toml").write_text(f'[package]\nname = "{posixpath.basename(at)}"\n{deps}', "utf-8")
-        builds = {"g": {"run": REGEN_RUN, "inputs": ["xtask/**", "crates/lib/**"]}, "o": {"run": "bash x.sh"}}
+        builds = {"g": {"run": XTASK_RUNS[0], "inputs": ["xtask/**", "crates/lib/**"]}, "o": {"run": "bash x.sh"}}
         found = cargo_findings(builds, Path(made))
         expect("a crate the tests of a built package link is one its action declares, whole",
                [f.partition("'")[2].partition("'")[0] for f in found]
@@ -794,7 +795,7 @@ def selftest() -> int:
     # Red if a mark is read as a file that stays: every later landing would move the row by it again.
     expect("the hosted runs' filing writes up to when they were read whole and consumes the marks",
            read_up == {"deploy/hosted-read/read.toml": WHOLE, "deploy/hosted-read/pending/*.txt": CONSUMED}, read_up)
-    regen = "cargo run --release --manifest-path xtask/Cargo.toml -- regen\n"
+    regen = '"$xtask" regen\n'
     expect("the regeneration writes what is under the xtask's directory, whole",
            regen_writes(regen, 'const OUT: &str = "gen";\n') == {"gen/**": WHOLE},
            regen_writes(regen, 'const OUT: &str = "gen";\n'))
