@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four legs of Layer C0 took minutes each and held the answer of the static gates' set back: the package census, the memory gate, the verdict ledger and the workflow check. Each was slow for work it did twice or did not need, and none asks less now.
+'''
+changes = '''
+- apt_package_census.py: a script nearly every job reaches is parsed once a run; over 505 s on a hosted runner, 22 s here.
+- tool_memory_gate.py: --all leaves the selftests that are legs of Layer C0, which hold themselves there: 62 s of runs in place of 872.
+- lane_digest.py, verdict_ledger.py: a text's string mask is kept, and the ledger's gate lists no job's files: 180 s became 25 on a kept store.
+- lane_verdicts.py: --check lists the parts of a dynamic matrix and analyses none.
+'''
+verification = '''
+- The selftests of the five modules pass (lane_digest 578 cases, lane_verdicts 123, tool_memory_gate 98).
+- The package census passes on this tree; the ledger's gate gives the 11 findings it gave before, word for word.
+- lane_verdicts.py --check and tool_memory_gate.py --check --all were not run.
+'''
+carry = '''
+- A change of lane_digest.py makes every kept analysis again once.
+- The four legs' times are to be read from the set's next turns.
+'''
