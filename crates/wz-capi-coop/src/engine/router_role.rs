@@ -1771,7 +1771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     keyexpr: &keyexpr,
                     token_id,
                 };
-                self.call_pinned(&mut calls, true, Walk::Token(sample, None), false);
+                self.call_pinned(&mut calls, true, &mut Walk::Token(sample, None), false);
             });
     }
 
@@ -2053,7 +2053,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             };
-            self.call_pinned(&mut calls, true, Walk::Sample(&record, &mut fan), false);
+            self.call_pinned(
+                &mut calls,
+                true,
+                &mut Walk::Sample(&record, &mut fan),
+                false,
+            );
             if whole {
                 return;
             }
