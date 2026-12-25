@@ -4577,7 +4577,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // re-asked a known-`Ok` question).
         let zid = actions.params.zid;
         // The snapshot the creator handed the session's machines, read before `actions` moves.
-        let policy = actions.params.policy;
+        let policy = *actions.params.policy;
         // R311y450 — build THIS node's HLC once, here, from the same handshake
         // identity and role the dedup install below reads. Derived rather than
         // passed so the 100-plus existing `Session::new` call sites keep working
@@ -4637,7 +4637,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             shared_half: None,
             clock,
             node_hlc,
-            policy: *policy,
+            policy,
             #[cfg(feature = "query-queryable")]
             final_holds,
             #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
