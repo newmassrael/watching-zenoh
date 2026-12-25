@@ -32,7 +32,7 @@ use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 #[cfg(wz_owes_answers)]
-use super::table_rows::{RowsHeld, TableRows};
+use super::table_rows::{RowsHeld, UnmadeRows};
 #[cfg(wz_owes_answers)]
 use wz_session_core::caps;
 #[cfg(wz_owes_answers)]
@@ -46,16 +46,16 @@ use wz_session_core::unsent_replies::{UnsentReplies, UnsentReply, UNSENT_BYTES};
 
 /// The rows the replies held lie in, which the open leaves unwritten.
 #[cfg(wz_owes_answers)]
-pub(super) struct HeldRows {
+pub(super) struct OwedRows {
     pub(super) rows: ReplyRows,
     pub(super) bytes: ByteRows,
 }
 /// The rows of the replies held.
 #[cfg(wz_owes_answers)]
-pub(super) type ReplyRows = TableRows<UnsentReply, { caps::MAX_PENDING_REPLIES }>;
+pub(super) type ReplyRows = UnmadeRows<UnsentReply, { caps::MAX_PENDING_REPLIES }>;
 /// The rows of the bytes they share.
 #[cfg(wz_owes_answers)]
-pub(super) type ByteRows = TableRows<u8, UNSENT_BYTES>;
+pub(super) type ByteRows = UnmadeRows<u8, UNSENT_BYTES>;
 
 /// What a send of one owed answer came to.
 #[cfg(wz_owes_answers)]
@@ -586,7 +586,7 @@ impl OwedAnswers {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The store is not moved from `at` until it is dropped there.
-    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>, rows: HeldRows) {
+    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>, rows: OwedRows) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once; the held answers are written in the
@@ -798,9 +798,9 @@ mod tests {
 
     /// A store made as [`store`] makes one, over rows of the byte `fill`.
     fn store_over(fill: u8) -> alloc::boxed::Box<OwedAnswers> {
-        let rows = HeldRows {
-            rows: TableRows::for_a_test(fill),
-            bytes: TableRows::for_a_test(fill),
+        let rows = OwedRows {
+            rows: UnmadeRows::for_a_test(fill),
+            bytes: UnmadeRows::for_a_test(fill),
         };
         let mut place = alloc::boxed::Box::<OwedAnswers>::new_uninit();
         // SAFETY: the box's place is valid and aligned for a store, holds nothing, and the store

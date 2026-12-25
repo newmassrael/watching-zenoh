@@ -68,7 +68,7 @@ mod models {
         z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid, z_info_routers_zid,
     };
     use wz_capi_pico::{
-        z_bytes_clone, z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_close, z_closure_query,
+        z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_close, z_closure_query,
         z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
         z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
         z_congestion_control_t, z_declare_publisher, z_declare_queryable, z_declare_subscriber,
@@ -82,7 +82,7 @@ mod models {
         z_subscriber_move, z_undeclare_publisher, z_undeclare_queryable, z_undeclare_subscriber,
         z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_batch_start,
         zp_batch_stop, zp_config_insert, zp_start_read_task, zp_stop_read_task, ZResult,
-        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
     };
     use wz_host_sync::model::{self, Sampled, Search};
     use wz_host_sync::Mutex;
@@ -196,6 +196,16 @@ mod models {
             );
             session
         }
+    }
+
+    /// State `value` under `key` in `config`.
+    ///
+    /// # Safety
+    /// `config` is a config of the test's.
+    unsafe fn state_in(config: &mut z_owned_config_t, key: u8, value: &CStr) {
+        // SAFETY: the caller's.
+        let stated = unsafe { zp_config_insert(z_config_loan_mut(config), key, value.as_ptr()) };
+        assert_eq!(stated, Z_OK, "the config states {value:?}");
     }
 
     /// Close `session` and let it go.
@@ -1100,18 +1110,48 @@ mod models {
         Ping,
     }
 
+    /// How many times each round trip of [`ROUND_TRIPS`] came to one end, by its ping's length.
+    #[derive(Default)]
+    struct Heard([AtomicUsize; ROUND_TRIPS]);
+
+    impl Heard {
+        /// Count the round trip whose ping is `len` bytes long; one before them is not counted.
+        fn count(&self, len: usize) {
+            if let Some(at) = len.checked_sub(PAUSED_PING + 1) {
+                self.0[at].fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        fn counts(&self) -> [usize; ROUND_TRIPS] {
+            core::array::from_fn(|at| self.0[at].load(Ordering::SeqCst))
+        }
+    }
+
     /// The answering session's side of a round trip: its publisher on [`PONG`], its session,
     /// whether each answer is made inside a batch window, as a program that batches its puts makes
-    /// it, and the pause it makes in [`PAUSED_PING`]'s answer.
+    /// it, the pause it makes in [`PAUSED_PING`]'s answer, and what it counted: the pings it heard
+    /// and the answers its put refused.
     struct Answerer {
         session: *const z_owned_session_t,
         publisher: z_owned_publisher_t,
         batched: bool,
         pause: Pause,
+        heard: Heard,
+        refused: AtomicUsize,
+    }
+
+    /// The pinging session's side of a round trip: the length of the last answer it heard, and how
+    /// many times it heard each.
+    #[derive(Default)]
+    struct Pinger {
+        last: AtomicUsize,
+        heard: Heard,
     }
 
     /// The answering session's callback: the ping's payload put back on [`PONG`] at once, from
-    /// the read task that delivered it.
+    /// the read task that delivered it, read out of the sample as the field zenoh-pico's pong
+    /// program reads it as (`vendor/zenoh-pico/examples/unix/c11/z_pong.c` @
+    /// `z_owned_bytes_t payload = {._val = sample->payload};`).
     unsafe extern "C" fn on_ping(sample: *const z_loaned_sample_t, context: *mut c_void) {
         // SAFETY: the context the test made, leaked, whose session outlives its subscriber; the
         // sample is the call's.
@@ -1119,33 +1159,37 @@ mod models {
             let answerer = &*context.cast::<Answerer>();
             let session = z_session_loan(&*answerer.session);
             let len = z_bytes_len(z_sample_payload(sample));
-            let mut payload = std::mem::zeroed();
-            if z_bytes_clone(&mut payload, z_sample_payload(sample)) != Z_OK {
-                return;
-            }
+            answerer.heard.count(len);
+            let mut payload =
+                core::ptr::read(z_sample_payload(sample).cast::<wz_capi_pico::z_owned_bytes_t>());
             if answerer.batched {
                 let _ = zp_batch_start(session);
             }
             if answerer.pause == Pause::Answer && len == PAUSED_PING {
                 wz_host_sync::sleep_ms(PAUSE_MS);
             }
-            let _ = z_publisher_put(
+            let put = z_publisher_put(
                 z_publisher_loan(&answerer.publisher),
                 z_bytes_move(&mut payload),
                 std::ptr::null(),
             );
+            answerer
+                .refused
+                .fetch_add(usize::from(put != Z_OK), Ordering::SeqCst);
             if answerer.batched {
                 let _ = zp_batch_stop(session);
             }
         }
     }
 
-    /// The pinging session's callback: the length of the last answer it heard.
+    /// The pinging session's callback: it notes the answer's length and counts it.
     unsafe extern "C" fn on_pong(sample: *const z_loaned_sample_t, context: *mut c_void) {
         // SAFETY: the context the test made, leaked; the sample is the call's.
         unsafe {
-            let last = &*context.cast::<AtomicUsize>();
-            last.store(z_bytes_len(z_sample_payload(sample)), Ordering::SeqCst);
+            let pinger = &*context.cast::<Pinger>();
+            let len = z_bytes_len(z_sample_payload(sample));
+            pinger.heard.count(len);
+            pinger.last.store(len, Ordering::SeqCst);
         }
     }
 
@@ -1270,7 +1314,12 @@ mod models {
     /// With a pause, the round trip of [`PAUSED_PING`] has a thread held past its timeout, and is
     /// given up; every round trip after it comes back within its timeout, so a round trip given
     /// up leaves neither session unable to carry the next.
-    fn round_trips(batched: bool, pause: Pause) {
+    ///
+    /// Each round trip of [`ROUND_TRIPS`] is made once: the answering session heard its ping once
+    /// and its put of the answer was taken, and the pinging session heard the answer once, read
+    /// when both sessions are closed and no thread of them may count more. `state` writes what the
+    /// pinging session's config states.
+    fn round_trips(batched: bool, pause: Pause, state: impl FnOnce(&mut z_owned_config_t)) {
         let streams = Streams::new();
         // SAFETY: every object is the test's own, alive while it is used; the contexts are leaked,
         // and the answerer's session outlives the subscriber that reads it.
@@ -1281,6 +1330,8 @@ mod models {
                 publisher: publisher_on(&listener, PONG),
                 batched,
                 pause,
+                heard: Heard::default(),
+                refused: AtomicUsize::new(0),
             }));
             let mut pinged = subscriber_on(
                 &listener,
@@ -1288,13 +1339,14 @@ mod models {
                 on_ping,
                 core::ptr::from_ref(answerer).cast_mut().cast(),
             );
-            let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
-            let last: &'static AtomicUsize = Box::leak(Box::default());
+            let dialler = open_with(&streams, Z_CONFIG_CONNECT_KEY, state);
+            let pinger: &'static Pinger = Box::leak(Box::default());
+            let last = &pinger.last;
             let mut answers = subscriber_on(
                 &dialler,
                 PONG,
                 on_pong,
-                core::ptr::from_ref(last).cast_mut().cast(),
+                core::ptr::from_ref(pinger).cast_mut().cast(),
             );
             let mut pings = publisher_on(&dialler, PING);
             assert!(
@@ -1345,6 +1397,15 @@ mod models {
             close(dialler);
             let _ = z_undeclare_subscriber(z_subscriber_move(&mut pinged));
             close(listener);
+            assert_eq!(
+                (
+                    answerer.heard.counts(),
+                    answerer.refused.load(Ordering::SeqCst),
+                    pinger.heard.counts(),
+                ),
+                ([1; ROUND_TRIPS], 0, [1; ROUND_TRIPS]),
+                "the pings heard, the answers refused and the answers heard, a round trip each"
+            );
         }
     }
 
@@ -1352,7 +1413,38 @@ mod models {
     /// the model's clock where it stood, in every schedule searched.
     #[test]
     fn a_round_trip_comes_back_without_the_clock() {
-        model::check_with(LONG, || round_trips(false, Pause::Never));
+        model::check_with(LONG, || round_trips(false, Pause::Never, |_config| ()));
+    }
+
+    /// As above, the pinging session a peer: a client opens its session another way, and a peer's
+    /// reader reads faces a listener may add to.
+    #[test]
+    fn a_peers_round_trip_comes_back_without_the_clock() {
+        model::check_with(LONG, || {
+            round_trips(false, Pause::Never, |config| {
+                // SAFETY: the config is the scenario's own.
+                unsafe { state_in(config, Z_CONFIG_MODE_KEY, c"peer") };
+            });
+        });
+    }
+
+    /// As above, the pinging session a client with the receive buffers of the library built at
+    /// zenoh-pico's own bounds: an answer left unread for want of a buffer, or a put that waits for
+    /// one its answer's delivery holds, ends the round trips.
+    #[test]
+    fn a_round_trip_over_pools_of_two_comes_back_without_the_clock() {
+        model::check_with(LONG, || {
+            round_trips(false, Pause::Never, |config| {
+                // SAFETY: the config is the scenario's own.
+                unsafe {
+                    state_in(
+                        config,
+                        wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                        c"RX_POOL_BUFFERS=2",
+                    )
+                };
+            });
+        });
     }
 
     /// A round trip whose ping and answer are each put inside a batch window, opened and closed
@@ -1361,33 +1453,33 @@ mod models {
     /// thread is left to send it at a timer.
     #[test]
     fn a_batched_round_trip_comes_back_without_the_clock() {
-        model::check_with(LONG, || round_trips(true, Pause::Never));
+        model::check_with(LONG, || round_trips(true, Pause::Never, |_config| ()));
     }
 
     /// A round trip whose answering read task is held past the round trip's timeout before it
     /// answers is given up, and the round trips after it come back within theirs.
     #[test]
     fn round_trips_after_an_answer_held_past_its_timeout_come_back() {
-        model::check_with(SAMPLED, || round_trips(false, Pause::Answer));
+        model::check_with(SAMPLED, || round_trips(false, Pause::Answer, |_config| ()));
     }
 
     /// As above, the answer held inside the answering session's batch window.
     #[test]
     fn batched_round_trips_after_an_answer_held_past_its_timeout_come_back() {
-        model::check_with(SAMPLED, || round_trips(true, Pause::Answer));
+        model::check_with(SAMPLED, || round_trips(true, Pause::Answer, |_config| ()));
     }
 
     /// A round trip whose pinging thread is held past the round trip's timeout before it puts
     /// the ping is given up, and the round trips after it come back within theirs.
     #[test]
     fn round_trips_after_a_ping_held_past_its_timeout_come_back() {
-        model::check_with(SAMPLED, || round_trips(false, Pause::Ping));
+        model::check_with(SAMPLED, || round_trips(false, Pause::Ping, |_config| ()));
     }
 
     /// As above, the ping held inside the pinging session's batch window.
     #[test]
     fn batched_round_trips_after_a_ping_held_past_its_timeout_come_back() {
-        model::check_with(SAMPLED, || round_trips(true, Pause::Ping));
+        model::check_with(SAMPLED, || round_trips(true, Pause::Ping, |_config| ()));
     }
 
     /// A close with nothing to send returns without the model's clock moving: a drain that ended
@@ -1410,6 +1502,105 @@ mod models {
                     "an idle close waited {took} ns of the model's clock: its drain ends on a \
                          clock, not when its queue is empty"
                 );
+                close(listener);
+            }
+        });
+    }
+
+    /// What the callback that writes while its session closes shares with the program.
+    struct Writing {
+        session: *const z_owned_session_t,
+        publisher: z_owned_publisher_t,
+        /// The callback runs, and the close is the program's next call.
+        entered: AtomicBool,
+        closing: AtomicBool,
+        /// What the session's put and the publisher's put the callback made answered.
+        codes: Mutex<Option<(ZResult, ZResult)>>,
+    }
+
+    /// The first sample's call waits until the program is about to close the session, puts until a
+    /// put is refused, then puts through the publisher once.
+    unsafe extern "C" fn on_write_until_refused(
+        _sample: *const z_loaned_sample_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the context the test made, leaked, whose session and publisher outlive the
+        // subscriber.
+        unsafe {
+            let writing = &*context.cast::<Writing>();
+            if writing.entered.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            until(|| writing.closing.load(Ordering::SeqCst));
+            let mut put = Z_OK;
+            until(|| {
+                put = put_with(&*writing.session, c"closing/w", c"w", None);
+                put != Z_OK
+            });
+            let mut bytes = std::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut bytes, c"p".as_ptr()), Z_OK);
+            let published = z_publisher_put(
+                z_publisher_loan(&writing.publisher),
+                z_bytes_move(&mut bytes),
+                std::ptr::null(),
+            );
+            *writing.codes.lock() = Some((put, published));
+        }
+    }
+
+    /// A session's put and a publisher's put made once the session's close has begun are refused
+    /// as on the closed session, though the close still waits for the read task, whose callback
+    /// makes them, before it marks the session closed, in every schedule of the close against the
+    /// callback. The CONTROL is the session's put before the close, sent. Turned red by a door that
+    /// reads the session closed only once its close has ended (`life_refusal` reading
+    /// `Session::is_closed`), which sends a callback's put on the link the close has not ended.
+    #[test]
+    fn a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session() {
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; the context is
+            // leaked, and the session and its publisher outlive the subscriber that reads them.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let mut dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                let writing: &'static mut Writing = Box::leak(Box::new(Writing {
+                    session: &dialler,
+                    publisher: publisher_on(&dialler, c"closing/p"),
+                    entered: AtomicBool::new(false),
+                    closing: AtomicBool::new(false),
+                    codes: Mutex::new(None),
+                }));
+                let context = core::ptr::from_mut(writing);
+                let writing = &*context;
+                let mut subscriber = subscriber_on(
+                    &dialler,
+                    c"closing/a",
+                    on_write_until_refused,
+                    context.cast(),
+                );
+                assert_eq!(
+                    put_with(&dialler, c"closing/w", c"w", None),
+                    Z_OK,
+                    "CONTROL: a put before the close"
+                );
+                assert!(
+                    until(|| {
+                        put(&listener, c"closing/a", c"a");
+                        writing.entered.load(Ordering::SeqCst)
+                    }),
+                    "CONTROL: the callback was not called"
+                );
+                writing.closing.store(true, Ordering::SeqCst);
+                let closed = z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
+                assert_eq!(closed, Z_OK);
+                assert_eq!(
+                    *writing.codes.lock(),
+                    Some((Z_ERR_SESSION_CLOSED, Z_ERR_SESSION_CLOSED)),
+                    "the session's put and the publisher's put once the close began"
+                );
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                z_publisher_drop(z_publisher_move(&mut (*context).publisher));
+                z_session_drop(z_session_move(&mut dialler));
                 close(listener);
             }
         });
