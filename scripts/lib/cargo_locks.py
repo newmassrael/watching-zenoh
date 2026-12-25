@@ -4,11 +4,12 @@
 """R<landing> (no register item) -- each Cargo.lock that manifests of another workspace move, made again
 from them.
 
-    cargo_locks.py --write       writes each such lock its manifests give another text: what the landing
-                                 queue derives on a candidate (bx.toml, cargo-locks), and what a commit
-                                 that changes a dependency runs
-    cargo_locks.py --check       names them and writes nothing, read as the action reads them: in a copy
-                                 that holds the inputs bx.toml declares for it alone
+    cargo_locks.py --write [LOCK ...] [--but LOCK ...]
+                                 writes each such lock its manifests give another text: what the landing
+                                 queue derives on a candidate, and what a commit that changes a dependency
+                                 runs; the locks named, or all but those
+    cargo_locks.py --check       names them and writes nothing, read as the landing's actions read them: each
+                                 action's in a copy that holds the inputs bx.toml declares for it alone
     cargo_locks.py --selftest
 
 ## Which locks
@@ -20,6 +21,13 @@ path package from elsewhere has no such guard. One item takes a dependency out o
 the locks it finds; another brings a workspace that builds the crate, its lock as it was before. The
 two share no path, so they merge without a word, and the lock that lands is not the lock of its
 manifests. Those locks are the ones written here (`locks`).
+
+## Which action writes which
+
+The generated code is built by a program with such a lock, xtask's, so the action that generates it runs
+after the one that writes that lock, and is called by all that calls it. xtask reads a dozen of the
+manifests, so its lock is an action's of its own (bx.toml, xtask-lock) and the rest another's
+(cargo-locks): a manifest xtask does not read generates no code again.
 
 ## What may change
 
@@ -57,8 +65,6 @@ import pinning_layout  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WRITE_RUN = "python3 -I scripts/lib/cargo_locks.py --write"
-#: The landing's action that runs it, of bx.toml.
-ACTION = "cargo-locks"
 MANIFEST = "Cargo.toml"
 #: What cargo reads beside the manifests, in the directory of each and in those above it.
 BESIDE = (".cargo/config.toml", "rust-toolchain.toml", "rust-toolchain")
@@ -69,6 +75,22 @@ _MEMBERS = re.compile(r"^members\s*=\s*\[(.*?)\]", re.MULTILINE | re.DOTALL)
 _WORKSPACE = re.compile(r"^\[workspace[\].]", re.MULTILINE)
 _TARGET = re.compile(r"\[\[(bin|test|example|bench)\]\]|\[")
 _PLACES = {"bin": "src/bin", "test": "tests", "example": "examples", "bench": "benches"}
+
+
+def chosen(found: Iterable[str], only: Iterable[str] = (), but: Iterable[str] = ()) -> list[str]:
+    """The locks of `found` that `--write` is asked for: those of `only`, or all, less those of `but`."""
+    only, but = set(only), set(but)
+    return [lock for lock in found if (not only or lock in only) and lock not in but]
+
+
+def parts(run: str) -> tuple[list[str], list[str]] | None:
+    """The locks an action whose command is `run` names and those it leaves out; None where it writes none."""
+    words = run.split()
+    said = words[len(WRITE_RUN.split()):]
+    if words[:len(WRITE_RUN.split())] != WRITE_RUN.split() or any(w.startswith("-") and w != "--but" for w in said):
+        return None
+    given = _parser().parse_args(["--write", *said])
+    return given.locks, given.but
 
 
 def _above(at: str) -> list[str]:
@@ -230,11 +252,13 @@ def side_by_side(one: Callable[[str], object], found: Iterable[str]) -> list:
         return list(pool.map(one, found))
 
 
-def judged(root: pathlib.Path, env: dict | None = None,
-           over: Callable = map) -> tuple[int, dict[str, str], dict[str, str]]:
+def judged(root: pathlib.Path, env: dict | None = None, over: Callable = map, only: Iterable[str] = (),
+           but: Iterable[str] = ()) -> tuple[int, dict[str, str], dict[str, str]]:
     """How many locks were resolved, the text of each that is another than the tree's, and why each that
-    did not resolve did not; `over` is how they are gone over (`side_by_side`, or in order)."""
-    found = locks(root)
+    did not resolve did not; `over` is how they are gone over (`side_by_side`, or in order), and `only` and
+    `but` which of them are (`chosen`)."""
+    every = locks(root)
+    found = {lock: every[lock] for lock in chosen(every, only, but)}
     moved: dict[str, str] = {}
     refused: dict[str, str] = {}
 
@@ -256,8 +280,15 @@ def _packages(text: str) -> set[str]:
     return {f"{name} v{version}" for name, version, _ in derived_merge.parse_lock(text).packages}
 
 
-def run(write: bool, root: pathlib.Path = ROOT, env: dict | None = None, over: Callable = map) -> int:
-    asked, moved, refused = judged(root, env, over)
+def run(write: bool, root: pathlib.Path = ROOT, env: dict | None = None, over: Callable = map,
+        only: Iterable[str] = (), but: Iterable[str] = ()) -> int:
+    # A name the landing moves no lock by is a mistake, and passing over it would say its lock is written.
+    unknown = sorted(set(only) - set(locks(root)))
+    if unknown:
+        print(f"cargo-locks: FAIL -- no lock that manifests outside its directory move: {', '.join(unknown)}",
+              file=sys.stderr)
+        return 1
+    asked, moved, refused = judged(root, env, over, only, but)
     if refused:
         # Nothing is written: a derive that fails returns the item, and half of its locks help no one.
         print("cargo-locks: FAIL -- the manifests ask for what these locks do not pin, and a version is a "
@@ -279,28 +310,55 @@ def run(write: bool, root: pathlib.Path = ROOT, env: dict | None = None, over: C
     return 0
 
 
+def shared_out(actions: dict, found: Iterable[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """The locks of `found` each action of bx.toml that writes locks takes, by its name, and what is wrong
+    with it: a lock two take is written twice, one none takes lands behind its manifests, and an action that
+    takes none names a lock that is gone."""
+    found = list(found)
+    out = {name: chosen(found, *asked) for name, action in sorted(actions.items()) if isinstance(action, dict)
+           and (asked := parts(str(action.get("run") or ""))) is not None}
+    wrong = []
+    for lock in found:
+        by = [f"[actions.{name}]" for name, taken in out.items() if lock in taken]
+        if len(by) != 1:
+            wrong.append(f"{lock}: {' and '.join(by) + ' each write it' if by else 'no action of bx.toml writes it'}")
+    wrong += [f"[actions.{name}] writes none of them" for name, taken in out.items() if not taken]
+    return out, wrong
+
+
 def check(root: pathlib.Path = ROOT) -> int:
-    """The locks of the tree judged in a copy of the inputs the landing's action declares, where a file the
-    declaration misses is not there either."""
+    """The locks of the tree, each judged in a copy of the inputs the landing's action that writes it
+    declares, where a file the declaration misses is not there either."""
     decl = derived_merge.read_decl_toml((root / derived_merge.BX_TOML).read_text(encoding="utf-8"))
-    inputs = ((decl.get("actions") or {}).get(ACTION) or {}).get("inputs") or []
-    want = locks(root)
+    actions = decl.get("actions") or {}
+    every = locks(root)
+    by, wrong = shared_out(actions, every)
+    if wrong:
+        print("cargo-locks: FAIL -- each lock is one action's to write:\n  - " + "\n  - ".join(wrong), file=sys.stderr)
+        return 1
+    return max((_check_one(root, name, actions[name].get("inputs") or [], {lock: every[lock] for lock in taken})
+                for name, taken in by.items()), default=0)
+
+
+def _check_one(root: pathlib.Path, action: str, inputs: list[str], want: dict[str, set[str]]) -> int:
+    """The locks `want`, what `action` writes, judged in a copy of its `inputs`."""
     with derived_merge.in_scratch("alone") as made:
         copy = made / "tree"
         for rel in {rel for pattern in inputs for rel in derived_merge._input_files(root, pattern)}:
             (copy / rel).parent.mkdir(parents=True, exist_ok=True)
             (copy / rel).write_bytes((root / rel).read_bytes())
         held = locks(copy) if copy.is_dir() else {}
-        lost = [f"[actions.{ACTION}] inputs: {posixpath.join(at, MANIFEST)} is not among them, and {lock} is resolved "
+        lost = [f"[actions.{action}] inputs: {posixpath.join(at, MANIFEST)} is not among them, and {lock} is resolved "
                 "by it" for lock, dirs in want.items() for at in sorted(dirs - held.get(lock, set()))]
-        lost += [f"[actions.{ACTION}] inputs: {path} is not among them, and cargo reads it" for path in sorted(
+        lost += [f"[actions.{action}] inputs: {path} is not among them, and cargo reads it" for path in sorted(
             {posixpath.normpath(posixpath.join(up, name)) for dirs in want.values() for at in dirs
              for up in _above(at) for name in BESIDE}) if (root / path).is_file() and not (copy / path).is_file()]
         if lost:
             print("cargo-locks: FAIL -- the landing's action would judge other manifests than the tree's:\n  - "
                   + "\n  - ".join(sorted(set(lost))), file=sys.stderr)
             return 1
-        return run(False, copy, over=side_by_side)
+        print(f"[actions.{action}]", end=" ", flush=True)
+        return run(False, copy, over=side_by_side, only=want)
 
 
 def selftest() -> int:
@@ -320,6 +378,21 @@ def selftest() -> int:
            places('[package]\nname = "p"\ndefault-run = "q"\nlinks = "z"\n[[bin]]\nname = "p"\n[[bin]]\nname = "q"\n'
                   '[[test]]\nname = "t"\n[dependencies]\nname = "1"\n')
            == {"src/lib.rs", "src/main.rs", "src/bin/q.rs", "tests/t.rs", "build.rs"})
+
+    # Red if a lock is left to no action, or written by two, and nobody says so.
+    one, rest = f"{WRITE_RUN} a/Cargo.lock", f"{WRITE_RUN} --but a/Cargo.lock"
+    found = ["a/Cargo.lock", "b/Cargo.lock"]
+    expect("an action's command says which locks it writes",
+           (parts(one), parts(rest), parts(WRITE_RUN), parts("bash x.sh"), parts(f"{WRITE_RUN} --check"))
+           == ((["a/Cargo.lock"], []), ([], ["a/Cargo.lock"]), ([], []), None, None))
+    expect("two actions share the locks out", shared_out({"a": {"run": one}, "r": {"run": rest}, "o": {"run": "x"}}, found)
+           == ({"a": ["a/Cargo.lock"], "r": ["b/Cargo.lock"]}, []))
+    expect("a lock two actions write is named", shared_out({"a": {"run": one}, "r": {"run": WRITE_RUN}}, found)[1]
+           == ["a/Cargo.lock: [actions.a] and [actions.r] each write it"])
+    expect("an action that writes no lock is named", shared_out({"a": {"run": one}, "r": {"run": rest}}, found[1:])[1]
+           == ["[actions.a] writes none of them"])
+    expect("a lock no action writes is named", shared_out({"a": {"run": one}}, found)[1]
+           == ["b/Cargo.lock: no action of bx.toml writes it"])
 
     with derived_merge.in_scratch("selftest") as made:
         home, root = made / "home", made / "repo"
@@ -363,6 +436,9 @@ def selftest() -> int:
         # Red if a package no manifest asks for stays, or anything else of the lock moves.
         expect("a package a crate no longer asks for leaves the lock",
                (asked, moved, refused) == (1, {"away/Cargo.lock": whole}, {}), (asked, moved, refused))
+        # Red if a lock left out is judged, or one named that is none of these passes for written.
+        expect("a lock left out is not judged", judged(root, env, but=["away/Cargo.lock"]) == (0, {}, {}))
+        expect("a name that is no such lock is refused", run(True, root, env, only=["alone/Cargo.lock"]) == 1)
         expect("--check names it and writes nothing", run(False, root, env) == 1
                and "gone" in (root / "away/Cargo.lock").read_text(encoding="utf-8"))
         expect("--write writes it", run(True, root, env) == 0
@@ -381,15 +457,24 @@ def selftest() -> int:
     return 0
 
 
-def main(argv: list[str]) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="the locks that manifests of another workspace move")
     mode = parser.add_mutually_exclusive_group(required=True)
     for name in ("--write", "--check", "--selftest"):
         mode.add_argument(name, action="store_true")
-    given = parser.parse_args(argv)
+    parser.add_argument("locks", nargs="*", metavar="LOCK", help="--write: these locks, and not every one")
+    parser.add_argument("--but", action="append", default=[], metavar="LOCK", help="--write: every lock but this one")
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    given = _parser().parse_args(argv)
+    if not given.write and (given.locks or given.but):
+        print("cargo-locks: a lock is named to --write alone", file=sys.stderr)
+        return 2
     if given.selftest:
         return selftest()
-    return run(True, over=side_by_side) if given.write else check()
+    return run(True, over=side_by_side, only=given.locks, but=given.but) if given.write else check()
 
 
 if __name__ == "__main__":
