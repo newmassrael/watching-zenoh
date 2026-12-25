@@ -1968,7 +1968,7 @@ struct PortWake(wz_host_sync::in_place::Mutex<PortWakers>);
 struct PortWakers {
     /// The session's wake, which its reader's seat waits on.
     seat: Option<core::task::Waker>,
-    /// The owners of the session's faces (`direct::OwnersWake`), given once the session lies
+    /// The owners of the session's faces (`Session::owners_waker`), given once the session lies
     /// where it stays: a link the session dialled reads a socket of its own from an owner's set,
     /// and a send over it takes off that socket what the owner waits for.
     #[cfg(all(wz_owners, feature = "quic"))]
@@ -28269,8 +28269,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         self.let_groups_go();
         let _ = self.let_go_links();
-        // No port reaches the session by the waker its wake was given (`direct::OwnersWake`) once
-        // the session's fields go.
+        // No port reaches the session by the waker its wake was given (`Session::owners_waker`)
+        // once the session's fields go.
         #[cfg(all(wz_owners, feature = "quic"))]
         if let Some(owner) = self.dropping().engine.port_wake.as_ref() {
             owner.wake_owners_with(None);
