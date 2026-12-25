@@ -214,9 +214,10 @@ fn a_source_identity_set_on_a_put_comes_back_on_the_sample() {
 
 /// What an advanced publisher's program states of a put, its encoding, its attachment and its
 /// timestamp, comes back on the sample, and what it moved in is taken; the timestamp of a delete
-/// comes back on the delete. A put and a delete that state nothing hand samples that say nothing,
-/// and a put on no publisher takes what it was moved all the same. Turned red by a door that drops
-/// one of the options, or one that leaves the encoding it was moved with its caller.
+/// comes back on the delete. A put and a delete that state nothing go out with the publisher's own
+/// stamp and nothing else, and a put on no publisher takes what it was moved all the same. Turned
+/// red by a door that drops one of the options, or one that leaves the encoding it was moved with
+/// its caller.
 #[cfg(all(
     feature = "advanced",
     feature = "timestamping",
@@ -341,11 +342,13 @@ fn what_an_advanced_publication_states_comes_back_on_the_sample() {
                 ),
                 Z_OK
             );
+            let (kind, label, attachment, own) = heard();
             assert_eq!(
-                heard(),
-                (Z_SAMPLE_KIND_PUT, "zenoh/bytes".to_owned(), None, None),
+                (kind, label.as_str(), attachment),
+                (Z_SAMPLE_KIND_PUT, "zenoh/bytes", None),
                 "a put that states nothing"
             );
+            assert!(own.is_some_and(|own| own != time), "the publisher's stamp");
 
             let mut options: ze_advanced_publisher_delete_options_t = std::mem::zeroed();
             ze_advanced_publisher_delete_options_default(&mut options);
@@ -364,11 +367,15 @@ fn what_an_advanced_publication_states_comes_back_on_the_sample() {
                 ze_advanced_publisher_delete(lent, std::ptr::null_mut()),
                 Z_OK
             );
-            let (kind, _, attachment, at) = heard();
+            let (kind, _, attachment, last) = heard();
             assert_eq!(
-                (kind, attachment, at),
-                (Z_SAMPLE_KIND_DELETE, None, None),
+                (kind, attachment),
+                (Z_SAMPLE_KIND_DELETE, None),
                 "a delete that states nothing"
+            );
+            assert!(
+                last.is_some_and(|last| last != time) && last != own,
+                "the publisher's next stamp"
             );
 
             assert_eq!(put_stating_all(std::ptr::null(), &stamp), Z_ENULL);
