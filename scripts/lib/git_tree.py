@@ -1198,6 +1198,11 @@ def _object_id(kind: bytes, data: bytes) -> str:
     return hashlib.sha1(kind + b" " + str(len(data)).encode() + b"\0" + data).hexdigest()
 
 
+def blob_id(data: bytes) -> str:
+    """The id git gives a blob of `data`."""
+    return _object_id(b"blob", data)
+
+
 def _tree_id(entries: dict[str, Entry]) -> str:
     """The id git gives the tree of `entries`: one tree object per directory, its entries sorted
     by name, a directory's as its name and a slash."""
@@ -1224,7 +1229,7 @@ class MemoryTree(_Tree):
 
     def __init__(self, files: dict[str, str], gitlinks: dict[str, str] | None = None) -> None:
         self._blobs = {path: text.encode("utf-8") for path, text in files.items()}
-        self.entries = {path: Entry("100644", "blob", _object_id(b"blob", data)) for path, data in self._blobs.items()}
+        self.entries = {path: Entry("100644", "blob", blob_id(data)) for path, data in self._blobs.items()}
         self.entries.update((path, Entry("160000", "commit", oid)) for path, oid in (gitlinks or {}).items())
         self.tree = _tree_id(self.entries)
         self.commit = self.tree

@@ -125,12 +125,12 @@ def _git_in(root: Path, args: list[str], data: bytes, env: dict[str, str] | None
     return done.stdout.decode().strip()
 
 
-def write(root: Path, projection: Projection) -> str:
+def write(root: Path, projection: Projection, given: bytes = b"") -> str:
     """The commit of `projection`, its objects written where the caller's object scope of `root`
-    writes (`git_tree.objects_beside`); GitError when git cannot, or when the tree git writes is
-    not the one computed."""
-    if _git_in(root, ["hash-object", "-w", "--stdin"], b"") != EMPTY_BLOB:
-        raise git_tree.GitError("git hashes the empty blob otherwise than this module")
+    writes (`git_tree.objects_beside`), `given` among them, which the projection has where the commit
+    holds other bytes; GitError when git cannot, or when the tree git writes is not the one computed."""
+    if _git_in(root, ["hash-object", "-w", "--stdin"], given) != git_tree.blob_id(given):
+        raise git_tree.GitError("git hashes a blob otherwise than this module")
     with tempfile.TemporaryDirectory(prefix="wz-derive-index-") as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         records = b"".join(f"{e.mode} {e.oid}\t".encode() + p.encode("utf-8", "surrogateescape") + b"\0"
