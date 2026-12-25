@@ -6628,41 +6628,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     unsafe fn reader_drop_raw(_data: *const ()) {}
 }
 
-/// The wake of every owner that holds a face of the session (`Session::wake_owners`), which the
-/// session's ports and dialled links wake beside its seat (`PortWakers::owners`).
-#[cfg(all(wz_owners, feature = "quic"))]
-struct OwnersWake<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
-    session: NonNull<Session<L, C, Abi>>,
-}
-
-// SAFETY: the session is reached by other threads already, and what a wake reads of it, the pool it
-// gives its faces to and where it lies, any of them reads. It lies where it was made until its
-// drop, which takes this back from the one cell that holds it before a field of the session goes
-// (`PortWakeOwner::wake_owners_with`): a wake under way holds that cell's lock, so none outlives it.
-#[cfg(all(wz_owners, feature = "quic"))]
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Send
-    for OwnersWake<L, C, Abi>
-{
-}
-
-// SAFETY: as for `Send`.
-#[cfg(all(wz_owners, feature = "quic"))]
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Sync
-    for OwnersWake<L, C, Abi>
-{
-}
-
 #[cfg(all(wz_owners, feature = "quic"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    alloc::task::Wake for OwnersWake<L, C, Abi>
+    Session<L, C, Abi>
 {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
+    /// What the wake of every owner that holds a face of the session does with its one word, the
+    /// session's place (`Self::owners_waker`): a clone is the same word, and a drop lets go of
+    /// nothing.
+    const OWNERS_VTABLE: core::task::RawWakerVTable = core::task::RawWakerVTable::new(
+        Self::owners_clone_raw,
+        Self::owners_wake_raw,
+        Self::owners_wake_raw,
+        Self::reader_drop_raw,
+    );
+
+    /// # Safety
+    /// `data` is the place of a session of this type (`Self::owners_waker`).
+    unsafe fn owners_clone_raw(data: *const ()) -> core::task::RawWaker {
+        core::task::RawWaker::new(data, &Self::OWNERS_VTABLE)
     }
 
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-        // SAFETY: the session outlives every wake made of this (the `Send` above).
-        unsafe { self.session.as_ref() }.wake_owners();
+    /// Wake every owner that holds a face of the session.
+    ///
+    /// # Safety
+    /// `data` is the place of a session of this type (`Self::owners_waker`) that stands.
+    unsafe fn owners_wake_raw(data: *const ()) {
+        // SAFETY: the caller's.
+        unsafe { &*data.cast::<Self>() }.wake_owners();
     }
 }
 
@@ -11369,13 +11361,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.pool().wake_session(self.pooled_at());
     }
 
-    /// A waker of every owner holding a face of the session, for the session's cell of its ports'
-    /// wake alone (`OwnersWake`).
+    /// A waker of every owner holding a face of the session, which the session's ports and dialled
+    /// links wake beside its seat (`PortWakers::owners`): for the session's cell of its ports' wake
+    /// alone. It is the session's place and takes no memory, as it is made by the turn that begins
+    /// the links, after the open.
     #[cfg(all(wz_owners, feature = "quic"))]
     pub(super) fn owners_waker(&self) -> core::task::Waker {
-        core::task::Waker::from(alloc::sync::Arc::new(OwnersWake {
-            session: NonNull::from(self),
-        }))
+        let raw = core::task::RawWaker::new(core::ptr::from_ref(self).cast(), &Self::OWNERS_VTABLE);
+        // SAFETY: the word is the session's place, which every function of the table reads as a
+        // session of this type. It is reached by other threads already, and what a wake reads of
+        // it, the pool it gives its faces to and where it lies, any of them reads. It lies where it
+        // was made until its drop, which takes the waker back from the one cell that holds it
+        // before a field of the session goes (`PortWakeOwner::wake_owners_with`): a wake under way
+        // holds that cell's lock, so none outlives it.
+        unsafe { core::task::Waker::from_raw(raw) }
     }
 
     /// Whether the calling thread is an owner in a turn of this session: a stop or a start of the
