@@ -2,12 +2,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The tests of this crate whose subject is the host itself, as one executable
-//! (`docs/design/system-test-place.md`): the links a session opens on the host's sockets, and the
-//! pages of the process a session's open and its faces write. A test of a file is
+//! (`docs/design/system-test-place.md`): the links a session opens on the host's sockets, the
+//! multicast groups it joins there, the pages of the process a session's open and its faces write,
+//! and the layout the host's C compiler gives the reference headers. A test of a file is
 //! `files::<name>::<test>`, and opens with its program's permit (`programs::admit`) as the tests of
 //! `tests/it` do.
 //!
-//! The two files are of different builds. The links' needs the doors it states them through and the
+//! The files are of different builds. The links' needs the doors it states them through and the
 //! share of the pools the harness reserves before `main`; the pages' is read in builds without
 //! those doors, where no share is reserved, so that what an open is read to write holds the pools'
 //! part. So each module here carries the build it is of.

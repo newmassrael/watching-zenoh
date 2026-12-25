@@ -895,7 +895,7 @@ impl PutHead {
     /// keeps and the body [`write_publication`] writes for the same fields, by the same writer, so
     /// the bytes are that writer's for the head's key and QoS. A field past its bound is refused
     /// with `LengthOutOfRange` before a byte is written, as that writer refuses it. `fields` starts
-    /// no timestamp stack, which lies in the envelope (`PushParts::form`).
+    /// no timestamp stack, which lies in the envelope (`PushParts::kept_head`).
     #[inline(never)]
     pub fn write_body(
         &self,
