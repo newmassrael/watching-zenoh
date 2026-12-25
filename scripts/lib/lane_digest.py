@@ -303,7 +303,9 @@ whose package set is computed (`-p "$pkg"`) or depends on a directory the reader
 lane that runs another lane (`run-ci.sh --layer`); unless its entry declares the `packages` or
 `legs` it builds. A script that spawns cargo from an argv list is not: what any cargo call can
 build is bounded by the tree, every package of its workspaces and every submodule, and an argv list
-whose words do not say what it builds is read as building all of that (`_every_package`). A `-p "$x"` whose `x` is the variable of a `for`
+whose words do not say what it builds is read as building all of that (`_every_package`), or every
+package of the workspaces its script declares: `# lane-digest: builds in WORKSPACE... -- why`
+(`cargo_workspaces`), a DigestError where that does not hold. A `-p "$x"` whose `x` is the variable of a `for`
 over literal words names those words, and so does one whose `x` the text binds only to literal
 words (`x=wz-a`), and so does a `-p "$1"` of a function each call of which gives that parameter a
 literal word (see "A sourced library"); a word of a script's argv list that is a name its module binds once to a
@@ -6055,13 +6057,43 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
     return (pairs, [], "") if pairs else ([], [], f"cargo {call.sub} in {cwd}, which is no package of {root or '.'}")
 
 
-def _every_package(ctx: Ctx) -> tuple[list[tuple[str, str]], list[str]]:
+def _every_package(ctx: Ctx, declared: tuple[str, ...] = ()) -> tuple[list[tuple[str, str]], list[str]]:
     """What a cargo call whose words do not say what it builds can build, run from any directory:
     every member of every workspace with a lock, whose closures hold what else of the tree a
     package reaches, and every submodule, where a manifest a computed word names may be. ((the
-    workspace, package key) pairs, the submodule gitlinks)."""
-    pairs = [(root, key) for root in sorted(ctx.spaces) for key in ctx.spaces[root].members]
-    return pairs, sorted(ctx.tree.gitlinks())
+    workspace, package key) pairs, the submodule gitlinks). Of a script that says which workspaces
+    its calls build in (`cargo_workspaces`), every member of the `declared` ones, and no submodule."""
+    pairs = [(root, key) for root in declared or sorted(ctx.spaces) for key in ctx.spaces[root].members]
+    return pairs, [] if declared else sorted(ctx.tree.gitlinks())
+
+
+#: A python script's declaration of the workspaces its cargo calls build in, "." for the tree's own:
+#: `# lane-digest: builds in WORKSPACE... -- why`.
+_IN_FORM = re.compile(r"[ \t]+in((?:[ \t]+[\w./-]+)+)[ \t]+--[ \t]+(\S.*)")
+
+
+@functools.lru_cache(maxsize=None)
+def cargo_workspaces(text: str, roots: frozenset[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(the workspaces a python script declares its cargo calls build in, what of its declaration does not hold):
+    read of a call whose words do not say what it builds (`_every_package`), as `generated_builds` is of a
+    shell's. What a word computes is not on the text, so the script says it and why, in one comment or several. A comment of another form,
+    a directory that is no workspace of the tree (`roots`), and a string of the script that names a workspace it does
+    not declare do not hold."""
+    said: tuple[str, ...] = ()
+    bad: list[str] = []
+    for m in _BUILDS_DECL.finditer(text):
+        form = _IN_FORM.fullmatch(m.group(1))
+        if form is None:
+            bad.append(f"{m.group(0).strip()!r} is not `# lane-digest: builds in WORKSPACE... -- why`")
+            continue
+        here = tuple("" if word == "." else word for word in form.group(1).split())
+        said += here
+        bad += [f"{root or '.'} is no workspace of the tree" for root in here if root not in roots]
+    if said:
+        words = {n.value.strip("/") for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        bad += [f"it names {root}, a workspace it does not declare" for root in sorted(roots - {"", *said})
+                if any(w == root or w.startswith(root + "/") for w in words)]
+    return said, tuple(bad)
 
 
 _ANALYSIS: dict[tuple[str, str, bytes, str | None], Analysis] = {}
@@ -7666,6 +7698,10 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             if refs is None:
                 r.unresolved.append(_Unread(f"{where} does not parse as python, so what it spawns is unknown", way))
             else:
+                declared, violated = cargo_workspaces(text, frozenset(ctx.spaces)) if refs.cargo else ((), ())
+                if violated:
+                    raise DigestError(f"{where} violates its declaration of the workspaces its cargo calls build in: "
+                                      + "; ".join(violated))
                 for sub, words in refs.cargo:
                     if sub in CARGO_READS:
                         r.reads_graph = True
@@ -7686,7 +7722,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                             pairs = [pair for got, _, _ in resolved for pair in got]
                             built_links = [link for _, call_links, _ in resolved for link in call_links]
                         else:
-                            pairs, built_links = _every_package(ctx)
+                            pairs, built_links = _every_package(ctx, declared)
                         for root, key in pairs:
                             r.build(root, key, lane_graph.EVERY_FEATURE)
                         r.form(f"argv of {where}", pairs, lane_graph.EVERY_FEATURE, known=False)
@@ -10838,6 +10874,39 @@ def selftest() -> int:
                {k[len("build:"):]: set(v) for k, v in computed_p.why.items() if k.startswith("build:")}
                == {space: set(ws.members) for space, ws in ctx0.spaces.items()}
                and set(ctx0.tree.gitlinks()) <= set(computed_p.links), computed_p.why)
+        # The workspaces a script says its computed calls build in. Red if one it does not name is still built, or if the change
+        # of a package of one it names keeps the lane.
+        said = FIXTURE["scripts/lib/computed.py"] + "# lane-digest: builds in crates -- a word of the lane's is a package there\n"
+        with Fixture() as fxw:
+            in_crates = fxw.commit({**FIXTURE, "scripts/lib/computed.py": said}, lane_graph.FIXTURE_LINKS)
+            space = context(fxw.root, in_crates).spaces["crates"]
+            stated = analyse(context(fxw.root, in_crates), "P")
+            expect("a script that says its workspaces builds every package of those alone",
+                   {k[len("build:"):]: set(v) for k, v in stated.why.items() if k.startswith("build:")} == {"crates": set(space.members)}, stated.why)
+            elsewhere = fxw.commit({"tool/src/main.rs": "fn main() { }\n"})
+            there = fxw.commit({"crates/leaf/src/lib.rs": "pub fn g3() {}\n"})
+            expect("a change of another workspace keeps the lane and one of its own moves it",
+                   len({digest(fxw.root, rev, "P", env_reader=reader) for rev in (in_crates, elsewhere)}) == 1
+                   and digest(fxw.root, there, "P", env_reader=reader) != digest(fxw.root, elsewhere, "P", env_reader=reader))
+            broken_at = fxw.commit({"scripts/lib/computed.py": said.replace("in crates", "in nowhere")})
+            try:
+                analyse(context(fxw.root, broken_at), "P")
+                refused = ""
+            except DigestError as err:
+                refused = str(err)
+            expect("a workspace the tree does not hold is refused by name", "nowhere is no workspace of the tree" in refused, refused)
+        roots = frozenset({"", "a", "b/c"})
+        line = "# lane-digest: builds in {} -- why\n"
+        for what, text, want in (
+                ("one workspace", line.format("."), (("",), 0)), ("two of them", line.format(". b/c"), (("", "b/c"), 0)),
+                ("two comments", line.format("a") + line.format("b/c"), (("a", "b/c"), 0)), ("none", "x = 1\n", ((), 0)),
+                ("no reason", "# lane-digest: builds in a\n", ((), 1)), ("a shell's form", "# lane-digest: builds core in pkg -- why\n", ((), 1)),
+                ("a string of another workspace", line.format("a") + 'P = "b/c/Cargo.toml"\n', (("a",), 1)),
+                ("a string of its own", line.format("b/c") + 'P = "b/c/Cargo.toml"\n', (("b/c",), 0)),
+                ("a longer name", line.format("a") + 'P = "b/cd"\n', (("a",), 0))):
+            read = cargo_workspaces(text, roots)
+            # Red if a declaration that does not hold is taken, or one that holds is not.
+            expect(f"a script's declaration of {what} is read", (read[0], len(read[1])) == want, read)
         # A job of a workflow, read as a lane's texts are (`_job_analysis`).
         with Fixture() as fxj:
             job_yml = (

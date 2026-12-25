@@ -105,6 +105,7 @@ import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] tabl
 import wz_config  # noqa: E402  (the presets' features, limits and policies)
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
 from artifact_root import artifact_dir  # noqa: E402
+# lane-digest: builds in . examples/pinned-library -- a C library is of crates/, or of a pinning repository over them
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"

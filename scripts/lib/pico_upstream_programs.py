@@ -379,6 +379,7 @@ import profile_input  # noqa: E402  the profile a library is built from, registe
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
 import sequential_rates  # noqa: E402  Wald's test on failure rates, for a scenario a host does not carry
 import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
+# lane-digest: builds in . -- the library its programs link is a package of crates/
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
