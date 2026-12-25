@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Filing eighteen rounds took 262 s on a machine of the fleet and 26 s on a workstation, where the one part that grew with the rounds was the append: each reads the whole store and writes it again. They are made on a copy in memory now, and the tree is written once.
+'''
+changes = '''
+- append-round.sh copies the store and mnemosyne.toml to /dev/shm when it is given several rounds, appends there, and puts back each file that changed; one round, or a machine whose memory has no room, is appended in the tree.
+- A round the store refuses leaves the tree as it was, whoever called the script.
+- A prose file named from the tree is given to the store's program by its whole path.
+'''
+verification = '''
+- The selftest of round_descriptor.py passes, 74 arms: rounds filed in one call leave the store byte for byte as rounds filed one by one, in memory and in the tree, against a stand-in for the store's program.
+- Four changes to the script each turn an arm red.
+- Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.
+'''
+carry = '''
+- What a filing of many rounds takes on the fleet with this is read from the first landing that says it.
+'''
