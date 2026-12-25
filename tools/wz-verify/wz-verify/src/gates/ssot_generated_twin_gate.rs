@@ -41,7 +41,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use wz_corpus::argparse::Cli;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::counts::Parts;
+use crate::gate::{Context, Gate, Origin, Reads, Report, Tallies};
 use crate::gates::{ssot_type_twin_gate, ssot_value_table_gate};
 use crate::ssot::{self, Item, Kind, Place};
 
@@ -397,6 +398,23 @@ impl Gate for GeneratedTwinGate {
 
     fn check_args(&self) -> &'static [&'static str] {
         &["--no-new"]
+    }
+
+    fn count_reads(&self) -> Option<Reads> {
+        Some(Reads {
+            paths: &[
+                "crates",
+                "out",
+                "sources",
+                "deploy/crate_layers.toml",
+                ssot::TABLE,
+            ],
+            ..ssot::COUNT_READS
+        })
+    }
+
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
+        Some(ssot::counts(&GeneratedTwin, tree))
     }
 
     fn cli(&self) -> Cli {
