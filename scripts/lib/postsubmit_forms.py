@@ -24,13 +24,13 @@ bx starts a turn of each set of `[land] after` of bx.toml after each landing by 
 4.6h). A turn holds no landing back: its units ask for the fleet's lowest band. A plan says which units one judges, at the
 commit `BX_LAND_TIP`, over what bx knows of each unit of its set (the file `BX_LAND_KNOWN`).
 
-The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved, and none while another turn
-of the set runs, so main's tip is asked again when that one ends and not once for each landing meanwhile. A turn's
-answers are read at its end, and on 2026-12-25 one of 1,517 units, 339 of them the lanes', had no end in 95 minutes: no
-gate of main was heard of all day. A lane is one of them when a landing can break it and nothing else on the way of that
-landing runs it: zenoh on the cooperative engine (E19), the static gates (C0, a verdict a gate with what follows it, and
-C0s), and the tests of those gates with what each reads (C0wv). What this leaves is the tip of a landing nothing lands after while a turn runs.
+One turn of a set runs at a time, and the next starts at the newest landing: those between are read with it. The two sets
+do not wait for each other.
 
+The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved, so that main's tip is
+answered for in minutes while the forms' turn runs for hours. A lane is one of them when a landing can break it and nothing else on the way of that
+landing runs it: zenoh on the cooperative engine (E19), the static gates (C0, a verdict a gate with what follows it, and
+C0s), and the tests of those gates with what each reads (C0wv).
 The forms' set (`--plan`) judges:
 
 1. What `BX_LAND_BASE..BX_LAND_TIP` asks for, the base being the commit the turn before asked at: the forms the rules
@@ -47,8 +47,7 @@ before ended, with how long after its commit its last answer came.
 
 A unit whose last answer, a pass or a red, was of the same stamp is left out: the stamp is the digest of its command and
 of every file it reads (`leg_forms.read_key`, a lane's own digest), which its line carries and bx hands back. An answer
-of the whole tree (its run read past its inputs) is of no stamp. One that runs in another turn at the same stamp is left
-to it. The first two parts are never cut: a change none of whose units is judged is what this tier exists against.
+of the whole tree (its run read past its inputs) is of no stamp. The first two parts are never cut: a change none of whose units is judged is what this tier exists against.
 
 An author derives the same change's forms within a budget of memory (`nondefault_legs.py forms`), past which none are
 listed. So a turn whose derivation held `tool_memory.NEAR_SHARE` of that budget or more has a unit `MEMORY_UNIT` that
@@ -57,9 +56,11 @@ fails and says both numbers, and the next derivation under it has one that passe
 ## A red after a landing
 
 bx's record on the remote is the one place it is kept, of both sets and of any other `[land] after` names, so every clone
-reads the same. `--show`, which land.sh prints at the end of a submission and in `--status`, says of each red unit the
-landings after its last pass up to its first failure, and the item each of them landed with its branch: who repairs it is
-one of those. Of a form's landings only those that changed a file it reads are named.
+reads the same. `--show`, which land.sh prints at the end of a submission and in `--status`, says of each red unit what it
+printed last and the landings that may have broken it, each with its items and their branches: who repairs it is one of
+those. Which landings they are is bx's to say: those after the last pass up to the first failure, which it narrows by asking
+for the unit alone at the middle one. The plan of such a question is told of that one unit, asked for and not answered,
+and names it as it names any other. Of a form's landings only those that changed a file it reads are named.
 
 bx keeps a red until the unit is asked again and passes, and one main has no more is never asked: such a red is counted and
 not said to be one (`dropped`).
@@ -68,7 +69,7 @@ not said to be one (`dropped`).
 
 A layer that ends without an answer and says nothing is what this one replaces. So `--show` says RED too where the record
 could not be read, where the last turn of a set that asked for something left a unit without a verdict, and where a landing
-of main has gone `GRACE_SECS` with no turn planned at it or after it.
+of main has gone `GRACE_SECS` with no turn planned at it or after it while none of the set ran.
 
 Exit codes: 0 printed, whatever is red; 2 usage, or a plan that could not be made.
 """
@@ -187,8 +188,7 @@ def to_judge(known: dict[str, Last], packages: dict[str, str], called: list[str]
     time."""
     def moved(units: list[str]) -> list[tuple[str, str]]:
         made = stamps(units) if units else {}
-        return [(u, made[u]) for u in units if made[u] != known.get(u, Last()).stamp
-                and not (known.get(u, Last()).asked == "running" and known[u].asked_stamp == made[u])]
+        return [(u, made[u]) for u in units if made[u] != known.get(u, Last()).stamp]
 
     first = [*called, *sorted(u for u, last in known.items() if last.red or last.asked)]
     first = [u for u in dict.fromkeys(first) if u in packages]
@@ -244,11 +244,11 @@ def looked_back(root: Path, base: str, known: dict[str, Last]) -> str:
 def turn_before(root: Path, base: str, known: dict[str, Last]) -> str:
     """Whether the turn at `base` ended, and how long after that commit its last answer came."""
     answered = [last.at for last in known.values() if last.commit == base]
-    left = [last.asked for last in known.values() if last.asked and last.asked_commit == base]
+    left = sum(bool(last.asked) and last.asked_commit == base for last in known.values())
     said = f"the turn before, at {base[:12]}"
     if not answered and not left:
         return f"{said}: nothing is known of it"
-    ended = f"has not ended, {left.count('running')} unit(s) running and {left.count('unanswered')} with no answer" if left else "ended"
+    ended = f"ended with {left} unit(s) unanswered" if left else "ended"
     took = ""
     if answered:
         began = float(git(root, "log", "-1", "--format=%ct", base).decode())
@@ -274,12 +274,8 @@ def rows_of(lanes: Callable[[list[str]], list[dict]], ids: list[str], tip: str) 
 def plan_lanes(tip: str, known: dict[str, Last], lanes: Callable[[list[str]], list[dict]],
                tell: Callable[[str], None] = lambda _: None) -> list[dict]:
     """The units of a turn of the lanes' set at `tip`, as the lines of a bx plan: the parts of `LANES` whose last answer is
-    of another stamp, and none while a turn of the set runs. They say no `cache`: a lane hangs on tools of its machine too,
+    of another stamp. They say no `cache`: a lane hangs on tools of its machine too,
     so bx keeps none of its passes for another set, as `[checks.ci]` does not."""
-    running = {last.asked_commit for last in known.values() if last.asked == "running"}
-    if running:
-        tell(f"asks for nothing: the turn at {', '.join(sorted(c[:12] for c in running))} has not ended")
-        return []
     rows = {row["id"]: row for row in rows_of(lanes, list(LANES), tip)}
     judged = to_judge(known, {i: ledger.split_id(i)[0] for i in rows}, list(rows),
                       lambda units: {u: str(rows[u]["digest"]) for u in units}, 0)
@@ -465,19 +461,18 @@ def forms_of(root: Path, commit: str) -> tuple[GitTree, dict[str, leg_forms.Form
     return tree, {f.unit_id(): f for f in leg_forms.every_form(tree)}
 
 
-def suspects(root: Path, unit: str, low: str, tip: str) -> list[str]:
-    """The landings after `low` up to `tip` that may have broken `unit`, newest first: of a form those that changed a
-    file it reads, of any other unit each that landed an item."""
-    landings = [line.split() for line in
-                git(root, "rev-list", "--first-parent", "--parents", f"{low}..{tip}").decode().splitlines()]
+def suspects(root: Path, unit: str, landings: list[str]) -> list[str]:
+    """Of `landings`, oldest first, the first of which `unit` passed at, those after it that may have broken it, newest
+    first: of a form those that changed a file it reads, of any other unit each."""
+    low, tip = landings[0], landings[-1]
     tree, forms = forms_of(root, tip) if unit.startswith(f"{leg_forms.FORM_UNIT}:") else (None, {})
     if unit not in forms:
-        return [commit for commit, *parents in landings if len(parents) > 1]
+        return landings[:0:-1]
     before, there = forms_of(root, low)
     # A file taken away since is read where it stood: the tip's reads do not name it.
     now = reads_of(forms[unit], tree)
     reads = [*now, *reads_of(there.get(unit), before)] if now else []
-    return [commit for commit, *parents in landings if reads_any(reads, _changed(root, parents[0], commit))]
+    return [landing for was, landing in reversed(list(zip(landings, landings[1:]))) if reads_any(reads, _changed(root, was, landing))]
 
 
 def dropped(root: Path, red: dict, main: str) -> bool:
@@ -494,27 +489,34 @@ def dropped(root: Path, red: dict, main: str) -> bool:
     return False
 
 
-def landed_item(root: Path, landing: str, items: dict[str, dict]) -> str:
-    """The item a landing merged, its second parent, by its number and branch where the queue still keeps it (`items`,
-    by commit); a landing that is no merge is a commit the queue's integrator wrote."""
-    item = git(root, "rev-list", "--parents", "-n", "1", landing).decode().split()[2:3]
-    subject = git(root, "log", "-1", "--format=%s", *(item or [landing])).decode("utf-8", "replace").strip()
-    if not item:
-        return f"{landing[:12]}, the integrator's own commit ({subject})"
-    kept = items.get(item[0], {})
-    return (f"item {kept['seq']}, " if "seq" in kept else "") + f"{item[0][:12]} ({subject})" \
-        + (f", branch {kept['branch']}" if kept.get("branch") else "")
+def landed(turns: list[dict]) -> dict[str, list[int]]:
+    """The items of each landing the turns read: a turn's own, and those that came before it with no turn of their own."""
+    return {of["landing"]: of["items"] for turn in turns for of in (*turn.get("over", []), turn)}
 
 
-def red_lines(root: Path, red: dict, items: dict[str, dict]) -> list[str]:
+def said_items(root: Path, landing: str, came: dict[str, list[int]], items: dict[int, dict]) -> str:
+    """The items of a landing (`came`), each by its number, its subject and its branch where the queue still keeps it."""
+    def subject(commit: str) -> str:
+        return git(root, "log", "-1", "--format=%s", commit).decode("utf-8", "replace").strip()
+
+    said = []
+    for seq in came.get(landing, []):
+        kept = items.get(seq)
+        said.append(f"item {seq}" + (f" ({subject(kept['commit'])})" if kept else "")
+                    + (f", branch {kept['branch']}" if kept and kept.get("branch") else ""))
+    return f"{landing[:12]}: " + ("; ".join(said) or subject(landing))
+
+
+def red_lines(root: Path, red: dict, came: dict[str, list[int]], items: dict[int, dict]) -> list[str]:
     """A red unit of bx's record, and who may have broken it."""
     unit, since, green = red["unit"], red["since"]["commit"], (red.get("green") or {}).get("commit", "")
-    out = [f"RED: {unit} since {since[:12]}, " + (f"last passed at {green[:12]}" if green else "never seen to pass")]
+    out = [f"RED: {unit} since {since[:12]}, " + (f"last passed at {green[:12]}" if green else "never seen to pass")
+           + (f": {red['said']}" if red.get("said") else "")]
     if not green:
         return out
     try:
-        broke = suspects(root, unit, green, since)
-        named = [f"    {landed_item(root, landing, items)}" for landing in broke[:ITEMS_NAMED]]
+        broke = suspects(root, unit, [green, *red["between"], since])
+        named = [f"    {said_items(root, landing, came, items)}" for landing in broke[:ITEMS_NAMED]]
     except GitError as err:
         return [*out, f"    the landings between could not be read here: {err}"]
     if not broke:
@@ -536,7 +538,8 @@ def holes(name: str, turns: list[dict], chain: list[tuple[str, int]], now: float
                    f"{len(end.get('unanswered', []))} of {end.get('asked', 0)} unit(s): {end.get('why') or 'no cause was kept'}")
     planned = {t["landing"] for t in mine if t.get("planned")}
     waiting = list(itertools.takewhile(lambda at: at[0] not in planned, chain))
-    if waiting and now - waiting[-1][1] > GRACE_SECS:
+    # The next turn starts when the one that runs ends, at the newest landing.
+    if waiting and now - waiting[-1][1] > GRACE_SECS and all(t.get("end") for t in mine):
         tip, landed = waiting[-1]
         out.append(f"{len(waiting)} landing(s) of main have no turn of {name} planned at them or after them, the oldest "
                    f"{tip[:12]}, {_span(now - landed)} ago")
@@ -551,12 +554,12 @@ def show(root: Path, doc: dict, chain: list[tuple[str, int]], now: float) -> lis
         why = "; ".join(f"{part}: {said}" for part, said in unread.items()) if isinstance(unread, dict) and unread else "it holds none"
         return [f"RED: what was judged after main's landings was not read ({why})"]
     turns, reds = after["turns"], after["red"]
-    items = {item["commit"]: item for item in doc.get("items") or []}
+    came, items = landed(turns), {item["seq"]: item for item in doc.get("items") or []}
     out = [f"RED: {hole}" for name in dict.fromkeys([LANES_SET, SET, *(t["set"] for t in turns)]) for hole in holes(name, turns, chain, now)]
     gone = [red for red in reds if chain and dropped(root, red, chain[0][0])]
     for red in reds:
         if red not in gone:
-            out += red_lines(root, red, items)
+            out += red_lines(root, red, came, items)
     if gone:
         out.append(f"{len(gone)} unit(s) red once and asked for by no turn any more, {gone[0]['unit']} the first")
     return out or [f"no unit judged after a landing is red; the last turn is at {turns[-1]['landing'][:12]}"]
@@ -612,10 +615,11 @@ def selftest() -> int:
             return git(root, "commit-tree", *(word for p in parents for word in ("-p", p)), "-m", "Merge", f"{tree}^{{tree}}",
                        env=FIXTURE_COMMIT_ENV).decode().strip()
 
-        def is_red(unit: str, since: str, green: str) -> list[str]:
+        def is_red(unit: str, green: str, *landings: str, **more: object) -> list[str]:
             mark = {"green": {"n": 1, "commit": green}} if green else {"green": None}
-            return red_lines(root, {"set": SET, "unit": unit, "since": {"n": 3, "commit": since}, "between": [], **mark},
-                             {breaks: {"seq": 7, "commit": breaks, "branch": "its-branch"}})
+            return red_lines(root, {"set": SET, "unit": unit, "since": {"n": 3, "commit": landings[-1]}, "between": list(landings[:-1]), **mark, **more},
+                             landed([{"landing": two, "items": [8, 9], "over": [{"landing": one, "items": [7], "at": 1}]}]),
+                             {7: {"seq": 7, "commit": breaks, "branch": "its-branch"}, 8: {"seq": 8, "commit": words}})
 
         breaks = fx.commit({"w/engine/src/lib.rs": "//! two\n" + lib})
         words = fx.commit({"docs/x.md": "words\n"})
@@ -623,28 +627,26 @@ def selftest() -> int:
         two = made(words, one, words)
         filed = made(words, two)
         # Red if a landing that changed nothing a form reads is named, or one of a unit whose reads are not known is not.
-        expect("a red form names the landing that changed a file it reads", suspects(root, app, first, filed) == [one])
+        expect("a red form names the landing that changed a file it reads", suspects(root, app, [first, one, two, filed]) == [one])
         held = made(fx.commit({"w/app/src/lib.rs": use + '\nconst W: &str = include_str!("../../../words.txt");\n', "words.txt": "w"}), filed)
         taken = made(fx.commit({"words.txt": None}), held)
-        expect("so does one a landing took the file away from", suspects(root, app, held, taken) == [taken])
+        expect("so does one a landing took the file away from", suspects(root, app, [held, taken]) == [taken])
         fx.commit({"w/app/src/lib.rs": use})
         for unit in (f"{LANES[0]}:x", "form:gone.00000000"):
-            expect(f"{unit} names every item landed since it passed", suspects(root, unit, first, filed) == [two, one])
-        told = is_red(app, filed, first)
-        expect("the item is said by its number, its subject and its branch", len(told) == 2 and told[0].startswith(f"RED: {app} since {filed[:12]}")
-               and "item 7, " in told[1] and breaks[:12] in told[1] and told[1].endswith(", branch its-branch"), told)
-        expect("an item the queue keeps no more is said by its commit", words[:12] in is_red("C0", filed, first)[1]
-               and "branch" not in is_red("C0", filed, first)[1], is_red("C0", filed, first))
-        expect("a red no landing between explains is said to be", "changed a file it is declared" in is_red(app, filed, one)[1])
-        expect("a unit never seen to pass names no landing", is_red(app, filed, "") == [f"RED: {app} since {filed[:12]}, never seen to pass"])
-        expect("landings this clone does not hold are said", "could not be read here" in is_red(app, filed, "0" * 40)[1])
-        own = made(breaks, first)
-        expect("a commit of the integrator's own that changed what a form reads is named as one",
-               "integrator's own commit" in is_red(app, own, first)[1], is_red(app, own, first))
-        long = filed
-        for _ in range(ITEMS_NAMED):
-            long = made(words, long, words)
-        told = is_red("C0", long, first)
+            expect(f"{unit} names every landing since it passed", suspects(root, unit, [first, one, two]) == [two, one])
+        told = is_red(app, first, one, two, filed)
+        # Red if a landing read with a later one's turn loses its items.
+        expect("a landing's item is said by its number, its subject and its branch", told[0].startswith(f"RED: {app} since {filed[:12]}")
+               and told[1:] == [f"    {one[:12]}: item 7 (fixture), branch its-branch"], told)
+        told = is_red("C0", first, one, two)
+        expect("each item of a landing is, by its number alone where the queue keeps it no more",
+               told[1:] == [f"    {two[:12]}: item 8 (fixture); item 9", f"    {one[:12]}: item 7 (fixture), branch its-branch"], told)
+        expect("a landing of no item is said by its subject", is_red("C0", two, filed)[1:] == [f"    {filed[:12]}: Merge"], is_red("C0", two, filed))
+        expect("a red no landing between explains is said to be", "changed a file it is declared" in is_red(app, one, two, filed)[1])
+        expect("a unit never seen to pass names no landing", is_red(app, "", filed) == [f"RED: {app} since {filed[:12]}, never seen to pass"])
+        expect("what a red unit printed last is said with it", is_red(app, "", filed, said="its last words")[0].endswith("never seen to pass: its last words"))
+        expect("landings this clone does not hold are said", "could not be read here" in is_red(app, "0" * 40, filed)[1])
+        told = is_red("C0", first, *[one] * ITEMS_NAMED, two, filed)
         expect("a long range names the newest and counts the rest", len(told) == ITEMS_NAMED + 2 and told[-1].endswith("and 2 landing(s) before"), told)
 
         # The hole. `turns` are oldest first.
@@ -656,10 +658,13 @@ def selftest() -> int:
         good = [turn(two, asked=2, passed=2)]
         expect("a landing past its hour with no turn is red, and one within it is not", holes(SET, good, chain, late) == []
                and [f"1 landing(s) of main have no turn of {SET}" in x for x in holes(SET, good, chain, late + 1)] == [True], holes(SET, good, chain, late + 1))
-        told = holes(SET, [turn(one)], chain, 4001.0 + GRACE_SECS)
+        told = holes(SET, [turn(one, asked=0)], chain, 4001.0 + GRACE_SECS)
         expect("the oldest landing that waits is the one the hour is counted from", len(told) == 1 and told[0].startswith("2 landing(s)"), told)
-        expect("a turn that runs answers for its landing, and one whose plan failed does not",
-               holes(SET, [turn(filed)], chain, 1e9) == [] and len(holes(SET, [turn(filed, planned=False)], chain, 1e9)) == 1)
+        # Red if the hours a turn takes are said to be a hole at each landing meanwhile, or a set whose turns ended is let wait.
+        expect("while a turn runs the landings after its own wait for the next one", holes(SET, [turn(one)], chain, 1e9) == []
+               == holes(SET, [turn(one, planned=False)], chain, 1e9) and holes(LANES_SET, [turn(one), turn(one, LANES_SET, asked=1)], chain, 1e9) != [])
+        told = holes(SET, [turn(filed, planned=False, asked=0, why="its plan failed")], chain, late + 1)
+        expect("one whose plan failed answers for no landing", len(told) == 2 and "no turn of" in told[1], told)
         told = holes(SET, [turn(two, asked=3, unanswered=["a"]), turn(filed, asked=0)], chain, late)
         expect("and stays so past a turn that had nothing to ask", len(told) == 1 and "1 of 3 unit(s)" in told[0], told)
         for end, want in (({"asked": 3, "unanswered": ["a", "b"]}, "2 of 3 unit(s): no cause was kept"),
@@ -672,7 +677,7 @@ def selftest() -> int:
         expect("with nothing red one line says so", len(show(root, doc, chain, late)) == 1 and not show(root, doc, chain, late)[0].startswith("RED"))
         doc["after"]["turns"].append(turn(filed, "another-set", asked=1, why="x"))
         expect("each set judged after a landing is said, not these two alone", "another-set" in show(root, doc, chain, late)[0])
-        doc["after"]["red"].append({"set": "another-set", "unit": "C0:x", "since": {"commit": filed}, "green": {"commit": one}})
+        doc["after"]["red"].append({"set": "another-set", "unit": "C0:x", "since": {"commit": filed}, "between": [], "green": {"commit": one}})
         expect("and its red units", any("RED: C0:x" in x for x in show(root, doc, chain, late)))
         # Red if a unit nothing asks for any more is a red of main for ever, or if one main has is taken for such a unit.
         mains = fx.commit({row_table.LEGS_TABLE: row_table.legs_text(["app|hook|||"])})
@@ -746,12 +751,10 @@ def selftest() -> int:
         expect("a red answered at its stamp stays the red it is", judged_of(line("a1", **pass_at(1), red_since="x"), "a1") == [])
         expect("a run that read past its inputs answers for no stamp",
                judged_of(line("a1", **pass_at(1, whole_tree=True)), "a1") == ["a1"])
-        # Red if what a turn could not finish is dropped, or a unit another turn runs at the same stamp runs twice.
-        for state, stamp, units, want in (("unanswered", "s", "a1", ["a1"]), ("running", "s", "a1", []), ("running", "s", "a1!", ["a1!"]),
-                                          ("running", "", "a1", ["a1"])):
-            text = line(units, asked={"commit": "c", "state": state, "stamp": stamp})
-            expect(f"a unit {state} at {stamp or 'no stamp'}, now {units}, is judged: {want}",
-                   judged_of(text, units, "", 0) == want == judged_of(text, units, units, 0))
+        # Red if what a turn could not finish is dropped.
+        for stamp in ("s", ""):
+            text = line("a1", asked={"commit": "c", "state": "unanswered", "stamp": stamp})
+            expect(f"a unit unanswered at {stamp or 'no stamp'} is judged", judged_of(text, "a1", "", 0) == ["a1"] == judged_of(text, "a1", "a1", 0))
         expect("an unanswered unit answered since at its stamp is not judged again",
                judged_of(line("a1", **pass_at(1), asked={"commit": "c", "state": "unanswered"}), "a1") == [])
         # Red if the cut reaches what must be judged, or looks at more packages than it has room for.
@@ -856,11 +859,14 @@ def selftest() -> int:
                lanes_of("\n".join(some.values())) == ([moved_on, unanswered],
                                                        f"2 of {len(every_lane)} unit(s) of {', '.join(LANES)} moved since their last answer"),
                lanes_of("\n".join(some.values())))
-        some[done] = line(done, asked={"commit": based, "state": "running", "stamp": "older"})
-        lane_asks.clear()
-        expect("while a turn of it runs another asks for nothing and reads no lane",
-               lanes_of("\n".join(some.values())) == ([], f"asks for nothing: the turn at {based[:12]} has not ended") and not lane_asks,
-               lanes_of("\n".join(some.values())))
+        # bx looks for the landing that made a unit red by a plan at one between, told of that unit alone. Red if the plan
+        # does not name it, as the range then stays as wide as it was.
+        for unit in (every_lane[0], every_lane[-1]):
+            expect(f"a search for {unit} finds it in the lanes' plan", unit in lanes_of(line(unit, asked={"commit": tip, "state": "unanswered"}))[0])
+        for unit in (plain, app, next(iter(leg_units)), f"{WAITING_LANES[0]}:app.y"):
+            sought = known_units(line(unit, asked={"commit": tip, "state": "unanswered"}))
+            expect(f"a search for {unit} finds it in the forms' plan, though no landing asks for it",
+                   unit in {u["name"] for u in plan(root, based, tip, sought, lane_rows, parts_of, called_by([]), 0)})
         # The legs of a package that uses what changed. Red if one that names the feature waits, if one that turns it on by
         # another name is dropped or put behind the oldest, or if what the turns before read as changed is forgotten.
         by_leg = {leg.name: f"C1bnl:{row_table.leg_part(leg.name)}" for leg in row_table.legs(row_table.parse(legs_now))}
@@ -883,7 +889,7 @@ def selftest() -> int:
         expect("a leg that names a feature around the change is asked for whatever the room",
                planned_of("", used([one], [two], []), 0)[0] == [by_leg[one]])
         expect("one that turns it on by another name is first of those that wait", planned_of("", used([], [two], []), 1)[0] == [by_leg[two]])
-        turned_at = [line("x", **pass_at(1, commit=chain[3])), line("y", asked={"commit": chain[2], "state": "running"}),
+        turned_at = [line("x", **pass_at(1, commit=chain[3])), line("y", asked={"commit": chain[2], "state": "unanswered"}),
                      line("z", **pass_at(2, commit=chain[1])), line("w", **pass_at(3, commit=based))]
         expect("so is one of what the turns before read as changed", planned_of("\n".join(turned_at), used([], [], [three]), 1)[0] == [by_leg[three]]
                and spans == [f"{based}..{tip}", f"{chain[LOOK_BACK]}..{based}"], spans)
@@ -894,12 +900,11 @@ def selftest() -> int:
         landed_at = float(git(root, "log", "-1", "--format=%ct", based).decode())
         done_at = [line("a", **pass_at(landed_at + 60, commit=based)), line("b", **pass_at(landed_at + 600, commit=based)),
                  line("c", **pass_at(landed_at + 6000, commit=chain[1]))]
-        open_ones = [line("d", asked={"commit": based, "state": state}) for state in ("running", "unanswered", "unanswered")]
-        open_ones = [text.replace('"d"', f'"d{n}"') for n, text in enumerate(open_ones)]
+        open_ones = [line(f"d{n}", asked={"commit": based, "state": "unanswered"}) for n in range(2)]
         for known_text, want in (("\n".join(done_at), "ended: 2 unit(s) answered; its last answer came 10 min after that commit"),
-                                 ("\n".join(done_at + open_ones), "has not ended, 1 unit(s) running and 2 with no answer: 2 unit(s) answered; "
+                                 ("\n".join(done_at + open_ones), "ended with 2 unit(s) unanswered: 2 unit(s) answered; "
                                                                 "its last answer came 10 min after that commit"),
-                                 (open_ones[0], "has not ended, 1 unit(s) running and 0 with no answer: 0 unit(s) answered"),
+                                 (open_ones[0], "ended with 1 unit(s) unanswered: 0 unit(s) answered"),
                                  (done_at[-1], "nothing is known of it")):
             told = planned_of(known_text, used([one], [two], []), 0)[1]
             expect(f"the turn before {want}", told[0] in (f"the turn before, at {based[:12]}, {want}", f"the turn before, at {based[:12]}: {want}")
