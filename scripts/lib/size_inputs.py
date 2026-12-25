@@ -59,13 +59,13 @@ PROGRAMS = ("capability_cost_gate", "pico_windows_package", "capi_library_build"
 LIB = "scripts/lib/"
 #: The files beside the packages and the modules that a landing moves often and no build reads: the size
 #: register and its steps, the records of tests and of main's runs, the tables of other gates, the
-#: scripts of the CI and of the landing.
+#: scripts of the CI and of the landing, and the budgets no tool is held to in a build.
 LEFT_OUT = git_tree.Declaration((
     "deploy/size-steps/**", "deploy/size_register.toml", "deploy/test-sets/**", "deploy/hosted-read/**",
     "deploy/fact_owners.json", "deploy/ssot_census.toml", "deploy/gate-landings.toml",
     "deploy/neutral-basis-owed.toml", "deploy/stack_call_contracts.json", "deploy/capi-pico-differential/**",
     "scripts/run-ci.sh", "scripts/land.sh", "scripts/postsubmit.sh", "scripts/verify.sh", "scripts/wz-verify.sh",
-    "scripts/file-round.sh", "scripts/size-verdict.sh",
+    "scripts/file-round.sh", "scripts/size-verdict.sh", "scripts/lib/tool_budgets.toml",
 ))
 
 
