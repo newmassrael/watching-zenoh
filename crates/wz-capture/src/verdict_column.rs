@@ -315,15 +315,22 @@ impl VerdictColumn {
             .rewrite_in_order(|row, _| *row = row.relisted(moves));
     }
 
-    /// Fold `delta` into the sorted rows when it has grown past a fraction of
-    /// them and nothing else holds them, which is what keeps a copy that is alive
-    /// (a reading in progress) from making the fold copy the rows.
+    /// Fold `delta` into the sorted rows when it is due and nothing else holds
+    /// them, which is what keeps a copy that is alive (a reading in progress)
+    /// from making the fold copy the rows.
     fn fold_into_base_if_due(&mut self) {
-        if self.delta.len() <= 64 + self.base.rows / 32 {
-            return;
+        if Arc::get_mut(&mut self.base).is_some() {
+            self.settle();
         }
-        if let Some(base) = Arc::get_mut(&mut self.base) {
-            *base = base.merged(&self.delta);
+    }
+
+    /// Fold `delta` into the sorted rows when it has grown past a fraction of
+    /// them, whoever else holds them: what a holder that keeps copies from call
+    /// to call does at the end of one, or every later write would stay in
+    /// `delta`, which each copy copies.
+    pub(crate) fn settle(&mut self) {
+        if self.delta.len() > 64 + self.base.rows / 32 {
+            self.base = Arc::new(self.base.merged(&self.delta));
             self.delta.clear();
         }
     }

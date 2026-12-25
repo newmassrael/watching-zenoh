@@ -1281,7 +1281,9 @@ impl KeyexprSpaces {
 /// The FOLDS in this crate — this module, `crate::payload`, `crate::interest`
 /// and `crate::exchange` — walk the capture in order and resolve as they go,
 /// which is where their "a declaration must not name an earlier reference" rule
-/// comes from. They do not need this pass and do not call it.
+/// comes from. They do not need this pass and do not call it. Neither does a
+/// renderer beside one that has taken the whole capture: the fold's own table is
+/// the one this pass would make.
 ///
 /// A RENDERER cannot walk that way: its document is GROUPED BY FLOW, so its rows
 /// come out flow by flow whatever order the bytes arrived in. Absorbing while
@@ -1312,7 +1314,8 @@ pub fn absorb_every_declaration(
     grouping: &crate::node::SessionGrouping,
     spaces: &mut KeyexprSpaces,
 ) {
-    for (_flow, list, packet, frame) in d.message_frames_in_capture_order() {
+    // The declarations are taken and no payload.
+    for (_flow, list, packet, frame) in d.message_frames_in_capture_order().reading(0) {
         spaces.absorb_in_order(grouping, list, packet, &frame);
     }
 }

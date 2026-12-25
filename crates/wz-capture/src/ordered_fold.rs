@@ -57,12 +57,14 @@
 //! document a fresh fold writes, byte for byte, and that is held across
 //! captures built to violate each condition.
 
+use alloc::vec::Vec;
+
 use crate::bounded_slots::BoundedSlots;
 use crate::link::FlowKey;
 use crate::list_moves::ListMoves;
 use crate::node::SessionGrouping;
 use crate::progress::Progress;
-use crate::{Dissection, OrderMarks, TrimPolicy};
+use crate::{Dissection, NewMessages, OrderMarks, TrimPolicy};
 
 /// What a plane keeps while it folds a capture in capture order.
 pub(crate) trait OrderedFold: Clone {
@@ -225,20 +227,22 @@ pub(crate) struct Observed {
 impl Observed {
     /// What a walk over all of `order` takes.
     pub(crate) fn of(order: &crate::OrderedFrames<'_>) -> Self {
-        Self {
-            messages: order.messages() as u64,
-            packets: order.packet_range(),
-            unobserved: 0,
-        }
+        Self::default().then(order, 0..order.messages(), 0)
     }
 
-    /// This, followed by what a walk over `order` takes, after `unobserved`
-    /// messages that left the lists before it reached them.
-    fn then(self, order: &crate::OrderedFrames<'_>, unobserved: u64) -> Self {
-        let next = Self::of(order);
+    /// This, followed by what a walk over the messages `taken` of `order`
+    /// takes, after `unobserved` messages that left the lists before it reached
+    /// them.
+    fn then(
+        self,
+        order: &crate::OrderedFrames<'_>,
+        taken: core::ops::Range<usize>,
+        unobserved: u64,
+    ) -> Self {
+        let messages = taken.len() as u64;
         Self {
-            messages: self.messages + next.messages,
-            packets: match (self.packets, next.packets) {
+            messages: self.messages + messages,
+            packets: match (self.packets, order.packet_range(taken)) {
                 (Some((first, _)), Some((_, last))) => Some((first, last)),
                 (earlier, later) => later.or(earlier),
             },
@@ -257,21 +261,121 @@ struct Saved<F> {
     observed: Observed,
 }
 
+impl<F: OrderedFold> Saved<F> {
+    /// The messages of `dissection` this has not taken, when it may take them.
+    fn goes_on<'d>(
+        &self,
+        trims: TrimPolicy,
+        dissection: &'d Dissection,
+        grouping: &SessionGrouping,
+        origin_ms: Option<u64>,
+    ) -> Option<crate::GoingOn<'d>> {
+        if self.origin_ms != origin_ms {
+            return None;
+        }
+        dissection.goes_on_since(
+            &self.grouping,
+            &self.marks,
+            grouping,
+            self.fold.moving_facts(),
+            self.fold.regroups(),
+            trims,
+        )
+    }
+
+    /// This, naming the lists and the sessions as `dissection` does now: an
+    /// owner names a row by where its list stands, in a copy as in the fold.
+    /// `None` when it could not go on, and no message can be read into it.
+    fn named_as_now(
+        mut self,
+        trims: TrimPolicy,
+        dissection: &Dissection,
+        grouping: &SessionGrouping,
+        origin_ms: Option<u64>,
+    ) -> Option<Self> {
+        let going = self.goes_on(trims, dissection, grouping, origin_ms)?;
+        self.observed.unobserved += unobserved_by(trims, dissection, &self.marks);
+        self.marks = going.new.marks_after(0);
+        self.fold.relist(&going.moves);
+        self.grouping = grouping.clone();
+        Some(self)
+    }
+}
+
+/// The messages past `marks` a ceiling took before a walk reached them: none
+/// for a fold that begins again at a trim, and never steps over a message.
+fn unobserved_by(trims: TrimPolicy, dissection: &Dissection, marks: &OrderMarks) -> u64 {
+    match trims {
+        TrimPolicy::Restart => 0,
+        #[cfg(feature = "dissect")]
+        TrimPolicy::Continue => dissection.trimmed_unwalked(marks),
+    }
+}
+
+/// How many copies of a fold are kept below it at most ([`Resumable::below`]).
+/// One stands where the stream being read is; the others are for streams that
+/// wait, each behind a loss of its own.
+const COPIES_KEPT: usize = 3;
+
 /// A fold of one plane, kept between calls.
 #[derive(Debug, Clone)]
 pub(crate) struct Resumable<F> {
+    /// The fold as the last call left it, having taken every message there was.
     saved: Option<Saved<F>>,
+    /// The fold as it was at places a message can still take, ascending: each
+    /// is where a stream has bytes that have been read into no message
+    /// ([`Dissection::unread_places`]), and later messages were taken since. A
+    /// message read there goes on from the copy, and only what follows it is
+    /// folded again.
+    below: Vec<Saved<F>>,
     /// What the last call renamed in the fold it went on with; nothing where it
     /// began one.
     moves: ListMoves,
+    /// The rows the last call folded again ([`Self::folded_again`]).
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    again: Vec<crate::payload::RowKey>,
 }
 
 impl<F> Default for Resumable<F> {
     fn default() -> Self {
         Self {
             saved: None,
+            below: Vec::new(),
             moves: ListMoves::default(),
+            #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+            again: Vec::new(),
         }
+    }
+}
+
+/// Which copy of a fold goes on, and with what.
+struct GoesOn<'d> {
+    /// Its place among the copies, the last call's own after them all.
+    copy: usize,
+    going: crate::GoingOn<'d>,
+    /// Why it is not the last call's own.
+    late: Option<Late>,
+}
+
+/// A message that sorts before the last one a call took.
+struct Late {
+    /// Its place.
+    place: crate::OrderKey,
+    /// What that call had taken of each list, by the list's place now.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    taken: Vec<Option<crate::ListMark>>,
+    /// What renames what that call named.
+    moves: ListMoves,
+}
+
+impl Late {
+    /// Whether the row that sorts at `(packet, list, produced)` was taken by
+    /// the call, and follows the message.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    fn put_back(&self, place: crate::OrderKey) -> bool {
+        let (_, list, produced) = place;
+        place > self.place
+            && matches!(self.taken.get(list), Some(Some(mark)) if mark.took(produced))
     }
 }
 
@@ -282,12 +386,46 @@ impl<F: OrderedFold> Resumable<F> {
         self.saved.as_ref().map(|saved| &saved.fold)
     }
 
-    /// The fold as it stands, to give up what its owner no longer needs of it
-    /// (the values door's records a cursor has passed). What is taken out must
-    /// be nothing a later message's folding reads.
+    /// The fold as it stands and every copy kept below it, for what an owner
+    /// does to a fold between two calls: hand it what the next one reads, or
+    /// give up what it no longer needs of it (the values door's records a cursor
+    /// has passed), which must be nothing a later message's folding reads. A
+    /// copy the next call goes on from has then had done to it what the fold
+    /// has.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn copies_mut(&mut self) -> impl Iterator<Item = &mut F> {
+        self.below
+            .iter_mut()
+            .chain(&mut self.saved)
+            .map(|saved| &mut saved.fold)
+    }
+
+    /// The fold as it stands, for a reader that sets in it only what no message's
+    /// folding reads.
     #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn fold_mut(&mut self) -> Option<&mut F> {
         self.saved.as_mut().map(|saved| &mut saved.fold)
+    }
+
+    /// The fold as it stands after every copy kept below it. A copy shares what
+    /// it can with the fold, so what the two hold is not the sum of what each
+    /// says it holds.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn copies(&self) -> impl Iterator<Item = &F> {
+        self.below
+            .iter()
+            .chain(&self.saved)
+            .map(|saved| &saved.fold)
+    }
+
+    /// The rows an earlier call took that the last one folded again, their lists
+    /// named as they stand now: the ones that follow a message read since. What
+    /// was said of any other row still stands, but for what the fold says of a
+    /// row when a later message settles it. A call that began the fold folded
+    /// every row, and names none here.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn folded_again(&self) -> &[crate::payload::RowKey] {
+        &self.again
     }
 
     /// What the last call renamed in the fold ([`OrderedFold::relist`]), for an
@@ -335,7 +473,6 @@ impl<F: OrderedFold> Resumable<F> {
             stats,
             progress,
             begin,
-            None,
         )
     }
 
@@ -343,10 +480,6 @@ impl<F: OrderedFold> Resumable<F> {
     /// taken: it goes on across a front trim instead of beginning again, and so
     /// differs from the fold over what the capture holds NOW in whatever the
     /// trimmed messages contributed. See [`TrimPolicy`] for who may ask for it.
-    ///
-    /// `share` is a second reader of the same call, fed every message of this
-    /// fold's walk when that walk takes exactly the messages it wants (see
-    /// [`Share`]); its `fed` says whether it was.
     #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn advance_across_trims(
         &mut self,
@@ -355,7 +488,6 @@ impl<F: OrderedFold> Resumable<F> {
         stats: &mut FoldStats,
         progress: Option<&Progress<'_>>,
         begin: impl FnOnce() -> F,
-        share: Option<&mut Share<'_, '_>>,
     ) -> Option<&F> {
         self.advance_with(
             TrimPolicy::Continue,
@@ -364,12 +496,52 @@ impl<F: OrderedFold> Resumable<F> {
             stats,
             progress,
             begin,
-            share,
         )
     }
 
-    // Eight: the walk's own seven and the reader it may share the walk with.
-    #[allow(clippy::too_many_arguments)]
+    /// The copy of the fold that goes on over `dissection`: the last call's own
+    /// when every new message follows what it took, and otherwise the nearest
+    /// one below the first of them. `None` when the fold begins again.
+    fn goes_on<'d>(
+        &self,
+        trims: TrimPolicy,
+        dissection: &'d Dissection,
+        grouping: &SessionGrouping,
+        origin_ms: Option<u64>,
+    ) -> Option<GoesOn<'d>> {
+        let ask = |saved: &Saved<F>| saved.goes_on(trims, dissection, grouping, origin_ms);
+        let last = self.saved.as_ref()?;
+        let going = ask(last)?;
+        let Some(place) = going.new.late else {
+            return Some(GoesOn {
+                copy: self.below.len(),
+                going,
+                late: None,
+            });
+        };
+        let late = Late {
+            place,
+            #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+            taken: {
+                let mut taken = alloc::vec![None; going.new.marks.lists.len()];
+                for (at, mark) in last.marks.lists.iter().enumerate() {
+                    taken[going.moves.list(at)] = Some(mark.clone());
+                }
+                taken
+            },
+            moves: going.moves,
+        };
+        let (copy, going) = self.below.iter().enumerate().rev().find_map(|(at, copy)| {
+            let going = ask(copy).filter(|going| going.new.late.is_none())?;
+            Some((at, going))
+        })?;
+        Some(GoesOn {
+            copy,
+            going,
+            late: Some(late),
+        })
+    }
+
     fn advance_with(
         &mut self,
         trims: TrimPolicy,
@@ -378,169 +550,156 @@ impl<F: OrderedFold> Resumable<F> {
         stats: &mut FoldStats,
         progress: Option<&Progress<'_>>,
         begin: impl FnOnce() -> F,
-        #[cfg(all(feature = "dissect", feature = "network-codecs"))] mut share: Option<
-            &mut Share<'_, '_>,
-        >,
     ) -> Option<&F> {
         let origin_ms = dissection.capture_origin_ms();
-        let resumed = self
-            .saved
-            .as_ref()
-            .filter(|s| s.origin_ms == origin_ms)
-            .and_then(|s| {
-                dissection.goes_on_since(
-                    &s.grouping,
-                    &s.marks,
-                    grouping,
-                    s.fold.moving_facts(),
-                    s.fold.regroups(),
-                    trims,
-                )
-            });
+        let places = dissection.unread_places();
+        let goes_on = self.goes_on(trims, dissection, grouping, origin_ms);
         self.moves = ListMoves::default();
         #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-        if let Some(share) = share.as_deref_mut() {
-            share.fed = false;
-        }
-        match resumed {
-            Some(crate::GoingOn {
-                frames,
-                marks,
-                moves,
-            }) => {
-                if let Some(p) = progress {
-                    p.expect(frames.iter().len() as u64 * F::PLANES);
+        self.again.clear();
+        let begins = goes_on.is_none();
+        let (mut saved, mut below, new, late, unobserved) = match goes_on {
+            Some(GoesOn { copy, going, late }) => {
+                let mut copies = core::mem::take(&mut self.below);
+                copies.extend(self.saved.take());
+                // What stood above goes before the walk, which is then the only
+                // holder of what the copies shared with it.
+                copies.truncate(copy + 1);
+                let mut saved = copies.pop().expect("the copy the fold goes on from");
+                if !going.moves.stand() {
+                    saved.fold.relist(&going.moves);
                 }
-                let saved = self.saved.as_mut().expect("a resumed fold has a saved one");
-                if !moves.stand() {
-                    saved.fold.relist(&moves);
-                }
-                self.moves = moves;
+                self.moves = match &late {
+                    Some(late) => late.moves.clone(),
+                    None => going.moves,
+                };
                 // What the fold goes on under: the grouping it was made under, its
                 // lists and sessions named as they are now, or one that beside that
                 // only gave quiet lists their sessions.
                 if saved.grouping != *grouping {
                     saved.grouping = grouping.clone();
                 }
-                let frames = frames.reading(saved.fold.payload_bytes_read());
-                // The walk takes the messages after `saved.marks`: the reader that
-                // wants the messages after the same marks reads them here.
-                #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-                let mut tap =
-                    share.filter(|s| matches!(s.wanted, Wanted::Since(m) if *m == saved.marks));
-                let mut stopped = false;
-                for (flow, list, packet, frame) in frames.iter() {
-                    if !steps(progress, F::PLANES) {
-                        stopped = true;
-                        break;
-                    }
-                    let held = held_for_fold(&saved.fold, &frames, dissection, list, &frame);
-                    saved
-                        .fold
-                        .feed(&flow, list, packet, &frame, held.as_deref(), grouping);
-                    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-                    if let Some(tap) = tap.as_deref_mut() {
-                        (tap.tap)(&flow, list, packet, &frame);
-                    }
-                    stats.messages_folded += F::PLANES;
+                if !self.moves.stand() {
+                    copies = copies
+                        .into_iter()
+                        .filter_map(|copy| {
+                            copy.named_as_now(trims, dissection, grouping, origin_ms)
+                        })
+                        .collect();
                 }
-                if stopped {
-                    self.saved = None;
-                    return None;
-                }
-                saved.fold.settle();
-                #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-                if let Some(tap) = tap {
-                    tap.fed = true;
-                }
-                // A fold that begins again at a trim never steps over a message;
-                // one that goes on across trims steps over the ones a trim took
-                // before this walk reached them.
-                let unobserved = match trims {
-                    TrimPolicy::Restart => 0,
-                    #[cfg(feature = "dissect")]
-                    TrimPolicy::Continue => dissection.trimmed_unwalked(&saved.marks),
-                };
-                saved.observed = saved.observed.then(&frames, unobserved);
-                saved.marks = marks;
-                stats.resumes += F::PLANES;
+                let unobserved = unobserved_by(trims, dissection, &saved.marks);
+                (saved, copies, going.new, late, unobserved)
             }
             None => {
-                let (frames, marks) = dissection
-                    .capture_order_since(None)
+                let new = dissection
+                    .new_messages_since(None, TrimPolicy::Restart)
                     .expect("a walk with nothing remembered has nothing to disagree with");
-                if let Some(p) = progress {
-                    p.expect(frames.iter().len() as u64 * F::PLANES);
-                }
-                // The walk takes every message held, which is what a reader that
-                // wants everything reads.
-                #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-                let mut tap = share.filter(|s| matches!(s.wanted, Wanted::Everything));
-                let mut fold = begin();
-                let frames = frames.reading(fold.payload_bytes_read());
-                for (flow, list, packet, frame) in frames.iter() {
-                    if !steps(progress, F::PLANES) {
-                        return None;
-                    }
-                    let held = held_for_fold(&fold, &frames, dissection, list, &frame);
-                    fold.feed(&flow, list, packet, &frame, held.as_deref(), grouping);
-                    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-                    if let Some(tap) = tap.as_deref_mut() {
-                        (tap.tap)(&flow, list, packet, &frame);
-                    }
-                    stats.messages_folded += F::PLANES;
-                }
-                #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-                if let Some(tap) = tap {
-                    tap.fed = true;
-                }
-                fold.settle();
-                self.saved = Some(Saved {
-                    fold,
+                let saved = Saved {
+                    fold: begin(),
                     grouping: grouping.clone(),
                     origin_ms,
-                    marks,
-                    observed: Observed::of(&frames),
-                });
-                stats.restarts += F::PLANES;
+                    marks: OrderMarks::default(),
+                    observed: Observed::default(),
+                };
+                (saved, Vec::new(), new, None, 0)
             }
+        };
+        let messages = new.frames.messages();
+        if let Some(p) = progress {
+            p.expect(messages as u64 * F::PLANES);
         }
+        // Where a stream still has a message to read, a copy of the fold is left
+        // before the first one that follows it.
+        let mut cuts: Vec<usize> = places
+            .iter()
+            .filter(|place| new.before.is_none_or(|before| before < **place))
+            .map(|place| new.before(*place))
+            .filter(|at| *at < messages)
+            .collect();
+        cuts.dedup();
+        while cuts.len() > COPIES_KEPT {
+            // The oldest place is the one nothing below would answer for.
+            cuts.remove(1);
+        }
+        let mut cuts = cuts
+            .into_iter()
+            .map(|at| (at, new.marks_after(at)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .peekable();
+        let NewMessages { frames, marks, .. } = new;
+        let frames = frames.reading(saved.fold.payload_bytes_read());
+        let before = saved.observed;
+        for (taken, (flow, list, packet, frame)) in frames.iter().enumerate() {
+            if !steps(progress, F::PLANES) {
+                // A fold that was beginning touched nothing of what was held;
+                // one that went on has taken some of the new messages, and is
+                // gone with the copies it went on from.
+                return None;
+            }
+            if let Some((_, marks)) = cuts.next_if(|(at, _)| *at == taken) {
+                saved.fold.settle();
+                below.push(Saved {
+                    marks,
+                    observed: before.then(&frames, 0..taken, unobserved),
+                    ..saved.clone()
+                });
+            }
+            let held = held_for_fold(&saved.fold, &frames, dissection, list, &frame);
+            saved
+                .fold
+                .feed(&flow, list, packet, &frame, held.as_deref(), grouping);
+            #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+            if late
+                .as_ref()
+                .is_some_and(|late| late.put_back((packet, list, frame.produced())))
+            {
+                self.again.push(crate::payload::RowKey::of(list, &frame));
+            }
+            stats.messages_folded += F::PLANES;
+        }
+        saved.fold.settle();
+        saved.observed = before.then(&frames, 0..messages, unobserved);
+        saved.marks = marks;
+        if begins {
+            stats.restarts += F::PLANES;
+        } else {
+            stats.resumes += F::PLANES;
+        }
+        self.below = copies_to_keep(below, &saved.marks, &places);
+        self.saved = Some(saved);
         self.saved.as_ref().map(|saved| &saved.fold)
     }
 }
 
-/// Which messages a [`Share`]'s reader wants from a call.
-///
-/// Built by the field document's pairing walk alone, so it and the walk's
-/// reading of it are built with that walk.
-#[cfg(all(feature = "dissect", feature = "network-codecs"))]
-pub(crate) enum Wanted<'m> {
-    /// Every message the capture holds, in capture order.
-    Everything,
-    /// The messages after these marks, in capture order, taking front trims
-    /// in its stride ([`TrimPolicy::Continue`]).
-    Since(&'m OrderMarks),
-}
-
-/// A second reader of one call's messages, fed by the walk a [`Resumable`]
-/// makes when that walk takes exactly the messages it wants.
-///
-/// Open-debt item 924 (`docs/dissect-row-index.md`, D5): a list decodes a
-/// message each time it is read, so two readers that read the same messages in
-/// the same order in one call share one walk, the way the census planes do
-/// ([`CensusFold`]). Their lives stay their own: the reader is fed only when the
-/// fold's walk is, by its own rule, the walk the reader would have made; when it
-/// is not, `fed` stays `false` and the reader walks on its own, as it always did.
-#[cfg(all(feature = "dissect", feature = "network-codecs"))]
-pub(crate) struct Share<'m, 't> {
-    pub(crate) wanted: Wanted<'m>,
-    /// Takes one message: its flow, its list, the packet it resolves to, and
-    /// the row, which says its produced-index. The row is read as far as the
-    /// fold reads payloads ([`OrderedFold::payload_bytes_read`]) and no further
-    /// for this reader, which takes the declarations and no payload.
-    pub(crate) tap: &'t mut dyn FnMut(&FlowKey, usize, usize, &crate::messages::Row<'_>),
-    /// Whether the walk fed the reader every message it wanted.
-    pub(crate) fed: bool,
+/// The copies among `below` a message still to be read could go on from: of
+/// each place, the nearest one before it that a fold that took everything up to
+/// `marks` is not.
+fn copies_to_keep<F>(
+    below: Vec<Saved<F>>,
+    marks: &OrderMarks,
+    places: &[crate::OrderKey],
+) -> Vec<Saved<F>> {
+    let mut above = marks.last_key;
+    let mut kept: Vec<Saved<F>> = below
+        .into_iter()
+        .rev()
+        .filter(|copy| {
+            let last = copy.marks.last_key;
+            let nearest = places
+                .iter()
+                .any(|place| last < Some(*place) && Some(*place) <= above);
+            if nearest {
+                above = last;
+            }
+            nearest
+        })
+        .collect();
+    kept.reverse();
+    while kept.len() > COPIES_KEPT {
+        kept.remove(1);
+    }
+    kept
 }
 
 /// `n` steps of an optional [`Progress`], each asked in turn; `false` at the
@@ -672,7 +831,10 @@ impl OrderedFold for CensusFold {
 
     fn settle(&mut self) {
         #[cfg(feature = "network-codecs")]
-        self.exchanges.settle();
+        {
+            self.exchanges.settle();
+            self.payloads.settle();
+        }
     }
 }
 
@@ -731,7 +893,7 @@ impl SelectorPlanes {
     /// up that way; when it alone is past the bound the planes must begin again
     /// over what is held, which is the selection door's rule too.
     fn keep_to_what_is_held(&mut self, dissection: &Dissection) -> bool {
-        let Some(fold) = self.planes.fold_mut() else {
+        let Some(fold) = self.planes.fold() else {
             return false;
         };
         let held: usize = dissection
@@ -739,12 +901,15 @@ impl SelectorPlanes {
             .map(|(_, _, list)| list.len())
             .sum();
         let outgrown = 4 * held + 1024;
-        let kept = fold.kept_entries();
+        let mut kept = fold.kept_entries();
         if kept > 2 * self.kept_after_forget + 1024 || kept > outgrown {
-            fold.forget_rows_not_held(dissection);
-            self.kept_after_forget = fold.kept_entries();
+            for copy in self.planes.copies_mut() {
+                copy.forget_rows_not_held(dissection);
+            }
+            kept = self.planes.fold().map_or(0, CensusFold::kept_entries);
+            self.kept_after_forget = kept;
         }
-        fold.kept_entries() > outgrown
+        kept > outgrown
     }
 }
 
@@ -963,11 +1128,6 @@ impl CensusMemory {
         let census = nodes.nodes(dissection);
         let grouping = SessionGrouping::of(&census);
         let begin = || CensusFold::begin(dissection, &filter, &grouping);
-        #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-        planes
-            .planes
-            .advance_with(trims, dissection, &grouping, stats, progress, begin, None)?;
-        #[cfg(not(all(feature = "dissect", feature = "network-codecs")))]
         planes
             .planes
             .advance_with(trims, dissection, &grouping, stats, progress, begin)?;
@@ -1010,7 +1170,6 @@ fn over_history<'m>(
         stats,
         progress,
         || CensusFold::begin(dissection, filter, &grouping),
-        None,
     )?;
     // A node census that folded only what is held already covers the planes'
     // scope, and beginning it again would fold the same census; so would every
@@ -1032,7 +1191,6 @@ fn over_history<'m>(
                 stats,
                 progress,
                 || CensusFold::begin(dissection, filter, &grouping),
-                None,
             )?;
         }
     }

@@ -24,7 +24,8 @@
 //! `base` — but only if nothing else shares `base`, so a copy that is alive (a
 //! reading in progress) never makes the fold copy the whole map, and the writes a
 //! reading makes (the verdicts of exchanges it judges unclosed) land in the
-//! reading's own `delta` and are gone with it.
+//! reading's own `delta` and are gone with it. A holder that KEEPS copies from
+//! call to call says when the fold may copy (`settle`).
 //!
 //! The amortised cost of a write is the cost of one insertion into a sorted chunk
 //! (`wz_session_core::sorted_chunks`), and the cost of a copy no longer depends on
@@ -52,7 +53,7 @@ impl<K: Ord, V> Default for OverlayMap<K, V> {
     }
 }
 
-impl<K: Ord + Clone, V: Clone + Default> OverlayMap<K, V> {
+impl<K: Ord + Clone, V: Clone> OverlayMap<K, V> {
     /// The value at `key`: the recent write if there is one, otherwise the shared
     /// one.
     pub(crate) fn get(&self, key: &K) -> Option<&V> {
@@ -62,7 +63,10 @@ impl<K: Ord + Clone, V: Clone + Default> OverlayMap<K, V> {
     /// The value at `key` for writing, made from the shared one (or the default)
     /// the first time this copy writes the key. This is `entry(key).or_default()`
     /// of a single map, and what it returns is the one value under that key.
-    pub(crate) fn entry_or_default(&mut self, key: K) -> &mut V {
+    pub(crate) fn entry_or_default(&mut self, key: K) -> &mut V
+    where
+        V: Default,
+    {
         self.fold_into_base_if_due();
         if !self.delta.contains_key(&key) {
             let seed = self.base.get(&key).cloned().unwrap_or_default();
@@ -71,6 +75,52 @@ impl<K: Ord + Clone, V: Clone + Default> OverlayMap<K, V> {
         self.delta
             .get_mut(&key)
             .expect("the key was put in `delta` just above")
+    }
+
+    /// The value at `key` for writing, made from the shared one the first time
+    /// this copy writes the key; `None` where the map holds none.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        if !self.delta.contains_key(key) {
+            let seed = self.base.get(key)?.clone();
+            self.fold_into_base_if_due();
+            self.delta.insert(key.clone(), seed);
+        }
+        self.delta.get_mut(key)
+    }
+
+    /// Put `value` at `key`, whatever stood there.
+    pub(crate) fn insert(&mut self, key: K, value: V) {
+        self.fold_into_base_if_due();
+        self.delta.insert(key, value);
+    }
+
+    /// Whether no key holds a value.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.base.is_empty() && self.delta.is_empty()
+    }
+
+    /// Whether no copy of the map holds the shared layer, so that taking keys
+    /// out costs what it takes out.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn holds_its_own(&mut self) -> bool {
+        Arc::get_mut(&mut self.base).is_some()
+    }
+
+    /// Take out every key at or past `range.start` and below `range.end`. A
+    /// shared layer a copy holds is copied first ([`Self::holds_its_own`]).
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn remove_range(&mut self, range: core::ops::Range<&K>) {
+        let _ = Arc::make_mut(&mut self.base).remove_range(range.start..range.end);
+        let _ = self.delta.remove_range(range);
+    }
+
+    /// Take the value at `key` out, copying as [`Self::remove_range`] does.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn remove(&mut self, key: &K) {
+        let _ = Arc::make_mut(&mut self.base).remove(key);
+        let _ = self.delta.remove(key);
     }
 
     /// How many keys the map holds.
@@ -117,15 +167,36 @@ impl<K: Ord + Clone, V: Clone + Default> OverlayMap<K, V> {
         self.delta.retain(|k, _| keep(k));
     }
 
-    /// Fold `delta` into `base` when it has grown past a fraction of it, and when
-    /// nothing else holds `base`, which is what keeps this from copying it.
+    /// Whether `delta` has grown past the fraction of `base` it is folded at.
+    pub(crate) fn due(&self) -> bool {
+        self.delta.len() > 64 + self.base.len() / 8
+    }
+
+    /// Fold `delta` into `base` when it is due, and when nothing else holds
+    /// `base`, which is what keeps this from copying it.
     fn fold_into_base_if_due(&mut self) {
-        if self.delta.len() <= 64 + self.base.len() / 8 {
+        if !self.due() {
             return;
         }
         if let Some(base) = Arc::get_mut(&mut self.base) {
             base.append(&mut self.delta);
         }
+    }
+
+    /// Fold `delta` into `base` when it is due, whoever else holds `base`: what
+    /// a holder that keeps copies from call to call does at the end of one. A
+    /// copy holding the shared layer would otherwise
+    /// keep every later write in `delta`, which each copy copies. The shared
+    /// layer is copied once per as many writes as are a fraction of it.
+    pub(crate) fn settle(&mut self) {
+        if self.due() {
+            self.write_whole();
+        }
+    }
+
+    /// Fold `delta` into `base`, which no copy of the map holds after.
+    pub(crate) fn write_whole(&mut self) {
+        Arc::make_mut(&mut self.base).append(&mut self.delta);
     }
 }
 
