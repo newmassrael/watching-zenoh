@@ -6664,7 +6664,7 @@ mod tests {
     ) -> UnicastLink {
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 10_000,
-            open_counts_from_dial: false,
+            open_counts: wz_session_core::link_life::OpenCounts::APART,
             redial_ms: core::num::NonZeroU64::new(5),
             dial_look_ms: DIAL_LOOK_MS,
             accept_timeout_ms: 1,
