@@ -1,0 +1,10 @@
+title = "a sample's marshal and the cell its callback is lent written by one body"
+design = "docs/size/steps/receive-hand.md"
+section = "3"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["rxs-B4-1"]
+# Judged on instructions, estimated: 10 to 15 of a repeated Push.
+deletes = ["SampleMarshal::viewing and write_cell as two bodies"]

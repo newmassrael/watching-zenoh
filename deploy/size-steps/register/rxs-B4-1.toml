@@ -1,0 +1,27 @@
+title = "the receive buffer of a payload found where the payload is kept, not for each message"
+design = "docs/size/steps/receive-hand.md"
+section = "2"
+status = "branch"
+branch = "rxs-lent3-1225"
+change = "I2a1234a963f39984ab1870272031bc3c4b82f9e8"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["rxs-M", "rxs-B1"]
+# Judged on instructions, measured (note 1): 31 of a repeated Push at 8 and 64 B, 33 at 1,024 B, where 65 to
+# 75 were estimated. A receive of 8, 64 and 1,024 B stands at 3,666, 3,688 and 3,946 against 3,669, 3,669 and
+# 3,678. The replacement of the receive is finished with 60 to spare at 8 and 64 B, not at the 3 of here.
+# Misses of the first level with this step and rxs-B1 together, the mean of two linkers over twenty layouts:
+# 221.5, 222.9 and 237.5 at 8, 64 and 1,024 B against zenoh-pico's 242.6, 244.4 and 269.6 where the hand of
+# repeats takes the message, 382 where it does not. This step's own share, 2 to 3 lines, is an estimate.
+# Sizes, of this step and the marked turn under it together (23e56125455f to c8eee1037ab): nostd -112, pdef
+# +1,040, api +1,024, ship +1,100, RAM 0 in each. This step's symbols: api +64 (shared_head +125, try_clone
+# +83, write_cell +16, write_kept -21, the read's hand -139).
+# NOTED on V1 with multi-listen's front of a Push (1579e0e2cb1): the ask for a payload of no bytes stands
+# where the payload is kept, no longer in each lent one. Not measured there.
+# Images, read on the same step over an earlier tip of rxs-S1, over main bd451fe66a8, rxs-V1 and rxs-S1 under it included: nostd +80, pdef +416, api
+# +1,344, ship +1,184, RAM 0. By symbol in api: rxs-V1 0, as the image is built without push-runs; this step
+# shared_head +125, ByteBuf::try_clone +130 and the hand of a Push read -205, with a part of
+# SampleParts::write_kept's +140; the rest is rxs-S1's, whose row names what pays it. Paid back here:
+# Block::share_of_cell written out in try_clone and in write_kept, one body since.
+deletes = ["payload_cell_in", "FaceWires::payload_cell and its body", "the payload's cell written for each sample of a stretch"]
