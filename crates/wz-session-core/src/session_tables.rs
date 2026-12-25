@@ -3157,8 +3157,13 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         own: Option<QosLevels>,
     ) -> Option<crate::publish_options::PlainPutParams> {
         self.plain.get()?;
-        own.unwrap_or_else(|| self.words.facts.levels())
-            .plain_params()
+        let word = || {
+            self.words
+                .facts
+                .word()
+                .load(core::sync::atomic::Ordering::Relaxed)
+        };
+        QosLevels::plain_params_in(own.map_or_else(word, QosLevels::to_bits))
     }
 
     /// Whether the session's own entities count.
