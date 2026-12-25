@@ -37,7 +37,7 @@ impl RowCoordinates for Numbered {
     }
 }
 
-fn pose(x: i64, heading: f64) -> Vec<u8> {
+pub(crate) fn pose(x: i64, heading: f64) -> Vec<u8> {
     crate::proto_encode::encode_message(
         "pkg.Pose",
         &[ProtoFile {
@@ -50,7 +50,7 @@ fn pose(x: i64, heading: f64) -> Vec<u8> {
     .expect("a Pose")
 }
 
-fn declarations() -> String {
+pub(crate) fn declarations() -> String {
     let mut text = String::from("#@pose.proto=");
     wz_session_core::json::escape_into(SCHEMA, &mut text);
     text.push_str("\ndemo/pose=protobuf@pkg.Pose\n");

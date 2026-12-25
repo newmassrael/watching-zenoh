@@ -338,6 +338,9 @@ pub mod selection_json;
 pub mod field_values;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod field_values_tests;
+// The same door over a list a ceiling trims at every step. Documents itself.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod field_values_trim_tests;
 // Fixed key ids, and the values door over messages sent in pieces.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod key_binding_tests;
