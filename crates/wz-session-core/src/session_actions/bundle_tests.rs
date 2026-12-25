@@ -8201,7 +8201,7 @@ mod staged_replies {
                 [0; SHM_PRIORITY_BANDS]
             }
             fn begin(&self, band: usize) -> Box<dyn ShmTxTransaction> {
-                let mut opened = self.0.lock().expect("no test panicked");
+                let mut opened = self.0.lock();
                 opened.push((band, 0, false));
                 Box::new(One(self.0.clone(), opened.len() - 1))
             }
@@ -8209,10 +8209,10 @@ mod staged_replies {
 
         impl ShmTxTransaction for One {
             fn on_tx(&mut self, _descriptor: &[u8]) {
-                self.0.lock().expect("no test panicked")[self.1].1 += 1;
+                self.0.lock()[self.1].1 += 1;
             }
             fn commit(self: Box<Self>) {
-                self.0.lock().expect("no test panicked")[self.1].2 = true;
+                self.0.lock()[self.1].2 = true;
             }
         }
 
@@ -8241,7 +8241,7 @@ mod staged_replies {
 
         actions.send_reply_parts(&staged("demo/asked", None));
         assert!(
-            opened.lock().expect("no test panicked").is_empty(),
+            opened.lock().is_empty(),
             "CONTROL: a reply of bytes names no slice"
         );
         let background = QosLevel::DEFAULT.with_priority(crate::qos::Priority::Background);
@@ -8252,7 +8252,7 @@ mod staged_replies {
         let data = crate::qos::Priority::DEFAULT.wire_byte() as usize;
         let behind = crate::qos::Priority::Background.wire_byte() as usize;
         assert_eq!(
-            *opened.lock().expect("no test panicked"),
+            *opened.lock(),
             [(data, 1, true), (behind, 1, true), (data, 1, false)],
             "one slice each, in the reply's own band, kept only for a reply that left"
         );
