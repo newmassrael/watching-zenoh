@@ -198,6 +198,13 @@ impl SessionGossip {
         self.table.table().told_by(face)
     }
 
+    /// The number of the session's own entry in its lists: the router made for the session numbers its
+    /// own after it (`FaceRouter::number_lists_after`).
+    #[cfg(feature = "router")]
+    pub(super) fn own_number(&self) -> u64 {
+        self.table.table().own_number()
+    }
+
     /// Whether any face is still to be told a list.
     pub(super) fn owes_lists(&self) -> bool {
         self.table.table().owes_lists()
@@ -393,7 +400,7 @@ where
 
 /// The lists the session's gossip owes, made debts of their faces under the hold that made them:
 /// each such face marked as owing (`SessionTables::owe_face`), so whatever is decided next is
-/// written to it after its list. None where the router speaks for the session on its faces, whose
+/// written to it after its list. None where the router tells the faces' peers for the session, whose
 /// own gossip tells them.
 fn owe_lists<L, C, Abi>(core: &mut EngineState<L, C, Abi>)
 where
@@ -402,7 +409,7 @@ where
     Abi: EngineCallbacks,
 {
     #[cfg(feature = "router")]
-    let speaks = core.engine.speaks_on_faces();
+    let speaks = core.engine.tells_faces();
     #[cfg(not(feature = "router"))]
     let speaks = true;
     let Some(gossip) = core

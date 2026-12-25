@@ -152,10 +152,15 @@ pub fn facts_canonical(facts: &BTreeMap<String, CatalogueFact>) -> String {
 
 /// `sha256:` and the lowercase hex SHA-256 of [`facts_canonical`].
 pub fn facts_digest(facts: &BTreeMap<String, CatalogueFact>) -> String {
+    sha256(&facts_canonical(facts))
+}
+
+/// `sha256:` and the lowercase hex SHA-256 of `text`.
+pub(crate) fn sha256(text: &str) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
 
-    let hash = Sha256::digest(facts_canonical(facts).as_bytes());
+    let hash = Sha256::digest(text.as_bytes());
     let mut out = String::from("sha256:");
     for byte in hash {
         let _ = write!(out, "{byte:02x}");

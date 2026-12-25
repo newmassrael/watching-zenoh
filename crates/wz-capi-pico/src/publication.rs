@@ -2934,8 +2934,7 @@ mod tests {
         };
         let read = |options: &zext_put_options_t| {
             // SAFETY: a live struct of its size whose pointers are null or live.
-            let stated = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
-            stated
+            unsafe { WriteStatements::of(core::ptr::from_ref(options)) }
         };
         // A destination is admitted by the session's policy, which a build may hold off.
         if admits {
@@ -3029,8 +3028,7 @@ mod tests {
         let zero = [node(0xa1), z_id_t { id: [0; 16] }];
         let read = |options: &zext_put_options_t| {
             // SAFETY: a live struct of its size whose set is null or live ids of its count.
-            let stated = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
-            stated
+            unsafe { WriteStatements::of(core::ptr::from_ref(options)) }
         };
         let policy = Some(SessionPolicy::defaults());
         let policy = policy.as_ref();

@@ -192,7 +192,11 @@ macro_rules! tried {
     ($result:expr) => {
         match $result {
             Ok(value) => value,
-            Err(refused) => return Err(refused),
+            Err(refused) => {
+                // Behind the body: an open that is admitted takes no branch past a refusal.
+                core::hint::cold_path();
+                return Err(refused);
+            }
         }
     };
 }

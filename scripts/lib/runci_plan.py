@@ -1951,6 +1951,16 @@ def selftest() -> int:
             (began + "  ok   a FAIL is said\n  \x1b[31mFAIL\x1b[0m the second arm\n1 failure(s)\n" + ended, "leg a: FAIL the second arm"),
             (began + "thread 't' panicked at its line:\nleft is not right\nnote: run with\n" + ended,
              "leg a: thread 't' panicked at its line: left is not right"),
+            ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\nrunning 2 tests\ntest t::a ... FAILED\ntest t::b ... FAILED\n"
+             "---- t::a stdout ----\nthread 't::a' (7) panicked at its line:\nassertion failed: x\n"
+             "thread 't::b' (8) panicked at another:\nno\nerror: test failed, to rerun pass `--lib`\n" + over,
+             "thread 't::a' (7) panicked at its line: assertion failed: x"),
+            ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\ntest t::a ... FAILED\nerror: test failed, to rerun pass `--lib`\n" + over,
+             "test t::a ... FAILED"),
+            ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nerror[E1]: later\n" + over, "error[E1]: later"),
+            ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nrunning 0 tests\n" + over, "nondefault-tests: FAIL -- p:t [p:t:1] no test ran"),
+            (began + "error[E0432]: no such import\n  --> its place\nerror: could not compile\n" + ended,
+             "leg a: error[E0432]: no such import --> its place"),
             (began + "Traceback (most recent call last):\n  File x\nValueError: no such row\n" + ended, "leg a: ValueError: no such row"),
             (began + ended, "leg a exited 1, and printed nothing"),
             ("run-ci: full log -> x.log\nbuild p -> 17s\n" + over, "build p -> 17s"),
