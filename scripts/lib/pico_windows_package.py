@@ -800,7 +800,7 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # policy of the same name turns it on at run time (owner, 2026-12-03: the all-doors DLL carries
 # every capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
-# policy has another name, `handshake-cookie`, at `fixed` in the package as zenoh-pico's acceptor;
+# policy has another name, `handshake-cookie`, at `drawn` in the package, which holds each accept;
 # `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
 # implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes

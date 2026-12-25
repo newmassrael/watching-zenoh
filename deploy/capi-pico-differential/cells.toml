@@ -1208,6 +1208,10 @@
 # endpoint, as zenoh-pico does.
 "z_open 0 scene-endless-link-timeout" = "stronger crates/wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused"
 
+# A listener's session. The cookie is what binds an OpenSyn to the InitAck its sender read: taken
+# unread, an OpenSyn of a node that saw no InitAck opens the accept another node's InitSyn began.
+"z_open 0 scene-foreign-cookie" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_initial_sn_rx = tmsg._body._open._initial_sn;` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `The cookie MUST be the same received in the` by crates/wz-integration-tests/tests/it/files/handshake_cookie_twice_and_diff.rs::another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original switched by `handshake-cookie` = `drawn`"
+
 # An InitAck of a wider resolution than offered, and a message that is no InitAck: both libraries
 # answer z_open the same code, and wz tells the listener INVALID in a Close, where zenoh-pico writes
 # nothing. A listener over datagrams then holds its place until its own deadline.

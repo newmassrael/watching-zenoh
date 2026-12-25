@@ -1392,12 +1392,14 @@ impl Default for HandshakeStrayMessage {
 /// empty value), and holds what it negotiated on its own side until the OpenSyn, so a peer
 /// that echoes no cookie can open. `unchecked` is zenoh-pico's: it sends and holds as
 /// `fixed` does and admits the OpenSyn of the accept it holds whatever cookie that OpenSyn
-/// carries. A held accept is one handshake in flight, so it is bounded by the bound on
-/// accepts in their handshake and is let go when the OpenAck goes out or the accept times
-/// out; under either held value an OpenSyn with no accept held opens nothing. Under `fixed`
-/// the cookie binds nothing to the handshake: a peer that knows the value can open, as one
-/// that echoes the cookie can under `stateless`, and under `unchecked` any peer whose
-/// InitSyn was answered can.
+/// carries. `drawn` sends eight bytes drawn for the link from the session's entropy source,
+/// holds as `fixed` does, and admits an OpenSyn only when its cookie is exactly those
+/// bytes; where the source gives none, no OpenSyn is admitted. A held accept is one
+/// handshake in flight, so it is bounded by the bound on accepts in their handshake and is
+/// let go when the OpenAck goes out or the accept times out; under every held value an
+/// OpenSyn with no accept held opens nothing. Under `fixed` the cookie binds nothing to the
+/// handshake: a peer that knows the value can open, as one that echoes the cookie can under
+/// `stateless`, and under `unchecked` any peer whose InitSyn was answered can.
 /// Upstream: Puts what an acceptor negotiated into its InitAck cookie, sealed and bound to
 /// the handshake, keeps nothing of the accept until the OpenSyn, and admits an OpenSyn only
 /// when it echoes that cookie.
@@ -1409,6 +1411,8 @@ pub enum HandshakeCookie {
     Fixed,
     /// `unchecked`.
     Unchecked,
+    /// `drawn`.
+    Drawn,
 }
 
 impl HandshakeCookie {
@@ -1418,15 +1422,16 @@ impl HandshakeCookie {
             Self::Stateless => "stateless",
             Self::Fixed => "fixed",
             Self::Unchecked => "unchecked",
+            Self::Drawn => "drawn",
         }
     }
 
-    const CHOICES: [&str; 3] = ["stateless", "fixed", "unchecked"];
-    const ALL: [Self; 3] = [Self::Stateless, Self::Fixed, Self::Unchecked];
+    const CHOICES: [&str; 4] = ["stateless", "fixed", "unchecked", "drawn"];
+    const ALL: [Self; 4] = [Self::Stateless, Self::Fixed, Self::Unchecked, Self::Drawn];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_HANDSHAKE_COOKIE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Unchecked)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Drawn)
     }
 }
 
@@ -10191,14 +10196,15 @@ type HandshakeCookieBound = Bound<HandshakeCookie, { HandshakeCookie::HELD }>;
 
 impl PolicyValue for HandshakeCookie {
     const POLICY: &'static str = "handshake-cookie";
-    const ALL: &'static [Self] = &[Self::Stateless, Self::Fixed, Self::Unchecked];
-    const IDS: &'static [&'static str] = &["stateless", "fixed", "unchecked"];
-    const NAMES: &'static str = "handshake-cookie\0stateless\0fixed\0unchecked";
+    const ALL: &'static [Self] = &[Self::Stateless, Self::Fixed, Self::Unchecked, Self::Drawn];
+    const IDS: &'static [&'static str] = &["stateless", "fixed", "unchecked", "drawn"];
+    const NAMES: &'static str = "handshake-cookie\0stateless\0fixed\0unchecked\0drawn";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_STATELESS"),
             option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_FIXED"),
             option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_UNCHECKED"),
+            option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_DRAWN"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -10215,7 +10221,7 @@ impl PolicyValue for HandshakeCookie {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Unchecked,
+        None => Self::Drawn,
     };
     const SCOPE: Scope = Scope::Link;
     const BINDING: Binding = Binding::Open;
@@ -20524,7 +20530,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "unchecked"),
+        Statement::new("handshake-cookie", "drawn"),
         Statement::new("key-wire-form", "declared"),
         #[cfg(feature = "carries-declaration-sync-lose-link")]
         Statement::new("declaration-sync-timeout", "give-up-interest"),
@@ -20706,7 +20712,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "unchecked"),
+        Statement::new("handshake-cookie", "drawn"),
         Statement::new("key-wire-form", "declared"),
         #[cfg(feature = "carries-declaration-sync-lose-link")]
         Statement::new("declaration-sync-timeout", "give-up-interest"),
@@ -21050,7 +21056,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "handshake-cookie",
-        "unchecked",
+        "drawn",
         <HandshakeCookie as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21493,7 +21499,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "unchecked"),
+        Statement::new("handshake-cookie", "drawn"),
         Statement::new("key-wire-form", "declared"),
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         Statement::new("key-declaration-demand", "every-link"),
