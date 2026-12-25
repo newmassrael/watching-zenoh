@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+z_query_reply_del sends the attachment its options move in. The door spent it and sent none, as zenoh-pico does; zenoh's Del body carries one and the header promises it. The cell z_query_reply_del 0 scene-attachment records zenoh-pico's side as its defect.
+'''
+changes = '''
+- crates/wz-capi-pico, send_reply: every kind of reply sends the attachment its options hold; the branch that kept a Del's back is gone
+- crates/wz-capi-pico, reply_options_roundtrip: the arm of the deleting reply demands the attachment it is given
+- crates/wz-integration-tests, tests/system: pico_dropped_facts_twice_and_diff runs one program on both libraries; the attachment of the deleting reply arrives from wz alone, that of the put reply from both
+- deploy/capi-pico-differential/cells.toml: the row z_query_reply_del 0 scene-attachment, a defect of zenoh-pico
+'''
+verification = '''
+- files::reply_options_roundtrip:: with object-pool, app-transport, time-base, session-step, config-drive and advanced: 1 of 2 failed before the change (None for 13 bytes), 2 passed after it and after the merge of main
+- an_attachment_of_z_query_reply_del_arrives_from_wz_alone against the real libzenohpico.so: 1 passed
+- clippy of wz-capi-pico, all targets, warnings denied: exit 0 by default and with the six features above; of wz-integration-tests: exit 0
+- Flash, head against base: nostd +0, api -16, pdef -96; RAM +0 in all three
+- land_preflight.py --tip: rc 0
+- Not run: Layer E as a whole, and the size of the ship image
+'''
+carry = '''
+- None.
+'''
