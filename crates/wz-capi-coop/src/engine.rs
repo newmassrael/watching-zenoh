@@ -18456,7 +18456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn read_live<R>(&self, read: impl FnOnce(&EngineState<L, C, Abi>) -> R) -> Option<R> {
-        let held = self.live()?.into_guard();
+        let held = self.live_held()?.into_guard();
         let said = read(&held.0);
         held.let_go_read();
         Some(said)

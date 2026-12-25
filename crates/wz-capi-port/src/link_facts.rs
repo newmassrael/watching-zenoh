@@ -138,16 +138,22 @@ pub struct SessionLinkCounts {
 impl SessionLinkCounts {
     /// Count `links` links that `facts` is said of, whose losses in `facts` are all of theirs
     /// summed.
+    // Each count is added to on every link, by none where the link is not of its end: a count chosen
+    // by a branch makes the four an array the walk keeps in memory, and its sums cannot stay in
+    // registers. The links of a session are values it holds, so no count of them wraps.
+    #[inline]
     pub fn count(&mut self, facts: &LinkFacts, links: usize) {
-        let (all, synced) = match facts.role {
-            LinkRole::Dialled => (&mut self.dialled, &mut self.dialled_synced),
-            LinkRole::Accepted => (&mut self.accepted, &mut self.accepted_synced),
-            LinkRole::Group | LinkRole::Unstated => return,
-        };
-        *all = all.saturating_add(links);
-        if facts.declarations_synced {
-            *synced = synced.saturating_add(links);
+        let of = |counted: bool| if counted { links } else { 0 };
+        let dialled = facts.role == LinkRole::Dialled;
+        let accepted = facts.role == LinkRole::Accepted;
+        if !(dialled | accepted) {
+            return;
         }
+        let synced = facts.declarations_synced;
+        self.dialled = self.dialled.wrapping_add(of(dialled));
+        self.accepted = self.accepted.wrapping_add(of(accepted));
+        self.dialled_synced = self.dialled_synced.wrapping_add(of(dialled & synced));
+        self.accepted_synced = self.accepted_synced.wrapping_add(of(accepted & synced));
         self.lost_frames = self
             .lost_frames
             .saturating_add(facts.lost_frames.unwrap_or(0));

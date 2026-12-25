@@ -64,21 +64,22 @@ impl<T: SizedOut> Out<T> {
         self.room
     }
 
-    /// [`Self::put`] with the copy made in line where the program's struct is this build's: for a
-    /// door asked so often that the copy's own call is worth taking out.
+    /// [`Self::put`] of what `make` makes, written field by field where the program's struct is this
+    /// build's: for a door asked so often that the copy of the struct is worth taking out.
     // Its one caller counts a session's links; not gated by its feature, as `Self::room` is not.
     #[allow(dead_code)]
     #[inline(always)]
-    pub(crate) fn put_in_line(&self, value: &T) {
+    pub(crate) fn put_in_line(&self, make: impl Fn() -> T) {
         if self.room == size_of::<T>() {
             // SAFETY: as in `Self::put`: `room`, a whole `T` here, is writable at `at`, which is
             // written as unaligned as it may be.
             unsafe {
-                self.at.write_unaligned(*value);
-                self.at.cast::<usize>().write_unaligned(self.room);
+                self.at.write_unaligned(make());
+                self.at.cast::<usize>().write_unaligned(size_of::<T>());
             }
         } else {
-            self.put(value);
+            // Made here and not before: a value the copy's call is handed lies in memory whole.
+            self.put(&make());
         }
     }
 
@@ -155,7 +156,8 @@ mod tests {
     };
 
     /// The two writes of a struct, which differ in how they copy alone.
-    const WRITES: [fn(&Out<Grown>, &Grown); 2] = [Out::put, Out::put_in_line];
+    const WRITES: [fn(&Out<Grown>, &Grown); 2] =
+        [Out::put, |out, value| out.put_in_line(|| *value)];
 
     /// A program compiled before `added` has its `first` written and not a byte past its size,
     /// and is told the bytes written. Turned red by a write of the whole of this build's struct.
