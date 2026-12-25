@@ -886,7 +886,7 @@ CITATION = re.compile(
 # R2609 — 41 -> 40: `transport-link-tls` went PARTIAL -> COMPLETE when its last
 # two residuals were built (`close_link_on_expiration` in R2608, and
 # `tls_handshake_timeout_ms` here), leaving ZERO of the 24 upstream locator
-# config keys this scheme consumes unread. It is a reached atom -- `tls_pem_mtls_e2e.rs`
+# config keys this scheme consumes unread. It is a reached atom -- `tls_e2e.rs`
 # runs under `transport-link-tls` -- so it leaves this count with the
 # population; UNREACHED and NO_SYMBOL hold, exactly as they did for the quic
 # pair one entry above.
