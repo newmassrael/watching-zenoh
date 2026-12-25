@@ -297,7 +297,7 @@ mod the_node_clock_lent_as_uhlc {
 fn they_agree_under_other_bounds_too() {
     for (index, millis) in [0u64, 1, 20, 3_000].into_iter().enumerate() {
         for seed in 1..=60u64 {
-            run_trace(
+            run_trace::<false>(
                 (seed + 1000 * index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                 Duration::from_millis(millis),
                 400,
