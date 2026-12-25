@@ -23,6 +23,12 @@ owner = "lc8-n-r-1223"
 # Source lines of the product: 143 in, 87 out, comments and tests' lines counted.
 # CELLS IT MOVES: to, to-report, delete, delete-all and report of one thread, lost by LC-9P1d; not
 # measured yet.
+# THE BOARD BEFORE IT, main d1ca3bd473b, several threads, with LC-9P1d and without LC-9P1e: of the 54
+# cells of the options 2 lose, 10 before. to and to-report win all four (1.10 to 1.20), delete-all
+# 0.616 -> 1.052. Left: segments-time of 8 B, 0.997 [0.987, 1.004], whose two pieces are made and let
+# go of in the heap (the step that defers one block), and the memory of a publisher with options.
+# delete-report of one thread, 0.877 and about 0.93 expected here, still loses: the next step, which
+# takes TxRoute::push out from under the dispatch, is to pay it, and what is left the one put_prepared.
 # STILL TO GO, in this order: TxRoute::push 138 lines and PushOn 12 into the dispatch; send_kept_on 19,
 # send_kept 36 and the kept put's part of send_push_message 55; publish_kept 15, publish_kept_own 22,
 # put_own 17, put_own_asking 19 and put_from_plan 28 into put_prepared; then publish_by_options 28,
