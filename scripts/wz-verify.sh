@@ -560,7 +560,7 @@ store_selftest() {
     printf 'fn g() {}\n' >"$tree/tools/wz-verify/src/added.rs"
     rm -f -- "$tree/rust-toolchain.toml"
     take_sources "$taken.edited"
-    git -C "$tree" checkout -q -- . && rm -f -- "$tree/tools/wz-verify/src/added.rs"
+    git -C "$tree" checkout -q -- tools/wz-verify rust-toolchain.toml other.txt && rm -f -- "$tree/tools/wz-verify/src/added.rs"
     edited="$(commit_of "$taken.edited")"
     git -C "$tree" archive "$edited" | tar -C "$fixture/copy" -xf -
     # Red when what is built is read from the checkout again and not from what was keyed.
