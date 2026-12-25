@@ -244,6 +244,26 @@ pub(super) fn holds_the_declarations(text: &str) -> bool {
     DECLARED.iter().all(|leg| text.contains(leg))
 }
 
+/// `text` with the counters of its transports taken out of the metrics, which only a build with
+/// `stats` says and which the expected bytes, written for one without, do not.
+#[cfg(all(
+    feature = "engine-coop",
+    feature = "app-transport",
+    feature = "program-driver",
+    feature = "time-base",
+    feature = "stats"
+))]
+fn without_the_counters(text: &str) -> String {
+    let (before, counted) = text
+        .split_once("# HELP zenoh_transports_opened ")
+        .expect("a build with `stats` says how many transports are open");
+    let (counters, after) = counted
+        .split_once("# EOF")
+        .expect("the metrics end where OpenMetrics says they do");
+    assert!(counters.contains("zenoh_tx_bytes_total{"), "{counters}");
+    format!("{before}# EOF{after}")
+}
+
 /// A router of the cooperative engine holding one client that declared a subscriber, a queryable
 /// and a token answers the expected bytes: its root with the client's session, its metrics, its
 /// configuration, each entity with its sources, its graph, its tables' limits and its surface.
@@ -293,6 +313,8 @@ fn a_router_answers_its_admin_space_in_the_expected_bytes() {
          replies, then {ended}; {}):\n{text}",
         world.reading()
     );
+    #[cfg(feature = "stats")]
+    let text = without_the_counters(&text);
     let expected = expected();
     if let Some(difference) = differs(&text, &expected) {
         panic!("the router answered other bytes than the expected.\n{difference}");
