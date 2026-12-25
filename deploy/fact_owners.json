@@ -201,10 +201,6 @@
       "at": "crates/wz-session-core/src/key_arena.rs"
     },
     {
-      "name": "OnceRows",
-      "at": "crates/wz-runtime-coop/src/once_rows.rs"
-    },
-    {
       "name": "BlockRows",
       "at": "crates/wz-runtime-coop/src/once_rows.rs"
     },

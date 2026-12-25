@@ -484,9 +484,9 @@ pub(in crate::engine) fn lend_session<
     links.lend_groups(plan.transport().groups_from(&laid));
     // The ports go to the links last: their book is the heap's, the open's last refusal.
     #[cfg(feature = "udp-listen")]
-    links
-        .lend_ports(plan.transport().ports_from(&laid))
-        .map_err(heap_refused)?;
+    if let Some(ports) = plan.transport().ports_from(&laid) {
+        links.lend_ports(ports).map_err(heap_refused)?;
+    }
     // Nothing refuses from here: the engine holds the links.
     made.held();
     // SAFETY: `engine_at` is the engine's place the claim holds, valid for writes of an engine that

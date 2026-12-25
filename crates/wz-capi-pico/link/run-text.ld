@@ -188,7 +188,6 @@ SECTIONS
     *(.text._RNvX*NtCs*_12wz_capi_coop6engineINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_6Timing*E9left_dues* .text.unlikely._RNvX*NtCs*_12wz_capi_coop6engineINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_6Timing*E9left_dues*)
     *(.text._RNvX*NtCs*_12wz_capi_pico11object_slotINtB*_6Placed*ENtNtNtCs*_4core3ops4drop4Drop4drop* .text.unlikely._RNvX*NtCs*_12wz_capi_pico11object_slotINtB*_6Placed*ENtNtNtCs*_4core3ops4drop4Drop4drop*)
     *(.text._RNvX*NtCs*_15wz_runtime_coop5facesINtB*_8SiteSend*ENtNtNtCs*_4core3ops4drop4Drop4drop* .text.unlikely._RNvX*NtCs*_15wz_runtime_coop5facesINtB*_8SiteSend*ENtNtNtCs*_4core3ops4drop4Drop4drop*)
-    *(.text._RNvX*NtCs*_15wz_runtime_coop9pump_rowsINtNtB*_9once_rows8OnceRows*ENtB*_8RowStore3row* .text.unlikely._RNvX*NtCs*_15wz_runtime_coop9pump_rowsINtNtB*_9once_rows8OnceRows*ENtB*_8RowStore3row*)
     *(.text._RNvX*NtCs*_15wz_session_core10face_tableINtB*_4Held*ENtNtNtNtB*_4iter6traits8iterator8Iterator4next* .text.unlikely._RNvX*NtCs*_15wz_session_core10face_tableINtB*_4Held*ENtNtNtNtB*_4iter6traits8iterator8Iterator4next*)
     *(.text._RNvX*NtCs*_15wz_session_core10send_placeINtB*_4IoOf*ENtB*_6PushIo10frame_room* .text.unlikely._RNvX*NtCs*_15wz_session_core10send_placeINtB*_4IoOf*ENtB*_6PushIo10frame_room*)
     *(.text._RNvX*NtCs*_15wz_session_core10send_placeINtB*_4IoOf*ENtB*_6PushIo5bytes* .text.unlikely._RNvX*NtCs*_15wz_session_core10send_placeINtB*_4IoOf*ENtB*_6PushIo5bytes*)

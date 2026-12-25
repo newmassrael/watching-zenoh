@@ -3865,7 +3865,10 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             self.0.link_cell_bytes()
         }
 
-        fn lend_ports(&mut self, _ports: <LinkCount as CountKind>::Ports) -> Result<(), usize> {
+        fn lend_ports(
+            &mut self,
+            _ports: wz_runtime_coop::udp_link::LentPorts<<LinkCount as CountKind>::Flag>,
+        ) -> Result<(), usize> {
             Err(BOOK_BYTES)
         }
     }
@@ -3877,7 +3880,12 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             BookRefused(sim.links()),
             sim.clock(),
             sim.entropy(),
-            client_config(),
+            client_config()
+                .with(|config| CoopConfig {
+                    max_faces: 2,
+                    ..config
+                })
+                .listen(vec!["udp/127.0.0.1:0".to_owned()]),
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
             OpenStorage {

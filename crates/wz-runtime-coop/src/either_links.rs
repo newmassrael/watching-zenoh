@@ -1017,7 +1017,7 @@ where
 
     // The udp ports that take whoever sends first are the system's.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         match self {
             Self::Left(links) => links.lend_ports(ports),
             Self::Right(links) => links.lend_ports(ports),
