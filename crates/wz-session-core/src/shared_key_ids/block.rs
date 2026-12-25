@@ -447,11 +447,7 @@ impl Making {
 }
 
 /// The bytes of the block of a dictionary of `rows` entries and `text` bytes of text.
-#[cfg(all(
-    test,
-    feature = "process-runtime",
-    not(feature = "heap-tables-refused")
-))]
+#[cfg(all(test, not(feature = "heap-tables-refused")))]
 pub(super) fn held_bytes(rows: usize, text: usize) -> usize {
     size_of::<Head>() + rows * size_of::<Entry>() + text
 }

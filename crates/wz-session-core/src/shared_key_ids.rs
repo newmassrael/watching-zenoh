@@ -2126,14 +2126,15 @@ mod tests {
         ));
     }
 
-    /// A key as long as a message can state is taken, and one a byte longer is refused by its length,
-    /// alone and beside a whole one. Turned red by a length kept short of the key's.
+    /// A key as long as a message can state is taken, and a longer one is refused by its length.
+    /// Turned red by a length kept short of the key's.
     #[test]
     fn a_key_longer_than_a_message_can_state_is_refused_by_its_length() {
         let longest = "a".repeat(usize::from(u16::MAX));
         let ids = KeyIds::new([(9, longest.as_str()), (3, "lab/b")]).expect("as long as it may be");
         assert_eq!(ids.key_of(9), Some(longest.as_str()));
-        let longer = longest + "a";
+        // Two bytes more, so what is left past `u16::MAX` names a key too.
+        let longer = longest + "aa";
         assert_eq!(
             KeyIds::new([(3, "lab/b"), (9, longer.as_str())]),
             Err(KeyIdsRefused::KeyTooLong {
@@ -3860,6 +3861,11 @@ mod document_tests {
         assert_eq!(live.len(), 24);
         assert_eq!(weight.blocks, 1, "{weight:?}");
         assert_eq!(weight.given_back, 0, "{weight:?}");
+        let held = block::held_bytes(24, list.len());
+        assert!(
+            (held..=held + held / 8).contains(&weight.taken),
+            "{weight:?}"
+        );
         let (again, weight) = crate::test_heap::weighed(|| beside(&document, Some(&live)));
         assert!(again.expect("read").0.expect("entries").is(&live));
         assert_eq!(weight, crate::test_heap::Weight::default());
