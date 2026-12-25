@@ -179,7 +179,7 @@ impl RowTold {
     /// The byte and the bit of place `at`: a shift of a byte counts the places of one, the rest of
     /// `at` past them having named the byte.
     fn bit(&self, at: usize) -> Option<(&Cell<u8>, u8)> {
-        let byte = self.faces().get(at / u8::BITS as usize)?;
+        let byte = self.faces().get(at / 8)?;
         Some((byte, 1u8.wrapping_shl(at as u32)))
     }
 
