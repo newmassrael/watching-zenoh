@@ -12,6 +12,7 @@ history, a publisher whose matching is watched. The bar is the reference's total
 | SD-2 | the bytes two keys share, compared twice by the relation of two keys | a subscriber, a publisher's matching |
 | SD-3 | a declaration judged twice for the watches of declarations | a history, a subscriber |
 | SD-4 | a filter's verdict and its matching status, a walk each | a publisher's matching |
+| SD-10 | a key walked against the one it is equal to | a declaration received on a key watched or written |
 
 Instructions of the session that declares, on main of `57d5640d7da` (M):
 
@@ -89,3 +90,76 @@ the listener's own reading of the same rows a part of 239 (M, one thread, main o
 walk for both saves 300 to 500 (E) of the 1,349 the case is over the reference (12,619 against 11,270, M,
 one thread, main of `4a2f91890ec`). The rest is mostly the message: writing it is 621, and numbering it
 and handing it to the link are counted beside.
+
+## 3. SD-10: a key equal to a watched one is known by its text
+
+What a peer declares is asked of each filter and of each watch of the session: does its key meet theirs. In the scene
+both are the declared key itself, and the relation of two keys walked both texts a chunk at a time to say so. Of a
+subscriber declared to a session that writes the key and watches it, one listener on, many threads (M, extension profile, main of
+`ecfc7127691`, 9,966 against 6,709): `keyexpr_walk` 1,216, the relation 756 and `keyexpr_chunk_relate` 628, in four
+relations.
+
+A text relates to itself in every way where it is a key at all: a chunk covers itself, and a verbatim one its equal alone.
+The receive path had the rule already (`keyexpr_intersects_asked`: a key equal to a pattern has the pattern's facts). The
+relation of two keys answers by it now, reading the one text once. A row that keeps its key's facts reads neither: the
+watches keep them, as the entities did (`keyexpr_intersects_known`), and a filter keeps that its own key met it once. Two
+keys that differ are walked as they were, whichever way they are named: two numbers may name keys that meet.
+
+| what is asked | before | after |
+|---|---|---|
+| a filter, of a declaration on its key | two texts walked | one compare, once the first was read |
+| a watch, of a declaration on its key | two texts walked, as it is heard and as it is handed | one compare, as it is heard |
+| the session's own subscribers, of a filter's key | two texts walked for each | one compare for each |
+| any of them, of another key | two texts walked | two texts walked |
+
+**Two sessions name a key by one number, and it is not what is compared.** The number would save the compare of the
+texts, about 30 instructions for a key of 17 bytes (E), and hold only for a key both ends declared.
+
+**What is taken back.** Four relations of about 650 each, for four compares: 2,480 (E) of the 3,257 the case is over.
+
+## 4. SD-3: a watch is asked of a declaration once
+
+The dispatch asked each watch whether an event reached it, to know whether to keep the event at all, and the hand-out asked
+each again, with the session let go of between. The room keeps the answer now, a mark for each row, and the event goes
+to the rows it marks. A watch that left its row since is not handed it, and one that came since is owed its catch-up first,
+which is how the two are told apart.
+
+A catch-up told a declaration at a time counted those told, and read the peers' tables from the start to reach the next:
+the square of what a peer holds, each asked of the key again. It goes on from the face and the id told last, as the walk
+of a token's history does (section 1), and the walk that finds the last declaration says so, so no walk is made to find
+nothing. A declaration that goes between two calls moves none of the others.
+
+## 5. SD-4: a filter judged again by what moved
+
+A filter's verdict is written again as any hold lets go of the session with something moved, and it holds two halves: the
+session's own entities and the peers'. A peer's declaration moves the second alone, and both were read. The first is the
+verdict's own word now, where nothing else moved since it was written. Where it did, the session's own subscribers are walked
+once for the two answers read of them, what a publisher's filter lets through and whether a write is wanted here. A build
+that delivers nothing to its own entities keeps no first half, and none of this.
+
+A listener is told by the peers' answer before the session's own entities are walked, since the row keeps the one for the
+verdict that asks it next.
+
+What goes with the three: the count of the declarations a catch-up told, the plane and the row a held event kept, and
+the walk of a peer's declarations that lent the arena's key of each (`iter_declared_held`, three bodies). Memory: a
+filter's row keeps one mark of its key and a held event a mark for each watch.
+
+**Read.** Sections 3 to 5 together, the session that declares, extension profile with many threads (M, `fcc958ef089` over
+`ac6e2f17681`):
+
+| case | before | after | reference |
+|---|---:|---:|---:|
+| a subscriber to a session that writes the key and watches it | 9,943 | 7,359 | 6,709 |
+| its undeclaration | 8,800 | 7,304 | 6,151 |
+| the same with a matching listener | 10,607 | 8,420 | 6,866 |
+| its undeclaration | 9,105 | 8,249 | 6,495 |
+| a queryable to a session that asks the key and watches it | 7,232 | 5,775 | 6,675 |
+| a subscriber undeclared and declared | 3,912 | 2,572 | 2,729 |
+
+The last two are won and the first four are not: what is left of them is the pass the session makes of itself after a
+declaration that met a filter, and the watches' second round.
+
+**Images.** At `c456c6239e2` over main `0f496031e18` (M): nostd +176, pdef -80, api -80 and the DLL -128, static RAM +0 in
+each. The nostd image takes the compare and has no watch whose second judging would leave: `KeyMeets` is 125 more and
+the relation of two keys 50 more. The bytes are owed back by the relation, whose generated body reads the shape of a key
+twice in line, 233 and 257 B: one body for both is 230 less (E), and is SD-2.

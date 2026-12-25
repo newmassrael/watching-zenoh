@@ -94,6 +94,8 @@ faults! {
     EndsTwice,
     /// It answers a Close with none, which it need not.
     EndsUnsaid,
+    /// It holds nothing of what it declared for an Interest once it has read the one of mode final.
+    ForgetsTold,
     /// It indicates a reply that is an error as one that is a sample.
     GivesErrorAsSample,
     /// It gives every reply and every end to the first of its gets that has not ended.
@@ -137,6 +139,8 @@ faults! {
     LeaseInSeconds,
     /// It leaves what follows a KeepAlive in its batch.
     LeavesAfterKeepAlive,
+    /// It leaves the attachment of a reply that deletes unsent.
+    LeavesAttachment,
     /// It is done with a session its peer closed, and leaves the link.
     LeavesLink,
     /// It does not hold what its peer declared.
@@ -217,6 +221,12 @@ faults! {
     SpeaksClosed,
     /// It sends a message of a session on a link that has none.
     SpeaksUnopened,
+    /// It sends what its user stamped with no timestamp.
+    StampsNothing,
+    /// It stamps a put with its user's timestamp, and a delete with none.
+    StampsOnlyPuts,
+    /// It stamps with a time of its own what its user gave one.
+    StampsOwnTime,
     /// Its puts carry no quality of service.
     StatesNoQos,
     /// Its Join states no sizes, which is as good as the default ones.
@@ -343,6 +353,8 @@ struct Get {
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
+/// The time of the timestamps it makes, which takes the nine bytes of a clock's.
+const STAMP_TIME: u64 = 0x6a4f_5c28_8000_0001;
 /// The resolutions and the batch size of the InitSyn: 32 bits each, and 2048.
 const SIZES: [u8; 3] = [0x0a, 0x00, 0x08];
 const COOKIE: usize = 32;
@@ -479,13 +491,37 @@ impl Implementation {
         (0x60, of_text(scope, after))
     }
 
-    /// Sends a Push of `payload` on `key`, with the extensions `extensions`.
-    fn pushes(&mut self, now: Instant, key: &str, extensions: &[u8], payload: &[u8]) {
-        if self.fault == Fault::SendsNothing {
-            return;
-        }
-        let (flags, key) = self.names(now, key);
-        let extended = if extensions.is_empty() { 0 } else { 0x80 };
+    /// The timestamp a command gives, as a body carries it: none where it gives none.
+    fn stamped(&self, time: Option<&[u8]>, id: Option<&[u8]>, deletes: bool) -> Vec<u8> {
+        let (Some(time), Some(id)) = (time, id) else {
+            return Vec::new();
+        };
+        let (eight, id) = (time[1..9].try_into().unwrap(), read_octets(id));
+        assert_eq!(time[0], 0x1b, "a time of eight bytes");
+        let time = u64::from_be_bytes(eight);
+        let time = match self.fault {
+            Fault::StampsNothing => return Vec::new(),
+            Fault::StampsOnlyPuts if deletes => return Vec::new(),
+            Fault::StampsOwnTime => time + 1,
+            _ => time,
+        };
+        // Eight bytes of seven bits each and a mark that more follow, then one of eight bits.
+        let mut octets: Vec<u8> = (0..8).map(|at| (time >> (7 * at)) as u8 | 0x80).collect();
+        octets.push((time >> 56) as u8);
+        octets.push(u8::try_from(id.len()).unwrap());
+        [octets, id].concat()
+    }
+
+    /// Sends a Push of `payload` on `key`, with the extensions `extensions` and the timestamp
+    /// `stamp`, where there is one.
+    fn puts_on(
+        &mut self,
+        now: Instant,
+        key: &str,
+        extensions: &[u8],
+        stamp: &[u8],
+        payload: &[u8],
+    ) {
         let mut payload = payload.to_vec();
         if self.fault == Fault::SendsOther {
             payload[0] ^= 1;
@@ -495,15 +531,20 @@ impl Implementation {
             0 => vec![length],
             high => vec![length | 0x80, high],
         };
-        let mut message = [
-            &[0x1d | flags | extended],
-            &key[..],
-            extensions,
-            &[0x01],
-            &length,
-            &payload,
-        ]
-        .concat();
+        let head = if stamp.is_empty() { 0x01 } else { 0x21 };
+        let put = [&[head], stamp, &length, &payload].concat();
+        self.pushes(now, key, extensions, &put);
+    }
+
+    /// Sends a Push of the Put or the Del `body` on `key`, with the extensions `extensions`.
+    fn pushes(&mut self, now: Instant, key: &str, extensions: &[u8], body: &[u8]) {
+        if self.fault == Fault::SendsNothing {
+            return;
+        }
+        let (flags, key) = self.names(now, key);
+        let extended = if extensions.is_empty() { 0 } else { 0x80 };
+        let head = [0x1d | flags | extended];
+        let mut message = [&head, &key[..], extensions, body].concat();
         if self.fault == Fault::SharesBatch {
             let final_interest = [0x19, 1];
             message.extend(final_interest);
@@ -511,15 +552,15 @@ impl Implementation {
         self.frames(now, &message);
     }
 
-    fn answers_request(&mut self, now: Instant, request: u8, key: &str, payload: &[u8]) {
+    /// Answers the Request `request` with a Reply of the Put or the Del `body` on `key`.
+    fn answers_request(&mut self, now: Instant, request: u8, key: &str, body: &[u8]) {
         let (flags, key) = self.names(now, key);
         let request = match self.fault {
             Fault::AnswersOtherId => request + 2,
             _ => request,
         };
-        let length = u8::try_from(payload.len()).unwrap();
         let head = [0x1b | flags, request];
-        let message = [&head[..], &key, &[0x04, 0x01, length], payload].concat();
+        let message = [&head[..], &key, &[0x04], body].concat();
         self.frames(now, &message);
         if self.fault == Fault::AnswersTwice {
             self.frames(now, &message);
@@ -740,7 +781,7 @@ impl Implementation {
         }
         if holds("hello") {
             let (version, name) = (text("tmp_version"), text("implementation"));
-            let record: [&[u8]; 5] = [&[0xa2], &version, &[4], &name, &text("made")];
+            let record: [&[u8]; 5] = [&[0xa2], &version, &[5], &name, &text("made")];
             self.answers(now, "hello_reply", &record);
         } else if holds("listen_on") {
             self.listens = true;
@@ -799,7 +840,7 @@ impl Implementation {
                 _ => Some((keyexpr, payload)),
             };
             if let Some((keyexpr, payload)) = staged {
-                self.pushes(now, &keyexpr, &[], &payload);
+                self.puts_on(now, &keyexpr, &[], &[], &payload);
             }
         } else if holds("SESSION_CLOSE") {
             if self.fault != Fault::ClosesUnsaid {
@@ -812,7 +853,7 @@ impl Implementation {
             self.confirms(now, number, 0);
             if let (Fault::ClosesFirst, Some((keyexpr, payload))) = (self.fault, self.staged.take())
             {
-                self.pushes(now, &keyexpr, &[], &payload);
+                self.puts_on(now, &keyexpr, &[], &[], &payload);
             }
         } else if holds("PUBLISHER_PUT") {
             self.confirms(now, number, 0);
@@ -822,7 +863,31 @@ impl Implementation {
                 Fault::StatesOtherQos => &[0x21, 0x1d],
                 _ => &[0x21, 0x1a],
             };
-            self.pushes(now, "a/b", qos, &payload);
+            let stamp = self.stamped(after("timestamp_time"), after("timestamp_id"), false);
+            self.puts_on(now, "a/b", qos, &stamp, &payload);
+        } else if holds("PUBLISHER_DELETE") {
+            self.confirms(now, number, 0);
+            let stamp = self.stamped(after("timestamp_time"), after("timestamp_id"), true);
+            let head = if stamp.is_empty() { 0x02 } else { 0x22 };
+            self.pushes(now, "a/b", &[], &[&[head], &stamp[..]].concat());
+        } else if holds("TIMESTAMP_NEW") {
+            let (of, to) = (text("result"), text("sequence_number"));
+            let (id, time) = (text("timestamp_id"), text("timestamp_time"));
+            let made = STAMP_TIME.to_be_bytes();
+            let record: [&[u8]; 11] = [
+                &[0xa4],
+                &of,
+                &[0],
+                &id,
+                &[0x44],
+                &ZID,
+                &time,
+                &[0x1b],
+                &made,
+                &to,
+                &[number],
+            ];
+            self.answers(now, "confirm", &record);
         } else if holds("QUERY_REPLY") {
             self.confirms(now, number, 0);
             let request = self.request_of(after("query").unwrap()[0]);
@@ -831,8 +896,19 @@ impl Implementation {
             if self.fault == Fault::EndsFirst {
                 self.frames(now, &[0x1a, request]);
             }
+            let body = if holds("sample_kind") {
+                let attachment = after("attachment").map(read_octets).unwrap();
+                let length = u8::try_from(attachment.len()).unwrap();
+                match self.fault {
+                    Fault::LeavesAttachment => vec![0x02],
+                    _ => [&[0x82, 0x42, length], &attachment[..]].concat(),
+                }
+            } else {
+                let length = u8::try_from(payload.len()).unwrap();
+                [&[0x01, length], &payload[..]].concat()
+            };
             if self.fault != Fault::SendsNothing {
-                self.answers_request(now, request, &keyexpr, &payload);
+                self.answers_request(now, request, &keyexpr, &body);
             }
         } else if holds("QUERY_END") {
             self.confirms(now, number, 0);
@@ -1110,9 +1186,10 @@ impl Implementation {
             assert_eq!(message.len(), 2, "an id and nothing it asks for");
             if self.fault != Fault::KeepsInterest {
                 self.interests.retain(|(id, ..)| *id != message[1]);
-                let unasked = self.tells_unasked_too();
+            }
+            if self.fault == Fault::ForgetsTold {
                 for entity in &mut self.entities {
-                    entity.told = unasked;
+                    entity.told = false;
                 }
             }
             return;
@@ -1230,7 +1307,7 @@ impl Implementation {
                 };
                 let Some(reached) = self.reached(&key) else {
                     if self.fault == Fault::AnswersUnmatched {
-                        self.answers_request(now, message[1], &key, b"none");
+                        self.answers_request(now, message[1], &key, b"\x01\x04none");
                     }
                     return self.ends_request(now, message[1]);
                 };
@@ -1492,10 +1569,13 @@ impl SystemAdapter for Implementation {
     }
 }
 
-/// The answers of a pico-family build, but for the role of a router, which a made one takes too.
+/// The answers of a pico-family build, but for what a made one does too: it takes the role of a
+/// router, and answers the Interests it receives.
 fn answers() -> Pics {
     let mut answers = pics("pico");
-    answers.insert("T-ROLE-ROUTER".to_string(), PicsAnswer::Support(true));
+    for item in ["T-ROLE-ROUTER", "N-INTEREST"] {
+        answers.insert(item.to_string(), PicsAnswer::Support(true));
+    }
     answers
 }
 

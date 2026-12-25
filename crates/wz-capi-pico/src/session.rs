@@ -603,15 +603,9 @@ const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::Grou
 /// handle. `policies` is what the config's doors stated (`ConfigState::policies`), written over
 /// the build's policies and the limits a session opens under ([`opening_limits`],
 /// [`PolicyStatements::compose_into`]); `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of
-/// it. The doors check a change through this before they keep it, so they and the open cannot
-/// judge a config differently. Only the policies' doors, the scout and the tests resolve a config
-/// apart from an open, which composes in place through `resolve_open`.
-#[cfg(any(
-    test,
-    feature = "config-policy",
-    feature = "scout",
-    feature = "scout-mcu"
-))]
+/// it. Only the scout and the tests resolve a config apart from an open, which composes in place
+/// through `resolve_open`: a door judges a change by itself and composes nothing.
+#[cfg(any(test, feature = "scout", feature = "scout-mcu"))]
 pub(crate) fn resolve_snapshots(
     policies: &PolicyStatements,
 ) -> Result<(SessionPolicy, SessionLimits), ZResult> {
@@ -693,7 +687,7 @@ const _: () = assert!(
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the
-/// doors' check and the open share; on a refusal what was written is no resolution.
+/// scout and the open share; on a refusal what was written is no resolution.
 fn compose_snapshots(
     policies: &PolicyStatements,
     limits: &mut SessionLimits,

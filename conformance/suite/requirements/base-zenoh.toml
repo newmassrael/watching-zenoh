@@ -80,6 +80,21 @@ implementation's shared memory build defines; the base gives no text for it.
 '''
 
 [[requirement]]
+id = "B-PUT-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A Put or a Del whose user gave it a timestamp carries that timestamp, its time and the id of its
+clock: a publisher that stamps what it publishes stamps only what its user gave no timestamp.
+'''
+sources = [
+    '`zenoh/src/api/builders/publisher.rs` @ `timestamp: timestamp.into(),`',
+    '`zenoh-ext/src/advanced_publisher.rs` @ `builder: self.builder.timestamp(timestamp),`',
+]
+
+[[requirement]]
 id = "B-DEL-1"
 strength = "MUST"
 kind = "dynamic"
@@ -131,6 +146,19 @@ Then the consolidation when C is set, the extensions when Z is set, and one Put 
 sources = [
     '`commons/zenoh-protocol/src/zenoh/reply.rs` @ `///  |Z|X|C|  REPLY  |`',
     '`commons/zenoh-codec/src/zenoh/reply.rs` @ `let payload: ReplyBody = self.codec.read(&mut *reader)?;`',
+]
+
+[[requirement]]
+id = "B-REPLY-2"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A Reply whose user gave it an attachment carries that attachment in its Put or its Del.
+'''
+sources = [
+    '`zenoh/src/api/queryable.rs` @ `ext_attachment: sample.attachment.map(|a| a.into()),`',
 ]
 
 [[requirement]]
