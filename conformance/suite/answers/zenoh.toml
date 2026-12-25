@@ -164,8 +164,10 @@ default = "65535"
 cites = [
     '`commons/zenoh-config/src/defaults.rs` @ `batch_size: BatchSize::MAX,`',
     '`commons/zenoh-protocol/src/transport/mod.rs` @ `pub type BatchSize = u16;`',
+    '`io/zenoh-transport/src/unicast/establishment/open.rs` @ `.min(link_unicast.config.batch.mtu)`',
+    '`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `mtu = (mtu as u32).min(tgt) as BatchSize;`',
 ]
-why = "The configuration states the batch size, and its default is the largest a 16-bit batch size holds."
+why = "The configuration states the batch size, and its default is the largest a 16-bit batch size holds. A link states no more than it carries at once, and a tcp link lowers that to whole halves of its segments, so the test environment answers for its own test link."
 
 [[answer]]
 item = "T-BATCH-MCAST"

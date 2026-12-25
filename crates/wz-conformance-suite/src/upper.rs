@@ -23,8 +23,8 @@ use crate::answer::RUST_API;
 use crate::ats::{selection_of, AtsFile};
 use crate::structure::{Configuration, End, LinkKind, Purpose, Role, Structure};
 use crate::{
-    answer, answer_cited, AnswerFile, Catalogue, CitedAnswers, PicsAnswer, Selection, Statement,
-    Suite,
+    answer, answer_cited, configured_by_default, AnswerFile, AnswerKind, Catalogue, CitedAnswers,
+    PicsAnswer, PicsItem, Selection, Statement, Suite,
 };
 
 /// The format name and the one version of `upper-testers.toml` this module reads.
@@ -286,6 +286,10 @@ pub struct Count {
     file: UpperTesterFile,
     /// Each upper tester's PICS, in the file's order.
     pics: Vec<Option<BTreeMap<String, PicsAnswer>>>,
+    /// The PICS items answered with a value.
+    values: Vec<PicsItem>,
+    /// The value each PIXIT item has where nothing is configured.
+    defaults: BTreeMap<String, String>,
 }
 
 /// A request no upper tester of these libraries does yet, and the purposes it holds back.
@@ -307,6 +311,14 @@ impl Count {
         let pics = file.testers.iter().map(|tester| pics_of(suite, tester));
         Ok(Self {
             pics: pics.collect::<Result<_, _>>()?,
+            values: suite
+                .pics
+                .items
+                .iter()
+                .filter(|item| item.answer == AnswerKind::Value)
+                .cloned()
+                .collect(),
+            defaults: configured_by_default()?,
             structure,
             ats,
             file,
@@ -435,6 +447,43 @@ impl Count {
         Ok(out)
     }
 
+    /// The value the library of the upper tester numbered `at` answers `item` with, and for one it
+    /// is configured with the PIXIT item that states it.
+    fn value(&self, item: &PicsItem, at: usize) -> String {
+        let answers = self.pics[at].as_ref();
+        match answers.and_then(|pics| pics.get(&item.id)) {
+            Some(PicsAnswer::Value(value)) => value.clone(),
+            Some(PicsAnswer::Configured(pixit)) => match self.defaults.get(pixit) {
+                Some(value) => format!("{value} ({pixit})"),
+                None => pixit.clone(),
+            },
+            _ => "unanswered".to_owned(),
+        }
+    }
+
+    /// The values the PICS answers give, each with what holds it: the messages that state it, or
+    /// nothing but the source it was read from.
+    fn values(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "A value beside a PIXIT item is the one of a session nobody configures; that item states \
+             it for one environment, whose test link may lower the batch size of an Init.\n"
+        )?;
+        self.head(f, "PICS value | held to")?;
+        for item in &self.values {
+            let held = match item.stated_in.as_slice() {
+                [] => "nothing sent: read from the source".to_owned(),
+                messages => messages.join(", "),
+            };
+            write!(f, "| {} | {held} |", item.id)?;
+            for at in 0..self.file.testers.len() {
+                write!(f, " {} |", self.value(item, at))?;
+            }
+            writeln!(f)?;
+        }
+        Ok(())
+    }
+
     fn head(&self, f: &mut fmt::Formatter<'_>, first: &str) -> fmt::Result {
         write!(f, "| {first} |")?;
         for tester in &self.file.testers {
@@ -533,6 +582,8 @@ impl fmt::Display for Count {
                 writeln!(f, "\n{} has no PICS answers: {why}", tester.id)?;
             }
         }
+        writeln!(f)?;
+        self.values(f)?;
         writeln!(f, "\n| not built | purposes | testers |\n|---|---|---|")?;
         for owed in self.owed().map_err(|_| fmt::Error)? {
             let join = |names: &BTreeSet<String>| {
@@ -1096,6 +1147,16 @@ mod tests {
         assert!(row("TP-REQ-1").any(|rest| rest.starts_with("NONE |")));
         assert!(
             row("zenoh-pico").any(|rest| rest.ends_with("| 3 | 2 |")),
+            "{printed}"
+        );
+        let sent = "Open, Join | 10000 (X-IUT-LEASE) | 10000 (X-IUT-LEASE) | 10000 | 10000 |";
+        let read = "nothing sent: read from the source | 4 (X-IUT-KA-PER-LEASE) |";
+        assert!(
+            row("T-LEASE").any(|rest| rest.starts_with(&format!("{sent} unanswered |"))),
+            "{printed}"
+        );
+        assert!(
+            row("T-KA-PER-LEASE").any(|rest| rest.starts_with(read)),
             "{printed}"
         );
         let why = "zenoh-pico-integration has no PICS answers: ";

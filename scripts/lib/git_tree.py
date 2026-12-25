@@ -33,7 +33,8 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
     repo_env(root)             the environment `git` runs a command of `root` with
     scratch_objects(root)      a scope whose git writes of `root` go to a directory of this process,
                                removed when the scope ends; git reads it before the repository's
-                               own objects, so what was written is read inside the scope alone
+                               own objects, so what was written is read inside the scope alone; a
+                               shell's is `git_scratch.py`
     objects_beside(root, dir)  the same scope over `dir`, kept after it: objects made to be read
                                again (a projection, `derive_inputs.py`) that no ref names
     scope_env(root)            the object variables of the open scope, for a caller's own environment
@@ -61,7 +62,6 @@ temporary repository from inside a hook would otherwise write into the repositor
 
   python3 scripts/lib/git_tree.py --selftest
   python3 scripts/lib/git_tree.py --check [<rev>]   (the scope rule, of the checkout or of commit rev)
-  python3 scripts/lib/git_tree.py --scratch <root> -- <command>...   (a shell's scratch_objects)
 """
 
 from __future__ import annotations
@@ -1514,7 +1514,7 @@ def scope_findings(files: Iterable[tuple[str, str]], allowed: dict[tuple[str, st
                 continue
             out.append(f"{site.path}:{site.line}: `git {site.command}` in {site.function or 'the top level'} "
                        "writes into the repository's object store: run it in git_tree.scratch_objects "
-                       "(a shell's: git_tree.py --scratch), or give its reason in git_tree.SCOPE_ALLOWED")
+                       "(a shell's: git_scratch.py), or give its reason in git_tree.SCOPE_ALLOWED")
     for key in sorted(set(allowed) - used):
         out.append(f"SCOPE_ALLOWED names {key}, and no such write is outside a scope: drop it")
     return out
@@ -1823,14 +1823,17 @@ def selftest() -> int:
                    env["GIT_OBJECT_DIRECTORY"] == "/w" and env_alternates(env) == ["/a", "/b"]
                    and env_alternates({}) == [], env)
             before = loose()
-            ran = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--scratch", str(fx.root), "--",
-                                  "git", "-C", str(fx.root), "hash-object", "-w", "--stdin"], input=b"through the door\n",
-                                 env=clean_env(), capture_output=True, check=False)
-            failed = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--scratch", str(fx.root), "--",
-                                     "git", "-C", str(fx.root), "cat-file", "-e", "0" * 40], env=clean_env(),
-                                    capture_output=True, check=False)
-            # Red if a shell's write through --scratch reaches the repository, or its status is lost.
-            expect("--scratch runs a command in a scope of its own and gives back its status",
+            door = [sys.executable, "-I", str(Path(__file__).resolve().with_name("git_scratch.py")), str(fx.root)]
+            ran = subprocess.run([*door, "--", "git", "-C", str(fx.root), "hash-object", "-w", "--stdin"],
+                                 input=b"through the door\n", env=clean_env(), capture_output=True, check=False)
+            failed = subprocess.run([*door, "--", "git", "-C", str(fx.root), "cat-file", "-e", "0" * 40],
+                                    env=clean_env(), capture_output=True, check=False)
+            wrong = [subprocess.run([*door, *args], env=clean_env(), capture_output=True, check=False).returncode
+                     for args in ([], ["--"], ["true", "true"])]
+            # Red if a call that names no command after `--` runs something or passes.
+            expect("git_scratch.py refuses a call that names no command", wrong == [2, 2, 2], wrong)
+            # Red if a shell's write through git_scratch.py reaches the repository, or its status is lost.
+            expect("git_scratch.py runs a command in a scope of its own and gives back its status",
                    ran.returncode == 0 and len(ran.stdout.strip()) == 40 and loose() == before
                    and failed.returncode not in (0, 2) and not any(Path(home).glob(SCRATCH_PREFIX + "*")),
                    (ran, failed.returncode, loose(), before))
@@ -2004,23 +2007,13 @@ def selftest() -> int:
     return 0
 
 
-def run_in_scratch(root: Path, argv: list[str]) -> int:
-    """The status of `argv` run with this process's environment and the object variables of a
-    `scratch_objects` scope of `root`: the scope of a shell script, which keeps its own index and
-    repository variables."""
-    with scratch_objects(root):
-        return subprocess.run(argv, env={**os.environ, **scope_env(root)}, check=False).returncode
-
-
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    if len(argv) >= 4 and argv[0] == "--scratch" and argv[2] == "--":
-        return run_in_scratch(Path(argv[1]), argv[3:])
     if argv[:1] == ["--check"] and len(argv) <= 2:
         root = Path(__file__).resolve().parents[2]
         return scope_check(GitTree(root, argv[1]) if len(argv) == 2 else WorkTree(root))
-    print("usage: git_tree.py --selftest | --check [<rev>] | --scratch <root> -- <command>...", file=sys.stderr)
+    print("usage: git_tree.py --selftest | --check [<rev>]", file=sys.stderr)
     return 2
 
 
