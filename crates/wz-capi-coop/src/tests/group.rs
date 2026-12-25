@@ -5493,7 +5493,7 @@ mod mapped {
 /// waits on the socket until it takes the frame, as zenoh-pico's does, which
 /// `tests::group_congested` reads), and the chain ends with the drop marker only where the session
 /// sends the stop fragment (`tx-fragment-credit`; without it the chain ends where it was cut, as
-/// zenoh-pico's does).
+/// zenoh-pico's does) and its link has a batch for it.
 #[cfg(all(feature = "multicast-send-hold", feature = "tx-fragment-credit"))]
 mod cut {
     use std::sync::atomic::AtomicBool;
@@ -5514,6 +5514,9 @@ mod cut {
     const LARGE: [u8; 12_000] = [0x6c; 12_000];
     /// The group's batch, which every fragment of a chain fits.
     const BATCH: usize = 2_048;
+    /// Whether a link has a batch for a cut chain's marker behind the fragment its socket refused:
+    /// its pipeline's, or a ring's of more than one.
+    const MARKS_THE_CUT: bool = cfg!(wz_link_pipeline) || crate::arena::LINK_TX_SLOTS > 1;
 
     /// A member's stack whose group socket can be made full: while it is, the socket takes nothing
     /// and answers would-block; otherwise it is the member's stack. It keeps each datagram it
@@ -5547,7 +5550,7 @@ mod cut {
         }
     }
 
-    /// A member over a [`Gated`] stack, whose lanes hold two batches each, one for a
+    /// A member over a [`Gated`] stack, whose pipeline's lanes hold two batches each, one for a
     /// chain and one for its stop, and whose group holds what its full socket refuses.
     struct GatedMember {
         engine: EngineHold<Engine>,
@@ -6137,9 +6140,11 @@ mod cut {
     /// behind it for the whole of the put's wait, so the chain is cut with the drop marker, held
     /// behind the fragment, and the put counted as a congestion drop. Once the socket takes
     /// datagrams again, the held fragment and the marker leave and the second member drops the
-    /// chain: it hears the put that follows and never the large one. Every JOIN the first sent
-    /// advertises the sequence number of the next reliable datagram its socket took, the one
-    /// asked for while the socket was full among them.
+    /// chain: it hears the put that follows and never the large one. A link of one batch
+    /// ([`MARKS_THE_CUT`]) has its one slot under the held fragment, so its chain ends there with
+    /// no marker, and the next frame takes the number the marker would have had. Every JOIN the
+    /// first sent advertises the sequence number of the next reliable datagram its socket took,
+    /// the one asked for while the socket was full among them.
     #[test]
     fn a_chain_the_lane_has_no_room_for_is_cut_with_the_drop_marker_and_dropped() {
         let network = Arc::new(Network::default());
@@ -6200,13 +6205,25 @@ mod cut {
         let wire = first.wire.lock().unwrap().clone();
         // The chain as the socket took it: fragments that say more follows, then the marker.
         let fragments = fragments_on(&first.wire);
-        let (marker, run) = fragments
-            .split_last()
-            .expect("the chain's fragments were sent");
-        assert!(
-            marker.2 && marker.1,
-            "the chain ends with the drop marker: {fragments:?}"
-        );
+        let run = if MARKS_THE_CUT {
+            let (marker, run) = fragments
+                .split_last()
+                .expect("the chain's fragments were sent");
+            assert!(
+                marker.2 && marker.1,
+                "the chain ends with the drop marker: {fragments:?}"
+            );
+            run
+        } else {
+            let mut numbers = wire.iter().filter_map(|sent| reliable_sn(sent));
+            let of_chain = numbers.by_ref().nth(fragments.len().saturating_sub(1));
+            assert_eq!(
+                numbers.next(),
+                of_chain.map(|last| last + 1),
+                "the frame after the cut chain follows its last fragment: {fragments:?}"
+            );
+            &fragments[..]
+        };
         assert!(
             !run.is_empty() && run.iter().all(|(_, more, dropped)| *more && !*dropped),
             "{fragments:?}"
