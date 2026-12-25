@@ -4,8 +4,8 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-9 (purposes/transport.toml): a message whose first Fragment is not marked is dropped on a session of
-  the patch, and the next is received.
+  TP-FRAG-9 (purposes/transport.toml): on a session of the patch a message whose first Fragment is not
+  marked is dropped, and the next is received.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
