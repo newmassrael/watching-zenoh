@@ -1115,11 +1115,14 @@ mod interned {
     #[derive(Clone, Copy)]
     pub(super) struct BlockKind(u32);
 
+    /// Where a held block's kind lies in its length word, under its length.
+    const KIND_SHIFT: u32 = LEN_SHIFT - 1;
+
     impl BlockKind {
         /// Bytes no one reads as text (a schema): never a key's block.
         pub(super) const BYTES: Self = Self(0);
         /// A key's text: the one block of that text.
-        const TEXT: Self = Self(1 << (LEN_SHIFT - 1));
+        const TEXT: Self = Self(1 << KIND_SHIFT);
 
         /// The kind's bit of a held block's length word.
         pub(super) const fn bits(self) -> u32 {
@@ -1186,6 +1189,9 @@ mod interned {
             }
             let store = self.store();
             store.assert_owner_lock();
+            // The length word of a block of the text but for its slack: its length and its kind,
+            // read by one compare. A text's length is an `isize`'s, so the shift loses no bit.
+            let sought = (text.len() << 1) | (BlockKind::TEXT.0 >> KIND_SHIFT) as usize;
             let (mut at, mut free) = (0, store.free.get());
             while at < store.top.get() {
                 let word = store.word(at, SIZE);
@@ -1197,8 +1203,7 @@ mod interned {
                     continue;
                 }
                 let held = held_len(word);
-                if word & BlockKind::TEXT.0 != 0
-                    && held as usize == text.len()
+                if (word >> KIND_SHIFT) as usize == sought
                     && store.text(at, held) == text.as_bytes()
                 {
                     store.set_word(at, LINK, store.word(at, LINK).saturating_add(1));

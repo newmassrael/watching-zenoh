@@ -1959,6 +1959,59 @@ mod plain_put_tests {
         assert_eq!(record.payload, payload);
     }
 
+    /// Each part of a publish written past its setter is carried, on the wire and to the session's
+    /// own subscribers alike, only where the build carries it, and there both carry it. The express
+    /// bit goes with the QoS that holds it: an engine reads it off the bundle to end a batch, so a
+    /// build without the QoS would else change its frames by a part it does not carry. Turned red
+    /// by a part read past its gate (`metadata_gated!`) in either.
+    #[test]
+    fn a_part_of_a_publish_is_carried_only_where_the_build_carries_it() {
+        let mut opts = PublishOptions::put();
+        opts.timestamp = Some(TimestampHint::new(0x1122_3344_5566_7788, &[0xAA]).expect("an id"));
+        opts.encoding = Some(PublishEncoding::Owned(crate::sample::EncodingHint {
+            packed_id: 13,
+            schema: Some(b"application/json".to_vec()),
+        }));
+        opts.source_info = Some(SourceInfo::new(&[1, 2, 3, 4], 7, 42));
+        opts.attachment = Some(b"meta");
+        let express = QosLevel::from_raw(1 << 4);
+        opts.qos = Some(express);
+        let built = [
+            cfg!(feature = "pubsub-timestamp"),
+            cfg!(feature = "pubsub-encoding"),
+            cfg!(feature = "pubsub-source-info"),
+            cfg!(feature = "pubsub-attachment"),
+            cfg!(feature = "pubsub-qos"),
+        ];
+
+        let wire = opts.push_metadata();
+        assert_eq!(
+            [
+                wire.timestamp.is_some(),
+                wire.encoding.is_some(),
+                wire.source_info.is_some(),
+                wire.attachment.is_some(),
+                wire.qos.is_some(),
+            ],
+            built,
+            "on the wire: timestamp, encoding, source, attachment, QoS"
+        );
+        assert_eq!(wire.is_express(), cfg!(feature = "pubsub-qos"));
+
+        let own = opts.loopback_record("demo/k", b"v");
+        assert_eq!(
+            [
+                own.timestamp.is_some(),
+                own.encoding.is_some(),
+                own.source_info.is_some(),
+                own.attachment.is_some(),
+                own.qos.is_some(),
+            ],
+            built,
+            "to the session's own subscribers"
+        );
+    }
+
     /// The constant the engine's tests read the build from is the answer of the function it
     /// stands for, and a Put that is not plain is no plain Put in any build.
     #[cfg(feature = "pubsub-ts-stack")]

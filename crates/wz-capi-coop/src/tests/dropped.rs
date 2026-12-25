@@ -120,8 +120,9 @@ fn an_answer_nobody_waits_for_is_told_with_its_request() {
 
 /// A declaration past the rows of its kind is told as a warning that names the kind, and the one
 /// they hold is told of nowhere; a peer that declares on is told of at each doubling, and the link
-/// reads on. Turned red by an engine that reads no refusal (`dropped::refusals`), or tells one of a
-/// declaration that was kept (`dropped::tell_refused`).
+/// reads on. Turned red by an engine that hands on no refusal of the rows
+/// (`ControlParts::dispatch_declare_record`), or tells one of a declaration that was kept
+/// (`dropped::tell_refused`).
 #[test]
 fn a_declaration_past_the_rows_is_told_with_its_kind() {
     use wz_session_core::limit_binding::Quota;

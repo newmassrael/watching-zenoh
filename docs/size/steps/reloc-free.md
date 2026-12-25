@@ -1320,6 +1320,34 @@ shape this form does not take, is `Z_ERR_CONFIG_INVALID_VALUE`, where the second
 and answered `ZEXT_ERR_UNSUPPORTED`. The expected gain is about 640 of the document's 3,245 in the
 plain cell and 2,200 under a profile (E). What is left of the composition is the open's.
 
+#### 7.3.9 A document's words read whole, its keys kept as text (OD-4)
+
+At `fa15374d30a` the reader of a document takes 2,375 of a session's prepare in the plain cell, and
+under a profile whose document states a dictionary the first session's prepare spends 17,155 in
+four bodies of the lexer (M, the second at `98fd073e542`). A name was read a letter at a time, and
+an id sought by halving a table of every length.
+
+| body | plain cell (M) | profile, first session (M) | after |
+|---|---:|---:|---|
+| `Lexer::next_member`, `Lexer::string` | 961 | 13,984 | the end of a run is asked a word at a time (`run_len`) |
+| `Lexer::number`, `number_as_u64` | 228 | 3,171 | a number of decimal digits alone is read in one pass (`Lexer::digits`) |
+| `LimitEntry::place_by`, `PolicyEntry::place_by` | 366 | | only ids as long as the one asked for are compared (`IdOrder`) |
+| `ValueNames::place_of_bytes` | 277 | | a name that differs is passed from where it differs, not read again |
+| `Walk::read_members`, `Walk::read_node` | 761 | | a member found hands what its reader does with it, not the row copied |
+
+- The grammar and the refusals stay. A number with a sign, a fraction, an exponent or an `x`, and
+  one past a `u64`, is read as before, by the text.
+- `DocumentKeys` kept each key's value for all three modes and a lexer for each list, which is what
+  made the frame of `apply_document` 2,208 B (M). It keeps the text of each value, checked as the
+  document is read, and the value is read again where the key is written, when the mode is known. A
+  document that states keys pays that second reading; the cells' documents state none.
+- The bodies that go: `BARE_NAME` and `is_in_bare_name`, `Lists` with `lists_below`, and the ids'
+  length compared at each step of a search.
+
+The expected gain is about 1,400 of the plain cell's prepare in one thread, 240 in several, and
+9,000 of the first session's under the profile (E). Each is the bodies' count times 0.78, the part
+of the last step's count that was measured.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |

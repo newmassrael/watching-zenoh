@@ -1,0 +1,13 @@
+title = "a refusal said by the dispatch"
+design = "docs/size/steps/decl-receive.md"
+section = "20"
+status = "branch"
+branch = "drx-refusal-1226"
+change = "I01414da09df5b87fb302b1b338018d0bfe4f0591"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-18"]
+# A step for instructions.
+estimate = [-256, 32]
+deletes = ["the engine's two readings of a face's refusals about a dispatch", "the two of a token's lending"]
