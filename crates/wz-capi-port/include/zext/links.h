@@ -696,7 +696,8 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config or locator; Z_EINVAL for a
  * struct_size under the struct, text that is not UTF-8, a locator that names
- * no group (one past MAX_GROUP_ENDPOINT_LEN among them), an id outside the
+ * no group or no interface to join it on ("udp/224.0.0.225:7447" without
+ * "#iface=eth0"), one past MAX_GROUP_ENDPOINT_LEN, an id outside the
  * name rule, a loopback code no constant names, a member cap of 0 or past
  * MAX_GROUP_MEMBERS, a batch under 64 and a reserved byte set;
  * ZEXT_ERR_UNSUPPORTED for a longer struct_size with a byte set past this

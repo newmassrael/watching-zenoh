@@ -79,7 +79,7 @@ impl DeclarationIds {
     /// Keep `declared`, what the face was told before the router held it: the key keeps the id it
     /// was told under, a complete queryable's before another's, and no id given from here on is one
     /// of theirs.
-    pub(super) fn told_before(&mut self, declared: &[ToldBefore]) {
+    pub(super) fn told_before<'t>(&mut self, declared: impl Iterator<Item = &'t ToldBefore>) {
         for told in declared {
             self.last = self.last.max(told.id);
             // One that went holds no key: its id alone is no other's.
@@ -183,6 +183,23 @@ impl<
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
+    /// The role the face `id` is held under by the store of what it asked for and was told of
+    /// `kind` ([`FutureInterestStore`]), which gives those declarations their ids; `None` where
+    /// they are numbered here, or are not kept by id.
+    pub(super) fn told_by_store(&self, id: FaceId, kind: EntityKind) -> Option<InterestOrigin> {
+        if kind == EntityKind::Token && !cfg!(feature = "routing-token-tables") {
+            return None;
+        }
+        let state = self.tables.faces.get(&id)?;
+        if self.is_client_face(id) {
+            Some(InterestOrigin::Client)
+        } else if self.asks_for_declarations(id) && !self.numbered_for(state.runtime).covers(kind) {
+            Some(InterestOrigin::PeerHat)
+        } else {
+            None
+        }
+    }
+
     /// What leaves numbered for `face`: everything for the router that holds this node as a
     /// client, tokens for a face of a south region the peer hat serves (its subscribers and
     /// queryables carry the id of the interest that asked for them).
