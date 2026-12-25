@@ -153,9 +153,11 @@ use wz_capi_port::group::GroupJoin;
 use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
 use wz_capi_port::{Tick, TickerId};
+#[cfg(any(feature = "listen", feature = "group"))]
+use wz_runtime_coop::faces::CloseDrain;
 use wz_runtime_coop::faces::{
-    CloseDrain, FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor, PeerLink, RowsLent,
-    WaitRows, DIAL_LOOK_MS,
+    FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor, PeerLink, RowsLent, WaitRows,
+    DIAL_LOOK_MS,
 };
 use wz_session_core::peer_row::{PeerLocked, PeerParts, PeerRow};
 // The rows of the session's ports, lent by the open or taken on use.
