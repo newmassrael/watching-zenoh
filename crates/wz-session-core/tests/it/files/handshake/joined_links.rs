@@ -32,13 +32,16 @@ use wz_session_core::transport_profile::ExtEntryOwned;
 /// The key both links' peer offered.
 const KEY: [u8; 4] = [0x0A, 0x0B, 0x0C, 0x0D];
 
+/// Slot memory by slot number, `Some` while lent.
+type Slots = Vec<Option<Box<[u8]>>>;
+
 /// A link of a stated kind that counts the frames it is handed, and lends its outbound slots where
 /// it is told to: which door each frame came through is read apart.
 pub(super) struct CountingLink {
     subject: LinkSubject,
     frames: AtomicUsize,
-    /// Slot memory by slot number, `Some` while lent; no slot at all on a link that lends none.
-    slots: Option<Mutex<Vec<Option<Box<[u8]>>>>>,
+    /// The slots it lends, none at all on a link that lends none.
+    slots: Option<Mutex<Slots>>,
     /// The frames that left as the slot they were written in.
     pub(super) by_slot: AtomicUsize,
     /// The slots given back unsent.
@@ -72,7 +75,7 @@ impl CountingLink {
         self.with_slots(|slots| slots.iter().filter(|slot| slot.is_some()).count())
     }
 
-    fn with_slots<T>(&self, f: impl FnOnce(&mut Vec<Option<Box<[u8]>>>) -> T) -> T {
+    fn with_slots<T>(&self, f: impl FnOnce(&mut Slots) -> T) -> T {
         let slots = self.slots.as_ref().expect("a link that lends");
         f(&mut slots.lock().unwrap_or_else(PoisonError::into_inner))
     }
