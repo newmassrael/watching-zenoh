@@ -691,7 +691,7 @@ impl CoopSession {
                 plan: wz_capi_coop::arena::PlanFrom::config(),
             },
         )
-        .and_then(|engine| Session::open_assembled_until(engine, until));
+        .and_then(|assembled| Session::open_assembled_until(assembled.engine, until));
         let engine = engine.map_err(|error| open_error(error, scope))?;
         let drive = Session::into_drive(engine);
         // The session declares its subscribers and publishers under the configuration's

@@ -117,6 +117,8 @@ pub(in crate::engine) struct Reserved<
         feature = "declarations-synced-event"
     ))]
     watches: usize,
+    /// The ABI's places of the session's own.
+    own: OwnPlaces<Abi>,
     arena: SessionArena,
     claim: SharedClaim<Session<L, C, Abi>>,
     state: StateHold<FaceRec<C, L, Abi>, Abi>,
@@ -244,6 +246,10 @@ pub(in crate::engine) fn reserve_session<
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table here and in
     // the lend is made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid(plan.head_bytes()) };
+    let own = <Abi::Places as wz_capi_port::AbiPlaces>::own(
+        &laid,
+        Session::<L, C, Abi>::ABI_PLACES_AT.cells,
+    );
     // The links' one wake, in the place the plan laid out for it, lent before the session's waits
     // are taken: the waits, the session's wake made of them and every waiter on the links park on
     // it, and the image holds it. A plan laid out for links that make no wake lays no place, and
@@ -343,6 +349,7 @@ pub(in crate::engine) fn reserve_session<
             feature = "declarations-synced-event"
         ))]
         watches,
+        own,
         arena,
         claim,
         state,
@@ -386,6 +393,7 @@ pub(in crate::engine) fn lend_session<
             feature = "declarations-synced-event"
         ))]
         watches,
+        own,
         arena,
         claim,
         state,
@@ -431,10 +439,10 @@ pub(in crate::engine) fn lend_session<
     // handed out.
     unsafe {
         addr_of_mut!((*core).holds.places).write(<Abi::Places as wz_capi_port::AbiPlaces>::laid(
+            own,
             &laid,
             wz_capi_port::PlacesAt {
                 record: Session::<L, C, Abi>::ABI_PLACES_AT.record,
-                opened: Session::<L, C, Abi>::ABI_PLACES_AT.cells,
                 kept: plan.places().kept_places_at(),
             },
             counts.kinds,
@@ -706,6 +714,7 @@ pub(in crate::engine) fn lend_session<
     let watchers = unsafe { StatePlaces::faces(region_places, limits) };
     Lent {
         claim,
+        own,
         places,
         #[cfg(any(feature = "listen", feature = "group"))]
         faces,

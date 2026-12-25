@@ -1074,6 +1074,13 @@ pub struct CoopConfig {
     /// Always `None` in a build without `sample-verdict`, whose [`SessionSampleJudge`] has no
     /// value.
     pub sample_judge: Option<SessionSampleJudge>,
+    /// The table that gives a node, by its zid, a slot of links besides the slot its face is
+    /// numbered by, `None` for none: a set naming that slot reaches that node's face alone, on
+    /// whichever port its link came in and whichever end dialled, each face named as it comes up.
+    /// Judged with the config against the slots the session numbers its own links by
+    /// ([`OpenError::PeerSlots`]). Always `None` in a build without `link-sets`, whose
+    /// [`SessionPeerSlots`] has no value.
+    pub peer_slots: Option<SessionPeerSlots>,
     /// What the session counts beside its links' counters (zenoh's `stats`), `None` for nothing
     /// more: the keys each link counts payloads under (`stats/filters`), installed on each link
     /// as it is made, before it carries anything, and whether the session keeps the registry of
@@ -1141,6 +1148,13 @@ impl DialFrom {
             Self::LookedUp(_) => true,
         }
     }
+}
+
+/// The rows of the table of peers a session of `config` names its links by, none for one that
+/// states none.
+#[cfg(feature = "link-sets")]
+pub(crate) fn peer_rows(config: &CoopConfig) -> &'static [PeerSlotRow] {
+    config.peer_slots.map_or(&[], |slots| slots.0)
 }
 
 /// The rows of endpoints to dial a session of `config` holds: those its config lists, or, for one
@@ -1925,6 +1939,18 @@ pub use crate::scout_answer::ScoutAnswerAsk;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScoutAnswerAsk {}
 
+/// What [`CoopConfig::peer_slots`] holds: the rows, the program's, which stay readable and
+/// unchanged while the session stands (`link-sets`).
+#[cfg(feature = "link-sets")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionPeerSlots(pub &'static [PeerSlotRow]);
+
+/// What [`CoopConfig::peer_slots`] holds in a build without `link-sets`: no session names a peer's
+/// links, so the type has no value and the field is `None`.
+#[cfg(not(feature = "link-sets"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPeerSlots {}
+
 /// What [`CoopConfig::sample_judge`] holds: the judge a session asks once for each sample it
 /// receives (`sample-verdict`).
 #[cfg(feature = "sample-verdict")]
@@ -2520,6 +2546,11 @@ pub(crate) fn admit_config(
     if config.namespace.is_some() && key_ids.holds_dictionary() {
         return Err(OpenError::NamespaceKeyIds);
     }
+    #[cfg(feature = "link-sets")]
+    judge_peer_slots(peer_rows(config), |slot| {
+        link_sets::numbered_by_session(slot, dial_rows(config), config.listen.count, config.groups)
+    })
+    .map_err(OpenError::PeerSlots)?;
     #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
     admit_carrier(config)?;
     #[cfg(all(
@@ -2643,7 +2674,7 @@ pub enum OpenError {
     /// whose group would carry its keys outside the namespace.
     #[cfg(feature = "routing-namespace")]
     GroupNamespace,
-    /// A table of peers ([`Session::name_peers`]) that gives a node a slot the session numbers a
+    /// A table of peers ([`CoopConfig::peer_slots`]) that gives a node a slot the session numbers a
     /// link of its own by, or names one node twice: the slot would name two kinds of link.
     #[cfg(feature = "link-sets")]
     PeerSlots(PeerSlotError),
@@ -8224,12 +8255,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// ([`Session::hold_key_set`]); written once, so a gate that borrows it never sees it move.
     #[cfg(feature = "key-set-closed")]
     key_set: Option<KeyCatalogue<'static>>,
-    /// The table that gives a node, by its zid, a slot besides the one its face is numbered by
-    /// ([`Session::name_peers`]): none until the ABI hands one, read as each face comes up.
-    #[cfg(feature = "link-sets")]
-    peer_slots: &'static [PeerSlotRow],
-    /// The slots `peer_slots` gives, one bit each (`link_sets::table_of`): what a rule reads an
-    /// entity's set against, made once as the table is handed rather than at each declaration.
+    /// The slots the config's table of peers gives ([`CoopConfig::peer_slots`]), one bit each
+    /// (`link_sets::table_of`): what a rule reads an entity's set against, made once as the session
+    /// is rather than at each declaration.
     #[cfg(feature = "entity-link-rules")]
     peer_table: u64,
     /// The aggregates the session declares its subscribers and publishers under, which the ABI
@@ -14758,7 +14786,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 _ => link_sets::face_link(&place.row),
             };
-            let named = link_sets::named_by_peer(own, self.engine.peer_slots, peer.as_deref());
+            let named =
+                link_sets::named_by_peer(own, peer_rows(&self.engine.config), peer.as_deref());
             link_sets::set_face_link(&mut place.row, named);
         }
         // The link is now one the session's sends go through: what was planned over the links
@@ -14976,6 +15005,23 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     of: core::marker::PhantomData<EngineTypesOf<L, C, Abi>>,
 }
 
+/// The places of an ABI's that are the session's own ([`AbiPlaces::own`]).
+type OwnPlaces<Abi> = <<Abi as EngineCallbacks>::Places as AbiPlaces>::Own;
+
+/// An engine assembled with its links held back ([`Session::assemble_at`]), and the ABI's places of
+/// the session's own: what the ABI keeps there it reaches from here, with no hold of the session's
+/// lock and nothing to claim, while it holds the engine.
+pub struct Assembled<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks = wz_capi_port::PortCallbacks,
+> {
+    /// The engine, its one holder.
+    pub engine: EngineHold<Session<L, C, Abi>>,
+    /// The places, which stand while the engine is held.
+    pub own: <Abi::Places as AbiPlaces>::Own,
+}
+
 /// The engine's types the parts are made for, named as a function's answer: the parts own none
 /// of them.
 type EngineTypesOf<L, C, Abi> = fn() -> (L, C, Abi);
@@ -15103,8 +15149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         crate::arena::ROOMS_AT.past(link_rooms_bytes::<L>());
 
     /// Where every plan of this engine lays out the ABI's records, past the runtime's span, and
-    /// the links and the places of those tables the open writes, first in the body, which no row
-    /// before them reaches. The others' lie where the plan says (`PlaceRows::kept_places_at`).
+    /// the ABI's places of the session's own, which the open writes, first in the body, which no row
+    /// before them reaches. The others lie where the plan says (`PlaceRows::kept_places_at`).
     pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::CellsAt =
         wz_session_core::bounded::CellsAt {
             record: Self::RUNTIME_AT.past(Self::RUNTIME_BYTES),
@@ -15404,6 +15450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key_ids,
             storage,
         )
+        .map(|assembled| assembled.engine)
     }
 
     /// [`Self::assemble`] of the links `links` makes where the engine keeps them, once the
@@ -15416,7 +15463,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// anything else can reach it, so that telling takes no lock.
     ///
     /// The input is read where the caller made it, never moved to the assembly: what of it the
-    /// session keeps goes from there to the engine's place in one copy.
+    /// session keeps goes from there to the engine's place in one copy. Answered beside the engine
+    /// are the ABI's places of the session's own ([`Assembled`]).
     #[inline(always)]
     pub fn assemble_at<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
@@ -15426,7 +15474,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
-    ) -> Result<EngineHold<Self>, OpenError> {
+    ) -> Result<Assembled<L, C, Abi>, OpenError> {
         Self::assemble_by(links, clock, entropy, input, policy, key_ids, storage)
     }
 
@@ -15441,7 +15489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
-    ) -> Result<EngineHold<Self>, OpenError> {
+    ) -> Result<Assembled<L, C, Abi>, OpenError> {
         let OpenStorage { memory, plan } = storage;
         match plan {
             PlanFrom::Regions { regions, at } => {
@@ -15477,7 +15525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
-    ) -> Result<EngineHold<Self>, OpenError> {
+    ) -> Result<Assembled<L, C, Abi>, OpenError> {
         let OpenStorage { memory, plan } = storage;
         let asked = Self::laid_from(&input, links.shape(), policy);
         match plan.region_from(&asked) {
@@ -15510,7 +15558,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         walk: OpenWalk<'_>,
-    ) -> Result<EngineHold<Self>, OpenError> {
+    ) -> Result<Assembled<L, C, Abi>, OpenError> {
         let limits = input.limits;
         let counts = CountedRows::of(LaidLimits::of(limits));
         let mut laid_out = core::mem::MaybeUninit::uninit();
@@ -15534,7 +15582,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         ground: impl OpenGround,
-    ) -> Result<EngineHold<Self>, OpenError> {
+    ) -> Result<Assembled<L, C, Abi>, OpenError> {
         let memory = ground.memory();
         // Read where the caller holds it to the end: the config and the statements are moved once,
         // from there to the engine's place, and an open refused before that drops them there.
@@ -15572,6 +15620,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The judge is asked with no lock held, so the engine keeps it apart from the config.
         #[cfg(feature = "sample-verdict")]
         let sample_judge = config.sample_judge.take();
+        #[cfg(feature = "entity-link-rules")]
+        let peer_table = link_sets::table_of(peer_rows(config));
         // The width of the pool the session's faces go to, which the process's runtime variable
         // names once for the process.
         #[cfg(wz_owners)]
@@ -15759,6 +15809,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the open makes of its image, written where the engine keeps it.
         let open::Lent {
             claim,
+            own,
             beside,
             places,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -16140,10 +16191,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.policy).write(SettingsRoom::keep_policy(settings_at, policy));
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).engine.key_set).write(None);
-            #[cfg(feature = "link-sets")]
-            addr_of_mut!((*at).engine.peer_slots).write(&[]);
             #[cfg(feature = "entity-link-rules")]
-            left_empty(addr_of_mut!((*at).engine.peer_table));
+            addr_of_mut!((*at).engine.peer_table).write(peer_table);
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             left_empty(addr_of_mut!((*at).engine.released));
@@ -16300,8 +16349,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         policy: _,
                         #[cfg(feature = "key-set-closed")]
                             key_set: _,
-                        #[cfg(feature = "link-sets")]
-                            peer_slots: _,
                         #[cfg(feature = "entity-link-rules")]
                             peer_table: _,
                         #[cfg(feature = "open-plan")]
@@ -16386,7 +16433,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     },
             } = core;
         };
-        Ok(Self::engine_of(
+        let engine = Self::engine_of(
             claim,
             core_at,
             room,
@@ -16422,7 +16469,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 paths,
                 of: core::marker::PhantomData,
             },
-        ))
+        );
+        Ok(Assembled { engine, own })
     }
 
     /// The engine at the place the open claimed for it (`claim`): the place it lent it in the
@@ -27675,33 +27723,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .gossip
             .as_ref()
             .map(gossip::SessionGossip::counts)
-    }
-
-    /// Give each node `rows` names by its zid the slot of its row, besides the slot its face is
-    /// numbered by (`FaceLink::with_peer`): a set naming that slot reaches that node's face alone,
-    /// on whichever port its link came in and whichever end dialled. Handed to an assembled engine
-    /// before its open, so each face is named as it comes up; the rows stay readable and unchanged
-    /// while the session stands. Refused, the table it held kept, for rows `judge_peer_slots`
-    /// refuses against the slots this session numbers its own links by; `Ok(false)` for a closed
-    /// session.
-    #[cfg(feature = "link-sets")]
-    pub fn name_peers(&self, rows: &'static [PeerSlotRow]) -> Result<bool, PeerSlotError> {
-        let Some(mut core) = self.live() else {
-            return Ok(false);
-        };
-        // A walk that looks its node up names the rows its look writes, which no row holds yet.
-        let dials = dial_rows(&core.0.engine.config);
-        let ports = core.0.engine.config.listen.count;
-        let groups = core.0.engine.config.groups;
-        judge_peer_slots(rows, |slot| {
-            link_sets::numbered_by_session(slot, dials, ports, groups)
-        })?;
-        core.0.engine.peer_slots = rows;
-        #[cfg(feature = "entity-link-rules")]
-        {
-            core.0.engine.peer_table = link_sets::table_of(rows);
-        }
-        Ok(true)
     }
 
     /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a

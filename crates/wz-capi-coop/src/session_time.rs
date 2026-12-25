@@ -19,7 +19,7 @@ use core::mem::MaybeUninit;
 
 use crate::arena::{OpenStorage, RegionSet};
 use crate::open_source::OpenInput;
-use crate::{ClockSource, CoopLinks, EngineHold, LinksAt, OpenError, OpenKeyIds, Session};
+use crate::{Assembled, ClockSource, CoopLinks, LinksAt, OpenError, OpenKeyIds, Session};
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::session_drive::LinksShape;
 use wz_runtime_coop::session_runtime::LinksEntropy;
@@ -271,7 +271,7 @@ where
         policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
-    ) -> Result<EngineHold<Self>, OpenError>
+    ) -> Result<Assembled<L, SessionClock<H>, Abi>, OpenError>
     where
         M: MakeLinks<SessionClock<H>, Links = L>,
         M::Parts: LinksOf<L>,

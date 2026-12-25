@@ -2546,7 +2546,7 @@ impl WriteFilter {
     fn stamp(
         engine: &crate::session::EngineHold,
     ) -> Result<wz_session_core::sample::TimestampHint, ZResult> {
-        let value = crate::session_value::SessionValue::of(engine).ok_or(Z_ERR_GENERIC)?;
+        let value = crate::session_value::SessionValue::of(engine);
         let mut ts = z_timestamp_t {
             valid: false,
             id: crate::zid::z_id_t::empty(),

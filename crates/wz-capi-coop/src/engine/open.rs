@@ -125,6 +125,8 @@ pub(in crate::engine) struct Lent<
 > {
     /// The engine's place: written in part, the open writes the rest around the parts in place.
     pub(in crate::engine) claim: SharedClaim<Session<L, C, Abi>>,
+    /// The ABI's places of the session's own ([`Assembled::own`]).
+    pub(in crate::engine) own: OwnPlaces<Abi>,
     /// What was lent beside the engine's place.
     pub(in crate::engine) beside: LentBeside,
     /// What the open fills or keeps.
