@@ -1681,10 +1681,6 @@ impl crate::ordered_fold::OrderedFold for ExchangeFold {
         alloc::vec![&mut self.spaces]
     }
 
-    fn key_ids(&self) -> Option<&KeyexprSpaces> {
-        Some(&self.spaces)
-    }
-
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             table,

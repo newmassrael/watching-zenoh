@@ -11904,7 +11904,7 @@ layer_c1bm_cargo_test_pico_failfast() {
         if [[ -n "$suite" ]]; then
             wz_test_args wz-capi-pico "$suite"
             _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
-                --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+                --features "${link_features[i]},object-pool,time-base" "${WZ_TEST_ARGS[@]}" --quiet
         else
             _runci_leg "listen-${links[i]}" -- _c1bm_no_suite "${links[i]}"
         fi
@@ -14340,7 +14340,7 @@ layer_c1co_pico_client_dials_a_listener() {
         --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step T4
-    # of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file as
+    # of L6, `crates/wz-capi-pico/tests/system/files/tls_coop_roundtrip.rs`, every test of the file as
     # `wz_test_args` selects them): a listener presents a chain and a dial that trusts it opens a
     # session that carries a put each way, by the inline keys and by the path keys whose files the
     # library's host layer reads; a dial that trusts another certificate, or names an empty roots
@@ -14353,7 +14353,7 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_leg tls-os-host -- _runci_guarded_test "C1co tls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
+        --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool,time-base" \
         "${WZ_TEST_ARGS[@]}"
     # The same tests over the other secure channel the cooperative engine takes on a host, rustls
     # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
@@ -14362,19 +14362,18 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_leg tls-rustls-os-host -- _runci_guarded_test "C1co tls rustls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool" \
+        --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool,time-base" \
         "${WZ_TEST_ARGS[@]}"
     # The same listener tells the node's event log when it ends a connection without a stream
-    # (`crates/wz-capi-pico/tests/tls_handshake_drop_event.rs`): a client that is not speaking TLS
+    # (`crates/wz-capi-pico/tests/system/tls_handshake_drop_event.rs`): a client that is not speaking TLS
     # is dropped and a library event, source 0xFF01, follows with the channel's own code, and a
     # client that connects and says nothing is dropped as a stall with the code 0. With the
     # telling left out of the listener's accept the connection is still dropped and the first
     # test fails for want of the event (measured).
-    wz_test_args wz-capi-pico tls_handshake_drop_event
     _runci_leg tls-handshake-drop-event -- _runci_guarded_test "C1co tls handshake drop event" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "tls-mbedtls,peer,multi-thread,link-udp,event-ring" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "tls-mbedtls,peer,multi-thread,link-udp,event-ring,time-base" \
+        --test wz_capi_pico_tls_handshake_drop_event
     # The memory the TLS library starts on, which starts once for a process, so each door that says
     # whose it is has a test of its own: the memory a program places (`tls_memory_door`) and the
     # memory it provides (`memory_provider_tls_door`).

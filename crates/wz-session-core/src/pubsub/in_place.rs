@@ -152,10 +152,7 @@ fn sample_of<'s, E>(
     #[cfg(feature = "pubsub-source-info")]
     let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
     #[cfg(not(feature = "pubsub-source-info"))]
-    let source_info: Option<crate::sample::SourceRef<'s>> = {
-        let _ = body.source_info;
-        None
-    };
+    let source_info: Option<crate::sample::SourceRef<'s>> = None;
     // The self-echo rule of `dispatch_push`, on the same fields: a
     // wire-arrived sample whose source names this session is not fired.
     if let (Some(own), Some(info)) = (own, source_info) {
