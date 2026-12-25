@@ -2280,6 +2280,50 @@ mod routed_queries {
         });
     }
 
+    /// A session that goes with a query the router handed still kept by the program lets go of it
+    /// and of its router: the query's Final is sent as the router goes, and the send takes the
+    /// asking face's place, which waits under nothing of the session. Turned red by a router let
+    /// go of under the mark of the session's lock (`Session::dropping` in the `Drop` of
+    /// `Session`), which a debug build refuses.
+    #[test]
+    fn a_routing_session_goes_with_a_routed_query_the_program_keeps() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            let session = EngineHold::downgrade(hub.holder());
+            let answering = session.clone();
+            hub.declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, row, _queryable| {
+                        let engine = answering.upgrade().expect("the session answers its query");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            sim.turns_to_rest();
+            let (_replies, _ended) = asking(&b, ASKED);
+            sim.turns_until("the hub's keep", || kept.lock().unwrap().is_some());
+            drop(hub);
+            assert!(
+                session.upgrade().is_none(),
+                "the kept query holds no session"
+            );
+        });
+    }
+
     /// What the program runs after the answer to a query the router handed runs with the release
     /// that has the router send its Final, not while the program keeps it. The CONTROL is the get
     /// that asked, which ends. Turned red by a routed query's release that runs nothing
