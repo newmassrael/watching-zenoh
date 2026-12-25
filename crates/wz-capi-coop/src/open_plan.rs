@@ -1604,7 +1604,7 @@ mod tests {
     /// engine's open waits for, and a client's, dialled in the order stated. Turned red by an open
     /// that waits for each endpoint because one is tried once (`dials_behind`), by an order that
     /// keeps the one behind first or takes a row's material to another (`tried_once_first`), or by a
-    /// window that waits for no try (`StartWindow::of`).
+    /// window that waits for no try, or for more than an open's timeout each (`StartWindow::of`).
     #[cfg(feature = "listen")]
     #[test]
     fn a_peers_open_tries_once_first_and_connects_the_others_behind_it() {
@@ -1634,6 +1634,11 @@ mod tests {
             let window = crate::start_window::StartWindow::of(&plan);
             let (once, behind) = window.rows();
             let rows = (once.to_vec(), behind.to_vec());
+            assert_eq!(
+                window.tries(),
+                plan.dial.open_timeout * u32::try_from(once.len()).expect("a short list"),
+                "each try has the one timeout of an open"
+            );
             let texts = plan.connect.to_vec();
             let open = PlannedOpen::of(plan, choices()).expect("a plan this engine opens");
             (texts, rows, open.config.persistence.connect)

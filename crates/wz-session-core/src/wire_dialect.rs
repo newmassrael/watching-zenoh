@@ -67,6 +67,17 @@ impl WireDialect {
     pub const fn tells_peers_of_a_close(self) -> bool {
         matches!(self, Self::Zenoh)
     }
+
+    /// Whether the time an open of an endpoint is given counts from its dial, the handshake having
+    /// what the dial left of it. zenoh bounds the link and its handshake by the one timeout
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `tokio::time::timeout(self.config.unicast.open_timeout, async {`); zenoh-pico counts its
+    /// timeout from the link, which its handshake begins on
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_CONNECT_TIMEOUT);`).
+    pub const fn open_counts_from_the_dial(self) -> bool {
+        matches!(self, Self::Zenoh)
+    }
 }
 
 #[cfg(test)]
@@ -116,5 +127,13 @@ mod tests {
         assert!(WireDialect::Zenoh.asks_each_new_link(true));
         assert!(!WireDialect::Pico.asks_each_new_link(false));
         assert!(WireDialect::Pico.asks_each_new_link(true));
+    }
+
+    /// zenoh's open counts its time from the dial and zenoh-pico's from the link. Turned red by
+    /// the two answers swapped, or one dialect's answer given for both.
+    #[test]
+    fn only_zenohs_open_counts_its_time_from_the_dial() {
+        assert!(WireDialect::Zenoh.open_counts_from_the_dial());
+        assert!(!WireDialect::Pico.open_counts_from_the_dial());
     }
 }

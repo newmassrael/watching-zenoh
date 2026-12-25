@@ -3491,6 +3491,7 @@ pub(super) mod test_faces {
     ))]
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1_000,
+        open_counts_from_dial: false,
         redial_ms: None,
         dial_look_ms: 10,
         accept_timeout_ms: 1_000,

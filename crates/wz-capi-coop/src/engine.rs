@@ -9138,6 +9138,7 @@ fn groups_up<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallba
 fn link_times(config: &CoopConfig) -> LinkTimes {
     LinkTimes {
         open_timeout_ms: config.open_timeout_ms,
+        open_counts_from_dial: config.wire_dialect.open_counts_from_the_dial(),
         redial_ms: config.redial_ms,
         dial_look_ms: DIAL_LOOK_MS,
         accept_timeout_ms: config.timeouts.accepting_inactivity_ms,

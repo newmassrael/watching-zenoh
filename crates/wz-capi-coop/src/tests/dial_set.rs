@@ -832,6 +832,28 @@ fn a_list_of_endpoints_that_state_no_first_wait_is_dialled_once_and_its_open_fai
     }
 }
 
+/// An open of an endpoint whose connection comes late and whose peer never answers the handshake
+/// is given up at the open's one timeout from the dial, as zenoh's is, by a peer and by a client.
+/// The CONTROL is an endpoint that never connects, given up then too. Turned red by a session of
+/// zenoh's dialect whose handshake is timed from the link (`link_times`).
+#[cfg(feature = "link-times")]
+#[test]
+fn an_open_whose_link_comes_late_is_given_up_at_its_one_timeout() {
+    for lists in Lists::EACH.iter().copied() {
+        for met in [DialPlan::MadeAfter(30), DialPlan::Unanswered] {
+            let sim = Sim::new(0x5eed_d1ae);
+            let dials = Dials::new();
+            dials.plan(met);
+            let began = sim.clock().now_us();
+            let opened = lists.open(&sim, vec![format!("udp/{SECOND_AT}{NO_WAIT}")], &dials);
+            assert!(opened.is_err(), "{lists:?}, {met:?}");
+            let ms = (sim.clock().now_us() - began) / 1_000;
+            assert_eq!(ms, 50, "{lists:?}, {met:?}");
+            assert_eq!(dials.count(), 1, "{lists:?}, {met:?}");
+        }
+    }
+}
+
 /// A port that states no first wait is listened on once whatever the ports beside it wait, as
 /// zenoh binds it: refused, it has no next try under a retry without end. The CONTROL waits. Turned
 /// red by a retry the ports of a list share (`OpenPersistence::listen_next`).
