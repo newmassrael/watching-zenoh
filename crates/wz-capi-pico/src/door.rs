@@ -419,6 +419,15 @@ unsafe fn declare_with(
         // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
         // block every closure shares.
         unsafe { crate::abi::closure_drop(callback.cast()) };
+        if let Declare::Entity(EntityFacts {
+            encoding_at: Some(at),
+            ..
+        }) = &row.declare
+        {
+            // SAFETY: the caller's: a filter's options hold their moved encoding where its facts
+            // say.
+            drop(unsafe { moved_encoding(options, usize::from(*at)) });
+        }
         return Z_ERR_NULL;
     }
     match &row.declare {
