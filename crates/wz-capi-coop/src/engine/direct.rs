@@ -9815,8 +9815,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The dial role's place knows its reader before its first parts come, as a row made
         // after the open does (`Self::make_row`): no program's call reaches it before the open. A
         // session that dials nothing has no such place, its first left to the first face that
-        // comes.
-        let mut held = self.direct.get(0).map(|face| {
+        // comes: a walk ends short of it, and its page stays untouched.
+        let mut held = self.direct.slots().next().flatten().map(|face| {
             #[cfg(wz_place_waits)]
             face.site.know_reader(self.link_reader(0));
             (face, face.hold_slot())
