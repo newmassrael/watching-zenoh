@@ -1295,10 +1295,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// The links a face is told the declaration `row` names on, `None` for a row no face is told: a
+    /// write filter that asks the peers nothing (`WriteFilterRow::told_links`, which the walk of
+    /// the rows a face is told asks too, [`Self::next_declared`]).
+    fn told_links(&self, row: DeclaredRow) -> Option<RowLinks> {
+        match row.table {
+            DeclaredTable::Interests => row
+                .handle::<super::kind::WriteFilter>()
+                .and_then(|handle| self.kept_write_filter(handle))?
+                .told_links(),
+            _ => Some(self.links_of(row)),
+        }
+    }
+
+    /// What the declaration `row` names tells a face whose link is `link`, in the caller's form of
+    /// it and as `telling` says ([`Self::declared_as`]): what the walk of the rows a face is told
+    /// ([`Self::next_declared`]) says of the row, `None` where it passes the row over. A face is
+    /// held as told no row this answers `None` for, since such a row owes no retraction as it goes.
+    #[inline(always)]
+    pub fn told_as<'t, X: OwedAs<'t>>(
+        &'t self,
+        row: DeclaredRow,
+        link: FaceLink,
+        telling: Telling,
+    ) -> Option<X> {
+        self.told_links(row)
+            .filter(|links| links.admits(link))
+            .and_then(|_| self.declared_as(row, telling))
+    }
+
     /// Whether a face whose link is `link` is told the declaration `row` names: its links admit the
     /// face, and an entity's takes what a peer sends.
     pub fn tells(&self, row: DeclaredRow, link: FaceLink) -> bool {
-        self.links_of(row).admits(link)
+        self.told_links(row).is_some_and(|links| links.admits(link))
             && self
                 .entity_row(row)
                 .is_none_or(|found| found.stated.origin.get().allows_remote())
@@ -1510,9 +1539,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let mut at = from.saturating_sub(FILTERS);
                 let (handle, row) = self.kept_write_filters()?.next_from(&mut at)?;
                 *from = FILTERS.saturating_add(at);
-                // A filter that holds no Interest asks the groups alone, which are no face's.
-                if !row.asks_peers()
-                    || !reaches(row.links())
+                if !row.told_links().is_some_and(&reaches)
                     || !wanted(ToldTable::Filters, handle.erase())
                 {
                     continue;

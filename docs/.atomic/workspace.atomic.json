@@ -16042,6 +16042,50 @@
         "The action has not run under bx yet: a machine that holds none of the crates a lock pins downloads them there",
         "oracles/Cargo.lock, tools/wz-verify/Cargo.lock and the root's read no manifest from elsewhere and are left to the merge driver"
       ]
+    },
+    "Round 7496": {
+      "decision_summary": "A face is held as told only what it was told. In a build with groups, from 50cb40bbcc9 on, a write filter that asks its peers nothing was held as told by every face the moment it was declared, because its row still asks the groups by its id. No retraction is owed for such a filter, so its slot stayed taken until the link ended, and a session that declared and undeclared publishers of this kind ran out of filter rows after 33 of them. Whether a row tells a face anything is now one question of the tables, asked by the walk of what a face is owed and by the telling of a declaration as it is made alike.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables.rs, session_tables/told.rs: the links a face is told a row on are answered in one place, None for a filter that asks the peers nothing; the walk of the owed rows and a row told as it is made both read it",
+        "crates/wz-capi-coop/src/engine/replay.rs: the telling of a declaration as it is made reads its rows by that answer and keeps no test of the links of its own",
+        "crates/wz-capi-coop/src/tests/entity_tables.rs: more filters that ask nothing than the table has rows are declared and undeclared one after another over one link",
+        "crates/wz-session-core/src/session_tables/told/tests.rs: each row told as it is made says what the walk hands of it, and nothing where the walk passes the row over"
+      ],
+      "verification_bullets": [
+        "The new test of filters declared and undeclared one after another, in the many-thread form with groups and the telling as it stood before: refused as full at the 33rd of 133; with the fix it passes",
+        "cargo test by name on 7127b20cb95, whose product code is the tip's, none failed: wz-capi-coop many-thread lent-send form with link losses in detail, gossip and groups ran 586; one-thread form with the ledger ran 311",
+        "cargo test by name on the tip 6c75db66a8e, none failed: wz-session-core session_tables:: ran 318; session_tables::told:: in the lent-send form ran 34",
+        "cargo clippy --all-targets with warnings denied, exit 0: wz-capi-coop default and all features, wz-session-core default and all features",
+        "In the one-lock form with groups 488 passed and five group tests failed on a face's place taken under neither lock; the same five fail on 50cb40bbcc9 without this change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Introduced at 50cb40bbcc9, where a declaration began to be told as it is made; the walk of what a face is owed had passed such a filter over, and the telling did not. A build without groups never held such a filter as told.",
+        "The instruction counts read at DRX-13 hold the leak's own cost; the declaring session is measured again on this landing before anything more is paid back there.",
+        "The size of the images was not measured for this fix.",
+        "Five group tests take a face's place under neither lock in the one-lock form; they have no owner yet."
+      ]
+    },
+    "Round 7497": {
+      "decision_summary": "The promises the 64 tests of the tokio engine in wz-zenoh held are paired with tests of the cooperative engine before that engine is deleted: 30 are written anew (a router with its peers and clients in the simulated world, region peers met on groups of their own on the host loopback), 25 had a twin, 8 go with the engine they judged (its refusals, its key tables, a measurement), and one waits for the callback-wait item.",
+      "changes_bullets": [
+        "crates/wz-zenoh/src/api/session/coop_engine/tests/routers.rs is new: 19 tests of a router of the cooperative engine and the nodes about it.",
+        "crates/wz-zenoh/tests/system/files/scouting.rs: region peers on groups of their own hold each other and the peers of the group.",
+        "crates/wz-zenoh/src/api/session/advanced_host/tests.rs: the router-session test runs on either engine.",
+        "crates/wz-zenoh/src/api/session.rs: the group token test is deleted for its two halves (the group-met hold in scouting.rs, the token told over a hold).",
+        "docs/zenoh-logic-as-sce-kinds/files.md places the new test file."
+      ],
+      "verification_bullets": [
+        "Each new test and each twin was seen red under a defect made for it, on branches thrown away. On the merged tip the 19 router tests and the token twin passed in the leg form (20 passed, 0 failed) and the router-session test passed with advanced-host on the default engine (1 passed). Clippy of zenoh passed in the leg form and in the default form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The deletion of the tokio engine of wz-zenoh itself follows once its blocking items land."
+      ]
     }
   },
   "inventory_entries": {

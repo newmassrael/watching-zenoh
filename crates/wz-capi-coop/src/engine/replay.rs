@@ -1291,13 +1291,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let next = from.saturating_add(1);
             let read: &super::CoopTables<Abi> = tables;
-            let said = |row: DeclaredRow| {
-                read.links_of(row)
-                    .admits(link)
-                    .then(|| read.declared_as::<Delta<'_>>(row, Telling::AsMade))
-                    .flatten()
-            };
-            // A row its links keep from this face, or one its operation took back, tells nothing.
+            let said = |row: DeclaredRow| read.told_as::<Delta<'_>>(row, link, Telling::AsMade);
+            // A row that tells this face nothing is no row it is held as told.
             let Some(change) = said(row) else {
                 from = next;
                 continue;
