@@ -1413,8 +1413,7 @@ run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
-# xtask, and the pinned `sce-codegen` and codec generator `codec-gen`, each of those two built once
-# per machine for the SCE pin and kept in the oracle store). The landing queue derives it on every
+# xtask, over the products of the two actions below it). The landing queue derives it on every
 # candidate that changes what it reads, so a commit carries the sources alone and two branches never
 # meet in a generated file; one that does carry `out/**` and meets another's is settled by deriving
 # it again. A branch that wants the new code before that, to build against it, runs
@@ -1447,6 +1446,8 @@ inputs = [
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
+    "products/codec-gen",
+    "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
@@ -1462,6 +1463,71 @@ inputs = [
 ]
 outputs = ["out/**"]
 cache = true
+memory = { floor_mb = 2048, want_mb = 2048 }
+
+# THE TWO GENERATORS regen-codegen runs, each a product made once in the fleet for its inputs and laid
+# at products/<name> of the copy ("The products" in scripts/lib/sce-codegen-oracle.sh). Built inside
+# that run, once per machine and one after the other, they were 5 to 10 minutes of a landing after a
+# move of the SCE pin, and the memory their compile peaks at (12.6 GB) was reserved by every
+# regeneration, which itself peaks at 1.05 GB. Neither depends on the other, so bx runs them side by
+# side. A build that links the host's C library is not byte-reproducible across copies, so one traced
+# run is kept, as `wz-verify`'s is.
+#
+# `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
+# libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
+# list of documents, is not among them.
+[actions.sce-codegen]
+run = "bash scripts/build-sce.sh --product products/sce-codegen"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "rust-toolchain.toml",
+    "scripts/build-sce.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+]
+products = ["products/sce-codegen"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 14336, want_mb = 14336 }
+
+[actions.codec-gen]
+run = "bash scripts/build-codec-gen.sh --product products/codec-gen"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "Cargo.toml",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-codegen-build/src/**",
+    "crates/wz-session-core/src/keyexpr_canon/pass.rs",
+    "crates/wz-switchboard-codegen/**",
+    "crates/wz-switchboard-schema/**",
+    "rust-toolchain.toml",
+    "scripts/build-codec-gen.sh",
+    "scripts/build-sce.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+    "xtask/Cargo.lock",
+    "xtask/Cargo.toml",
+    "xtask/src/bin/codec_gen.rs",
+    "xtask/src/codec_set.rs",
+    "xtask/src/forge.rs",
+    "xtask/src/lib.rs",
+]
+products = ["products/codec-gen"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 14336, want_mb = 14336 }
 
 # THE FEATURE MODELS the state machines are gated by (sources/features/, scripts/lib/sce_feature_model.py):
 # each is a function of its crate's `[features]`, so a commit that adds a feature carries the manifest
