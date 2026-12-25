@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What the zenoh-c ABI allocates after a session opens is counted per operation family, and the families at 0 are held there: sending a sample, deleting, and the readers of what is already there. The sessions run in the simulated world, whose one thread is charged for both ends and for nothing else; only the links, whose reader and writer are the host's, are read over the host. A payload the program makes is counted by its own family, so a put reads what sending costs. A family is judged by the window that allocated least, since a round that allocates does so in every window and what a session grows once does not. The families above 0 are registered as one debt, whose first line is the payload.
+'''
+changes = '''
+- crates/wz-capi-c/src/heap_after_open.rs reads each family over two sessions of the simulated world, one thread stepping both, and holds the zero ones; its wide reading is an ignored test. crates/wz-capi-c/tests/system/heap_over_links.rs reads a put over each link of the host, on port 0, with a task and a scout, in an executable of its own, since it counts the whole process. crates/wz-host-test-support/src/heap_count.rs is the one counting allocator and reader of both. docs/rounds/pending/zenoh-c-heap-after-open.inventory.toml registers debt-zenoh-c-abi-heap-after-open with the figures and the order of payment. The test of a late signal in crates/wz-capi-c/src/sync.rs reads the later condvar after the signalling thread has ended. docs/upstream-parity.md lists a scout number past its option as a departure.
+'''
+verification = '''
+- The held families read 0 in the simulated world and over tcp, udp, ws, a unix socket and a multicast group; one allocation added to the put door turned both tests red. Every family of the simulated world reads the same in each of its five windows. Removing the key check of the signal turns the mended condvar test red, and it passes with the check. Clippy of wz-capi-c is clean at its defaults, in the form of the simulated world and in a narrow one without its default features, and of wz-host-test-support. The static gates and the four ported ones pass. No product code changes beside the condvar fix.
+'''
+carry = '''
+- None.
+'''

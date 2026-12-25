@@ -167,6 +167,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/get.rs` | S8 | |
 | `crates/wz-capi-c/src/group.rs` | S8 | |
 | `crates/wz-capi-c/src/handlers.rs` | S8 | |
+| `crates/wz-capi-c/src/heap_after_open.rs` | excluded: test | What the sessions of the simulated world allocate after they open, by operation family; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-c/src/identity.rs` | S8 | |
 | `crates/wz-capi-c/src/keyexpr.rs` | S8 | |
 | `crates/wz-capi-c/src/layout.rs` | S8 | |
