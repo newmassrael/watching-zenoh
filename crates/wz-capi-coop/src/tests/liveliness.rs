@@ -890,7 +890,7 @@ fn a_history_is_handed_by_one_walk_of_the_one_hand_out_before_a_live_token() {
 /// read, and one it has yet to read; every neighbour that stays is told once, too.
 ///
 /// Turned red by a history that reads the face that took the place it stands at, or a place after
-/// it, whatever its number (`KnownTokens::before`), which tells the new token twice, and by one
+/// it, whatever its number (`HistoryCursor::before`), which tells the new token twice, and by one
 /// that begins again at the first place where the face it stood at is gone, which tells the others
 /// twice.
 #[cfg(all(

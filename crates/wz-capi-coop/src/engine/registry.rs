@@ -1279,16 +1279,15 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         standing(self).any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
     }
 
-    // Out of line, as `each` is: a declaration of a history subscriber would inline the walk.
     #[cfg(feature = "liveliness")]
-    #[inline(never)]
     fn next_before(&self, from: usize, before: FaceId) -> Option<(usize, &FaceRow)> {
-        (from..self.places()).find_map(|at| {
-            let place = self.get(at).filter(|place| !place.told.departed())?;
-            // The dial role's face keeps its number, above every other's, across its links.
-            let stood = place.id < before || place.id == DIAL_FACE;
-            stood.then_some((at, &*place.row))
-        })
+        let mut places = Standing {
+            held: self.held_places_from(from),
+        };
+        // The dial role's face keeps its number, above every other's, across its links.
+        places
+            .find(|(_, place)| place.id < before || place.id == DIAL_FACE)
+            .map(|(at, place)| (at, &*place.row))
     }
 
     #[cfg(feature = "liveliness")]
@@ -1488,15 +1487,29 @@ impl HeldFace {
 /// Where a walk of the tokens the session knows stands ([`next_known_token`]): the place of the face
 /// whose peer's tokens it reads now, and the last token read of them.
 #[cfg(feature = "liveliness")]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(wz_own_snapshot, derive(PartialEq, Eq))]
 pub(super) struct HistoryCursor {
+    /// The number the first face to come up since the reader stood was given: the tokens of that
+    /// face's peer, and of each after it, reach the reader as news, so its walk reads none of them.
+    before: FaceId,
     place: usize,
     after: Option<u64>,
 }
 
 #[cfg(feature = "liveliness")]
 impl HistoryCursor {
+    /// A walk of the faces numbered `before`, before its first token: past every face's number for
+    /// a reader told no news, a walk made in one hold, and a snapshot's, which is owed the tokens of
+    /// the faces that stood as it was asked and no other's.
+    pub(super) const fn new(before: FaceId) -> Self {
+        Self {
+            before,
+            place: 0,
+            after: None,
+        }
+    }
+
     /// The id of the token the walk read last, `0` before its first.
     pub(super) fn token_id(&self) -> u64 {
         self.after.unwrap_or(0)
@@ -1517,13 +1530,10 @@ pub(super) struct KnownWalk {
 
 #[cfg(feature = "liveliness")]
 impl KnownWalk {
-    /// The walk before its first token.
-    pub(super) const fn new() -> Self {
+    /// The walk of the faces numbered `before` ([`HistoryCursor::new`]), before its first token.
+    pub(super) const fn new(before: FaceId) -> Self {
         Self {
-            at: HistoryCursor {
-                place: 0,
-                after: None,
-            },
+            at: HistoryCursor::new(before),
             key: wz_session_core::bounded::PlacedText::new(),
         }
     }
@@ -3349,11 +3359,6 @@ pub(super) struct KnownTokens<'a> {
     pub(super) pattern: &'a str,
     /// The links whose faces' tokens are read.
     pub(super) links: wz_session_core::link_restriction::RowLinks,
-    /// The number the first face to come up since the reader stood was given: the tokens of that
-    /// face's peer, and of each after it, reach the reader as news, so its walk reads none of them.
-    /// Past every face's for a reader told no news: a walk made in one hold, and a snapshot's, which
-    /// is owed the tokens of the faces that stood as it was asked and no other's.
-    pub(super) before: FaceId,
     /// The places of the faces whose tokens alone are read; every face's for none.
     #[cfg(feature = "liveliness-get")]
     pub(super) places: Option<&'a LinkLegs>,
@@ -3372,7 +3377,6 @@ impl<'a> KnownTokens<'a> {
         Self {
             pattern,
             links,
-            before: FaceId::MAX,
             #[cfg(feature = "liveliness-get")]
             places: None,
             #[cfg(feature = "liveliness-to-self")]
@@ -3388,7 +3392,7 @@ impl<'a> KnownTokens<'a> {
 /// [`OWN_TOKENS`] as no face's. `None` once every one is read, the cursor left at the last. Each
 /// place is passed once however many holds the walk is made in: the face read last is read on from
 /// its last token, and one that went down is passed over. A place names a face for the whole walk, as
-/// a face that takes one left since is numbered past `known`'s. The one read of the tokens the
+/// a face that takes one left since is numbered past the cursor's. The one read of the tokens the
 /// session knows, as zenoh hands a history and answers a snapshot from the tokens it holds
 /// (`zenoh/src/api/session.rs` @ `.remote_tokens`, `zenoh/src/net/routing/dispatcher/interests.rs`
 /// @ `let other_token_matches = hats`).
@@ -3402,7 +3406,7 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
 ) -> Option<&'a str> {
     let last = *cursor;
     let mut from = last.place;
-    while let Some((place, set)) = faces.next_before(from, known.before) {
+    while let Some((place, set)) = faces.next_before(from, last.before) {
         from = place.saturating_add(1);
         #[cfg(feature = "liveliness-get")]
         {
@@ -3416,10 +3420,8 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         }
         let after = last.after.filter(|_| place == last.place);
         if let Some((token, key)) = set.peer.tokens().next_known_token(known.pattern, after) {
-            *cursor = HistoryCursor {
-                place,
-                after: Some(token),
-            };
+            cursor.place = place;
+            cursor.after = Some(token);
             return Some(key);
         }
     }
@@ -3433,10 +3435,8 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
             .filter(|&(id, _)| after.is_none_or(|after| id > after))
             .min_by_key(|&(id, _)| id);
         return own.map(|(token, key)| {
-            *cursor = HistoryCursor {
-                place: OWN_TOKENS,
-                after: Some(token),
-            };
+            cursor.place = OWN_TOKENS;
+            cursor.after = Some(token);
             key
         });
     }
@@ -3460,7 +3460,7 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
         pattern: key,
         ..known
     };
-    let mut cursor = HistoryCursor::default();
+    let mut cursor = HistoryCursor::new(at.before);
     while let Some(held) = next_known_token(app, faces, on_key, &mut cursor) {
         if held == key {
             return cursor == at;

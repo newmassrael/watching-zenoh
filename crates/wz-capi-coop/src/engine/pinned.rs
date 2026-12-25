@@ -121,7 +121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut known: Vec<(u64, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut cursor = registry::HistoryCursor::default();
+        let mut cursor = registry::HistoryCursor::new(registry::FaceId::MAX);
         while let Some(key) = registry::next_known_token(&self.app, &self.faces, reads, &mut cursor)
         {
             if seen.insert(key) {
@@ -222,7 +222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// more; a row whose last call one of these was is let go of as that call ends.
     ///
     /// `before` is the number the first face to come up since the subscriber was declared takes, whose
-    /// peer's tokens it hears as news (`KnownTokens::before`).
+    /// peer's tokens it hears as news (`registry::HistoryCursor::new`).
     ///
     /// `known` is the history of a session told of keys (`EngineState::known_keys`), read as the
     /// subscriber was declared; none has each pin read the tokens as they are then.
@@ -269,10 +269,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         };
         let step = |walk: &mut registry::KnownWalk| {
-            let reads = KnownTokens {
-                before: history.before,
-                ..KnownTokens::of_faces(row.key().as_str(), row.links())
-            };
+            let reads = KnownTokens::of_faces(row.key().as_str(), row.links());
             walk.step(&core.app, &core.faces, reads)
         };
         #[cfg(not(feature = "liveliness-to-self"))]
@@ -745,7 +742,6 @@ pub(super) enum GetHand<'w, 'r, Abi: EngineCallbacks> {
 #[cfg(feature = "liveliness")]
 pub(super) struct HistoryWalk {
     handle: LivelinessSubscriberHandle,
-    before: registry::FaceId,
     walk: registry::KnownWalk,
     /// The keys a session told of keys owes its subscriber, those not handed yet.
     #[cfg(feature = "liveliness-to-self")]
@@ -759,8 +755,7 @@ impl HistoryWalk {
     fn new(handle: LivelinessSubscriberHandle, before: registry::FaceId) -> Self {
         Self {
             handle,
-            before,
-            walk: registry::KnownWalk::new(),
+            walk: registry::KnownWalk::new(before),
             #[cfg(feature = "liveliness-to-self")]
             known: None,
         }
