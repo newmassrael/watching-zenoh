@@ -2397,6 +2397,9 @@ wz-session-core = { path = ".", default-features = false, features = ["transport
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }
+# The host's mutex, which a build with the model checker (`model`) makes the checker's: a lock of
+# `std` is one no search sees.
+wz-host-sync = { path = "../wz-host-sync" }
 # The door a test's memory commits through, which records what it was asked
 # (`late_commit::recorded`), for the tests of the tables committed late.
 wz-heap = { path = "../wz-heap", default-features = false, features = ["test-doors"] }
