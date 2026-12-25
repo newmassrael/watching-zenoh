@@ -121,12 +121,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::{Outside, LOCATION};
 use wz_corpus::{py, Corpus, SourceFile, Tracer};
 
-use crate::counts::{OfFile, Parts};
+use crate::counts::Parts;
 use crate::gate::{
     prog, Context, Found, Gate, Moved, Origin, Reads, Report, Tallies, Tally, NO_BASE,
 };
@@ -1920,7 +1920,7 @@ pub fn rootless_candidates(files: &[Cited], own_dirs: &HashSet<String>) -> BTree
 const REWRITE: &str = "write the citation as `path` @ `needle`, the path with its root";
 
 /// What one file holds that a count of a tree is made of, whatever else the tree holds.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Own {
     /// How many citations have no anchor, by [`FORMS`].
     forms: [usize; FORMS.len()],
@@ -1967,34 +1967,6 @@ impl Own {
             tokens: named(&ANY_TOKEN, &GONE_CITE.blank(&file.text)),
             dirs: rooted_dirs(file),
         }
-    }
-}
-
-impl OfFile for Own {
-    fn kept(&self) -> Value {
-        json!([self.forms, self.basenames, self.tokens, self.dirs])
-    }
-
-    fn told(kept: &Value) -> Option<Own> {
-        let [forms, basenames, tokens, dirs] = kept.as_array()?.as_slice() else {
-            return None;
-        };
-        let number = |value: &Value| usize::try_from(value.as_u64()?).ok();
-        let numbers = |of: &Value| {
-            let of = of.as_object()?.iter();
-            of.map(|(name, n)| Some((name.clone(), number(n)?)))
-                .collect::<Option<_>>()
-        };
-        let forms: Option<Vec<usize>> = forms.as_array()?.iter().map(number).collect();
-        let dirs = dirs.as_array()?.iter();
-        Some(Own {
-            forms: forms?.try_into().ok()?,
-            basenames: numbers(basenames)?,
-            tokens: numbers(tokens)?,
-            dirs: dirs
-                .map(|dir| dir.as_str().map(String::from))
-                .collect::<Option<_>>()?,
-        })
     }
 }
 
@@ -3110,7 +3082,10 @@ impl Gate for UpstreamCitationAnchor {
         let listed = listing(tree);
         let names = file_names(&listed);
         let files = unskipped(listed);
-        let of = |rel: &str, bytes: &[u8]| Cited::of_bytes(rel, bytes).map(|file| Own::of(&file));
+        let of = |file: &SourceFile| {
+            let cited = Cited::of_bytes(file.path(), file.bytes().ok()?)?;
+            Some(Own::of(&cited))
+        };
         let own = parts.of_files(tree, &files, of);
         Some(Ok(tree_tallies(&own, &own_directory_names(&files), &names)))
     }
@@ -4891,15 +4866,10 @@ mod tests {
             "{own:?}"
         );
         // Red when a part of it is not kept, or is read back as another.
-        assert_eq!(Own::told(&own.kept()), Some(own));
-        // Red when a record of another shape is read as a file that holds nothing.
-        for bad in [
-            json!([]),
-            json!([[0], {}, {}, []]),
-            json!([[0, 0, 0, 0, 0, 0], {"a": "1"}, {}, []]),
-        ] {
-            assert_eq!(Own::told(&bad), None, "{bad}");
-        }
+        let kept = serde_json::to_string(&own).unwrap();
+        assert_eq!(serde_json::from_str::<Own>(&kept).ok(), Some(own));
+        // Red when a record that lacks a part is read as a file that holds none of it.
+        assert!(serde_json::from_str::<Own>(r#"{"forms":[0,0,0,0,0,0]}"#).is_err());
     }
 
     /// Each count over `files` that is not zero, with what holds it.
