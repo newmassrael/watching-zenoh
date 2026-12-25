@@ -388,13 +388,15 @@ pub(super) enum OnFull {
 pub(super) type PlanPlace = UnsafeCell<MaybeUninit<Plan>>;
 /// The places of a room's plans, which the engine's open hands the room's maker.
 pub(super) type PlanRows = TableRows<PlanPlace, { caps::PLAN_SLOTS }>;
+/// The table of a room's plans, whose rows bound the slots a session states.
+type PlanTable = EngineTable<PlanPlace, { caps::PLAN_SLOTS }>;
 
 /// The session's plans, one slot each, and the one wait object of the session's writers: what a
 /// writer whose face's turn has not come, or an operation that found no slot free, waits on.
 pub(super) struct PlanRoom {
     /// Each written as an operation takes its slot ([`Self::take`]) and read by that slot's holder
     /// alone, so the open writes none and a slot no operation took yet holds no page.
-    plans: EngineTable<PlanPlace, { caps::PLAN_SLOTS }>,
+    plans: PlanTable,
     /// One bit for each slot of the session's own value, set while it is free.
     free: AtomicU64,
     /// How often a ticket advanced or a slot came free while a writer waited, under its lock: a
@@ -422,7 +424,7 @@ impl PlanRoom {
     /// without being dropped. The room is not moved from `at` until it is dropped there.
     pub(super) unsafe fn init_at(at: NonNull<Self>, places: PlanRows, slots: usize) {
         let at = at.as_ptr();
-        let slots = slots.clamp(1, caps::PLAN_SLOTS);
+        let slots = slots.clamp(1, PlanTable::ROWS);
         let free = (0..slots).fold(0u64, |free, slot| free | (1 << slot));
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once; a slot's place counts as held with its

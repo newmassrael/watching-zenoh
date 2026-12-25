@@ -20,6 +20,7 @@ use quinn_proto::{
 };
 use rustls::pki_types::CertificateDer;
 use wz_host_sync::{Mutex, MutexGuard};
+use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::stream_link::NAMES_PEERS_BY_CERTIFICATE;
 use wz_runtime_coop::stream_link::{
@@ -571,6 +572,8 @@ struct Wire {
     /// that came or ended its handshake, or input of a connection taken in a call other than that
     /// connection's read, or a connection such a call ended.
     woke: bool,
+    /// The right to read the endpoint's socket, under this state's lock with the packets it reads.
+    right: ReadRight<'static>,
 }
 
 /// Send what `transmit` wrote at the front of `buf`: a datagram, or several of one size.
@@ -601,6 +604,9 @@ impl Wire {
             tx: Vec::new(),
             waker: None,
             woke: false,
+            // SAFETY: each endpoint is made for the one socket it is kept beside, which its owner
+            // hands over by value and which `Self::drive` alone reads.
+            right: unsafe { ReadRight::of_one_socket() },
         }
     }
 
@@ -614,7 +620,7 @@ impl Wire {
     ) {
         // A receive that fails says nothing of one connection: the next drive reads on. A datagram
         // longer than the buffer is no packet quinn could read whole, and none of it is handed in.
-        while let Ok(Some(got)) = socket.try_recv(&mut self.rx) {
+        while let Ok(Some(got)) = socket.try_recv_by(self.right.lend(), &mut self.rx) {
             if !got.cut {
                 self.receive(socket, now, got.from, got.len);
             }
@@ -997,7 +1003,11 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
         (true, took)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, QuicError> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, QuicError> {
         let Some((read, ended, state)) = self.reading(|conn| {
             let (read, ended) = conn.read(buf);
             if read == 0 {

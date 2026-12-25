@@ -39,6 +39,8 @@ use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer, TextRoom};
 use wz_session_core::json5_rows::{after_element, next_element, open_list, read_whole};
 use wz_session_core::json5_rows::{after_member, open_object, Refused};
 #[cfg(feature = "listen-set")]
+use wz_session_core::limits::SessionLimits;
+#[cfg(feature = "listen-set")]
 use wz_session_core::listen_shares::{ListenShare, ListenShares};
 use wz_session_core::policy_document::EXT_MEMBER;
 
@@ -893,8 +895,13 @@ impl<'t> DocumentKeys<'t> {
                     2 => {
                         accept_pending = u16::try_from(read_whole(lex)?)
                             .ok()
+                            // The document is read before its session states a limit: an entry is
+                            // held to what a session of nothing stated admits.
                             .filter(|&most| {
-                                most != 0 && usize::from(most) <= caps::MAX_ACCEPT_PENDING
+                                most != 0
+                                    && SessionLimits::BUILD
+                                        .max_accept_pending()
+                                        .admits(usize::from(most))
                             })
                             .ok_or(Refused)?;
                     }

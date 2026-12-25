@@ -104,7 +104,7 @@ fn a_device_dials_a_router_that_pins_its_certificate_and_each_names_the_others_k
     let router = RouterIdentity::generate();
     let served = network.serve(router_config(&router, device.certificate_der()));
 
-    let stream = dial(&network, device)
+    let mut stream = dial(&network, device)
         .dial(at(served.port))
         .expect("the channel opens");
     assert_eq!(
@@ -154,7 +154,7 @@ fn a_router_that_pins_another_certificate_refuses_the_device() {
     // TLS 1.3 completes the client's handshake once it has sent its Finished, and the router's
     // verdict on the client's certificate follows it: the dial returns before the refusal can
     // reach the device, which finds it at its first read. No data ever comes.
-    let stream = dial(&network, device)
+    let mut stream = dial(&network, device)
         .dial(at(served.port))
         .expect("the client's half of the handshake completes");
     let mut buf = [0u8; 16];

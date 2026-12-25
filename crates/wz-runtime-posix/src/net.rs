@@ -1386,11 +1386,19 @@ impl DatagramSocket for PosixUdpSocket {
         }
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+    fn recv_waiting_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, PosixNetError> {
         self.receive(buf, 0)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, PosixNetError> {
         self.receive(buf, libc::MSG_DONTWAIT)
     }
 

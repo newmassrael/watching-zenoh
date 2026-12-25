@@ -187,7 +187,11 @@ impl<F: Fifo> StreamSocket for PipeStream<F> {
         self.write.wait_writable(timeout_us)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, F::Error> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, F::Error> {
         self.read.try_read(buf)
     }
 
@@ -998,6 +1002,9 @@ mod tests {
         locked: RefCell<BTreeSet<String>>,
         suffixes: RefCell<VecDeque<u32>>,
         now_us: Cell<u64>,
+        /// Whether every read of a read end fails, and how many did.
+        unreadable: Cell<bool>,
+        failed_reads: Cell<usize>,
     }
 
     #[derive(Clone, Default)]
@@ -1027,6 +1034,12 @@ mod tests {
         }
 
         fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
+            if let Some((_, host)) = &self.reads {
+                if host.unreadable.get() {
+                    host.failed_reads.set(host.failed_reads.get() + 1);
+                    return Err(());
+                }
+            }
             let mut queue = self.queue.borrow_mut();
             if queue.is_empty() {
                 return Ok(None);
@@ -1259,8 +1272,76 @@ mod tests {
         const { assert!(!<PipeStream<TestFifo> as StreamSocket>::CLOSE_WITH_UNREAD_RESETS) };
     }
 
-    /// A path no listener holds is refused, and so is a second listener on a held one. Turned red
-    /// by a dial that opens a request FIFO nobody reads, or a listener that shares a path.
+    /// Two dials of one listener each get a pair of their own, the second drawn past the suffix the
+    /// first holds, and what each sends arrives on the listener's link over its own pair. Turned
+    /// red by a dial that gives up at a held suffix, or a listener that takes one invitation and
+    /// not the next.
+    #[test]
+    fn two_dials_of_one_listener_each_get_a_pair_of_their_own() {
+        let open = TestOpen::default();
+        open.0.suffixes.borrow_mut().extend([7, 7, 9]);
+        let links = links(&open);
+        let listener = links.open_listener(pipe("/tmp/p")).expect("a listener");
+        let mut dials = [(); 2].map(|()| links.begin_initiator(pipe("/tmp/p")).expect("a dial"));
+        for dial in &mut dials {
+            assert!(dial.poll().is_none(), "the listener has not confirmed");
+        }
+        let made = dials.map(|mut dial| {
+            let accepted = listener.accepted().expect("a sound listener");
+            assert!(accepted.is_none(), "the dial has not confirmed");
+            let Some(Ok(dialled)) = dial.poll() else {
+                panic!("the listener's confirmation makes the dial's link");
+            };
+            let accepted = listener
+                .accepted()
+                .expect("a sound listener")
+                .expect("the dial's confirmation makes the listener's link");
+            (dialled, accepted)
+        });
+        for ((dialled, accepted), (suffix, payload)) in
+            made.iter().zip([(7, &b"first"[..]), (9, &b"second"[..])])
+        {
+            assert_eq!(
+                dst(dialled),
+                Some(alloc::format!("unixpipe//tmp/p_uplink{suffix}"))
+            );
+            assert_eq!(
+                dst(accepted),
+                Some(alloc::format!("unixpipe//tmp/p_downlink{suffix}"))
+            );
+            assert_eq!(
+                dialled.sink().send_blocking(payload, Reliability::Reliable),
+                LinkSendOutcome::Sent
+            );
+            let mut got = Vec::new();
+            assert!(accepted
+                .pump()
+                .recv_with(&mut |batch| got.extend_from_slice(batch)));
+            assert_eq!(got, payload, "over the pair of {suffix}");
+        }
+    }
+
+    /// A request FIFO whose read fails ends its listener at that read: it answers the same way
+    /// every time, so a listener that read it again would never come back to its caller. Turned
+    /// red by a listener that reads a failure as nothing to read or as a bad invitation.
+    #[test]
+    fn a_request_fifo_that_cannot_be_read_ends_the_listener_at_the_first_read() {
+        let open = TestOpen::default();
+        let listener = links(&open)
+            .open_listener(pipe("/tmp/p"))
+            .expect("a listener");
+        assert!(
+            listener.accepted().is_ok(),
+            "CONTROL: a readable FIFO with no invitation"
+        );
+        open.0.unreadable.set(true);
+        assert!(listener.accepted().is_err(), "the listener is gone");
+        assert_eq!(open.0.failed_reads.get(), 1);
+    }
+
+    /// A path no listener holds is refused, and so is a second listener on a held one; a listener
+    /// makes its request FIFO alone, no other end of the path. Turned red by a dial that opens a
+    /// request FIFO nobody reads, or a listener that shares a path or makes a downlink nobody reads.
     #[test]
     fn no_listener_refuses_a_dial_and_one_listener_holds_a_path() {
         let open = TestOpen::default();
@@ -1270,6 +1351,10 @@ mod tests {
             Err(LinkOpenError::Refused)
         ));
         let _first = links.open_listener(pipe("/tmp/p")).expect("a listener");
+        assert!(
+            open.0.nodes.borrow().keys().eq(["/tmp/p_uplink"]),
+            "the request FIFO and no other"
+        );
         assert!(matches!(
             links.open_listener(pipe("/tmp/p")),
             Err(LinkOpenError::AddressInUse)

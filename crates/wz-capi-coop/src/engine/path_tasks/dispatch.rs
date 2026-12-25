@@ -22,7 +22,7 @@
 //! A path may bound its lane by events and callbacks besides bytes, and state what a full lane
 //! does (`dispatch_overload`): `block`, the default, holds the sample and the read waits as above;
 //! `reject` refuses it and `keep-latest` takes the newest queued sample out for it, each lost
-//! sample counted (`Session::dispatch_lost_at`), and the path's read never waits for the task.
+//! sample counted (`Session::dispatch_lost_of`), and the path's read never waits for the task.
 
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
@@ -177,12 +177,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// The samples the dispatch lane of the path the link in row `at` stands at lost since the
-    /// open (`DispatchHeld::lost`): `None` where its path asks no dispatch task. Read by the link
-    /// facts door alone.
+    /// The samples the dispatch lane of the path `path` lost since the open
+    /// (`DispatchHeld::lost`): `None` where it asks no dispatch task. Read by the link facts door
+    /// alone.
     #[cfg(feature = "link-facts")]
-    pub(crate) fn dispatch_lost_at(&self, at: usize) -> Option<u64> {
-        let path = self.paths.of_row(at)?;
+    pub(crate) fn dispatch_lost_of(&self, path: u8) -> Option<u64> {
         let task = self.paths.dispatch_of(path)?;
         let held = lock(&task.held);
         held.dispatch.as_ref().map(|lane| lane.lost())

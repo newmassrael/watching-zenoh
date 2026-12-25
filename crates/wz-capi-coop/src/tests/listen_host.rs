@@ -4920,7 +4920,8 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
 /// counted, the path's read never waits for the task, and once the callback returns the lane takes
 /// the next put again. Turned red by a lane admitted under `block` whatever the path states
 /// (`Session::dispatch_sample`), a lane bounded by the session's events rather than the path's
-/// (`DispatchHeld::of`), or a refusal left uncounted (`Session::dispatch_lost`).
+/// (`DispatchHeld::of`), a refusal left uncounted (`Session::dispatch_lost`), or a link's facts that
+/// read another place's path (`Session::face_link_facts_at`).
 #[cfg(all(feature = "link-dispatch", wz_owners))]
 #[test]
 fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_the_read() {
@@ -5009,6 +5010,13 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
         &[("listener", &listener)],
         || listener.dispatch_lost() == u64::from(PUTS),
     );
+    // The listener's one link, the first of its rows, whose face no dial's place is.
+    #[cfg(feature = "link-facts")]
+    {
+        let (_, _, facts) = listener.face_link_facts_at(0).expect("the client's link");
+        assert_eq!(facts.dispatch_lost, Some(u64::from(PUTS)));
+        assert!(listener.face_link_facts_at(1).is_none(), "CONTROL: one row");
+    }
     assert_eq!(
         listener.takes.dispatch_waits.load(Ordering::SeqCst),
         0,

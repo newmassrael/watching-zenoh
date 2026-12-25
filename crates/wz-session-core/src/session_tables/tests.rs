@@ -1890,9 +1890,10 @@ fn a_turn_of_the_count_of_moves_forgets_every_plan_and_plans_are_kept_again() {
 /// Where the build keeps no plan (`rx-key-plans` off), the tables read none for a key a peer's
 /// alias names, its count of moves never comes to a turn, and each message walks the rows, its key
 /// matched against each: the rows reached are the ones a plan would name, and no plan is compiled
-/// however often the key is named. The CONTROL is the rows each message reaches. Turned red by a
-/// plan read where none is kept (`LocalSubscribers::read_plan` answering one, or
-/// `SessionTables::walk_rows` reading one), or a count of moves kept where no plan is.
+/// however often the key is named. The CONTROL is the rows each message reaches, a wild one where
+/// the build reads its `*`. Turned red by a plan read where none is kept
+/// (`LocalSubscribers::read_plan` answering one, or `SessionTables::walk_rows` reading one), or a
+/// count of moves kept where no plan is.
 #[cfg(all(not(feature = "rx-key-plans"), not(feature = "key-set-closed")))]
 #[test]
 fn a_build_without_key_plans_reads_none_and_walks_the_rows() {
@@ -1908,11 +1909,16 @@ fn a_build_without_key_plans_reads_none_and_walks_the_rows() {
     );
     tables.plan_moves_at(u32::MAX);
     assert!(!tables.plans_turn_due(), "no count of moves is kept");
+    let met = if cfg!(feature = "keyexpr-wildcard-single") {
+        std::vec![1, 2]
+    } else {
+        std::vec![1]
+    };
     let start = compiles();
     for _ in 0..3 {
         assert_eq!(
             delivered_planned(&mut tables, "a/b", Some(&plan)),
-            std::vec![1, 2],
+            met,
             "CONTROL: the rows the key meets"
         );
     }
@@ -16627,7 +16633,13 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         own.row,
         "named on the wire by its own declaration"
     );
-    assert_eq!(reached(&tables, "demo/c/x", false), std::vec![8]);
+    // A build that reads no `**` names the row's key and matches nothing past it.
+    let met = if cfg!(feature = "keyexpr-wildcard-double") {
+        std::vec![8]
+    } else {
+        std::vec![]
+    };
+    assert_eq!(reached(&tables, "demo/c/x", false), met);
 }
 
 /// A declaration on a key the caller named moves the caller's declaration to the wire with its

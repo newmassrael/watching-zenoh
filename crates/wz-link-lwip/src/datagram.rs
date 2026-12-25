@@ -267,12 +267,20 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
     }
 
     // Never asked: the socket does not time out (`times_out`).
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, LwipDatagramError> {
+    fn recv_waiting_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, LwipDatagramError> {
         Ok(None)
     }
 
     // The lent datagram copied out, as much of it as `buf` holds, told cut when that is not all.
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, LwipDatagramError> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, LwipDatagramError> {
         let mut got = None;
         self.lend_recv(OnDatagram::new(&mut |datagram: &[u8], from: SocketAddr| {
             let taken = Received::copied(datagram.len(), buf.len(), from);
@@ -414,7 +422,7 @@ mod tests {
     fn a_datagram_longer_than_the_socket_is_counted_cut_and_read_by_nobody() {
         let (_gate, link) = lwip_test_link();
         let link: Link = Box::leak(Box::new(link));
-        let socket = LwipDatagram::bind(&net(link), at(7515)).expect("bind");
+        let mut socket = LwipDatagram::bind(&net(link), at(7515)).expect("bind");
         let wide: crate::LwipUdpSocket<{ SESSION_RX_SLOT_SIZE + 1 }, 2> =
             crate::test_bind::bind(link, 7516).expect("bind the wide socket");
         let to = crate::ipv4_addr_loopback();

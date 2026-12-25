@@ -175,7 +175,7 @@ pub fn cfg_test_spans(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     for (start, end) in test_cfg_attrs(text) {
         let brace = find_from(text, "{", end);
-        let semi = find_from(text, ";", end);
+        let semi = item_semicolon(bytes, end);
         if let Some(semi) = semi {
             if brace.is_none_or(|b| semi < b) {
                 spans.push((start, semi + 1));
@@ -202,6 +202,21 @@ pub fn cfg_test_spans(text: &str) -> Vec<(usize, usize)> {
         spans.push((start, j));
     }
     spans
+}
+
+/// The first `;` from `from` that ends an item: one between square brackets parts an array
+/// type's length from its element (`[u8; 4]`), and ends nothing.
+fn item_semicolon(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (at, byte) in bytes.iter().enumerate().skip(from) {
+        match byte {
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            b';' if depth <= 0 => return Some(at),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `text.find(needle, from)`.
@@ -817,6 +832,20 @@ mod tests {
     fn subsystem_spawn_gate_leaves_out_the_substrate_and_a_whole_file_test_module() {
         let corpus = real_shape();
         assert_eq!(production_sources(&corpus), ["crates/a/src/lib.rs"]);
+    }
+
+    /// A test's function that names an array type before its body is a test's to its closing
+    /// brace, and what follows it is not; an item with no body ends at its own semicolon. Turned
+    /// red by a span ended at the array's.
+    #[test]
+    fn an_array_type_in_a_test_items_signature_does_not_end_its_span() {
+        let item =
+            "#[cfg(test)]\nfn on(of: [u64; 2]) -> (u64, [bool; 2]) {\n    of.expect(\"x\")\n}";
+        let text = format!("{item}\nfn kept() {{}}\n");
+        assert_eq!(cfg_test_spans(&text), [(0, item.len() - 1)]);
+        let constant = "#[cfg(test)]\nconst ROWS: [u8; 2] = [0; 2];";
+        let text = format!("{constant}\nfn kept() {{}}\n");
+        assert_eq!(cfg_test_spans(&text), [(0, constant.len())]);
     }
 
     #[test]

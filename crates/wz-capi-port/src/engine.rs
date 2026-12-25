@@ -204,6 +204,18 @@ impl GetOf<'_> {
         }
     }
 
+    /// This get of the tokens asked on the link to `node` alone, or on every link for `None`. A
+    /// query keeps the node its own record names.
+    #[cfg(feature = "addressed-tokens")]
+    #[inline(always)]
+    #[must_use]
+    pub const fn tokens_asked_of(mut self, node: Option<SessionZid>) -> Self {
+        if let Self::Tokens { target_peer, .. } = &mut self {
+            *target_peer = node;
+        }
+        self
+    }
+
     /// The one node whose link a get of the tokens is asked on; `None` for one asked on every
     /// link, for a query, whose own record names its node, and in a build whose orders name none.
     #[inline(always)]
@@ -1077,7 +1089,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The session's own zid, zero-padded to 16 bytes: [`Self::session_zid`] in the form a
     /// C ABI's id holds, so the two cannot disagree.
     fn zid(&self) -> [u8; 16] {
-        self.session_zid().to_padded()
+        self.session_zid().into_padded()
     }
 
     /// The engine's own clock, in whole milliseconds since an epoch of its choosing: monotonic,
@@ -1152,11 +1164,20 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         })
     }
 
-    /// What the engine counts of its links as a whole, beside any one link's facts
-    /// ([`crate::SessionLinkCounts`]). The provided answer counts nothing, for an engine that
-    /// keeps none.
+    /// The session's links counted ([`crate::SessionLinkCounts`]), with no row read and no
+    /// callback; nothing is counted of a closed session. An engine that holds its faces counts them
+    /// in one hold, so the links it says are up were up at one moment. The provided answer, for an
+    /// engine that counts none of its own, counts what [`Self::face_link_facts_at`] says of each,
+    /// a link that comes up or goes down between two of which may be left out or counted twice.
     fn session_link_counts(&self) -> crate::SessionLinkCounts {
-        crate::SessionLinkCounts::default()
+        let mut counts = crate::SessionLinkCounts::default();
+        let mut at = 0;
+        while let Some((_, _, facts)) = self.face_link_facts_at(at) {
+            counts.count(&facts, 1);
+            // No engine holds a row at `usize::MAX`, so the walk ends there.
+            at = at.saturating_add(1);
+        }
+        counts
     }
 
     /// What the session counted since its open, with no callback ([`crate::SessionCounts`]),

@@ -4664,6 +4664,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rcgen",
+ "socket2",
  "tempfile",
  "wz-abi-stamp",
  "wz-app-frame",
@@ -4677,7 +4678,6 @@ dependencies = [
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-file",
- "wz-host-net",
  "wz-host-sync",
  "wz-host-test-support",
  "wz-node-time",
@@ -5160,7 +5160,6 @@ dependencies = [
  "rcgen",
  "rustls",
  "socket2",
- "wz-test-panics",
 ]
 
 [[package]]
@@ -5834,6 +5833,9 @@ dependencies = [
 [[package]]
 name = "wz-test-panics"
 version = "0.1.0"
+dependencies = [
+ "wz-host-test-support",
+]
 
 [[package]]
 name = "wz-tls-mbedtls"
