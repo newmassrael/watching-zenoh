@@ -972,20 +972,24 @@ pub(crate) use chain::ChainAdmission;
 #[cfg(all(
     feature = "codec-frame",
     any(
-        all(feature = "codec-response-final", feature = "rx-response"),
-        feature = "rx-control"
-    ),
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
         feature = "session-unicast",
-        wz_group_frames
+        all(
+            any(
+                all(feature = "codec-response-final", feature = "rx-response"),
+                feature = "rx-control"
+            ),
+            any(
+                all(
+                    test,
+                    feature = "alloc",
+                    any(
+                        all(feature = "codec-push", feature = "rx-push"),
+                        feature = "rx-control"
+                    )
+                ),
+                wz_group_frames
+            )
+        )
     )
 ))]
 pub(crate) use chain::ReadHook;

@@ -7,9 +7,9 @@
 //! Which entries a chain admits is its document's (`<sce:admission-set>` and `<sce:known>`,
 //! docs/size/steps/codec-parity.md section 11.4): the read judges each entry before it shows it
 //! here, by the set of rules this hook names, and the cursor holds the one it refused: a network
-//! message and a Frame's head by the admission the build's rules are, as a type
-//! ([`ChainAdmission::read`]), and the messages a dispatch or a scouting rule reads by a set on the
-//! cursor ([`ChainAdmission::judged`]). What the hook holds of the rule is the values a codec
+//! and a transport message by the admission the build's rules are, as a type
+//! ([`ChainAdmission::judged`]), and a scouting message by a set on the cursor
+//! ([`ChainAdmission::judged_by_set`]). What the hook holds of the rule is the values a codec
 //! cannot state ([`ChainAdmission::refuses`]).
 
 use super::{ChainRules, ExtAdmission, ExtCarrier, ScoutingExtRule};
@@ -22,7 +22,7 @@ use sce_forge_runtime::codec::{
 use sce_forge_runtime::codec::{ByDocument, JudgedBy};
 use wz_codecs::ext_entry::ExtEntryView;
 
-/// The hook a read by [`ChainAdmission::read`] is handed. A build whose rules are the documents'
+/// The hook a read by [`ChainAdmission::judged`] is handed. A build whose rules are the documents'
 /// alone names them as a type, so each chain is read straight, in place where its codec is hot; a
 /// build that holds C33's rules besides chooses the set as a session opens, so its reads are the
 /// walker's, by the hook the other reads of the build show.
@@ -190,11 +190,47 @@ impl<'a> ChainAdmission<'a> {
     }
 
     /// What `read` reads from `cursor`, shown this hook, with the entries of every chain it
-    /// reaches judged by the set this hook's rules choose, and the entry that set refused kept
-    /// here for [`Self::named`]. The cursor's admission is the read's alone: it holds its own
-    /// after it.
+    /// reaches judged by the build's admission named as a type ([`ReadHook`]), and the entry that
+    /// admission refused kept here for [`Self::named`]. The cursor's admission is the read's alone:
+    /// it holds its own after it. Not for a scouting message, whose rule is another set
+    /// ([`Self::judged_by_set`]).
     #[inline(always)]
     pub(crate) fn judged<T, E>(
+        &mut self,
+        cursor: &mut SceCursor<'a>,
+        read: impl FnOnce(&mut SceCursor<'a>, &mut ReadHook<'_, 'a>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        #[cfg(not(feature = "ext-body-rules"))]
+        {
+            let read = cursor.judged_by(ByDocument, self, read);
+            if read.is_err() {
+                self.keep_refused(cursor);
+            }
+            read
+        }
+        #[cfg(feature = "ext-body-rules")]
+        self.judged_by_set(cursor, read)
+    }
+
+    /// [`Self::judged`] by the set this hook's rules choose, a value the cursor carries: a scouting
+    /// message's read, whose unknown mandatory entries its window's rule refuses or reads past, and
+    /// every read of a build that holds C33's rules besides the documents'.
+    #[inline(always)]
+    #[cfg_attr(
+        not(any(
+            test,
+            feature = "ext-body-rules",
+            all(
+                feature = "scouting-active",
+                feature = "alloc",
+                feature = "codec-scout",
+                feature = "codec-hello",
+                target_has_atomic = "ptr"
+            )
+        )),
+        allow(dead_code)
+    )]
+    pub(crate) fn judged_by_set<T, E>(
         &mut self,
         cursor: &mut SceCursor<'a>,
         read: impl FnOnce(&mut SceCursor<'a>, &mut Self) -> Result<T, E>,
@@ -208,8 +244,7 @@ impl<'a> ChainAdmission<'a> {
     }
 
     /// What `read` reads of the one frame at `cursor`, shown this hook, with the entries of every
-    /// chain it reaches judged as [`Self::judged`] judges them, by the build's admission named as a
-    /// type ([`ReadHook`]). Not for a scouting message, whose rule is another set.
+    /// chain it reaches judged as [`Self::judged`] judges them.
     #[inline(always)]
     #[cfg_attr(
         not(any(
@@ -232,7 +267,7 @@ impl<'a> ChainAdmission<'a> {
             read
         }
         #[cfg(feature = "ext-body-rules")]
-        self.judged(cursor, |cursor, hook| {
+        self.judged_by_set(cursor, |cursor, hook| {
             cursor.read_frame(|reader| read(reader, hook))
         })
     }
@@ -570,7 +605,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
 }
 
 /// The hook as the generated read shows it a chain's entries, judged by the set of rules the
-/// read's cursor names ([`ChainAdmission::judged`]). These impls are the one place the hook names the codec runtime's
+/// read names ([`ChainAdmission::judged`]). These impls are the one place the hook names the codec runtime's
 /// trait.
 impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a> {
     #[inline(always)]
@@ -787,18 +822,25 @@ mod tests {
                 for &rules in every_rules() {
                     let mut hook = ChainAdmission::new(rules, $own);
                     let mut view = View::default();
-                    let read = hook.judged(&mut SceCursor::new(&wire), |cursor, hook| {
+                    let read = hook.judged_by_set(&mut SceCursor::new(&wire), |cursor, hook| {
                         View::decode_with(cursor, &mut view, hook)
                     });
-                    // The read by the build's admission is the same read.
-                    let mut named = ChainAdmission::new(rules, $own);
-                    let by_type = named.read(&mut SceCursor::new(&wire), |reader, hook| {
+                    // The reads by the build's admission, of a frame and of a cursor, are the same
+                    // read.
+                    let mut one = ChainAdmission::new(rules, $own);
+                    let of_frame = one.read(&mut SceCursor::new(&wire), |reader, hook| {
                         View::read_with(reader, hook)
                     });
-                    assert_eq!(by_type.as_ref().err(), read.as_ref().err(), "{wire:02x?}");
-                    assert_eq!(named.verdict(), hook.verdict(), "{rules:?} {wire:02x?}");
-                    if let Ok(by_type) = &by_type {
-                        assert_eq!(by_type, &view, "{rules:?} {wire:02x?}");
+                    let mut other = ChainAdmission::new(rules, $own);
+                    let of_cursor = other.judged(&mut SceCursor::new(&wire), |cursor, hook| {
+                        cursor.read_frame(|reader| View::read_with(reader, hook))
+                    });
+                    for (named, by_type) in [(one, of_frame), (other, of_cursor)] {
+                        assert_eq!(by_type.as_ref().err(), read.as_ref().err(), "{wire:02x?}");
+                        assert_eq!(named.verdict(), hook.verdict(), "{rules:?} {wire:02x?}");
+                        if let Ok(by_type) = &by_type {
+                            assert_eq!(by_type, &view, "{rules:?} {wire:02x?}");
+                        }
                     }
                     let Ok($seen) = &seen else {
                         assert!(read.is_err(), "{rules:?} {wire:02x?}");
@@ -1009,7 +1051,7 @@ mod tests {
             ] {
                 let mut hook = ChainAdmission::scouting(rules, rule, mid);
                 let mut view = ScoutingHelloView::default();
-                let read = hook.judged(&mut SceCursor::new(&wire), |cursor, hook| {
+                let read = hook.judged_by_set(&mut SceCursor::new(&wire), |cursor, hook| {
                     ScoutingHelloView::decode_with(cursor, &mut view, hook)
                 });
                 assert_eq!(read.is_ok(), taken, "{rules:?} {rule:?}");
