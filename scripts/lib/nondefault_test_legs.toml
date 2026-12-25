@@ -7999,13 +7999,13 @@
 # A vsock locator is its own kind, its widest text written whole (`vsock`).
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole|"
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35 vsock" = ""
-
-# A build that places no socket (`link-socket-place` off) reads nothing of an endpoint's place.
-"wz-runtime-coop:socket_place::tests:::1ed0b3c0" = "wz-runtime-coop|hook|socket_place::tests::|"
-"wz-runtime-coop:socket_place::tests:::1ed0b3c0 quic" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d" = "wz-runtime-coop|hook|socket_place::tests::|"
 "wz-runtime-coop:socket_place::tests:::2356639d link-socket-place" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d quic" = ""
+
+# A build that places no socket (`link-socket-place` off) reads nothing of an endpoint's place.
+"wz-runtime-coop:socket_place::unplaced_tests:::1ed0b3c0" = "wz-runtime-coop|hook|socket_place::unplaced_tests::|"
+"wz-runtime-coop:socket_place::unplaced_tests:::1ed0b3c0 quic" = ""
 
 # The high-water mark of the task table on the slot profile (`pool-monitor`): the most cells held
 # at once, which a build without the feature reports as unknown. The slot profile's row above,

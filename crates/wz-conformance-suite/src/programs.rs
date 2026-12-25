@@ -6,8 +6,8 @@
 //! A test system starts an upper tester as a program, and reads where it is from what [`build`]
 //! prints and from nowhere else. That is a line for each upper tester of `upper-testers.toml`, in
 //! the file's order, of three columns with a tab between them: its id, the implementation under
-//! test it is above, and the absolute path of its program. An upper tester that was not built has
-//! its line too: `not built: ` and the reason stand in the place of the path.
+//! test it is above, and the absolute path of its program. An upper tester that has no program has
+//! its line too: [`NO_PROGRAM`] and the reason stand in the place of the path.
 //!
 //! Programs of other repositories read these lines, so a column is added after the last one and
 //! none is changed, moved or taken away.
@@ -51,6 +51,9 @@ impl Program {
     }
 }
 
+/// What stands before the reason in the line of an upper tester that has no program.
+pub const NO_PROGRAM: &str = "not built: ";
+
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}\t{}\t", self.id, self.implementation)?;
@@ -58,7 +61,7 @@ impl fmt::Display for Program {
             Ok(place) => write!(f, "{}", place.display()),
             Err(why) => {
                 let why: Vec<&str> = why.split_whitespace().collect();
-                write!(f, "not built: {}", why.join(" "))
+                write!(f, "{NO_PROGRAM}{}", why.join(" "))
             }
         }
     }
