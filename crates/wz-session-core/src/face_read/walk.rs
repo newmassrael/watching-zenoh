@@ -533,17 +533,16 @@ fn run_rx<R: FaceRx, H: EventSink>(
         if (due | !took | turned) && rx.serve(now_ms, hand) {
             return Walked::Ended;
         }
-        if !took {
-            return Walked::Done;
-        }
-        // The unit is the last of its walk: the run stands at its bound.
-        if !settled | turned {
+        // The take was the last of its walk: the run stands at its bound.
+        if !took | !settled | turned {
             run = R::RUN;
         }
     }
     while rx.holds_input() {
         if run >= R::RUN || !hand.reads_on() {
-            return Walked::Held;
+            // A walk that took nothing leaves none to read at once ([`Walked::Done`]). Told here
+            // rather than before the ask, a way out for which the serve above would be copied.
+            return if took { Walked::Held } else { Walked::Done };
         }
         let units = rx.take_held(now_ms, R::RUN.saturating_sub(run), hand);
         hand_left(rx, hand);
@@ -1538,15 +1537,14 @@ mod tests {
         }
     }
 
-    /// A walk asks its link what it holds once after each take that brought something, and its end
-    /// is the last answer: none left, or more held behind the run's bound, a hand that reads no
-    /// further, or a unit of a handshake. A take that brought nothing after others is asked after
-    /// too, and is the run's last whatever the link says. A walk whose first take brought nothing
-    /// asks nothing and leaves none to read at once, though the link says it holds some; one that
-    /// served the face's time alone tells what the link says. Turned red by a walk that asks for
-    /// its run and again for its end, by one that answers `Held` of a link whose first take
-    /// brought nothing, so the next read turns at once for nothing again, or by one that takes on
-    /// past a take that brought nothing.
+    /// A walk asks its link what it holds once after each take, and its end is the last answer: none
+    /// left, or more held behind the run's bound, a hand that reads no further, or a unit of a
+    /// handshake. A take that brought nothing after others is the run's last, whatever the link
+    /// says. A walk whose first take brought nothing leaves none to read at once, though the link
+    /// says it holds some; one that served the face's time alone tells what the link says. Turned
+    /// red by a walk that asks for its run and again for its end, by one that answers `Held` of a
+    /// link whose first take brought nothing, so the next read turns at once for nothing again, or
+    /// by one that takes on past a take that brought nothing.
     #[test]
     fn a_walk_asks_what_its_link_holds_once_a_take_and_ends_in_the_answer() {
         let handshake = Told {
@@ -1592,7 +1590,7 @@ mod tests {
                 "nothing at first",
                 says_more(0),
                 false,
-                (1, 0),
+                (1, 1),
                 Walked::Done,
             ),
         ];
