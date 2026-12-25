@@ -144,6 +144,9 @@ to HEAD and are anything `git rev-parse` reads.
   dependency manifest's string may name, followed until nothing new is named. This is how the
   generated sources an `include!` names under `out/`, and a build script a manifest names outside
   its package, are in the key of every lane whose builds read them.
+  The table of the tools' memory budgets (`TOOL_TABLE`) is read by every python tool for its own
+  rows: a unit that names it nowhere but in the module that holds a tool to them lists it with the
+  rows of the tools it runs and imports (`_table_view`), so another tool's row moves it nowhere.
 
 The time, the machine's identity, the commit id and the branch are not in the key.
 
@@ -5488,6 +5491,14 @@ PRESENT = "present"
 #: What a part of a lane of `runci_plan.LEG_TABLE_PARTED` lists its table of legs with in place of
 #: its blob: this prefix and the sha256 of its leg's name and row (`_leg_narrow`).
 LEG_ROWS = "leg-rows:"
+#: The budgets of the python tools and the module that holds a tool to its own, which every tool
+#: imports: a unit that reads the table through that module alone reads the rows of the tools it runs,
+#: and lists the table with this prefix and their sha256 in place of its blob (`_table_view`).
+TOOL_HOLDER = "scripts/lib/tool_memory.py"
+TOOL_TABLE = posixpath.join(posixpath.dirname(TOOL_HOLDER), tool_memory.TABLE)
+TOOL_ROWS = "tool-rows:"
+#: What a script that reads the table by itself says of it.
+_TABLE_READER = re.compile(r"tool_budgets|tool_memory\.(?:TABLE|read_table|parse)\b|from tool_memory import")
 
 #: The tables a lane of `runci_plan.LEG_TABLE_PARTED` deals its legs to shards by. A part is one leg
 #: on no shard, which opens neither (`nondefault_legs.weights_of`), so no part's key holds them.
@@ -6420,6 +6431,10 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
         return False
     # A Rust source of a package the lane builds is read through its scan alone (`test_free`):
     # one whose scan reads alike leaves the analysis as it was, as a line of a test body does.
+    # The table of budgets is read for the rows of the unit's tools.
+    rows = a.views.get(TOOL_TABLE)
+    if rows is not None and TOOL_TABLE in d.paths and _tool_rows(_tree(root, now), a.scripts) != rows:
+        return False
     return all(p.endswith(".rs") and p not in a.scripts
                and lane_graph.reads_alike(_tree(root, then), _tree(root, now), p, p in a.views)
                for p in d.paths & a.reads)
@@ -7613,6 +7628,39 @@ def _built(ctx: Ctx, builds: dict[str, set[str]], asks: dict[str, dict[str, lane
     return _Built(paths, links, lock, kept, views, named, named_links)
 
 
+@functools.lru_cache(maxsize=8)
+def _budget_rows(text: str) -> tuple[tuple[str, tuple], ...] | None:
+    """(script, row) of each row of a table of budgets; None for a text that is none, at which every
+    tool stops."""
+    try:
+        return tuple((b.script, (b.name, b.mem_mb, b.where)) for b in tool_memory.parse(text)[1])
+    except tool_memory.Malformed:
+        return None
+
+
+def _tool_rows(tree, scripts: Iterable[str]) -> str:
+    """What `TOOL_TABLE` is listed with for a unit that runs or imports `scripts`: the rows of those of
+    its directory, or the whole text where it holds no rows."""
+    text = tree.text(TOOL_TABLE) or ""
+    rows = _budget_rows(text)
+    place = posixpath.dirname(TOOL_TABLE)
+    names = {posixpath.basename(p) for p in scripts if posixpath.dirname(p) == place}
+    return TOOL_ROWS + _sha(text if rows is None else _canon([row for script, row in rows if script in names]))
+
+
+def _table_view(tree, r: _Reach, made: _Built, files: set[str], globs: Iterable[str] = ()) -> dict[str, str]:
+    """The view of `TOOL_TABLE` for a unit that reads it through `TOOL_HOLDER` alone; none where a
+    build, a directory or a glob holds it, or another script the unit runs names it or its reader."""
+    if TOOL_TABLE not in files or TOOL_TABLE in made.paths or TOOL_TABLE in made.named:
+        return {}
+    if ({text for text, _ in r.named_by.get(TOOL_TABLE, ())} != {TOOL_HOLDER}
+            or any(d == "" or TOOL_TABLE.startswith(d + "/") for d in r.named_dirs)
+            or any(glob_regex(g).fullmatch(TOOL_TABLE) for g in globs)
+            or any(p != TOOL_HOLDER and _TABLE_READER.search(tree.text(p) or "") for p in r.scripts)):
+        return {}
+    return {TOOL_TABLE: _tool_rows(tree, r.scripts)}
+
+
 def _frozen(reached: tuple[set[str], dict[str, str]]) -> tuple[frozenset[str], dict[str, str]]:
     return frozenset(reached[0]), reached[1]
 
@@ -7751,6 +7799,7 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     # What nothing but the graph reads is listed by its being there.
     views.update({p: PRESENT for p in present - files})
     files |= present
+    views.update(_table_view(tree, r, made, files, entry.decl))
     if RUNCI in files and not whole:
         whole.append("a directory or a declared glob the lane reads holds it")
     if whole:
@@ -8772,6 +8821,7 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
     views = dict(made.views)
     views.update({p: PRESENT for p in present - files})
     files |= present
+    views.update(_table_view(tree, r, made, files))
     if r.builds and TOOLCHAIN in tree.entries:
         files.add(TOOLCHAIN)
     why: dict[str, list] = {f"named:{p}": sorted([w, q] for w, q in readings) for p, readings in r.named_by.items()}
@@ -11183,6 +11233,50 @@ def selftest() -> int:
             except DigestError:
                 refused = True
             expect(f"a part that is no <crate>.<feature> of a member has no digest ({bad})", refused)
+    # The table of budgets is read by every tool, each for its own rows. The rows a unit's tools do not
+    # have move it nowhere; its own, a module's it imports and a text that is no table do.
+    holder8 = ("import pathlib\nTABLE = \"tool_budgets.toml\"\n\n\ndef read_table(path):\n    return path.read_text()\n\n\n"
+               "def hold(script):\n    read_table(pathlib.Path(script).with_name(TABLE))\n")
+    tool8 = "import pathlib, sys\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))\nimport aid\nimport tool_memory\n\ntool_memory.hold(__file__)\naid.go()\n"
+
+    def budget8(**mb: int) -> str:
+        return tool_memory.render(("# budgets",), [tool_memory.Budget(f"{name}.py", held, "local")
+                                                   for name, held in sorted(mb.items())])
+
+    with Fixture() as fx8:
+        tooled = {**parted_files, TOOL_HOLDER: holder8, "scripts/lib/a_tool.py": tool8, "scripts/lib/aid.py": "def go():\n    pass\n",
+                  "scripts/lib/zz_tool.py": tool8, TOOL_TABLE: budget8(a_tool=8, aid=8, zz_tool=8),
+                  RUNCI: parted_files[RUNCI].replace("layer_w_workspace() {\n",
+                                                     "layer_w_workspace() {\n    python3 scripts/lib/a_tool.py\n")}
+        at8 = fx8.commit(tooled, lane_graph.FIXTURE_LINKS)
+        changes8 = {"another tool's row": budget8(a_tool=8, aid=8, zz_tool=9),
+                    "a new tool's row": budget8(a_tool=8, aid=8, bb=8, zz_tool=8),
+                    "its tool's row": budget8(a_tool=9, aid=8, zz_tool=8),
+                    "its module's row": budget8(a_tool=8, aid=9, zz_tool=8),
+                    "no table": budget8(a_tool=8, aid=8, zz_tool=8) + "x\n"}
+
+        def moved8(base: str) -> dict[str, tuple]:
+            """{the change: (whether each unit's digest moves, whether what `told` says of any is not that)}."""
+            said = {}
+            for what, text in changes8.items():
+                head = fx8.commit({TOOL_TABLE: text}, None)
+                differ = [digest(fx8.root, base, u, env_reader=reader) != digest(fx8.root, head, u, env_reader=reader)
+                          for u in ("C1bzr", "C1bzr:core.f")]
+                wrong = [u for u, d in zip(("C1bzr", "C1bzr:core.f"), differ) if told(fx8.root, base, head, u) not in (None, d)]
+                said[what] = (differ, wrong)
+                fx8.commit({TOOL_TABLE: tooled[TOOL_TABLE]}, None)
+            return said
+
+        still, moves = ([False, False], []), ([True, True], [])
+        rows8 = moved8(at8)
+        expect("a unit reads of the table of budgets the rows of the tools it runs and imports",
+               rows8 == {"another tool's row": still, "a new tool's row": still, "its tool's row": moves,
+                         "its module's row": moves, "no table": moves}, rows8)
+        # Red if a unit is listed by its tools' rows where a script of it reads the others' too.
+        reads_all = fx8.commit({"scripts/lib/a_tool.py": tool8 + "tool_memory.read_table(tool_memory.TABLE)\n"}, None)
+        whole8 = moved8(reads_all)
+        expect("a unit whose tool reads the table by itself reads it whole",
+               all(said == moves for said in whole8.values()), whole8)
     # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
     # its crate (a link written there would land unjudged), or reads a package outside the crate's
     # closure (every member would run on any change). The fixture's lane W becomes C1bz.
