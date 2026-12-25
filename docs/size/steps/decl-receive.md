@@ -1392,3 +1392,21 @@ and an undeclaration ask `place_of_id` alone, whose one walk starts past the run
 A walk over a table kept the place it was to read next, so to start one, to step it and to take a row out of it each read
 a link. It keeps the row before and how many rows are left instead: a start reads nothing, a step reads one link, and a
 row taken out leaves the walk where it stood. `start`, `after` and the walk's second step are deleted.
+
+### 15.3 The token
+
+A peer's declaration of a liveliness token, or its undeclaration, was handed to the body that keeps the peers' subscribers
+and queryables, which reads it, finds it is of neither kind and answers what it says beside its body; then to the
+listeners on tokens, whether there are any or none.
+
+A token has an arm of its own. What a record says beside its body, an Interest answered, is read there by the one line the
+tables read it by; the listeners are handed the record where one is installed.
+
+| a record of a token | before | after |
+|---|---|---|
+| the tables of subscribers and queryables | asked, and answer nothing of it | not asked |
+| the listeners on tokens, none installed | asked, the key resolved for none | not asked |
+| the listeners on tokens, one installed | told | told |
+| a key past the room, none installed | counted as not told | not counted: nobody was to be told |
+
+Memory: none.
