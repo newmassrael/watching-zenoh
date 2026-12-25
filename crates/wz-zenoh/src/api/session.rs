@@ -3051,12 +3051,10 @@ mod port_glue;
 pub(crate) mod advanced_host;
 #[cfg(wz_engine)]
 mod query_glue;
-// The recorder the span tests of either engine share: one subscriber for a test binary.
-#[cfg(all(test, wz_engine))]
+// The recorder of the tokio engine's span test, and of the system layer's
+// (`tests/system/files/spans.rs`): one subscriber for a test binary.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod span_witness;
-// How either engine stamps a session's publications and the data it receives.
-#[cfg(all(test, wz_engine))]
-mod publication_stamps;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
@@ -8409,7 +8407,8 @@ mod tests {
     /// The dialler is then closed inside `closer`, and upstream's `close session` event, which
     /// the close emits on the thread the facade moves it to, is inside `closer` exactly when the
     /// feature is on.
-    // The tokio engine's faces; the cooperative engine's threads are `span_witness`'s.
+    // The tokio engine's faces; the cooperative engine's threads are
+    // `tests/system/files/spans.rs`'s.
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {
