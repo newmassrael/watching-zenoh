@@ -78,7 +78,7 @@ import wz_config  # noqa: E402  the declaration, whose rows say which switches W
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "docs" / "pico-windows-proof.md"
 PICO = ROOT / "vendor" / "zenoh-pico"
-EXT = ROOT / "crates" / "wz-capi-core" / "include" / "zext.h"
+EXT = dig.EXT
 # The headers beside zext.h that declare doors the package library exports too, which zext.h does
 # not include: the interface the additional doors read the core through (rule H3 of
 # docs/design/zext-conventions.md). `zext_testing.h` is not one: its doors are wz's test hooks, which
