@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The self-test of the configuration reader read the generated Kconfig 193 times in its two processes, for 44 different configurations; the default zenoh-pico build was resolved 98 times in one of them. Each reading is that of the same five files.
+
+A resolution is now kept in the process and given again for the same content of the declaration, the Kconfig, the defconfigs and the fragments, the last eight of them. Only one caller changes what it is given, the one that turns capabilities on over a build, and it asks for a configuration of its own. Every other time a kept configuration is given again it is asked whether it still states what it did when it was resolved, and one that does not is refused rather than handed on.
+'''
+changes = '''
+- wz_config.resolve keeps what resolved_anew gives, by content, and own=True asks for an answer nobody else holds
+- wz_config.build_of asks for its own where capabilities are turned on over the presets
+'''
+verification = '''
+- wz_config.py --selftest exits 0, 1096 of 1096 arms, two of them new: one answer a content with a caller's own apart, and a changed one refused
+- It took 23.5 s where the same tree before the change took 40.4 s, one run of each, on a workstation with other work
+- The readings were counted by a probe in the resolver, taken out again before the commit
+- land_preflight.py --tip exits 0 in 54.0 s with every gate judged; it ran the self-tests of wz_config.py and pico_windows_package.py, which pass
+- Not run: Layer C0
+'''
+carry = '''
+- The arms that write a Kconfig tree of their own still read it once an arm
+'''
