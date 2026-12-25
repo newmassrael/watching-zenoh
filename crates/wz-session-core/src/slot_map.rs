@@ -2528,7 +2528,8 @@ unsafe fn add_span_slot<'a>(
     write_none: unsafe fn(NonNull<u8>),
 ) -> Option<RawVacant<'a>> {
     let at = usize::from(cols.slots);
-    if core.held >= core.limit() || cols.slots >= cols.room {
+    // Compared as the index is, so the build sees that a slot under the room has a handle.
+    if core.held >= core.limit() || at >= usize::from(cols.room) {
         return None;
     }
     let mut marks = cols.marks(handle)?;
