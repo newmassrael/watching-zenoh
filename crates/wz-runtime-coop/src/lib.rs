@@ -110,6 +110,13 @@ pub mod join_handle;
 mod const_layout;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub mod kept;
+// The closed sessions of a program of one thread, read out by its other sessions.
+#[cfg(all(
+    feature = "alloc",
+    feature = "session-unicast",
+    not(feature = "session-slot")
+))]
+pub mod reading_out;
 // The `!Send` view of the task pool: the same table, through a set that is itself `!Send` —
 // see the module doc.
 #[cfg(feature = "runtime")]

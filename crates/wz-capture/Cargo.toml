@@ -247,6 +247,14 @@ name = "row_facts_cost"
 harness = false
 required-features = ["fixtures", "dissect"]
 
+# What building a protobuf message from JSON values costs by its parts: the
+# measurement the value door is judged by. `harness = false` for decode_cost's
+# reason.
+[[bench]]
+name = "proto_encode_cost"
+harness = false
+required-features = ["fixtures", "dissect"]
+
 [dependencies]
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "alloc",

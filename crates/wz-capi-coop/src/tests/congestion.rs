@@ -3151,6 +3151,37 @@ mod stalled_link {
         });
     }
 
+    /// A row an operation made is owed to the one face whose link was not lent for it, whichever of
+    /// the two that is, and to no face that took it. Turned red by every face marked owed what one
+    /// was not told (`Replays::owe_made`): the operation's own write of what is owed would let go
+    /// of the mark again, so no peer would hear a difference.
+    #[cfg(all(feature = "listen", not(wz_told_at_once)))]
+    #[test]
+    fn a_row_a_link_was_not_lent_for_is_owed_to_its_face_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let _second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd2);
+            sender
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second stand-in is dialled");
+            sim.steps_until(&sender, 0, "both faces to be up", || sender.faces_up() == 2);
+            let row = subscribe(&sender, "demo/stall/owed/one").expect("the subscriber");
+            sim.rest(&sender);
+            assert_eq!(
+                sender.marked_owed().0,
+                Vec::<usize>::new(),
+                "CONTROL: neither face is owed anything (seed {seed:#x})"
+            );
+            let owed = sender.owed_where_not_lent(row);
+            assert_eq!(owed.len(), 2, "CONTROL: both faces are asked for");
+            for (refuses, marked) in owed {
+                assert_eq!(marked, [refuses], "that face alone (seed {seed:#x})");
+            }
+        });
+    }
+
     /// A declaration made while its face still owes an earlier one goes after it, though the link
     /// has room again by then and the face was not read in between. CONTROL: the link had no room
     /// for the first. Turned red by a face that owes something told a new declaration straight
@@ -4603,6 +4634,119 @@ mod stalled_link {
             #[cfg(feature = "transport-stats")]
             assert_eq!(held.unsent_drops, 2, "each dropped put is counted once");
         });
+    }
+
+    /// A put that may be dropped, made while another put writes the link and so holds what the sends
+    /// share, reaches no link; whether the session's own subscriber is handed it is the session's
+    /// `send-without-link`, whether the put is named by its caller or by its publisher's write
+    /// filter. Under `accept` it is handed both and each is answered as sent, as zenoh's put
+    /// collects the session's own subscribers before it sends and hands them the sample whatever
+    /// its links did with it (`zenoh/src/api/session.rs` @
+    /// `let has_local_callbacks = !callbacks.is_empty();`). CONTROL: under `refuse` each is told
+    /// its drop, so neither went out, and the subscriber is handed neither, as zenoh-pico's.
+    /// Turned red by a filter's put answered as its drop before its session's rule is asked.
+    #[cfg(all(
+        feature = "local-subscriber",
+        wz_place_waits,
+        not(wz_dial_alone),
+        wz_runtime_link_owes
+    ))]
+    #[test]
+    fn a_put_dropped_beside_another_reaches_the_sessions_own_subscriber_by_its_policy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use wz_capi_port::{ListenerAsk, SubscriberSink};
+        use wz_session_core::policy::SendWithoutLink;
+        use wz_session_core::sink::SampleRef;
+
+        for without_link in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+                let config = sim
+                    .config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xbc),
+                        tx_queue: stalling(picos()),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_local_subscriber(true.into())
+                    .expect("the build keeps the session's own subscribers");
+                policy
+                    .select_send_without_link(without_link)
+                    .expect("the test build's domain holds every value");
+                let publisher = sim.open_ip_under(config, policy);
+                let (_hold, filter) = declare_bare(
+                    &publisher,
+                    "own/dropped",
+                    CongestionControl::Drop,
+                    true,
+                    Locality::Any,
+                );
+                let heard = Arc::new(AtomicUsize::new(0));
+                let into = Arc::clone(&heard);
+                publisher
+                    .declare_entity_on_wire(
+                        "own/**",
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                into.fetch_add(1, Ordering::SeqCst);
+                            }),
+                        ),
+                    )
+                    .expect("a session with ids left declares");
+                sim.rest(&publisher);
+
+                let made = Rc::new(RefCell::new(None));
+                let (kept, beside) = (Rc::clone(&made), EngineHold::clone(&publisher));
+                let counted = Arc::clone(&heard);
+                sim.beside_stream_writes(move || {
+                    if kept.borrow().is_some() {
+                        return;
+                    }
+                    let options =
+                        PublishOptions::put().with_congestion_control(CongestionControl::Drop);
+                    let named = beside.publish_on_wire_all(
+                        "own/dropped",
+                        &WireKey::literal(),
+                        b"by its key",
+                        &options,
+                    );
+                    let after_named = heard_now(&counted);
+                    let (filtered, _) =
+                        crate::tests::put_by_door(&*beside, filter, b"by its filter", &options);
+                    *kept.borrow_mut() = Some((named, after_named, filtered, heard_now(&counted)));
+                });
+                publisher
+                    .publish_on_wire_all(
+                        "demo/other",
+                        &WireKey::literal(),
+                        b"the put that writes",
+                        &publish(CongestionControl::Block),
+                    )
+                    .expect("the link has room");
+                sim.stop_beside_stream_writes();
+
+                let (named, after_named, filtered, after_filtered) = made
+                    .borrow_mut()
+                    .take()
+                    .expect("CONTROL: the puts were made inside the other's write");
+                if without_link == SendWithoutLink::Refuse {
+                    assert_eq!(named, Err(FanoutError::HeldConduit));
+                    assert_eq!(filtered, FilteredPut::Sent(Err(FanoutError::HeldConduit)));
+                    assert_eq!((after_named, after_filtered), (0, 0));
+                } else {
+                    assert_eq!((named, after_named), (Ok(1), 1));
+                    assert_eq!((filtered, after_filtered), (FilteredPut::Sent(Ok(1)), 2));
+                }
+            });
+        }
     }
 
     /// How many puts the session's own subscriber counted.

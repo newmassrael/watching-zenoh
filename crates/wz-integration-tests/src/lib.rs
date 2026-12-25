@@ -19,6 +19,7 @@ pub mod sent_in_fragments;
 #[cfg(target_os = "linux")]
 pub mod serial_wire;
 pub mod stated_on_the_wire;
+pub mod tcp_queues;
 pub mod two_libraries;
 
 // The name rule lives with the door that re-runs a test (`wz_codegen_build::enter_network`), so

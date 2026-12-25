@@ -1918,7 +1918,8 @@ mod under_way {
     /// waited on whatever the time, and joined once the program reports it: a preset that waits
     /// for its stack without end states it in its setting. The CONTROL is the report, which the
     /// next step sends the join's first JOIN on. Turned red by a deadline that overflows the
-    /// session's clock (the dial's deadline not saturated), which gives the join up at once.
+    /// session's clock (the dial's deadline not saturated), which gives the join up at once, and by
+    /// a join bounded by the time of the open's listen retry (`FaceLife::own_dial_time`).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_under_way_with_no_open_timeout_is_waited_on() {

@@ -529,7 +529,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// the history the queryable `cache` keeps (`link-history-gate`): a link that comes up takes
     /// none of those writes until `cache`'s callback has returned for a query that came over it,
     /// or `wait_ms` has passed since it came up, and a write the gate keeps off a link is not sent
-    /// on it. The links that stand already are not gated. The provided answer is an engine's that
+    /// on it. A write is the entity's where it goes through its filter ([`Self::publish_filtered`]) or
+    /// its options name it (`PublishOptions::with_publisher`). The links that stand already are not
+    /// gated. The provided answer is an engine's that
     /// gates no link: refused as that statement ([`Refusal::NotHonoured`]), nothing kept.
     #[cfg(feature = "link-history-gate")]
     fn gate_write_filter_links(

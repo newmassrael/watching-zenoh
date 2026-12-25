@@ -4232,7 +4232,14 @@ mod asked {
                     network.beacons_of(1) >= beacons + 2
                 });
                 let sends = second.takes.owed_place_waits.load(Relaxed);
-                let (issued, seen) = ask(&first, "demo/group/unserved");
+                // Asked by a thread that holds nothing: where the faces share a session's send
+                // lock, the first's is not waited for under the second's place.
+                let (issued, seen) = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| ask(&first, "demo/group/unserved"))
+                        .join()
+                        .expect("the get is asked")
+                });
                 assert_eq!(issued, Ok(1), "one leg: the group");
                 // The second reads the query and keeps the Final it owes in the query's row; the
                 // walk after the record finds it owed and waits for the place this thread holds: the

@@ -1,0 +1,28 @@
+title = "a write that states no more than levels is asked of its publisher's plan at the door"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-options-write-1225"
+change = "I7820d81f763f39c070229d2cac3acc39b1e2568a"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The first tip of LC-9's step on the write with options. Such a put went through the whole write of
+# every option (publisher_write), and its statements were copied before they were read. It is asked of
+# the plan in the door now, by the bare put's one body (publisher_door), and its statements are read
+# where the program laid them when its struct is as long as this build's. A publisher's put and its
+# delete state the same members, so their two structs are one type with a delete's.
+# IMAGES of dc887cdae25 over main 83fae866d88, flash: pico-client-coop-nostd 0, pico-default -16,
+# pico-api-coop-nostd -16, the DLL 0; RAM +0 in each.
+# INSTRUCTIONS of one put in an open window, one thread, counted by stepping the processor through the
+# puts of a paired session over the program's transport, 83fae866d88 -> dc887cdae25, the program's own
+# part in both: a priority 1,438.1 -> 1,240.1, express 3,177.0 -> 2,979.0, statements that say nothing
+# 1,325.1 -> 1,125.1, express beside upstream options at their defaults 3,316.0 -> 3,263.0, bare
+# 810.1 -> 813.1. The bare door of pico-default is 107 instructions long in both.
+# Source lines, the tests' and comments aside: 158 fewer.
+# CELLS IT MOVES: a put with levels of its own; express in a batch, lost with one thread by 176 a
+# message on main 0db17f6ad93, is expected under the reference. Not run on the cells.
+# STILL TO GO: a put handed upstream options that all say nothing still goes the whole write; put_own
+# beside put_prepared; publish_by_options, filled and put_run of the pico ABI.
+deletes = ["zext_publisher_put_options_t and zext_publisher_delete_options_t as structs of their own", "lies_as_a_delete", "PUBLISHER_PUT_DEFAULTS and PUBLISHER_DELETE_DEFAULTS"]
+after = ["LC-9P2b"]

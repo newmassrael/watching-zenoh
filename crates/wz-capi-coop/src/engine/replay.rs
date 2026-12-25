@@ -1277,44 +1277,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             asked: asked_by(asks, face.facts.get(), &mut face.row),
             sends_ended: false,
         };
-        let mut from = 0;
+        let mut from = 0_usize;
         let mut pairs = KEY_BESIDE;
+        // The key the row at `from` declares, held as its message while the entity made on it is
+        // read, which goes in the key's frame: one whole change is held at a time, and a key whose
+        // entity goes apart is read again to go alone.
+        let mut key: Option<KeyMessage<'_>> = None;
         let ended = loop {
+            let paired = key.is_some();
+            let next = from.saturating_add(1);
             let Some(row) = made.row(from) else {
                 return false;
             };
-            let next = from.saturating_add(1);
+            let told = match paired {
+                true => made.row(next).unwrap_or(row),
+                false => row,
+            };
             let read: &super::CoopTables<Abi> = tables;
-            let said = |row: DeclaredRow| read.told_as::<Delta<'_>>(row, link, Telling::AsMade);
-            // A row that tells this face nothing is no row it is held as told.
-            let Some(change) = said(row) else {
-                from = next;
+            let Some(change) = read.told_as::<Delta<'_>>(told, link, Telling::AsMade) else {
+                // A row that tells this face nothing is no row it is held as told.
+                match key.take() {
+                    Some(_) => pairs = false,
+                    None => from = next,
+                }
                 continue;
             };
-            // The entity made on the key goes in the key's frame, and the key is told with it.
-            let beside = match (&change, made.row(next)) {
-                (Delta::Keyexpr(..), Some(entity)) if core::mem::take(&mut pairs) => said(entity)
-                    .filter(Change::goes_with_its_key)
-                    .map(|change| (entity, change)),
-                _ => None,
-            };
-            let key = match (&change, &beside) {
-                (Delta::Keyexpr(id, text), Some(_)) => Some(KeyMessage::Declared(*id, text)),
-                _ => None,
-            };
-            let (told, change) = match &beside {
-                Some((entity, said)) => (*entity, said),
-                None => (row, &change),
-            };
-            let wrote = match (change, peer_asks.asked(told, change)) {
-                (Delta::Unnamed, _) | (_, false) if key.is_some() => Wrote::Apart,
+            if let (false, true, Delta::Keyexpr(id, text), Some(_)) =
+                (paired, pairs, &change, made.row(next))
+            {
+                key = Some(KeyMessage::Declared(*id, text));
+                continue;
+            }
+            let wrote = match (&change, peer_asks.asked(told, &change)) {
+                _ if paired && !change.goes_with_its_key() => Wrote::Apart,
+                (Delta::Unnamed, _) | (_, false) if paired => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) => Wrote::Took,
-                _ => offer.change(read, change, key.as_ref()),
+                _ => offer.change(read, &change, key.as_ref()),
             };
-            let paired = key.is_some();
+            key = None;
             match wrote {
                 Wrote::Took => {}
-                Wrote::Apart if paired => continue,
+                Wrote::Apart if paired => {
+                    pairs = false;
+                    continue;
+                }
                 Wrote::NoRoom => break wrote,
                 // A refusal is the refusing face's miss alone where nothing takes it back, as
                 // zenoh-pico's peer reads no peer's refusal: the face is held to hold it.
@@ -3879,6 +3885,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(|&at| core.owes_changes(at))
             .collect();
         (walked, each)
+    }
+
+    /// For each face whose link came up, its place and the places marked owed once the entity `row`
+    /// was offered to every face as one an operation declares (`Replays::tell_made_faces`), the
+    /// link of that face alone not lent. The marks are let go of between, each peer having been
+    /// told the entity already.
+    // Read by `tests::congestion::stalled_link` alone, so compiled where that module is.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "threads",
+        wz_held_waits,
+        not(wz_in_place)
+    ))]
+    pub(crate) fn owed_where_not_lent(
+        &self,
+        row: wz_capi_port::EntityRow,
+    ) -> Vec<(usize, Vec<usize>)> {
+        let Some(mut live) = self.live() else {
+            return Vec::new();
+        };
+        let core = &mut live.0;
+        let row = Self::told_row(core, row).expect("the entity stands");
+        let up: Vec<usize> = super::tables(&core.app).up_faces().places().collect();
+        up.into_iter()
+            .map(|refuses| {
+                let mut made = Made::NONE;
+                assert!(made.push(row), "an operation has room for one row");
+                let refused =
+                    core.tell_made_faces(&mut made, |_, at, _| (at != refuses).then_some(false));
+                assert!(!refused, "no link refused the row");
+                let tables = super::tables_mut(&mut core.app);
+                let marked: Vec<usize> = (0..core.faces.places())
+                    .filter(|&at| tables.owes_face(at))
+                    .collect();
+                for &at in &marked {
+                    tables.owes_nothing(at);
+                }
+                (refuses, marked)
+            })
+            .collect()
     }
 
     /// The places the tables mark as owed (`SessionTables::owes_face`), and how many places the
