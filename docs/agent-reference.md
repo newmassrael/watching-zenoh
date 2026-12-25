@@ -109,7 +109,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine;
   C0s; C0wv, the tests of
   `tools/wz-verify` and each gate held to its reads; E, zenoh-pico's programs and the
-  conformance suite's upper tester against wz's pico library), each by what it reads, in the set
+  conformance suite's upper tester against wz's pico library; C1ut, the suite's upper testers
+  above every library), each by what it reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate. `[checks.postsubmit-legs]`
