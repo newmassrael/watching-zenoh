@@ -29083,6 +29083,13 @@ layer_c1cc_api_compat_c() {
         "C1cc the conformance suite's test cases" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
+    # The suite's PICS answers held to the Init, the Open and the Join each of those programs sends.
+    wz_test_args wz-integration-tests conformance_answers_on_the_wire
+    _runci_leg pics-answers-on-the-wire --after upper-tester-programs -- _runci_guarded_test \
+        "C1cc every_library_states_on_the_wire_what_its_pics_answers" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}every_library_states_on_the_wire_what_its_pics_answers"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them

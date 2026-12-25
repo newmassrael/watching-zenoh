@@ -47,7 +47,9 @@
 # file and the line (`<file>:<line>: <why>`), and the script ends 1 after the last.
 #
 # Arguments are passed through to `mnemosyne-cli append-changelog-entry`
-# UNCHANGED; this script adds a precondition and takes nothing away. A leading
+# UNCHANGED, but that a prose file named from the tree is given by its whole path; this script adds a
+# precondition and takes nothing away. WZ_APPEND_MEMORY names the directory in memory several rounds are
+# appended in (/dev/shm). A leading
 # `§` on an id is accepted and stripped for the lookup, because that is how the
 # CLI itself stores them.
 #
@@ -310,13 +312,60 @@ append_all() {
     for ((i = 0; i < ${#starts[@]}; i++)); do
         from=${starts[i]}
         to=${starts[i + 1]:-${#passthrough[@]}}
-        mnemosyne-cli append-changelog-entry "${passthrough[@]:from:to - from}" || {
+        (cd "$place" && mnemosyne-cli append-changelog-entry "${passthrough[@]:from:to - from}") || {
             echo "append-round: FAIL the store did not take ${entries[i]:-the round}" >&2
             return 1
         }
     done
 }
+
+# Each append reads the whole store and writes it again, so several are made on a copy in memory, whose files
+# replace the store's once the last is taken: the same bytes, written to the tree once. An append reads nothing of the tree but these (the inputs of
+# `[actions.file-round]` in bx.toml). Where no memory holds the copy they are made in the tree.
+place="$repo_root"
+store_dir="docs/.atomic"
+# shellcheck disable=SC2329  # run by `part`
+copy_store() {
+    local memory="${WZ_APPEND_MEMORY:-/dev/shm}" need free copy
+    need="$(du -sk "$store_dir" | cut -f 1)"
+    free="$(df -Pk "$memory" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+    [[ -w "$memory" && "${free:-0}" -gt $((need * 4)) ]] || return 0
+    copy="$(mktemp -d "$memory/wz-append-round.XXXXXX")" || return 1
+    # shellcheck disable=SC2064  # the name as it is now
+    trap "rm -rf -- '$copy'" EXIT
+    mkdir -p "$copy/$store_dir" && cp -R -- "$store_dir/." "$copy/$store_dir/" && cp -- mnemosyne.toml "$copy/" || return 1
+    place="$copy"
+}
+# shellcheck disable=SC2329  # run by `part`
+put_store() {
+    local file
+    [[ "$place" != "$repo_root" ]] || return 0
+    while IFS= read -r -d '' file; do
+        ! cmp -s -- "$place/$store_dir/$file" "$store_dir/$file" || continue
+        if ! { mkdir -p -- "$(dirname -- "$store_dir/$file")" && cp -- "$place/$store_dir/$file" "$store_dir/$file.wz-append" \
+            && mv -- "$store_dir/$file.wz-append" "$store_dir/$file"; }; then
+            rm -f -- "$store_dir/$file.wz-append"
+            return 1
+        fi
+    done < <(cd "$place/$store_dir" && find . -type f -print0)
+    while IFS= read -r -d '' file; do
+        [[ -e "$place/$store_dir/$file" ]] || rm -- "$store_dir/$file" || return 1
+    done < <(cd "$store_dir" && find . -type f -print0)
+}
+
+# A path is read from the tree, where the caller is.
+for ((i = 1; i < ${#passthrough[@]}; i++)); do
+    case "${passthrough[i - 1]}" in
+        --*-file) [[ "${passthrough[i]}" == /* ]] || passthrough[i]="$repo_root/${passthrough[i]}" ;;
+    esac
+    case "${passthrough[i]}" in
+        --*-file=/*) ;;
+        --*-file=*) passthrough[i]="${passthrough[i]%%=*}=$repo_root/${passthrough[i]#*=}" ;;
+    esac
+done
 rc=0
+[[ ${#starts[@]} -le 1 ]] || part "store copied" copy_store
 part "${#starts[@]} append(s)" append_all || rc=$?
+[[ $rc -ne 0 || ${#starts[@]} -le 1 ]] || part "store put back" put_store || rc=$?
 say_took append-round
 exit "$rc"
