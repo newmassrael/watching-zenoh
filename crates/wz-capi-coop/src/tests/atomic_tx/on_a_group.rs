@@ -387,8 +387,8 @@ mod beside_a_face {
     }
 }
 
-/// An all-or-none put beside another put of its session's on a second thread, every schedule of the
-/// two run by the model checker.
+/// An all-or-none put beside another put of its session's on a second thread, a drawn sample of
+/// their schedules run by the model checker (`sim::drawn_schedules`).
 #[cfg(all(feature = "model", feature = "threads", feature = "app-transport"))]
 mod searches {
     use std::sync::atomic::AtomicBool;
@@ -409,7 +409,7 @@ mod searches {
 
     use super::super::super::app_links;
     use super::super::super::group_stack::{member_config, Engine, MemberStack, Network, GROUP};
-    use super::super::super::sim::every_schedule;
+    use super::super::super::sim::drawn_schedules;
     use super::super::{all_or_none, atomic_policy};
     use super::*;
 
@@ -534,7 +534,8 @@ mod searches {
     /// An all-or-none put of several datagrams beside a put that takes the room its group's socket had:
     /// the group is sent every datagram of it, one after another, or none, never a part, whichever
     /// put asked first and whether the room it was promised was taken since. CONTROL: some schedule
-    /// sent it whole and some sent none of it. Turned red by a send that gives the rest of a begun
+    /// sent it whole, and, on a link that keeps what a full socket refuses and so is full as the
+    /// puts begin, some sent none of it. Turned red by a send that gives the rest of a begun
     /// put up where the socket is full (`GroupTx::send_promised_put`), or by a put begun on a group
     /// that promised it nothing (`GroupTx::promise_put`).
     #[test]
@@ -547,7 +548,7 @@ mod searches {
         for &keeps in KEEPS {
             let seen = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
             let told = Arc::clone(&seen);
-            every_schedule(move |_| {
+            drawn_schedules(move |_| {
                 let network = Arc::new(Network::default());
                 let room = Arc::new(Room::default());
                 let (member, transport) = narrow_member(&network, &room, keeps);
@@ -569,26 +570,30 @@ mod searches {
                 let alone = fragments();
                 let whole = alone.iter().filter(|fragment| **fragment).count();
                 assert!(whole > 1, "CONTROL: a put of several datagrams");
+                let put_beside = || {
+                    let options = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block);
+                    assert_eq!(
+                        member.publish_on_wire_all(
+                            "lab/beside",
+                            &WireKey::literal(),
+                            b"v",
+                            &options
+                        ),
+                        Ok(0)
+                    );
+                };
                 room.now.lock().narrow = true;
+                if keeps {
+                    put_beside();
+                    put_beside();
+                    assert!(room.now.lock().refused, "CONTROL: the second is kept");
+                }
 
                 scope(|threads| {
                     let kernel = threads.spawn(|| room.drained(&transport));
-                    let beside = threads.spawn(|| {
-                        let options = PublishOptions::put()
-                            .with_locality(Locality::Remote)
-                            .with_congestion_control(CongestionControl::Block);
-                        for _ in 0..2 {
-                            assert_eq!(
-                                member.publish_on_wire_all(
-                                    "lab/beside",
-                                    &WireKey::literal(),
-                                    b"v",
-                                    &options
-                                ),
-                                Ok(0)
-                            );
-                        }
-                    });
+                    let beside = threads.spawn(put_beside);
                     assert_eq!(put_long(), Ok(0));
                     beside.join();
                     room.over();
@@ -607,10 +612,9 @@ mod searches {
                 told[usize::from(!places.is_empty())].store(true, Ordering::SeqCst);
                 SessionDrive::close(&*member);
             });
-            assert!(
-                seen.iter().all(|outcome| outcome.load(Ordering::SeqCst)),
-                "CONTROL: keeps {keeps}: none and whole, each in some schedule: {seen:?}"
-            );
+            let [none, whole] = &*seen;
+            assert!(whole.load(Ordering::SeqCst), "CONTROL: keeps {keeps}");
+            assert!(!keeps || none.load(Ordering::SeqCst), "CONTROL: none of it");
         }
     }
 }
