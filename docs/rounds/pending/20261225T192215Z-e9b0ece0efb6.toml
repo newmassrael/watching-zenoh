@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four test cases ask what an Interest does after its first answer. TP-INT-2 sends one of mode current
+alone, for liveliness tokens. TP-INT-3 has a subscriber declared and undeclared after an Interest of
+mode future, and again after one of mode current and future, and reads both with no interest id.
+TP-INT-4 and TP-INT-5 send the Interest of mode final and then have a subscriber declared, or one
+undeclared, of which nothing may come. Each waits for the ResponseFinal of a Request sent after it,
+not for time. No library passes TP-INT-5: the pinned implementation holds what it told a client past
+the end of the Interest and sends the undeclaration, where the definition stops it; wz does the same.
+'''
+changes = '''
+- ats: TP-INT-2 to TP-INT-5, with templates of an Interest of mode current in tokens, of mode future, and of mode final.
+- unasked.toml: 112 rows where there were 115; B-INT-3 is asked whole, and B-INT-2 whole.
+- expected: zenoh-pico and wz-pico fail TP-INT-2, -4 and -5, as neither takes an Interest over unicast; the other four fail TP-INT-5 alone.
+- B-INT-3 says where the pinned implementation parts from the definition.
+- The made implementation holds Interests, and has four faults of them more.
+- The records test takes a record that fails for a case no library passes.
+'''
+verification = '''
+- The live run of all 54 cases on six libraries in a network of its own: 2 passed, with main merged.
+- cargo test -p wz-conformance-suite tests: 163 passed; the records: 4 passed; the interpreted cases over the made implementation and its faults: 52 passed, before main was merged.
+- clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0.
+'''
+carry = '''
+- Whether wz goes on sending a client the undeclaration of what it was told once the Interest has ended, as the pinned implementation does, or stops as the definition says, is to be decided; TP-INT-5 shows it.
+- Not asked yet: the options K, Q, M and A of an Interest, and its extensions.
+'''
