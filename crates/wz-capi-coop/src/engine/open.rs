@@ -105,6 +105,9 @@ pub(in crate::engine) struct Lent<
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 > {
+    /// The engine it was lent for: a build of one face and none of the tables below names it in no
+    /// other field.
+    pub(in crate::engine) of: core::marker::PhantomData<fn() -> (L, Abi)>,
     /// What was lent beside the engine's place.
     pub(in crate::engine) beside: LentBeside,
     /// What the open fills or keeps.

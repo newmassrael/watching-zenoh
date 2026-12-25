@@ -465,8 +465,9 @@ pub(in crate::engine) unsafe fn lend_session<
         #[cfg(wz_rows_held)]
             from: plan_again,
     } = rows;
-    let engine_at = claim.value().as_ptr();
-    let core = OpenReserved::<L, C, Abi>::core(claim);
+    let engine_at = claim.value();
+    // SAFETY: the claim's place is aligned for the engine whose state lies inside it.
+    let core = unsafe { Session::state_place(engine_at) }.as_ptr();
     // SAFETY: the prepare wrote each of these fields whole at its place, which stands while the
     // engine is held, and nothing writes one of them again before the engine is whole.
     let (limits, keys, arena, state) = unsafe {
@@ -667,17 +668,17 @@ pub(in crate::engine) unsafe fn lend_session<
     // maker, and none is read before the open has written the engine whole.
     unsafe {
         #[cfg(all(feature = "push", wz_links_lent))]
-        addr_of_mut!((*engine_at).rx_shares).write(RxShares(rx_shares));
+        addr_of_mut!((*engine_at.as_ptr()).rx_shares).write(RxShares(rx_shares));
         // A lock that holds the table, made where it stays.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         os::mutex_in(
-            NonNull::new_unchecked(addr_of_mut!((*engine_at).handed)),
+            NonNull::new_unchecked(addr_of_mut!((*engine_at.as_ptr()).handed)),
             |table| table.write(plan.transport().handed_from(&laid)),
         );
         // The table is written where the session keeps it, never in this frame, over its faces'
         // rows: the engine's one row, or a row in each block the open lent.
         #[cfg(not(wz_face_spans))]
-        let rows = direct::inline_face_places(engine_at);
+        let rows = direct::inline_face_places(engine_at.as_ptr());
         #[cfg(wz_face_spans)]
         let rows = sets.row_places();
         sets.write_face_table(NonNull::new_unchecked(addr_of_mut!((*core).faces)), rows);
@@ -702,7 +703,7 @@ pub(in crate::engine) unsafe fn lend_session<
         // The place of the Requests the reader keeps, none for a session of datagram links alone.
         #[cfg(wz_owes_answers)]
         parked::KeptRequests::init_at(
-            NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
+            NonNull::new_unchecked(addr_of_mut!((*engine_at.as_ptr()).requests_kept)),
             crate::arena::HandlePlace::laid(
                 &laid,
                 plan.session().kept_at(),
@@ -710,7 +711,7 @@ pub(in crate::engine) unsafe fn lend_session<
             ),
         );
         #[cfg(feature = "memory-rows")]
-        addr_of_mut!((*engine_at).plan_again).write(plan_again.kept());
+        addr_of_mut!((*engine_at.as_ptr()).plan_again).write(plan_again.kept());
     }
     // SAFETY: the chain buffers were written at the engine's place by the prepare, where they stay as long
     // as the faces made over them, which the session's state drops first.
@@ -733,6 +734,7 @@ pub(in crate::engine) unsafe fn lend_session<
     #[cfg(feature = "connectivity")]
     let watchers = unsafe { StatePlaces::faces(region_places, limits) };
     Lent {
+        of: core::marker::PhantomData,
         places,
         #[cfg(any(feature = "listen", feature = "group"))]
         faces,

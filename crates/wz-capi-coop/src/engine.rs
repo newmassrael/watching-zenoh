@@ -16242,6 +16242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let limits: &SessionLimits = &limits;
         let policy: &SessionPolicy = &policy;
         // SAFETY: as above.
+        #[cfg(any(feature = "listen", feature = "link-admission", feature = "gossip"))]
         let wire = unsafe { (*at).engine.transport.wire_zid };
         // The link admission, over a row for each link the plan holds buffers for, which the lend
         // hands it (`LinkBookRows`): a link the session takes after its open is admitted in place. A
@@ -16258,6 +16259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the claim is of the engine the prepare kept what it took in, by the plan of
         // `rows`, and nothing was lent of it since.
         let open::Lent {
+            of: _,
             beside,
             places,
             #[cfg(any(feature = "listen", feature = "group"))]
