@@ -745,10 +745,10 @@ fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
 
 /// A query over a link that reads into a buffer of the pool the session's links share is one unit
 /// of the link's receive: the buffer it lies in stays the link's until the query is handed, and it
-/// is not lent again. The buffer then goes back: the other link of a pool of one reads its put. The
-/// CONTROL is that put, a unit of its own. Turned red by a link that does not leave a datagram read
-/// to its end (`StreamFlow::leave_lent`), which lends each query twice, and by a walk that does not
-/// let go of it (`FaceRx::let_go`), whose other link reads nothing again.
+/// is not read again. The buffer then goes back: the other link of a pool of one reads its put. The
+/// CONTROL is that put, a unit of its own. Turned red by a take that keeps a unit it read to its end
+/// (`InputTurn::ends_datagram`), which reads each query twice, and by a link that does not let go of
+/// the unit's buffer (`StreamFlow::unit_over`), whose other link reads nothing again.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_query_over_a_link_of_a_shared_pool_is_read_once() {

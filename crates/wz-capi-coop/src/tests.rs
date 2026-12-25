@@ -25,8 +25,8 @@ use wz_capi_port::{
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
 use wz_runtime_coop::session_drive::{
-    AfterUnit, OnUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks,
-    SessionRole, SharedPump,
+    AfterUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
+    SharedPump,
 };
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
@@ -1417,7 +1417,8 @@ fn first_datagram(
 ) -> bool {
     loop {
         link.service();
-        if link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)) {
+        if let Some(unit) = link.next_unit() {
+            link.unit_over(unit, AfterUnit::Keep);
             return true;
         }
         loop {

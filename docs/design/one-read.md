@@ -614,6 +614,26 @@ face, whose pump has no `end_pass`; it and `session_turn` share `serve_ledger`, 
 both. `Session::lead` keeps a form for one face: the form for many reads the tables of rows such a build
 does not carry (`ReadyRows`, `SessionDue`, the quiet look), which would cost it memory.
 
+**5d** turns the read of a link's input over: the walk asks the link for its next unit and tells it when
+the unit is done with, where the link called the session back from inside its receive. A unit lies where
+the link holds it between the two calls, so what was kept for the way out of the callback goes with it.
+
+| the link's two calls | what they do |
+|---|---|
+| `next_unit` | reads as far as the next whole unit, and holds it where it lies: in the buffer, in the stream's own place, or at the head of a lending socket's queue |
+| `unit_over` | passes the unit or keeps it, lets go of its place where nothing whole lies behind it, and answers whether the link holds more |
+
+| goes with 5d | why it stood |
+|---|---|
+| `OnUnit`, `SessionDatagramLink::lend` | the call back out of the receive |
+| `Asked`, `leave_lent`, `let_go_lent` | a record handed only once the receive had returned, its bytes still lying in the link |
+| `FaceRx::let_go`, `FaceRx::LEAVES_RECORDS`, `hand_left` | the walk's half of the same |
+| the second lend of a datagram a Query was left in | the walk reads on in the unit it holds |
+| `take_or_lose` beside `take_input`, `UdpPort::put_back` | a take of its own for the link's end, and a datagram put back behind its slot |
+
+It is estimated, not measured: nine to thirteen fewer lines of L1 a batch received, and the receive's
+frame no longer under a callback. The images are to give back what 5a left, pdef 96 and api 144.
+
 ## 7. Risks
 
 - A step that ends at the wait trusts the wait. Input a link holds already taken from its stack, a
