@@ -9,8 +9,8 @@
 # A commit carries the sources alone: the landing queue derives out/** on every candidate that
 # changes what this reads (`[actions.regen-codegen]` in bx.toml), so two branches that each change
 # a document never meet in a generated file. Run it to build and test against the new tree before
-# that (`bx --action regen-codegen` runs it on a build machine and keeps the result, which is the
-# one the landing takes when its inputs are the same). The CI Layer B2 regen-diff gate fails where
+# that (`bx --actions -- regen-codegen` runs it on a build machine and keeps the result, which is
+# the one the landing takes when its inputs are the same). The CI Layer B2 regen-diff gate fails where
 # main's out/** is stale vs the SCXML.
 #
 # Requires the codegen toolchain (the xtask pulls sce-build -> libxml2);
