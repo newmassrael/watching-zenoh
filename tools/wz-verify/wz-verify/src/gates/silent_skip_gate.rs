@@ -35,6 +35,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
+use serde::{Deserialize, Serialize};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Literals};
 
@@ -111,7 +112,7 @@ fn boundary(text: &str, mut at: usize) -> usize {
 }
 
 /// One fn with a body.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct FnItem {
     pub(crate) name: String,
     /// Just after `fn <name>`, where the parameter list opens.
@@ -121,9 +122,6 @@ pub(crate) struct FnItem {
     returns_option: bool,
     is_test: bool,
     ignored: bool,
-    skip_sites: Vec<usize>,
-    doors: BTreeSet<String>,
-    calls: BTreeSet<String>,
 }
 
 /// Every fn of `code` that has a body.
@@ -173,7 +171,6 @@ pub(crate) fn fn_table(code: &str) -> Vec<FnItem> {
             returns_option: RETURNS_OPTION.is_match(sig),
             is_test: test,
             ignored,
-            ..FnItem::default()
         });
     }
     fns
@@ -215,52 +212,69 @@ fn skip_sites(code: &str, lit: &str) -> Vec<usize> {
     sites
 }
 
-/// One file read: its path as the script prints it, its crate, its blanked code and its fns.
+/// What a fn with a body says by its own file.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Told {
+    name: String,
+    returns_option: bool,
+    is_test: bool,
+    ignored: bool,
+    /// The lines of its skip sites.
+    skips: Vec<usize>,
+    doors: BTreeSet<String>,
+    calls: BTreeSet<String>,
+    /// Of a test that runs by default, each `let Some(..) = <calls> else { return`: its line and what
+    /// it calls.
+    bails: Vec<(usize, Vec<String>)>,
+}
+
+/// What each fn of a file says; `lit` keeps the literals, `code` blanks them, and both have comments
+/// blanked.
+fn told(lit: &str, code: &str) -> Vec<Told> {
+    let line = |idx: usize| code[..idx].bytes().filter(|b| *b == b'\n').count() + 1;
+    let called = |text: &str| -> Vec<String> {
+        let calls = FREE_CALL.finditer(text);
+        calls.iter().map(|c| c.g(1).to_string()).collect()
+    };
+    let fns = fn_table(code);
+    let mut skips: Vec<Vec<usize>> = vec![Vec::new(); fns.len()];
+    for at in skip_sites(code, lit) {
+        if let Some(k) = innermost(&fns, at) {
+            skips[k].push(line(at));
+        }
+    }
+    fns.into_iter()
+        .zip(skips)
+        .map(|(f, skips)| {
+            let body = &code[f.body_open..f.body_close];
+            let mut bails = Vec::new();
+            if f.is_test && !f.ignored {
+                for m in LET_ELSE.finditer(body) {
+                    bails.push((line(f.body_open + m.start()), called(m.g(1))));
+                }
+            }
+            Told {
+                name: f.name,
+                returns_option: f.returns_option,
+                is_test: f.is_test,
+                ignored: f.ignored,
+                skips,
+                doors: DOOR_LITERAL
+                    .findall(&lit[f.body_open..f.body_close])
+                    .into_iter()
+                    .collect(),
+                calls: called(body).into_iter().collect(),
+                bails,
+            }
+        })
+        .collect()
+}
+
+/// One file read: its path as the script prints it, its crate and its fns.
 struct Source {
     path: String,
     crate_: String,
-    code: String,
-    fns: Vec<FnItem>,
-}
-
-impl Source {
-    /// `lit` keeps the literals, `code` blanks them; both have comments blanked.
-    fn new(path: String, lit: &str, code: &str, crate_: String) -> Source {
-        let mut fns = fn_table(code);
-        for at in skip_sites(code, lit) {
-            if let Some(k) = innermost(&fns, at) {
-                fns[k].skip_sites.push(at);
-            }
-        }
-        for f in &mut fns {
-            f.doors = DOOR_LITERAL
-                .findall(&lit[f.body_open..f.body_close])
-                .into_iter()
-                .collect();
-            f.calls = FREE_CALL
-                .finditer(&code[f.body_open..f.body_close])
-                .iter()
-                .map(|c| c.g(1).to_string())
-                .collect();
-        }
-        Source {
-            path,
-            crate_,
-            code: code.to_string(),
-            fns,
-        }
-    }
-
-    /// A fixture's text, stripped as a file of the tree is.
-    fn of_text(path: &str, raw: &str, crate_: &str) -> Source {
-        let lit = wz_corpus::strip(raw, Literals::Keep);
-        let code = wz_corpus::strip(raw, Literals::Blank);
-        Source::new(path.to_string(), &lit, &code, crate_.to_string())
-    }
-
-    fn line(&self, idx: usize) -> usize {
-        self.code[..idx].bytes().filter(|b| *b == b'\n').count() + 1
-    }
+    fns: Vec<Told>,
 }
 
 /// The populations a grade counts.
@@ -331,7 +345,7 @@ fn grade(sources: &[Source], armed: &BTreeSet<String>) -> (Vec<String>, Populati
     let mut doors_read: BTreeSet<String> = BTreeSet::new();
     for (si, s) in sources.iter().enumerate() {
         for (fi, f) in s.fns.iter().enumerate() {
-            for &at in &f.skip_sites {
+            for line in &f.skips {
                 if !default_reach.contains(&(si, fi)) && ignored_reach.contains(&(si, fi)) {
                     pop.lane_owned += 1;
                     continue;
@@ -343,12 +357,10 @@ fn grade(sources: &[Source], armed: &BTreeSet<String>) -> (Vec<String>, Populati
                 }
                 if doors.is_empty() {
                     findings.push(format!(
-                        "{}:{}  `{}` prints a skip and bails out in a test that runs by default, \
+                        "{}:{line}  `{}` prints a skip and bails out in a test that runs by default, \
                          and neither it nor anything it calls names a `\"<WORD>_REQUIRE\"` variable \
                          -- no lane can make the absent fixture a failure",
-                        s.path,
-                        s.line(at),
-                        f.name
+                        s.path, f.name
                     ));
                 }
                 doors_read.extend(doors);
@@ -363,14 +375,10 @@ fn grade(sources: &[Source], armed: &BTreeSet<String>) -> (Vec<String>, Populati
     }
     for s in sources {
         for f in &s.fns {
-            if !f.is_test || f.ignored {
-                continue;
-            }
-            let body = &s.code[f.body_open..f.body_close];
-            for m in LET_ELSE.finditer(body) {
-                for c in FREE_CALL.finditer(m.g(1)) {
+            for (line, calls) in &f.bails {
+                for called in calls {
                     let cands: Vec<FnId> = by_name
-                        .get(&(s.crate_.as_str(), c.g(1)))
+                        .get(&(s.crate_.as_str(), called.as_str()))
                         .map(|found| {
                             found
                                 .iter()
@@ -386,17 +394,15 @@ fn grade(sources: &[Source], armed: &BTreeSet<String>) -> (Vec<String>, Populati
                     let says = cands.iter().any(|h| {
                         reachable(sources, [*h], &by_name, &s.crate_)
                             .into_iter()
-                            .any(|(gs, gf)| !sources[gs].fns[gf].skip_sites.is_empty())
+                            .any(|(gs, gf)| !sources[gs].fns[gf].skips.is_empty())
                     });
                     if !says {
                         pop.silent_consumers += 1;
                         findings.push(format!(
-                            "{}:{}  test `{}` bails out when `{}(..)` yields `None`, and that helper \
-                             says nothing: a pass here is indistinguishable from a test that ran",
-                            s.path,
-                            s.line(f.body_open + m.start()),
-                            f.name,
-                            c.g(1)
+                            "{}:{line}  test `{}` bails out when `{called}(..)` yields `None`, and \
+                             that helper says nothing: a pass here is indistinguishable from a test \
+                             that ran",
+                            s.path, f.name
                         ));
                     }
                 }
@@ -474,22 +480,25 @@ fn crate_of(path: &str) -> String {
 
 fn load(cx: &Context) -> Result<(Vec<Source>, BTreeSet<String>), String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
-    let mut files: Vec<_> = corpus
+    let mut paths: Vec<String> = corpus
         .rust_sources("crates")
         .into_iter()
-        .filter(|f| !f.path().contains("/target/"))
+        .map(|file| file.path().to_string())
+        .filter(|path| !path.contains("/target/"))
         .collect();
-    files.sort_by(|a, b| a.path().as_bytes().cmp(b.path().as_bytes()));
-    let views = corpus.par_map(&files, |file| -> Result<(String, String), String> {
+    paths.sort();
+    let given = cx.of_files(GATE.name(), &paths, |file| {
         let lit = file.stripped(Literals::Keep).map_err(|e| e.to_string())?;
         let code = file.stripped(Literals::Blank).map_err(|e| e.to_string())?;
-        Ok((lit.to_string(), code.to_string()))
-    });
+        Ok::<_, String>(told(lit, code))
+    })?;
     let mut sources = Vec::new();
-    for (file, view) in files.iter().zip(views) {
-        let (lit, code) = view?;
-        let shown = cx.root().join(file.path()).display().to_string();
-        sources.push(Source::new(shown, &lit, &code, crate_of(file.path())));
+    for (path, fns) in paths.iter().zip(given) {
+        sources.push(Source {
+            path: cx.root().join(path).display().to_string(),
+            crate_: crate_of(path),
+            fns: fns?,
+        });
     }
     let run_ci = corpus
         .text(RUN_CI)
@@ -643,7 +652,15 @@ pub(crate) async fn ignored_consumer() {
 
 fn run(text: &str, armed: &[&str]) -> (Vec<String>, Populations) {
     let armed: BTreeSet<String> = armed.iter().map(|s| s.to_string()).collect();
-    grade(&[Source::of_text("fx.rs", text, "c")], &armed)
+    let (lit, code) = [Literals::Keep, Literals::Blank]
+        .map(|literals| wz_corpus::strip(text, literals))
+        .into();
+    let fixture = Source {
+        path: "fx.rs".to_string(),
+        crate_: "c".to_string(),
+        fns: told(&lit, &code),
+    };
+    grade(&[fixture], &armed)
 }
 
 const ARMED: &[&str] = &["WZ_FIXTURE_REQUIRE"];
@@ -773,6 +790,20 @@ mod tests {
     #[test]
     fn silent_skip_gate_leaves_an_ignored_tests_skip_to_its_lane() {
         holds(case_lane_owned);
+    }
+
+    #[test]
+    fn silent_skip_gate_reads_back_what_a_file_says_as_it_was_kept() {
+        let lit = wz_corpus::strip(FIXTURE_GOOD, Literals::Keep);
+        let code = wz_corpus::strip(FIXTURE_GOOD, Literals::Blank);
+        let said = told(&lit, &code);
+        assert!(said
+            .iter()
+            .any(|f| !f.skips.is_empty() && !f.doors.is_empty()));
+        assert!(said.iter().any(|f| !f.bails.is_empty()));
+        // Red when a part of it is not kept, or is read back as another.
+        let kept = serde_json::to_string(&said).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<Told>>(&kept).ok(), Some(said));
     }
 
     #[test]
