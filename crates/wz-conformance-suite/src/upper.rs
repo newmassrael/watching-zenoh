@@ -73,6 +73,8 @@ pub struct UpperTester {
     pub abi: Option<String>,
     /// The library's answers to the PICS, where the suite has them.
     pub answers: Option<AnswersOf>,
+    /// The test fixture (`scripts/lib/fixtures.toml`) that builds the program, where it is written.
+    pub fixture: Option<String>,
     /// The kinds of library it answers as, the first a row has deciding; none when the upper
     /// tester is not written.
     pub reads: Vec<String>,
@@ -555,9 +557,10 @@ fn worded(name: &str) -> String {
 
 /// Every violation of the upper testers' file: a row asks for a name of the protocol, once, and
 /// says a result of it, a refusal of the library with its reason; what a tester reads some row
-/// says, and what a row says some tester reads; every library the suite has PICS answers of has a
-/// tester; and no upper tester refuses, as what its library has no place for, a request the PICS
-/// answers say the library has.
+/// says, and what a row says some tester reads; a tester that is written names a fixture of its own
+/// and one that is not names none; every library the suite has PICS answers of has a tester; and no
+/// upper tester refuses, as what its library has no place for, a request the PICS answers say the
+/// library has.
 pub fn check_upper_testers(
     suite: &Suite,
     structure: &Structure,
@@ -613,9 +616,23 @@ pub fn check_upper_testers(
         out.push(format!("{kind}: a tester reads it, and no row says it"));
     }
     let mut ids = BTreeSet::new();
+    let mut fixtures = BTreeSet::new();
     for tester in &file.testers {
-        if !ids.insert(tester.id.as_str()) {
-            out.push(format!("{}: names two testers", tester.id));
+        let id = &tester.id;
+        if !ids.insert(id.as_str()) {
+            out.push(format!("{id}: names two testers"));
+        }
+        match &tester.fixture {
+            Some(_) if tester.reads.is_empty() => {
+                out.push(format!("{id}: names a fixture, and it is not written"));
+            }
+            Some(fixture) if !fixtures.insert(fixture.as_str()) => {
+                out.push(format!("{id}: {fixture} builds another tester"));
+            }
+            None if !tester.reads.is_empty() => {
+                out.push(format!("{id}: names no fixture that builds it"));
+            }
+            _ => {}
         }
     }
     let wz = AnswerFile::committed_wz()?;
@@ -696,12 +713,9 @@ mod tests {
 
     /// The file with the upper tester of wz's zenoh-c library not written.
     fn with_one_unwritten() -> String {
-        let answers = r#"answers = { file = "answers/wz.toml", abi = "c" }"#;
+        let fixture = r#"fixture = "upper-tester-wz-zenoh-c""#;
         let reads = r#"reads = ["zenoh-c", "c-api", "every"]"#;
-        edited(
-            &format!("{answers}\n{reads}"),
-            &format!("{answers}\nreads = []"),
-        )
+        edited(&format!("{fixture}\n{reads}"), "reads = []")
     }
 
     /// The one violation of the file with `from` made `to`.
@@ -785,6 +799,23 @@ mod tests {
             r#"reads = ["rust", "other", "every"]"#,
             "other: a tester reads it, and no row says it",
         );
+    }
+
+    #[test]
+    fn a_tester_that_is_written_names_a_fixture_of_its_own() {
+        let fixture = r#"fixture = "upper-tester-wz-pico""#;
+        refused(fixture, "", "wz-pico: names no fixture that builds it");
+        refused(
+            fixture,
+            r#"fixture = "upper-tester-zenoh""#,
+            "wz-pico: upper-tester-zenoh builds another tester",
+        );
+        refused(
+            r#"reads = ["zenoh-c", "c-api", "every"]"#,
+            "reads = []",
+            "zenoh-c: names a fixture, and it is not written",
+        );
+        assert!(violations(&with_one_unwritten()).is_empty());
     }
 
     #[test]
@@ -910,11 +941,22 @@ mod tests {
                 stands(Selected::Yes)
             );
         }
-        assert_eq!(
-            standing_of(&count, "TP-JOIN-1", "wz-zenoh").pics,
-            Selected::No(vec!["T-MCAST".into()]),
-            "the build the upper tester links has no multicast link"
+        let group = r#"    { asks = "SESSION-OPEN peer listen-on group", said = { every = "Ok" } },
+"#;
+        let alone = count_of(&edited(group, ""));
+        let opening = (
+            "SESSION-OPEN peer listen-on group".into(),
+            Ability::NotBuilt,
         );
+        let lacks = Standing {
+            pics: Selected::Yes,
+            lacks: vec![opening],
+        };
+        for tester in ["zenoh", "wz-zenoh", "zenoh-pico"] {
+            let joins = standing_of(&count, "TP-JOIN-1", tester);
+            assert_eq!(joins, stands(Selected::Yes), "{tester}");
+            assert_eq!(standing_of(&alone, "TP-JOIN-1", tester), lacks, "{tester}");
+        }
         let mute = count_of(&edited(
             r#"    { asks = "GET target consolidation query-timeout payload", said = { every = "Ok" } },
 "#,
@@ -952,8 +994,11 @@ mod tests {
             let rows = rows.iter().filter(|row| row.runs(at));
             rows.map(|row| row.purpose.id.clone()).collect()
         };
-        assert_eq!(runs(&count, "zenoh-pico"), ["TP-OPEN-1"]);
-        assert_eq!(runs(&count, "wz-zenoh"), ["TP-OPEN-1", "TP-ROUTE-1"]);
+        assert_eq!(runs(&count, "zenoh-pico"), ["TP-OPEN-1", "TP-JOIN-1"]);
+        assert_eq!(
+            runs(&count, "wz-zenoh"),
+            ["TP-OPEN-1", "TP-JOIN-1", "TP-ROUTE-1"]
+        );
         let none: [&str; 0] = [];
         assert_eq!(runs(&count, "zenoh-pico-reference"), none);
         assert_eq!(runs(&count, "wz-zenoh-c"), none);
@@ -967,7 +1012,7 @@ mod tests {
         assert!(row("TP-OPEN-1").any(|rest| rest.starts_with("yes |")));
         assert!(row("TP-REQ-1").any(|rest| rest.starts_with("NONE |")));
         assert!(
-            row("wz-zenoh").any(|rest| rest.ends_with("| 3 | 2 |")),
+            row("zenoh-pico").any(|rest| rest.ends_with("| 3 | 2 |")),
             "{printed}"
         );
         count.ats.purposes.clear();
