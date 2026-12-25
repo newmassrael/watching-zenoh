@@ -30,7 +30,7 @@
 //!
 //! # Differences from the script
 //!
-//! 1. The tracked paths and their texts are the corpus's (`Corpus::entries`, the content of each
+//! 1. The tracked paths and their texts are the corpus's (`Corpus::under`, the content of each
 //!    blob), where the script runs `git ls-files` and reads each file from the disk: a tracked file
 //!    deleted from the work tree is in neither, and a staged addition is in both.
 //! 2. The shell mask is computed per character and read per byte, so a match offset into a line
@@ -51,7 +51,7 @@ use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[""],
+    paths: &[".github", "scripts", "bx.toml"],
     env: &[],
     outside: &[],
 };
@@ -1097,24 +1097,23 @@ fn summary(classes: &Classes) -> String {
     )
 }
 
-/// The texts this census reads (scripts/, the workflows, the actions and bx.toml) and the tracked
-/// paths.
-fn read_tree(corpus: &Corpus) -> (usize, BTreeMap<String, String>) {
-    let paths: Vec<&String> = corpus.entries().keys().collect();
-    let wanted: BTreeSet<String> = lane_roots(paths.iter().copied()).into_iter().collect();
+/// The texts this census reads: scripts/, the workflows, the actions and bx.toml.
+fn read_tree(corpus: &Corpus) -> BTreeMap<String, String> {
+    let mut paths = corpus.under(".github");
+    paths.extend(corpus.under(SCRIPTS));
+    let mut paths = lane_roots(&paths)
+        .into_iter()
+        .chain(paths.into_iter().filter(|rel| rel.starts_with(SCRIPTS)))
+        .collect::<BTreeSet<String>>();
+    paths.insert(BX_TOML.to_string());
     let mut out = BTreeMap::new();
-    for rel in &paths {
-        if !(rel.starts_with(SCRIPTS) || wanted.contains(*rel) || *rel == BX_TOML) {
-            continue;
-        }
-        if let Ok(Some(bytes)) = corpus.read(rel) {
-            out.insert(
-                (*rel).clone(),
-                py::universal_newlines(&py::decode_replace(bytes)),
-            );
+    for rel in paths {
+        if let Ok(Some(bytes)) = corpus.read(&rel) {
+            let text = py::universal_newlines(&py::decode_replace(bytes));
+            out.insert(rel, text);
         }
     }
-    (paths.len(), out)
+    out
 }
 
 fn judge(files: &BTreeMap<String, String>, declared: &Declared) -> (Classes, Vec<String>) {
@@ -1129,8 +1128,8 @@ fn judge(files: &BTreeMap<String, String>, declared: &Declared) -> (Classes, Vec
 
 /// The census over the tree, and with `report` each script's class and source.
 fn check(corpus: &Corpus, report: bool) -> Report {
-    let (tracked, files) = read_tree(corpus);
-    if tracked == 0 {
+    let files = read_tree(corpus);
+    if files.is_empty() {
         return Report::refused("script-exercise-census: FAIL -- git ls-files named no file");
     }
     let (classes, problems) = judge(&files, &declared_of(DECLARED));
