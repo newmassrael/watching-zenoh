@@ -75,10 +75,24 @@ opt-level = 2
 [profile.dev.package.wz-plan]
 opt-level = 2
 
+# The gates' binary is made for each change of any gate, and a submission, a derive and the hook of a landing
+# wait for it, so its own crates are built as cheaply as their runs repay (tools/wz-verify/README.md, "How the
+# binary is built"). The crates beside them move with the lock alone, and a build takes them from a cache.
+[profile.release]
+opt-level = 1
+lto = "off"
+codegen-units = 256
+
+[profile.release.package."*"]
+opt-level = 3
+
 # Every gate held over the whole repository at once (Layer C0wv, `holds`), where the gates' own
 # work is the time: optimized as the lanes' binary is, and with the checks of a test build, which a
 # gate's run over this repository is to pass as well.
 [profile.hold]
 inherits = "release"
+opt-level = 3
+lto = false
+codegen-units = 16
 debug-assertions = true
 overflow-checks = true
