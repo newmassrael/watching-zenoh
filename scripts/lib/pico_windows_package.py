@@ -5894,7 +5894,7 @@ def shipped_target(decl: Mapping, platform: str) -> str:
 def cargo_checked(cmd: list[str], env: dict[str, str]) -> tuple[int, str]:
     """The exit of `cmd`, a cargo command whose words go on to standard error as it says them, and the
     compiler's first error of them."""
-    import first_error  # noqa: PLC0415 -- the configuration's generator imports this module and checks no build
+    import first_error  # noqa: PLC0415 -- an ABI's filing imports this module, and is keyed by all it reads
 
     with subprocess.Popen(cmd, cwd=CRATES, env={**os.environ, **env}, stderr=subprocess.PIPE, encoding="utf-8",
                           errors="replace") as cargo:
