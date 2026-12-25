@@ -3651,7 +3651,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub fn shut(&self) -> Option<Shut> {
         let word = self.standing.0.load(Ordering::Acquire);
-        if word == Standing::OPEN.into() {
+        // The word of a session at [`Standing::OPEN`], and with no call out where its word counts them.
+        if word == 0 {
             return None;
         }
         #[cfg(feature = "app-transport")]

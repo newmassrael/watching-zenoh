@@ -995,6 +995,8 @@ static NOBODY: SessionWord = SessionWord::new();
 impl SessionWord {
     /// How many stages the low bits tell apart.
     const STAGES: u32 = 8;
+    /// Every bit above those that hold the stage.
+    const PAST_STAGE: u32 = !(Self::STAGES - 1);
     /// Something a door made from inside such a call left for the session to do once it is out of
     /// it ([`Self::leave`]).
     const LEFT: u32 = Self::STAGES;
@@ -1035,7 +1037,7 @@ impl SessionWord {
         let word = self.0.load(Ordering::Relaxed);
         let raised = u32::from(Self::stage(word).max(stage)) % Self::STAGES;
         self.0
-            .store(word - word % Self::STAGES + raised, Ordering::Release);
+            .store((word & Self::PAST_STAGE) | raised, Ordering::Release);
     }
 
     /// Say that something is left to do, written before this for whoever takes it
