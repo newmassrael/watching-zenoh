@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A form of a value is read through an alias of its type. The gate that lists the forms a value has asked for a type of exactly one field, and an alias has none, so a type that held a form by an alias was seen as none and the register was told to take it off its list. An alias of a form is that form where it is named, and what holds one through it is read on; the alias itself is no form.
+'''
+changes = '''
+- TypeGraph::forms in tools/wz-verify/wz-corpus/src/type_graph.rs follows an alias as it follows a type of one field, and still leaves the alias out of what it answers. The test an_owner_is_placed_once_a_borrow_holds_nothing_and_a_value_has_forms gains a generic type, an alias of it, a type of one field through the alias, a type of two and a borrow.
+'''
+verification = '''
+- With the old rule the gate called a type of one field that holds a payload block through an alias no form of the value; with the new one it is listed again and no other form came up. On main at bf7e3707bb9 fact_owner_gate --check passes with the fix, and its value has the eight forms the register lists. The test of the type graph passes, and clippy of wz-corpus is clean.
+'''
+carry = '''
+- None.
+'''
