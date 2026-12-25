@@ -5652,11 +5652,11 @@ pub(crate) unsafe fn publisher_write(
             return no_room.code();
         }
         // A put of no payload is one of no bytes, as a session's is ([`write_family`]).
-        let none = ByteBuf::new();
-        let payload = match write.kind {
-            SampleKind::Put => held_payload(payload).unwrap_or(&none),
-            SampleKind::Del => &none,
+        let held = match write.kind {
+            SampleKind::Put => held_payload(payload),
+            SampleKind::Del => None,
         };
+        let payload = held.unwrap_or(&crate::bytes::NULL_PAYLOAD);
         let retry = match retry.admitted() {
             Ok(retry) => retry,
             Err(code) => return code,
