@@ -870,6 +870,55 @@ fn an_open_whose_link_comes_late_is_given_up_at_its_one_timeout() {
     }
 }
 
+/// An open of a name of two addresses is given up at the open's one timeout in zenoh's dialect,
+/// each address having its share of it: with the first silent the second is reached at half of
+/// it, and with both silent the open ends at the whole. The CONTROL is a session of zenoh-pico's,
+/// which gives each address the whole. Turned red by an address given the whole time in zenoh's
+/// dialect, which either keeps the open from the second or takes twice its time
+/// (`LinkSupervisor::answer_dial` not telling the life its addresses).
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn an_open_of_a_name_shares_its_one_timeout_among_the_addresses() {
+    use wz_session_core::wire_dialect::WireDialect;
+
+    const NAME: &str = "router.example";
+    let silent = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), SECOND_AT.port());
+    let open = |sim: &Sim, dials: &Dials, wire_dialect| {
+        sim.name_host(NAME, &[silent.ip(), SECOND_AT.ip()]);
+        let to = vec![format!("udp/{NAME}:{}{NO_WAIT}", SECOND_AT.port())];
+        let began = sim.clock().now_us();
+        let opened = Lists::Client.open_as(sim, to, dials, |config| CoopConfig {
+            wire_dialect,
+            persistence: OpenPersistence {
+                connect: OpenRetry::Endless,
+                ..config.persistence
+            },
+            ..config
+        });
+        (opened, (sim.clock().now_us() - began) / 1_000)
+    };
+    for (wire_dialect, second_ms, over_ms) in
+        [(WireDialect::Zenoh, 25, 50), (WireDialect::Pico, 50, 100)]
+    {
+        let sim = Sim::new(0x5eed_d1af);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(silent), DialPlan::Unanswered);
+        let (opened, ms) = open(&sim, &dials, wire_dialect);
+        assert!(opened.is_ok(), "{wire_dialect:?}: the second is reached");
+        assert_eq!(ms, second_ms, "{wire_dialect:?}: as the first is passed");
+        assert_eq!(dials.count(), 1, "{wire_dialect:?}: the first tried once");
+
+        let sim = Sim::new(0x5eed_d1b0);
+        let dials = Dials::new();
+        dials.plan(DialPlan::Unanswered);
+        let (opened, ms) = open(&sim, &dials, wire_dialect);
+        assert!(opened.is_err(), "{wire_dialect:?}: neither answers");
+        assert_eq!(ms, over_ms, "{wire_dialect:?}: the whole open");
+        assert_eq!(dials.count(), 2, "{wire_dialect:?}: each tried once");
+    }
+}
+
 /// A port that states no first wait is listened on once whatever the ports beside it wait, as
 /// zenoh binds it: refused, it has no next try under a retry without end. The CONTROL waits. Turned
 /// red by a retry the ports of a list share (`OpenPersistence::listen_next`).
