@@ -2144,17 +2144,27 @@ pub(crate) fn region_bytes(plan: &Plan, tail: Tail) -> Result<usize, Unplanned> 
 /// a reservation writes, and where the region ends; the two are one where the build has no log
 /// (`log-sink`).
 fn region_end(plan: &Plan, tail: Tail) -> Result<(usize, usize), Unplanned> {
+    let (_, end) = tail.placed(plan.bytes()?)?;
+    end_past(end).ok_or(Unplanned::TooLarge)
+}
+
+/// Where the places of the log's records start and where the region ends ([`region_end`]), for
+/// pools and a tail of `bytes` bytes past the head; `None` past what an address space holds.
+const fn end_past(bytes: usize) -> Option<(usize, usize)> {
     #[cfg(feature = "log-sink")]
     let places = Layout::new::<crate::log_sink::Places>();
     #[cfg(not(feature = "log-sink"))]
     let places = Layout::new::<()>();
-    let (_, end) = tail.placed(plan.bytes()?)?;
-    let at = HEAD
-        .checked_add(end)
-        .and_then(|end| end.checked_next_multiple_of(places.align()))
-        .ok_or(Unplanned::TooLarge)?;
-    let end = at.checked_add(places.size()).ok_or(Unplanned::TooLarge)?;
-    Ok((at, end))
+    let Some(written) = HEAD.checked_add(bytes) else {
+        return None;
+    };
+    let Some(at) = written.checked_next_multiple_of(places.align()) else {
+        return None;
+    };
+    match at.checked_add(places.size()) {
+        Some(end) => Some((at, end)),
+        None => None,
+    }
 }
 
 /// The layout of pools of `bytes` bytes, aligned to a slot; `None` when no layout admits the
@@ -2267,8 +2277,8 @@ pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &wz_capi_coop::arena::Allocat
 static REGION_BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
     wz_capi_coop::arena::StaticBlocks::new();
 
-/// The bytes of the build's region where nothing follows its pools: the context's head and
-/// [`BUILT_PLAN`]'s pools, worked out when the library is compiled; a build whose counts make no
+/// The bytes of the build's region where no instrument follows its pools: the context's head,
+/// [`BUILT_PLAN`]'s pools and the places of the log's records ([`end_past`]), worked out when the library is compiled; a build whose counts make no
 /// pools is refused there.
 #[cfg(all(
     not(any(feature = "event-ring", feature = "clock-source")),
@@ -2276,8 +2286,8 @@ static REGION_BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
 ))]
 const BUILT_REGION_BYTES: usize = match &BUILT_PLAN {
     Ok(plan) => match plan.bytes() {
-        Ok(bytes) => match HEAD.checked_add(bytes) {
-            Some(region) => region,
+        Ok(bytes) => match end_past(bytes) {
+            Some((_, region)) => region,
             None => 0,
         },
         Err(_) => 0,
