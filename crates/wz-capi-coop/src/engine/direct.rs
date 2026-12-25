@@ -4121,6 +4121,7 @@ pub(super) type RowSlot<L, C, Abi> = StateLock<Confined<RowRead<L, C, Abi>>>;
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
 pub(super) enum RowRecords<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    #[expect(dead_code, reason = "written by its tag, never as a value of a frame")]
     Empty = ROW_EMPTY,
     Link(LinkRecords<C, SinkOf<L>, Abi>) = ROW_LINK,
     #[cfg(feature = "group")]
@@ -4195,7 +4196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     /// [`Self::hold_link`].
     #[inline(always)]
     fn link_place(&mut self) -> &mut core::mem::MaybeUninit<LinkRecords<C, SinkOf<L>, Abi>> {
-        *self = Self::Empty;
+        self.let_go();
         // SAFETY: `RowRecords` is `repr(u8)` and `Link`'s one field is the records; the place is
         // borrowed from `self` for as long as the answer.
         unsafe { &mut *field_place(self, Self::Link) }
@@ -4223,7 +4224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         &mut self,
     ) -> &mut core::mem::MaybeUninit<super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>>
     {
-        *self = Self::Empty;
+        self.let_go();
         // SAFETY: `RowRecords` is `repr(u8)` and `Group`'s one field is the records; the place is
         // borrowed from `self` for as long as the answer.
         unsafe { &mut *field_place(self, Self::Group) }
@@ -4245,14 +4246,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         unsafe { write_tag(self, ROW_GROUP) }
     }
 
-    /// Take a link's records out, where the row holds them, leaving none.
+    /// Let go of the records the row holds, leaving none: they are dropped where they lie, and the
+    /// tag alone is written, before them, so a drop that panics leaves none held. Assigned, an
+    /// `Empty` is a value of the frame, whose bytes the assignment brings into the row's room.
     #[inline(always)]
-    fn take_link(&mut self) -> Option<LinkRecords<C, SinkOf<L>, Abi>> {
-        match core::mem::replace(self, Self::Empty) {
-            Self::Link(records) => Some(records),
-            other => {
-                *self = other;
-                None
+    fn let_go(&mut self) {
+        // SAFETY: `RowRecords` is `repr(u8)`, so the tag is not of the field's bytes; the field is
+        // the one the tag said is written, and once the tag says none it is dropped here alone.
+        unsafe {
+            match self {
+                Self::Empty => {}
+                Self::Link(_) => {
+                    let field = field_place(self, Self::Link);
+                    write_tag(self, ROW_EMPTY);
+                    (*field).assume_init_drop();
+                }
+                #[cfg(feature = "group")]
+                Self::Group(_) => {
+                    let field = field_place(self, Self::Group);
+                    write_tag(self, ROW_EMPTY);
+                    (*field).assume_init_drop();
+                }
             }
         }
     }
@@ -5634,7 +5648,8 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     if let Some(placed) = rx.placed.take() {
         placed.retire();
     }
-    if records.take_link().is_some() {
+    if records.link().is_some() {
+        records.let_go();
         // SAFETY: the records are held exactly while the pump is written in its place
         // (`Session::place_link_session`), and no step of it is under way: a step holds
         // the slot borrowed, as this does.
@@ -5666,7 +5681,7 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     let (rx, records) = read.parts_mut();
     if let Some(mut pump) = rx.take_group() {
         pump.let_go();
-        *records = RowRecords::Empty;
+        records.let_go();
     }
 }
 
@@ -8184,8 +8199,9 @@ fn a_rows_making_writes_its_front_alone() {
 
 /// A row's making leaves the rooms of its read half as they lie: the link's or the group's records,
 /// but for the tag that says it holds none, and the column of its pump. In a row of zero bytes they
-/// stay zero, whatever the frames of the making held. Turned red by a read half made as a value and
-/// moved into the row, which brings the frame's bytes with it.
+/// stay zero, whatever the frames of the making held, and so does the room lent a link's making.
+/// Turned red by a read half made as a value and moved into the row, or by an empty value assigned
+/// over the records, each of which brings the frame's bytes with it.
 #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_rows_making_brings_no_byte_of_a_frame_into_its_read_half() {
@@ -8210,6 +8226,9 @@ fn a_rows_making_brings_no_byte_of_a_frame_into_its_read_half() {
         &mut <CoopForm as LockForm>::get_mut(&mut (*at).slot).0
     };
     assert_eq!(first_byte_set(read.beside()), None, "the records' room");
+    wz_host_test_support::stack::paint();
+    read.beside_mut().link_place();
+    assert_eq!(first_byte_set(read.beside()), None, "the room lent a link");
     assert_eq!(first_byte_set(&read.rx().held), None, "the column's room");
 }
 
