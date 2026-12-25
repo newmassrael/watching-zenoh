@@ -307,21 +307,20 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
     assert_eq!(engine.faces_up(), 1);
 }
 
-/// How long a host that tries a refused connect again takes to answer it, in the test below:
-/// longer than [`LATE_RETRY_MS`], so that no retry is left once the first refusal is read, and
-/// shorter than the second a stand-in waits to be spoken to.
-const REFUSAL_MS: u64 = 500;
+/// How long a host that tries a refused connect again takes to answer it, in the test below: two
+/// of them within [`LATE_RETRY_MS`].
+const REFUSAL_MS: u64 = 100;
 
 /// The open's retry in the test below.
 const LATE_RETRY_MS: u64 = 250;
 
 /// An endpoint whose host answers its refusal late is dialled twice by the open and each dial is
-/// waited for to its answer, the open's retry bounding neither: zenoh-pico's peer connects each
-/// pending locator in turn, reads its connect timeout between two rounds alone, and tries every
-/// locator left over once more before its open returns
+/// waited for to its answer, while the open's time lasts: zenoh-pico's peer connects each pending
+/// locator in turn, and tries every locator left over once more before its open returns
 /// (`vendor/zenoh-pico/src/net/session.c` @ `_z_open_connect_locator(`,
 /// `vendor/zenoh-pico/src/transport/manager.c` @ `_z_add_peers_impl(`). So the open takes the two
-/// refusals' time and returns on the face that answered, at any retry shorter than them.
+/// refusals' time and returns on the face that answered. Refusals that outlast the open's time end
+/// it (`a_stated_connect_timeout_is_where_the_whole_open_ends`).
 #[test]
 fn an_endpoint_refused_late_holds_the_open_for_two_refusals() {
     each_seed(|seed| {
@@ -916,6 +915,101 @@ fn an_open_of_a_name_shares_its_one_timeout_among_the_addresses() {
         assert!(opened.is_err(), "{wire_dialect:?}: neither answers");
         assert_eq!(ms, over_ms, "{wire_dialect:?}: the whole open");
         assert_eq!(dials.count(), 2, "{wire_dialect:?}: each tried once");
+    }
+}
+
+/// A connect timeout stated over an open's is where the whole open ends, in either dialect, whether
+/// one endpoint is silent or each of two is, and where the open's own timeout would let the second
+/// be reached after it: the dial under way is given up there. A second endpoint that is reached
+/// before it opens the session. The CONTROLs are the open that tries each endpoint once, which
+/// has the open's timeout for each, and the one without end, which reaches the second after that.
+/// Turned red by a connect timeout read between the dials alone (`LinkData::deadline_from`).
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
+    use wz_session_core::wire_dialect::WireDialect;
+
+    // The timeout, the endpoints dialled, whether the second answers, and when the open is over.
+    let cases = [
+        (OpenRetry::For { ms: 30 }, 1, false, 30),
+        (OpenRetry::For { ms: 30 }, 2, false, 30),
+        (OpenRetry::For { ms: 30 }, 2, true, 30),
+        (OpenRetry::For { ms: 70 }, 2, false, 70),
+        (OpenRetry::For { ms: 70 }, 2, true, 50),
+        (OpenRetry::Once, 1, false, 50),
+        (OpenRetry::Once, 2, false, 100),
+        (OpenRetry::Endless, 2, true, 50),
+    ];
+    for wire_dialect in [WireDialect::Zenoh, WireDialect::Pico] {
+        for (connect, ends, answers, over_ms) in cases {
+            let sim = Sim::new(0x5eed_d1b2);
+            let _second = answers.then(|| sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None));
+            let dials = Dials::new();
+            if answers {
+                dials.plan_to(Locator::udp(STAND_IN_AT), DialPlan::Unanswered);
+            } else {
+                dials.plan(DialPlan::Unanswered);
+            }
+            let to = [STAND_IN_AT, SECOND_AT]
+                .iter()
+                .take(ends)
+                .map(|at| format!("udp/{at}"))
+                .collect();
+            let began = sim.clock().now_us();
+            let opened = Lists::Client.open_as(&sim, to, &dials, |config| CoopConfig {
+                wire_dialect,
+                persistence: OpenPersistence {
+                    connect,
+                    ..config.persistence
+                },
+                ..config
+            });
+            let ms = (sim.clock().now_us() - began) / 1_000;
+            let case = format!("{wire_dialect:?}, {connect:?}, {ends} endpoints");
+            assert_eq!(opened.is_ok(), answers && over_ms == 50, "{case}");
+            assert_eq!(ms, over_ms, "{case}");
+        }
+    }
+}
+
+/// An open that holds each endpoint as a peer of its own ends whole at its stated connect timeout
+/// too: the endpoints dialled beside the first, one whose link is silent and one whose dial is,
+/// have what it left of it. The CONTROL tries each once, both at one time for the open's timeout.
+/// Turned red by a face beside whose dials read the open's timeout alone.
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
+    const THIRD_AT: SocketAddr =
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), SECOND_AT.port());
+    for (connect, over_ms) in [
+        (OpenRetry::For { ms: 30 }, 30),
+        (OpenRetry::For { ms: 70 }, 70),
+        (OpenRetry::Once, 50),
+    ] {
+        let sim = Sim::new(0x5eed_d1b3);
+        let _first = sim.stand_in(CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(THIRD_AT), DialPlan::Unanswered);
+        let to = [STAND_IN_AT, SECOND_AT, THIRD_AT]
+            .iter()
+            .map(|at| format!("udp/{at}"))
+            .collect();
+        let began = sim.clock().now_us();
+        let opened = Lists::Peer.open_as(&sim, to, &dials, |config| CoopConfig {
+            persistence: OpenPersistence {
+                connect,
+                connect_required: true,
+                ..config.persistence
+            },
+            ..config
+        });
+        assert_eq!(
+            opened.err(),
+            Some(OpenError::PartialConnectivity),
+            "{connect:?}"
+        );
+        let ms = (sim.clock().now_us() - began) / 1_000;
+        assert_eq!(ms, over_ms, "{connect:?}");
     }
 }
 

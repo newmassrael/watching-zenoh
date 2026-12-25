@@ -22,6 +22,7 @@ use wz_capi_c::e2e_sender::*;
 use wz_capi_c::result::{Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use wz_capi_c::string::{z_string_data, z_string_drop, z_string_len, z_string_loan};
 use wz_capture::e2e_json::wrap_document;
+use wz_host_sync::model;
 
 /// A made-up profile with a ONE-byte counter, so its end is a few calls away.
 const PROFILE: &str = r#"{
@@ -192,6 +193,8 @@ fn two_messages_keep_two_counters() {
     drop_sender(&mut second);
 }
 
+/// Two calls on one handle, in every order the sender's lock lets them through, build the frames of
+/// two values, each once. Turned red by a counter read or stepped outside that lock.
 #[test]
 fn one_handle_called_from_two_threads_hands_out_two_values() {
     /// The handle lent to several threads, which is what its lock is for.
@@ -200,28 +203,27 @@ fn one_handle_called_from_two_threads_hands_out_two_values() {
     // frame, which is the contract this test exercises.
     unsafe impl Sync for Lent<'_> {}
 
-    let mut sender = make(0, WZ_CAPI_C_E2E_ROLLOVER_REFUSE);
-    let shared = Lent(&sender);
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                // The whole of `shared`, not its field: a closure captures what
-                // it names, and the field alone is not `Sync`.
-                let lent: &Lent<'_> = &shared;
-                for _ in 0..10 {
-                    let (rc, document) = wrap(lent.0, "{}", b"");
-                    assert_eq!(rc, Z_OK);
-                    assert!(document.contains("\"ok\":true"), "{document}");
-                }
+    model::check(|| {
+        let mut sender = make(0, WZ_CAPI_C_E2E_ROLLOVER_REFUSE);
+        let shared = Lent(&sender);
+        let mut built = model::scope(|scope| {
+            let calls = [(); 2].map(|()| {
+                scope.spawn(|| {
+                    // The whole of `shared`, not its field: a closure captures what
+                    // it names, and the field alone is not `Sync`.
+                    let lent: &Lent<'_> = &shared;
+                    wrap(lent.0, "{}", b"")
+                })
             });
-        }
+            calls.map(|call| call.join())
+        });
+        let mut each = [0, 1].map(|value| (Z_OK, wrap_document(PROFILE, &stated(value), b"")));
+        built.sort();
+        each.sort();
+        assert_eq!(built, each, "the frame of each value, none twice");
+        assert_eq!(next(&sender), Some(2));
+        drop_sender(&mut sender);
     });
-    assert_eq!(
-        next(&sender),
-        Some(40),
-        "forty frames, forty values, none twice"
-    );
-    drop_sender(&mut sender);
 }
 
 #[test]

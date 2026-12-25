@@ -39,6 +39,7 @@ use wz_session_core::session_tables::{PinReach, PinnedSubscribers};
 use {
     super::registry::TokenAt,
     wz_session_core::link_restriction::{KeyHolders, RowLinks},
+    wz_session_core::wire_id::EntityId,
 };
 
 /// The keys a history owes its subscriber, each once, with the id of the first token on it.
@@ -121,7 +122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut known: Vec<(u64, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut cursor = registry::HistoryCursor::new(registry::FaceId::MAX);
+        let mut cursor = registry::HistoryCursor::START;
         while let Some(key) = registry::next_known_token(&self.app, &self.faces, reads, &mut cursor)
         {
             if seen.insert(key) {
@@ -206,6 +207,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "liveliness-to-self")]
     pub(super) fn hand_own_token(&self, sample: LivelinessSample<'_>, holders: KeyHolders) {
         let mut fan = PinnedFanOut::token(sample.keyexpr, false).beside(holders);
+        // The hold that declared the token is let go of, so a subscriber declared since found it
+        // standing. A retraction is told to every row that stands.
+        if let (LivelinessSampleKind::Put, Ok(id)) =
+            (sample.kind, EntityId::try_from(sample.token_id))
+        {
+            fan = fan.declared_as(id);
+        }
         let Some(held) = self.live() else {
             return;
         };
@@ -220,9 +228,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where the last stood. A session closed meanwhile, or the subscriber undeclared, hands no
     /// more; a row whose last call one of these was is let go of as that call ends.
     ///
-    /// `before` is the number the first face to come up since the subscriber was declared takes, whose
-    /// peer's tokens it hears as news (`registry::HistoryCursor::new`).
-    ///
     /// `known` is the history of a session told of keys (`EngineState::known_keys`), read as the
     /// subscriber was declared; none has each pin read the tokens as they are then.
     // Out of line: the walk holds a key's whole text, which would stand on the stack under the
@@ -232,7 +237,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn tell_history(
         &self,
         handle: LivelinessSubscriberHandle,
-        before: registry::FaceId,
         #[cfg(feature = "liveliness-to-self")] known: Option<KnownKeys>,
     ) {
         const {
@@ -244,7 +248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        let mut history = HistoryWalk::new(handle, before);
+        let mut history = HistoryWalk::new(handle);
         #[cfg(feature = "liveliness-to-self")]
         {
             history.known = known;
@@ -268,7 +272,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         };
         let step = |walk: &mut registry::KnownWalk| {
-            let reads = KnownTokens::of_faces(row.key().as_str(), row.links());
+            // The ids are handed out in order, so the one before the subscriber's own was the last
+            // one as the tokens it found standing were bound.
+            let reads = KnownTokens {
+                given: row.id().saturating_sub(1),
+                ..KnownTokens::of_faces(row.key().as_str(), row.links())
+            };
             walk.step(&core.app, &core.faces, reads)
         };
         #[cfg(not(feature = "liveliness-to-self"))]
@@ -745,12 +754,11 @@ pub(super) struct HistoryWalk {
 
 #[cfg(feature = "liveliness")]
 impl HistoryWalk {
-    /// The history owed to the subscriber `handle` names of the faces numbered `before` it was
-    /// declared, before its first token.
-    fn new(handle: LivelinessSubscriberHandle, before: registry::FaceId) -> Self {
+    /// The history owed to the subscriber `handle` names, before its first token.
+    fn new(handle: LivelinessSubscriberHandle) -> Self {
         Self {
             handle,
-            walk: registry::KnownWalk::new(before),
+            walk: registry::KnownWalk::new(),
             #[cfg(feature = "liveliness-to-self")]
             known: None,
         }

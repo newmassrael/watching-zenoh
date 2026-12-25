@@ -132,33 +132,27 @@ fn start_router() -> (ChildGuard, File) {
 }
 
 /// The stock watcher of tokens under `lab/alive/**`, a client of the router, once it has declared.
-/// Retried on a transient open failure, which is a flake and not a finding.
 fn start_watcher() -> (ChildGuard, File) {
     let binary = zenoh_core_example_binary("z_sub_liveliness");
-    for attempt in 1..=6 {
-        let out = tempfile::tempfile().expect("a capture for the watcher");
-        let mut watcher = ChildGuard::wrap(
-            "z_sub_liveliness (stock zenoh)",
-            Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(&binary)
-                .args(["-k", "lab/alive/**", "-m", "client", "-e"])
-                .arg(endpoint())
-                .arg("--no-multicast-scouting")
-                .stdout(Stdio::from(out.try_clone().expect("dup capture")))
-                .stderr(Stdio::from(out.try_clone().expect("dup capture")))
-                .spawn()
-                .expect("spawn z_sub_liveliness"),
-        );
-        let mut reader = out.try_clone().expect("dup capture");
-        if wait_for_substring(&mut reader, WATCHER_READY, Duration::from_secs(10)).is_ok() {
-            return (watcher, out);
-        }
-        let _ = watcher.child_mut().kill();
-        let _ = watcher.child_mut().wait();
-        eprintln!("z_sub_liveliness open attempt {attempt}/6 did not declare; retrying");
+    let out = tempfile::tempfile().expect("a capture for the watcher");
+    let watcher = ChildGuard::wrap(
+        "z_sub_liveliness (stock zenoh)",
+        Command::new("stdbuf")
+            .args(["-oL", "-eL"])
+            .arg(&binary)
+            .args(["-k", "lab/alive/**", "-m", "client", "-e"])
+            .arg(endpoint())
+            .arg("--no-multicast-scouting")
+            .stdout(Stdio::from(out.try_clone().expect("dup capture")))
+            .stderr(Stdio::from(out.try_clone().expect("dup capture")))
+            .spawn()
+            .expect("spawn z_sub_liveliness"),
+    );
+    let mut reader = out.try_clone().expect("dup capture");
+    if let Err(said) = wait_for_substring(&mut reader, WATCHER_READY, BUDGET) {
+        panic!("the stock watcher never declared its subscriber; it said:\n{said}");
     }
-    panic!("the stock watcher never declared its subscriber");
+    (watcher, out)
 }
 
 /// The node, with its output captured, dialling the router.

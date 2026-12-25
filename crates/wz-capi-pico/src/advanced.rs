@@ -1953,7 +1953,8 @@ fn name_of(word: *mut c_void) -> ListenerName {
 /// `Z_ERR_ENTITY_UNKNOWN`, pico's one code for both
 /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 /// `if (subscriber == NULL || _Z_RC_IS_NULL(&subscriber->_state)) {`), as they are by its
-/// background form and by the detection of publishers.
+/// background form and by the detection of publishers; one whose session closed is refused with
+/// `Z_ERR_CANCELLED` (same file @ `return Z_ERR_CANCELLED;`).
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
     subscriber: *const ze_loaned_advanced_subscriber_t,
@@ -1996,7 +1997,7 @@ unsafe fn declare_miss_listener_on(
         // subscriber whose session went, which retired it.
         let (state, engine) = match reach_block::<AdvSubState>(subscriber.cast()) {
             Reached::Vacant => return Z_ERR_ENTITY_UNKNOWN,
-            Reached::Gone => return crate::result::Z_ERR_SESSION_CLOSED,
+            Reached::Gone => return crate::result::Z_ERR_CANCELLED,
             Reached::Live(state, engine) => (state.cast_const(), engine),
         };
         let name = match declare_miss_row(state, parts) {
@@ -2067,8 +2068,10 @@ fn miss_listener(
 /// Declare `listener` a miss listener of the advanced subscriber whose state is `state`, in the
 /// table its part holds: its name, or the code it is refused with, its closure let go of here,
 /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` one past the subscriber's `MAX_SAMPLE_MISS_LISTENERS`, as
-/// zenoh-pico refuses what its heap cannot hold, and `Z_ERR_SESSION_CLOSED` once its session
-/// closed, which alone retracts the subscription of a live subscriber.
+/// zenoh-pico refuses what its heap cannot hold, and `Z_ERR_CANCELLED` once its session
+/// closed, which alone retracts the subscription of a live subscriber: pico's code for a
+/// subscriber whose close began, the cell
+/// `ze_advanced_subscriber_declare_sample_miss_listener 1 live-empty`.
 ///
 /// # Safety
 /// `state` is a live advanced subscriber's state, whose owner holds its place.
@@ -2090,7 +2093,7 @@ unsafe fn declare_miss_row(
                 drop(callback);
                 Z_ERR_SYSTEM_OUT_OF_MEMORY
             }
-            MissRefused::Gone => crate::result::Z_ERR_SESSION_CLOSED,
+            MissRefused::Gone => crate::result::Z_ERR_CANCELLED,
         })
 }
 
@@ -5070,7 +5073,7 @@ mod tests {
                     &mut late,
                     &mut second
                 ),
-                crate::result::Z_ERR_SESSION_CLOSED
+                crate::result::Z_ERR_CANCELLED
             );
             assert!(late.handle.is_null(), "no listener is written");
             assert!(

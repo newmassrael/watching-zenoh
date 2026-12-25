@@ -514,6 +514,7 @@ fn links_and_memory(far: &FarEnd) {
     let rc = unsafe { zext_session_get_links(far.session(), &mut links) };
     stated("session_links", rc, &[Z_OK, Z_ERR_SESSION_CLOSED]);
     if rc == Z_OK {
+        let links = links.counts;
         assert_eq!(
             links.accepted, 0,
             "a session that only dials counts a link it accepted"

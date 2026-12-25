@@ -20,7 +20,12 @@ use std::sync::Arc;
 
 use wz_capi_port::SessionApi;
 use wz_capi_port::{FilterId, FilterPlane, WireKey};
-#[cfg(all(test, feature = "timestamping", feature = "peer"))]
+#[cfg(all(
+    test,
+    feature = "timestamping",
+    feature = "peer",
+    feature = "listen-in-background"
+))]
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_publisher::host::PublisherEntities;
 use wz_ext_pubsub::advanced_publisher::{
@@ -260,7 +265,12 @@ impl SessionPublisher {
     }
 
     /// The cache's samples, if the publisher keeps a cache.
-    #[cfg(all(test, feature = "timestamping", feature = "peer"))]
+    #[cfg(all(
+        test,
+        feature = "timestamping",
+        feature = "peer",
+        feature = "listen-in-background"
+    ))]
     fn cache(&self) -> Option<&CacheStore> {
         self.block.cache()
     }
@@ -286,7 +296,12 @@ impl Drop for SessionPublisher {
 /// replaced them.
 // The tests open a peer that listens and states its clock, which the cooperative engine's build
 // does with `peer` and `timestamping`.
-#[cfg(all(test, feature = "timestamping", feature = "peer"))]
+#[cfg(all(
+    test,
+    feature = "timestamping",
+    feature = "peer",
+    feature = "listen-in-background"
+))]
 mod tests {
     use super::*;
 
