@@ -179,6 +179,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-11 | a declared token's key is composed in the room that hands it out (section 8.2) | the room of a key in the frame of `read_token_view` | 256 B of stack **E** | not made here: main has it, made by the step that reads a peer's declaration (`6eccb9562eb`) |
 | ST-RX3-12 | a tick that ended silent owes its KeepAlive, and the one send of a turn pays it (section 8.1) | the second send of a KeepAlive in `read_due`, and the second ask of a held link in one turn | the 80 of nostd | made |
 | ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 1,396 instructions a message on two keys in turn with sixteen subscriptions **M** | made |
+| ST-RX3-14 | a key's facts are read where a row's answer asks for them (section 9.6) | the facts read as each message's fan is made, and the depth of the key asked before the match | 143 instructions a message on a planned key and 179 on a new one a wildcard meets **M** at main | made |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | dropped: no lost cell is shown to move by it |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -603,7 +604,14 @@ named by its text is matched against every row. The tables' own delivery takes t
 | a new key, one wildcard subscription, threads or not | 5,827 | 5,846 | 5,830 |
 
 The last row was a loss made by this step: a walk with no plan asked at every row whether it had one. Since `34b35f5acf1` the step
-is taken where the plan is read and in the arm of a planned reach, so that walk asks nothing for it. It is not measured since.
+is taken where the plan is read and in the arm of a planned reach, so that walk asks nothing for it: 5,814 in one thread **M**,
+where the row's own numbers are 5,827 and 5,846.
+
+**The key's facts, where a row asks for them (ST-RX3-14, made).** The fan of every message read the facts of its key as it was
+made: 143 instructions on a planned key and 179 on a new one **M**, whether a row's answer needed them or not. A pattern that is
+the key's text, one that holds a wildcard, and a row a plan names answer without them. The fan now keeps the key as the table of
+the plain receive does (`AskedKey`), and the walks of the one table of entities match by that one rule. A key past the matcher's
+depth is no case of the fan's any more: the match answers for it.
 
 **What a new key pays**, a key no plan holds, both builds **M**: the match of the two keys 451 (`keyexpr_walk`), 218
 (`chunk_relate`) and 214 (`relate`), the key's facts 179, and the check of its text 98. That case loses by 48 in one thread and by
