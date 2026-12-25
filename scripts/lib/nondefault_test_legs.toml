@@ -1112,6 +1112,21 @@
 "wz-capi-coop:_heap:::977d9828 publish-targets" = ""
 "wz-capi-coop:_heap:::977d9828 udp-listen" = ""
 
+# What a token's row keeps of where it stood as it was last read, and what its next ask answers once
+# a link went, once one came and once what was owed was sent. A told set of one word keeps it, which
+# is a build of fewer than 64 faces: the limits here are the pico preset's, stated for the build.
+"wz-capi-coop:a_token:39d007fd" = "wz-capi-coop|hook|a_token|"
+"wz-capi-coop:a_token:39d007fd @env:WZ_LIMIT_MAX_ACCEPT_PENDING=1" = ""
+"wz-capi-coop:a_token:39d007fd @env:WZ_LIMIT_MAX_FACES=10" = ""
+"wz-capi-coop:a_token:39d007fd link-sets" = ""
+"wz-capi-coop:a_token:39d007fd listen" = ""
+"wz-capi-coop:a_token:39d007fd liveliness" = ""
+"wz-capi-coop:a_token:39d007fd local-queryable" = ""
+"wz-capi-coop:a_token:39d007fd push" = ""
+"wz-capi-coop:a_token:39d007fd query" = ""
+"wz-capi-coop:a_token:39d007fd queryable" = ""
+"wz-capi-coop:a_token:39d007fd std" = ""
+
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
 # open, and the space's key, graphs and session rows (`admin_space::tests`).
 "wz-capi-coop:admin_space:8f0f002b" = "wz-capi-coop|hook|admin_space|"
