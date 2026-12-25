@@ -15693,14 +15693,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its input is read, so nothing it answers overtakes what they declare.
         #[cfg(not(wz_told_at_once))]
         if debts.told() {
-            // The list a face is owed goes after the older faces', whoever writes it.
-            #[cfg(all(wz_plans, feature = "gossip"))]
-            if self
-                .live()
-                .is_some_and(|live| super::gossip::owes_list_at(&live.0, face.words.row))
-            {
-                self.tell_older_lists(Some(face.words.row));
-            }
             #[cfg(wz_plans)]
             self.write_told_of(face.words.row, false, None);
             #[cfg(not(wz_plans))]
