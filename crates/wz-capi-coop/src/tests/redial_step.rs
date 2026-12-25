@@ -64,7 +64,11 @@ impl StreamSocket for Unmade {
 
     fn wait_readable(&self, _timeout_ms: core::ffi::c_int) {}
 
-    fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<usize>, ()> {
         Err(())
     }
 

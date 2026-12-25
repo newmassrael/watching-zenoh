@@ -74,7 +74,7 @@ fn readers() -> usize {
 static LITERAL: LazyLock<Re> = LazyLock::new(|| Re::new(r#"b?"_anyke""#, pyre::NONE));
 /// A test module's opening line, however the module is gated.
 static TEST_MODULE: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"^\s*(pub\s+)?mod tests\s*\{", pyre::NONE));
+    LazyLock::new(|| Re::new(r"^\s*(pub(\([^)]*\))?\s+)?mod tests\s*\{", pyre::NONE));
 /// A top-level item's closing brace, at column 0.
 static MODULE_END: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\}", pyre::NONE));
 
@@ -252,6 +252,12 @@ const CASES: &[(&str, &str, bool)] = &[
     (
         "crates/x/src/a.rs",
         "fn f() {}\n#[cfg(all(\n  feature = \"q\",\n))]\nmod tests {\n  fn g() { let k = b\"_anyke\"; }\n}\n",
+        false,
+    ),
+    // ...and one another module of the crate reads too.
+    (
+        "crates/x/src/a.rs",
+        "fn f() {}\n#[cfg(test)]\npub(crate) mod tests {\n  fn g() { let k = b\"_anyke\"; }\n}\n",
         false,
     ),
     // A whole test file is test code from line 1.
@@ -535,7 +541,7 @@ mod tests {
         let report = GATE.main(&cx, &["x".to_string(), "--selftest".to_string()]);
         assert_eq!(
             report.stdout,
-            "  anyke-reader-gate: selftest 8 case(s) OK\n"
+            "  anyke-reader-gate: selftest 9 case(s) OK\n"
         );
     }
 }

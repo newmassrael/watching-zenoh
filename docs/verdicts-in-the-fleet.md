@@ -234,6 +234,7 @@ is judged once a day, and the push still judges the part of its defect class the
 | C1bn | the analyzer crates' lanes (C1bt, C1bw, C1bx, C1by) | 2026-12-07 |
 | C0det | each Python selftest once, and what a selftest may reach read from its code (C0) | 2026-12-07 |
 | C0ld | the digest's own fixtures, and the declared lanes held to the dispatch table and the jobs (C0) | 2026-12-24 |
+| C0wv | each gate's selftest and check (C0, C0s); the postsubmit tier runs the lane after each landing | 2026-12-25 |
 
 A postsubmit lane nothing on a push stands in for stays on the push: C1cs and F (sizes), C1cap
 (the wz-capture tests), C1bz (doc links), C1cf (builds with the defaults off). E stays because

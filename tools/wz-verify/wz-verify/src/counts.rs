@@ -19,30 +19,31 @@ use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 use wz_corpus::records::Records;
-use wz_corpus::{Corpus, ObjectId, Read, Tracer};
+use wz_corpus::{Corpus, ObjectId, Read, SourceFile, Tracer};
 
 use crate::change::read;
 use crate::gate::{Gate, Report};
 use crate::kept::content;
 
-/// The counts' own directory in the planner's store.
+/// The counts' own directory in the planner's store, and that of what each file gave to one.
 const NAME: &str = "gate-counts";
+const FILES: &str = "gate-count-files";
 
 /// Where the counts are kept, and the digest of the sources of this binary.
 pub struct Kept {
     records: Records,
+    files: Records,
     sources: String,
 }
 
 impl Kept {
     /// The machine's, for a binary built of `sources`; a binary that does not know them keeps none.
     pub fn of_this_machine(sources: Option<&str>) -> Option<Kept> {
-        Records::of_this_machine(NAME)
-            .zip(sources)
-            .map(|(records, sources)| Kept {
-                records,
-                sources: sources.to_string(),
-            })
+        Some(Kept {
+            records: Records::of_this_machine(NAME)?,
+            files: Records::of_this_machine(FILES)?,
+            sources: sources?.to_string(),
+        })
     }
 
     /// The name of everything that decides what `gate` counts in `tree`.
@@ -58,6 +59,97 @@ impl Kept {
 
     fn told(&self, key: &str) -> Option<Value> {
         serde_json::from_str(&self.records.read(key)?).ok()
+    }
+}
+
+/// What one file gives to a count, whatever else the tree holds, as a record holds it.
+pub trait OfFile: Sized + Send {
+    fn kept(&self) -> Value;
+    /// None for a value [`OfFile::kept`] does not write.
+    fn told(kept: &Value) -> Option<Self>;
+}
+
+/// Where a gate whose count reads the whole tree keeps what each file gave it, so a landing reads the
+/// files it moved and no other. The files are dealt by their paths into [`Parts::SETS`] sets, one record
+/// each: the store keeps fewer records than a tree has files.
+pub struct Parts<'k> {
+    kept: Option<(&'k Kept, &'static str)>,
+}
+
+impl Parts<'_> {
+    const SETS: usize = 256;
+
+    /// Keeps nothing.
+    #[cfg(test)]
+    pub fn none() -> Parts<'static> {
+        Parts { kept: None }
+    }
+
+    /// What `count` makes of each file of `paths` the tree holds, by its path and its bytes alone; a
+    /// file it makes nothing of is not there. In no order a caller may read.
+    pub fn of_files<T: OfFile>(
+        &self,
+        tree: &Corpus,
+        paths: &[String],
+        count: impl Fn(&str, &[u8]) -> Option<T> + Sync,
+    ) -> Vec<(String, T)> {
+        let mut sets: Vec<Vec<&SourceFile>> = vec![Vec::new(); Self::SETS];
+        for file in paths.iter().filter_map(|path| tree.file(path)) {
+            let name = ObjectId::of_blob(file.path().as_bytes()).to_string();
+            let set = usize::from_str_radix(&name[..2], 16).expect("two hexadecimal digits");
+            sets[set].push(file);
+        }
+        let mut out = Vec::new();
+        let mut anew = Vec::new();
+        for set in sets {
+            let key = self.key(&set);
+            let told = key.as_ref().and_then(|(kept, key)| {
+                let kept: Value = serde_json::from_str(&kept.files.read(key)?).ok()?;
+                kept.as_object()?
+                    .iter()
+                    .map(|(path, value)| Some((path.clone(), T::told(value)?)))
+                    .collect::<Option<Vec<_>>>()
+            });
+            match told {
+                Some(told) => out.extend(told),
+                None => anew.push((set, key)),
+            }
+        }
+        let files: Vec<&SourceFile> = anew.iter().flat_map(|(set, _)| set).copied().collect();
+        // None for a file whose bytes could not be read, whose set is then not kept.
+        let made = tree.par_map(&files, |file| {
+            let bytes = file.bytes().ok()?;
+            Some(count(file.path(), bytes))
+        });
+        let mut made = files.iter().zip(made);
+        for (set, key) in anew {
+            let of_set: Vec<_> = made.by_ref().take(set.len()).collect();
+            if let Some((kept, key)) = key.filter(|_| of_set.iter().all(|(_, of)| of.is_some())) {
+                let held: Map<String, Value> = of_set
+                    .iter()
+                    .filter_map(|(file, of)| {
+                        Some((file.path().to_string(), of.as_ref()?.as_ref()?.kept()))
+                    })
+                    .collect();
+                kept.files.write(&key, &Value::Object(held).to_string());
+            }
+            out.extend(
+                of_set
+                    .into_iter()
+                    .filter_map(|(file, of)| Some((file.path().to_string(), of??))),
+            );
+        }
+        out
+    }
+
+    /// The name of what decides what the files of `set` give, where they are to be kept.
+    fn key(&self, set: &[&SourceFile]) -> Option<(&Kept, String)> {
+        let (kept, gate) = self.kept?;
+        let mut said = format!("{FILES} 1\n{}\n{gate}\n", kept.sources);
+        for file in set {
+            said.push_str(&format!("{} {}\n", file.blob_id().ok()?, file.path()));
+        }
+        Some((kept, ObjectId::of_blob(said.as_bytes()).to_string()))
     }
 }
 
@@ -78,7 +170,10 @@ fn counted(
     }
     let began = Instant::now();
     tracer.begin();
-    let counted = gate.counts(tree);
+    let parts = Parts {
+        kept: kept.map(|kept| (kept, name)),
+    };
+    let counted = gate.counts(tree, &parts);
     let reads = tracer.end();
     let tallies = counted?;
     let mut whole = true;
@@ -158,6 +253,7 @@ pub fn command(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::gate::{Context, Origin, Reads, Tallies, Tally};
@@ -189,7 +285,7 @@ mod tests {
             Report::default()
         }
 
-        fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+        fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
             let text = match tree.text("lines.txt") {
                 Ok(Some(text)) => text,
                 _ => return Some(Err("no lines.txt".to_string())),
@@ -215,11 +311,77 @@ mod tests {
     /// The same, by a binary built of the sources and with the records in the directory given.
     fn kept(fx: &Fixture, trees: &[&str], by: Option<(&str, &Path)>) -> Report {
         let args: Vec<String> = trees.iter().map(|tree| tree.to_string()).collect();
-        let kept = by.map(|(sources, dir)| Kept {
-            records: Records::at(dir.to_path_buf()),
-            sources: sources.to_string(),
-        });
+        let kept = by.map(|(sources, dir)| kept_in(sources, dir));
         command(fx.root(), &[&Lines], &args, kept)
+    }
+
+    fn kept_in(sources: &str, dir: &Path) -> Kept {
+        Kept {
+            records: Records::at(dir.join("counts")),
+            files: Records::at(dir.join("files")),
+            sources: sources.to_string(),
+        }
+    }
+
+    /// How long a file is, of one that is not empty.
+    struct Long(usize);
+
+    impl OfFile for Long {
+        fn kept(&self) -> Value {
+            json!(self.0)
+        }
+
+        fn told(kept: &Value) -> Option<Long> {
+            Some(Long(kept.as_u64()? as usize))
+        }
+    }
+
+    #[test]
+    fn what_a_file_gives_a_count_is_told_again_while_it_stands() {
+        let dir = TempDir::new("wz-counts-").unwrap();
+        let kept = kept_in("s1", &dir.path);
+        let names: Vec<String> = (0..600).map(|n| format!("d/{n}.txt")).collect();
+        let long = |moved: &[(&str, &str)], parts: &Parts| {
+            let files = names.iter().map(|name| (name.as_str(), "one"));
+            let files: BTreeMap<&str, &str> = files.chain(moved.iter().copied()).collect();
+            let tree = Corpus::in_memory(files);
+            let mut paths = names.clone();
+            paths.extend(["empty.txt", "gone.txt"].map(String::from));
+            let read = AtomicUsize::new(0);
+            let mut out = parts.of_files(&tree, &paths, |_, bytes| {
+                read.fetch_add(1, Ordering::SeqCst);
+                (!bytes.is_empty()).then_some(Long(bytes.len()))
+            });
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            let of: BTreeMap<String, usize> =
+                out.into_iter().map(|(p, long)| (p, long.0)).collect();
+            (read.into_inner(), of)
+        };
+        let parts = |gate| Parts {
+            kept: Some((&kept, gate)),
+        };
+        let empty = ("empty.txt", "");
+        let whole = long(&[empty], &Parts::none());
+        assert_eq!((whole.0, whole.1.len()), (601, 600));
+        assert_eq!(long(&[empty], &parts("g")), whole);
+        // Red when a file is read again whose set stands, or one that gave nothing is not told so.
+        assert_eq!(long(&[empty], &parts("g")), (0, whole.1.clone()));
+        // Red when a file that moved is told as it was, or it makes the whole tree be read again.
+        let (read, of) = long(&[empty, ("d/7.txt", "seven")], &parts("g"));
+        assert!(
+            (1..60).contains(&read),
+            "{read} file(s) read for one that moved"
+        );
+        assert_eq!((of["d/7.txt"], of["d/8.txt"], of.len()), (5, 3, 600));
+        // Red when one gate is told what the files gave another.
+        assert_eq!(long(&[empty], &parts("h")).0, 601);
+        let tracer = Tracer::default();
+        let records = tracer.outside("the test's own records");
+        for record in records.read_dir(dir.path.join("files")).unwrap() {
+            std::fs::write(record.unwrap().path(), "{\"d/7.txt\": \"seven\"}").unwrap();
+        }
+        // Red when a record that does not read is told as files that gave nothing.
+        assert_eq!(long(&[empty], &parts("g")), whole);
     }
 
     #[test]

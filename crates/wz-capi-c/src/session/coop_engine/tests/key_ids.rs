@@ -122,3 +122,26 @@ fn a_put_names_its_key_as_the_links_form_says() {
     assert_eq!(heard_under("shared"), ([0, 0, 1], 0));
     assert_eq!(heard_under("literal"), ([1, 1, 1], 0), "CONTROL");
 }
+
+/// A session told to name its links' keys by shared ids holds the dictionary they are named from, or
+/// it is not opened: a `shared` form with no dictionary is a setting the open cannot honour,
+/// `Z_EINVAL`, and the same document with the dictionary opens. Turned red by an open that drops the
+/// document's key ids (the CONTROL is refused too) and by one that opens a session told to name keys
+/// by ids it does not hold.
+#[test]
+fn a_shared_key_form_opens_only_with_its_dictionary() {
+    let shared = r#"{ policies: { "key-wire-form": "shared" } }"#;
+    let with_dictionary = r#"{ policies: { "key-wire-form": "shared" },
+        "key-ids": { dictionary: [ { id: 40, key: "lab/rig" } ] } }"#;
+    let world = World::new();
+    for (n, zext, opens) in [(0, shared, Z_EINVAL), (1, with_dictionary, Z_OK)] {
+        let (code, node) = world.open(&[
+            ("mode", "\"peer\"".to_owned()),
+            ("listen/endpoints", format!("[\"{}\"]", World::locator(n))),
+            ("zext", zext.to_owned()),
+        ]);
+        assert_eq!(code, opens, "{zext}");
+        world.let_go([node]);
+    }
+    world.end([]);
+}

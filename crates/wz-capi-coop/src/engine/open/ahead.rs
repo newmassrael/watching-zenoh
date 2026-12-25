@@ -49,9 +49,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(any(feature = "runtime-plan", test))]
                 PlanFrom::Config => return None,
             };
-            #[cfg(feature = "app-transport")]
+            #[cfg(wz_queues_parted)]
             let reserved = plan.reserved_over(storage.memory.link_queues().is_some())?;
-            #[cfg(not(feature = "app-transport"))]
+            #[cfg(not(wz_queues_parted))]
             let reserved = plan.reserved_bytes()?;
             let block = crate::image::AheadBlock::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>(
                 rows.past,

@@ -340,7 +340,7 @@ pub(in crate::engine) fn lend_session<
     }
     #[cfg(any(feature = "listen", feature = "group"))]
     let faces = held.face_slots(
-        plan.face_sets(),
+        plan.peers(),
         #[cfg(feature = "reassembly-router")]
         policy,
     )?;
@@ -442,18 +442,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe { &mut (*self.state_at()).engine.transport.endpoints }
     }
 
-    /// A row for each of the `rows` faces, the plan's sets, and the dial role's alone made, with a
-    /// Router of its own under `policy` where faces hold one: each other face is made at its
-    /// place's first face or its group's join, its Router over the same chain buffers
+    /// A row for each of the faces `peers` counts, and the dial role's alone made, of a session
+    /// that dials, with a Router of its own under `policy` where faces hold one: each other face is
+    /// made at its place's first face or its group's join, its Router over the same chain buffers
     /// (`direct::count_face_rows`).
     #[cfg(any(feature = "listen", feature = "group"))]
     fn face_slots(
         &mut self,
-        rows: usize,
+        peers: &crate::arena::FacePeers,
         #[cfg(feature = "reassembly-router")] policy: &SessionPolicy,
     ) -> Result<direct::FaceSlots<L, C, Abi>, ArenaRefused> {
         direct::count_face_rows::<L, C, Abi>(
-            rows,
+            peers.tables,
+            peers.dial,
             #[cfg(feature = "reassembly-router")]
             policy,
             #[cfg(feature = "reassembly-router")]
@@ -462,7 +463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Lay the session's table of faces over the rows `rows` counted: each place the locked part of
-    /// its row, there once the row is made, the dial role's made with them.
+    /// its row, there once the row is made.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn lay_places_over(&mut self, rows: &direct::FaceSlots<L, C, Abi>) {
         // SAFETY: as `Self::endpoints`.

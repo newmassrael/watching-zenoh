@@ -53,7 +53,8 @@ bound to (bx docs/rfc/0078, 4.10; `-` when the verdict bound none).
 A receipt is kept under `<receipts>/<tree>/<image>.r3.<key>` (`keep`), `<key>` the digest of its
 fingerprint (`fingerprint_key`): one tree has a receipt for each fingerprint it was built under,
 and a build under a new one replaces none. The receipts are the verdict's record of what it read;
-what is built again is bx's to say, by the product's key.
+what is built again is bx's to say, by the product's key. The directory holds what was used last, up
+to a limit (`plan_store.py`, `size-receipts`), the differences beside the receipts counted with them.
 
 ## Only images of one fingerprint compare
 
@@ -137,6 +138,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
+import plan_store  # noqa: E402  (a directory that keeps what was used last, up to a limit)
 
 #: The parts flash and RAM are made of, in the order they are printed.
 FLASH = ("text", "rodata", "data.rel.ro", "data")
@@ -153,6 +155,8 @@ SYMBOL_KINDS = frozenset("tTrRdDbB")
 SHOWN = 5
 #: The form of a receipt, in its file name: a receipt of another form is never read.
 FORM = "r3"
+#: The name of the receipts' limit in `plan_store.LIMITS`.
+RECEIPTS_STORE = "size-receipts"
 #: What bx names a set of system tools by (bx docs/rfc/0078, 4.10).
 TOOLCHAIN = re.compile(r"[0-9a-f]{16}")
 #: The fingerprint's lines a toolchain move changes: the compiler, and the digest of the library's
@@ -331,8 +335,8 @@ def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
 
 def compare(label: str, base_path: Path, head_path: Path, diff: Path) -> int:
     try:
-        base = Receipt(base_path.read_text(), str(base_path))
-        head = Receipt(head_path.read_text(), str(head_path))
+        base = Receipt(plan_store.read_text(base_path), str(base_path))
+        head = Receipt(plan_store.read_text(head_path), str(head_path))
     except (OSError, Unreadable) as err:
         print(f"size-verdict: {err}", file=sys.stderr)
         return 2
@@ -345,7 +349,7 @@ def compare(label: str, base_path: Path, head_path: Path, diff: Path) -> int:
         return 2
     grew, lines = verdict(label, base, head)
     moved = moved_symbols(base, head)
-    diff.write_text("".join(f"{d}\t{k}\n" for d, k in moved))
+    plan_store.write_text(diff, "".join(f"{d}\t{k}\n" for d, k in moved))
     for line in lines:
         print(line)
     if grew:
@@ -371,15 +375,12 @@ def fingerprint_key(fingerprint: dict[str, list[str]]) -> str:
 
 def keep(receipts: Path, tree: str, image: str, source: Path) -> Path:
     """Keep the receipt in `source` under its tree and the key of its fingerprint; where it lies.
-    A receipt that does not read is not kept (`Unreadable`)."""
+    A receipt that does not read is not kept (`Unreadable`). What `receipts` holds past its limit goes, the
+    least recently used first (`plan_store.bounded`): a receipt let go is laid again from bx's product."""
     text = source.read_text()
     key = fingerprint_key(Receipt(text, str(source)).fingerprint)
-    folder = receipts / tree
-    folder.mkdir(parents=True, exist_ok=True)
-    out = folder / f"{image}.{FORM}.{key}"
-    part = folder / f"{out.name}.part{os.getpid()}"
-    part.write_text(text)
-    os.replace(part, out)
+    out = plan_store.bounded(receipts, RECEIPTS_STORE) / tree / f"{image}.{FORM}.{key}"
+    plan_store.write_text(out, text)
     return out
 
 
@@ -412,8 +413,8 @@ def share_line(own: Receipt, judged: Receipt) -> tuple[str, str]:
 
 def share_main(args: argparse.Namespace) -> int:
     try:
-        own = Receipt(args.own.read_text(), str(args.own))
-        judged = Receipt(args.judged.read_text(), str(args.judged))
+        own = Receipt(plan_store.read_text(args.own), str(args.own))
+        judged = Receipt(plan_store.read_text(args.judged), str(args.judged))
     except (OSError, Unreadable) as err:
         print(f"size-verdict: {err}", file=sys.stderr)
         return 2
@@ -602,6 +603,30 @@ def selftest() -> int:
         except Unreadable:
             pass
 
+        # Red if the receipts grow past their limit, or if one a verdict read lately goes before one it did not.
+        kept_in = Path(tmp) / "bounded"
+        limit = plan_store.LIMIT_ENV + "SIZE_RECEIPTS"
+        was = os.environ.get(limit)
+        os.environ[limit] = "120K"
+        try:
+            aged = [kept_in / t / f"x.{FORM}.{key_a}" for t in ("A1", "A2", "A3")]
+            for n, path in enumerate(aged):
+                path.parent.mkdir(parents=True)
+                path.write_text("HOST -\n" + _receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_a) + "-" * 40000)
+                os.utime(path, (1000 + n, 1000 + n))
+            with contextlib.redirect_stdout(io.StringIO()):
+                read_rc = compare("x", aged[0], aged[0], kept_in / "diff" / "d.txt")
+            plan_store._USED.clear()
+            src.write_text(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_a))
+            last = keep(kept_in, "A4", "x", src)
+        finally:
+            os.environ.pop(limit)
+            if was is not None:
+                os.environ[limit] = was
+        expect("what a verdict used last is kept up to the limit, and the rest goes", read_rc == 0 and last.is_file()
+               and [p.is_file() for p in aged] == [True, False, True] and (kept_in / "diff" / "d.txt").is_file(),
+               sorted(str(p) for p in kept_in.rglob("*")))
+
         # A landing that moves the toolchain: the base by its own compiler and by the head's.
         fp_new = fp_a.replace("rustc 1.100.0", "rustc 1.101.0").replace("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")
         own_base = put("T13", fp_a, ta)
@@ -783,7 +808,8 @@ def selftest_script(expect: Callable[..., None]) -> None:
         commit("B", 4000)
         lib = repo / "scripts" / "lib"
         lib.mkdir(parents=True)
-        for tool in ("size_verdict.py", "elf_facts.py", "instrumentation.py", "tool_memory.py"):
+        for tool in ("size_verdict.py", "elf_facts.py", "instrumentation.py", "tool_memory.py", "plan_store.py",
+                     "artifact_root.py"):
             (lib / tool).write_text((Path(__file__).resolve().parent / tool).read_text())
 
         rc, said, calls, store = _script_verdict(root, "plain", ["nostd"])

@@ -9,6 +9,18 @@ mod links;
 mod listener_auth_zenohd_interop;
 #[cfg(feature = "transport_quic")]
 mod quic;
+#[cfg(all(unix, feature = "transport_unixsock-stream"))]
+mod redial_zenohd_interop;
+#[cfg(all(
+    unix,
+    feature = "router-node",
+    feature = "transport_unixsock-stream",
+    feature = "group",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+mod router_node_zenoh_ext_group_interop;
+#[cfg(all(unix, feature = "router-node", feature = "transport_unixsock-stream"))]
+mod router_node_zenohd_interop;
 #[cfg(all(
     feature = "transport_serial",
     any(target_os = "linux", target_os = "macos")

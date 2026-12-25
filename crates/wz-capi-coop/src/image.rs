@@ -10,7 +10,7 @@
 //! none of those, so what it writes lies together at the block's start. A size the build knows lies in the image's own layout; the
 //! arena's plan holds only what the open's config sizes.
 //!
-//! One body reserves every image (`take_block`) and one gives it back (`give`), over a size
+//! One body reserves every image (`reserve_block`) and one gives it back (`give`), over a size
 //! and an alignment, so each shape of image adds a typed shell and no copy of either: the pattern
 //! of `alloc::raw_vec`'s non-generic `finish_grow`. The block goes back once, after its last
 //! holder: the state's owner ([`ImageState`]), the arena ([`ImageTail`]) and the engine (its
@@ -22,7 +22,7 @@ use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 
 #[cfg(wz_rows_late)]
-use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef};
+use wz_heap::late_commit::{commit_span, LateBlock, LateRef};
 use wz_own::RetiresFirst;
 use wz_runtime_coop::kept::{Kept, KeptHold, SharedClaim, SharedPlace};
 #[cfg(not(wz_on_use))]
@@ -59,7 +59,7 @@ pub(crate) struct ImageHead<S, E> {
 /// The last holder of an image let go: the block goes back to the memory that reserved it.
 ///
 /// # Safety
-/// `kept` is the count `take_block` wrote at the start of a block, with no holder left: every
+/// `kept` is the count `reserve_block` wrote at the start of a block, with no holder left: every
 /// value that lay in the block was dropped first.
 unsafe fn give(kept: NonNull<Kept>) {
     let held = kept.cast::<ImageKept>().as_ptr();
@@ -73,7 +73,6 @@ unsafe fn give(kept: NonNull<Kept>) {
 
 /// What an open asks its memory for: a block of a head's layout and, with a tail, an arena after it
 /// on a span's alignment.
-#[derive(Clone, Copy, PartialEq, Eq)]
 struct BlockAsk {
     layout: Layout,
     /// How far into the block the arena starts: the head's end where there is none.
@@ -104,23 +103,22 @@ impl BlockAsk {
     }
 }
 
-/// A block as its memory gave it, no byte of it written by the open.
-#[derive(Clone, Copy)]
-struct Reserved {
-    base: NonNull<u8>,
-    /// The door its pages are committed by where the memory commits them in parts.
-    #[cfg(wz_rows_late)]
-    door: Option<CommitDoor>,
-}
-
-/// The block `ask` asks of `memory`, what lies before `rows_late` in its tail committed where the
-/// memory commits its pages in parts ([`take_block`]).
-#[inline(always)]
+/// The block `ask` asks of `memory`, reserved: its head zero, but for the count of one holder written
+/// at its start, which is the caller's to hand on. A memory that gives its blocks zero
+/// ([`ArenaMemory::reserves_zeroed`]) has nothing but the count written, so its pages are written
+/// only by what the session uses. Refused, having taken nothing, when the memory has none to give,
+/// naming the bytes it was asked for. Out of line and generic over nothing: every image is reserved
+/// by this one body.
+///
+/// With `rows_late`, the bytes into the tail where the rows its owner commits itself start, to the
+/// block's end, a memory that commits its pages in parts is asked for what lies before them alone:
+/// the rows wait for their owner's walk (`ImageState::late`).
+#[inline(never)]
 fn reserve_block(
     ask: &BlockAsk,
     #[cfg(wz_rows_late)] rows_late: Option<usize>,
     memory: &'static dyn ArenaMemory,
-) -> Result<Reserved, ArenaRefused> {
+) -> Result<NonNull<ImageKept>, ArenaRefused> {
     let refused = ArenaRefused::NoMemory { bytes: ask.bytes };
     // The head holds the count, so the layout is never of no bytes, which the memory's contract
     // asks.
@@ -148,27 +146,33 @@ fn reserve_block(
             }
         }
     }
-    Ok(Reserved {
-        base,
-        #[cfg(wz_rows_late)]
-        door,
-    })
+    // SAFETY: the memory gave the layout to this call alone, which holds the head's bytes at its
+    // start, before the arena, aligned for the head and so for the count, which lies first in it.
+    unsafe {
+        if !memory.reserves_zeroed() {
+            base.as_ptr().write_bytes(0, ask.at);
+        }
+        let kept = base.cast::<ImageKept>();
+        kept.as_ptr().write(ImageKept {
+            kept: Kept::new(give),
+            layout: ask.layout,
+            memory,
+            #[cfg(wz_rows_late)]
+            late: door.map(LateBlock::new),
+        });
+        Ok(kept)
+    }
 }
 
-/// A session's block taken before the open knows what it asks (`Session::take_ahead`), zero as its
-/// memory gave it but for what the open wrote at the places of its engine: the open's own until an
-/// image is taken in it ([`take_block`]), and from then on a hold of the image's count, so what was
-/// written there outlives an open refused after. Given back by its drop, or by the image's last
-/// holder.
+/// A session's block taken before the open knows what it asks (`Session::take_ahead`), its head zero
+/// but for its count and what the open wrote at the places of its engine: a hold of the block's
+/// count, of which an image taken in it ([`take_block`]) takes another, so what was written there
+/// outlives an open refused after, and the last of the two to let go gives the block back.
 #[cfg(wz_open_ahead)]
 pub(crate) struct AheadBlock {
-    ask: BlockAsk,
+    hold: KeptHold,
     #[cfg(wz_rows_late)]
     rows_late: Option<usize>,
-    block: Reserved,
-    memory: &'static dyn ArenaMemory,
-    /// The count of the image taken in the block.
-    image: core::cell::Cell<Option<KeptHold>>,
     /// Whether an image was refused the block for asking another.
     another: core::cell::Cell<bool>,
 }
@@ -193,25 +197,33 @@ impl AheadBlock {
         .ok()?;
         #[cfg(wz_rows_late)]
         let rows_late = late.then_some(bytes);
-        let block = reserve_block(
+        let kept = reserve_block(
             &ask,
             #[cfg(wz_rows_late)]
             rows_late,
             memory,
         )
         .ok()?;
-        let taken = Self {
-            ask,
+        Some(Self {
+            // SAFETY: the count of one holder is this call's to hand on, and its last holder gives
+            // the block back to a memory that is `Sync` (`ArenaMemory`).
+            hold: unsafe { KeptHold::of(kept.cast()) },
             #[cfg(wz_rows_late)]
             rows_late,
-            block,
-            memory,
-            image: core::cell::Cell::new(None),
             another: core::cell::Cell::new(false),
-        };
-        // Asked with the block out, which settles the answer of a memory a program may provide for:
-        // a head written zero as the image is taken would take what the open read into it.
-        memory.reserves_zeroed().then_some(taken)
+        })
+    }
+
+    /// Whether the block is the one of `ask`, its rows committed as `rows_late` asks.
+    fn is_of(&self, ask: &BlockAsk, #[cfg(wz_rows_late)] rows_late: Option<usize>) -> bool {
+        // SAFETY: the count is the first of the block's `ImageKept` ([`reserve_block`]), written
+        // whole before this hold was made and never after, and the block stands while it is held.
+        let layout = unsafe { self.hold.kept().cast::<ImageKept>().as_ref() }.layout;
+        #[cfg(wz_rows_late)]
+        if self.rows_late != rows_late {
+            return false;
+        }
+        layout == ask.layout
     }
 
     /// Whether an image was refused the block for asking another.
@@ -222,7 +234,7 @@ impl AheadBlock {
     /// Where the engine of an image of `S` and `E` taken in this block is written
     /// ([`Taken::engine`]).
     pub(crate) fn engine_at<S: ZeroEmpty, E: RetiresFirst>(&self) -> NonNull<E> {
-        let head = self.block.base.cast::<ImageHead<S, E>>();
+        let head = self.hold.kept().cast::<ImageHead<S, E>>();
         // SAFETY: the block was reserved for a head of these types ([`Self::take`]'s), aligned for
         // it, so the engine's place lies inside it and is not null.
         unsafe {
@@ -233,35 +245,16 @@ impl AheadBlock {
     }
 }
 
-#[cfg(wz_open_ahead)]
-impl Drop for AheadBlock {
-    fn drop(&mut self) {
-        // An image's count held here goes back as it drops.
-        if self.image.take().is_none() {
-            // SAFETY: no image was taken in the block, so it is this one's alone, reserved of the
-            // memory for this layout and given back once, here.
-            unsafe { self.memory.release(self.block.base, self.ask.layout) }
-        }
-    }
-}
-
 /// A block of `head`'s layout and, with `tail` bytes, an arena after it on a span's alignment,
-/// reserved from `memory`: its head zero, but for the count of one holder written at its start,
-/// and where its arena starts. A memory that gives its blocks zero
-/// ([`ArenaMemory::reserves_zeroed`]) has nothing but the count written, so its pages are written
-/// only by what the session uses. Refused, having taken nothing, when the block is past the address
-/// space or the memory has none to give, naming the bytes it asked for. Out of line and generic
-/// over nothing: every image is reserved by this one body.
-///
-/// With `rows_late`, the bytes into the tail where the rows its owner commits itself start, to the
-/// block's end, a memory that commits its pages in parts is asked for what lies before them alone:
-/// the rows wait for their owner's walk (`ImageState::late`).
+/// reserved from `memory`, with one count of it that is the caller's to hand on, and where its arena
+/// starts ([`reserve_block`]). Refused, having taken nothing, when the block is past the address
+/// space too.
 ///
 /// With `ahead`, a block taken before the open knew what it asks, that block is the image's where it
 /// is what is asked here, whatever the open wrote at the places of its engine standing. Where it is
 /// not, the image is refused with nothing asked of `memory`, which has the block out: its owner is
 /// told ([`AheadBlock::asked_another`]), gives it back and opens again without one.
-#[inline(never)]
+#[inline(always)]
 fn take_block(
     head: Layout,
     tail: Option<usize>,
@@ -273,63 +266,24 @@ fn take_block(
     #[cfg(not(wz_open_ahead))]
     let _ = ahead;
     #[cfg(wz_open_ahead)]
-    let ahead = ahead.map(|AheadRef(block)| block);
-    #[cfg(wz_open_ahead)]
-    if let Some(block) = ahead {
-        #[cfg(wz_rows_late)]
-        let same_rows = block.rows_late == rows_late;
-        #[cfg(not(wz_rows_late))]
-        let same_rows = true;
-        if block.ask != ask || !same_rows {
-            block.another.set(true);
-            return Err(ArenaRefused::NoMemory { bytes: ask.bytes });
-        }
-    }
-    let own = || {
-        reserve_block(
+    if let Some(AheadRef(block)) = ahead {
+        if !block.is_of(
             &ask,
             #[cfg(wz_rows_late)]
             rows_late,
-            memory,
-        )
-    };
-    #[cfg(not(wz_open_ahead))]
-    let block = own()?;
-    // Given back to the memory that gave it, whichever the open names.
-    #[cfg(wz_open_ahead)]
-    let (block, memory) = match ahead {
-        Some(ahead) => (ahead.block, ahead.memory),
-        None => (own()?, memory),
-    };
-    let Reserved {
-        base,
-        #[cfg(wz_rows_late)]
-        door,
-    } = block;
-    let BlockAsk { layout, at, .. } = ask;
-    // SAFETY: the memory gave `layout` to this call alone, which holds the head's bytes at its
-    // start, aligned for the head and so for the count, which lies first in it.
-    unsafe {
-        if !memory.reserves_zeroed() {
-            base.as_ptr().write_bytes(0, head.size());
+        ) {
+            block.another.set(true);
+            return Err(ArenaRefused::NoMemory { bytes: ask.bytes });
         }
-        base.cast::<ImageKept>().as_ptr().write(ImageKept {
-            kept: Kept::new(give),
-            layout,
-            memory,
-            #[cfg(wz_rows_late)]
-            late: door.map(LateBlock::new),
-        });
+        return Ok((block.hold.clone().into_raw().cast(), ask.at));
     }
-    #[cfg(wz_open_ahead)]
-    if let Some(ahead) = ahead {
-        // SAFETY: the count written above is live, its one holder this call's to hand on, and its
-        // last holder gives the block back to a memory that is `Sync` (`ArenaMemory`).
-        ahead
-            .image
-            .set(Some(unsafe { KeptHold::another_of(base.cast()) }));
-    }
-    Ok((base, at))
+    let kept = reserve_block(
+        &ask,
+        #[cfg(wz_rows_late)]
+        rows_late,
+        memory,
+    )?;
+    Ok((kept.cast(), ask.at))
 }
 
 /// A session's image as its open takes it: the owner of its state and the claim of its engine's
@@ -361,7 +315,7 @@ pub(crate) fn take<S: ZeroEmpty, E: RetiresFirst>(
         memory,
     )?;
     // SAFETY: the block holds an `ImageHead<S, E>` at its start, its count written, its state
-    // zero, its engine's place free and zero (`take_block` zeroes the whole head), and nothing else
+    // zero, its engine's place free and zero (`reserve_block` zeroes the whole head), and nothing else
     // reaches it; the claim writes its head alone, not its value.
     Ok(unsafe { taken(base.cast()) })
 }
@@ -466,7 +420,7 @@ pub(crate) const fn block_layout<S, E>(rows: usize, bytes: usize) -> Option<Layo
 
 /// A block of `head`'s layout, an arena of `bytes` after it and `rows` bytes past that
 /// ([`take_block`]), and the arena with a count of the block of its own. Out of line, as
-/// `take_block` is.
+/// `reserve_block` is.
 #[cfg(not(wz_on_use))]
 #[inline(never)]
 fn take_tail(
@@ -549,7 +503,7 @@ impl<S: ZeroEmpty> ImageState<S> {
     /// it goes back with.
     #[cfg(any(feature = "memory-rows", wz_rows_late))]
     pub(crate) fn block_bytes(&self) -> usize {
-        // SAFETY: the hold's count is the first field of the `ImageKept` `take_block` wrote at the
+        // SAFETY: the hold's count is the first field of the `ImageKept` `reserve_block` wrote at the
         // start of the block, which stands while this hold does and writes its layout no more.
         unsafe {
             (*self._hold.kept().cast::<ImageKept>().as_ptr())

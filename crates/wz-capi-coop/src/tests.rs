@@ -5506,12 +5506,20 @@ impl DatagramSocket for WatchedUdp {
         <host::UdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
-        <host::UdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
+    fn recv_waiting_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::recv_waiting_by(&self.0, right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
-        <host::UdpSocket as DatagramSocket>::try_recv(&self.0, buf)
+    fn try_recv_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::try_recv_by(&self.0, right, buf)
     }
 
     fn lost_datagram(
@@ -7839,6 +7847,7 @@ mod faces;
 // The close's hand-over of the rows to a reader that stands up between its mark and its release.
 #[cfg(all(feature = "connectivity", feature = "listen", feature = "threads"))]
 mod close_mark;
+#[cfg(feature = "listen")]
 mod node_dial;
 #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
 mod walk_lookup;
@@ -8466,8 +8475,9 @@ mod interest_ids;
 mod stats_registry;
 #[cfg(feature = "push")]
 mod step;
-// The session's warnings, as the tests that read them do.
+// The session's warnings and its links', as the tests that read them do.
 #[cfg(any(
+    feature = "push",
     feature = "query",
     all(feature = "liveliness-get", feature = "open-plan")
 ))]
