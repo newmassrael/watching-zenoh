@@ -1071,17 +1071,34 @@ Push and for a Declare alike. The frame of the speed build at this step is not r
 view into the row: `PushRead` is 512 B against the 216 of the room a Query is left in, 296 more of heap for each link.
 It is left to the third step, which gives the view, the key's row and the sample one room.
 
-**The three scenes that are over.** One thread, session 2, against 4,152:
+**The scenes that are over.** One thread, session 2, against 4,152, the chains read on main `57d5640d7da` **M**. The
+walk's frame is 592 there, so about 382 leave it, or 366 by the frame of `a1389efb227`; the smaller is taken:
 
-| scene | S2Q-14 **M** | with step a **E** | what the figure rests on |
+| scene, phase | peak **M** | with step a **E** | whose chain |
 | --- | ---: | ---: | --- |
-| watch | 4,504 | 4,138 | a Declare received, as the receive's lane reads it; its chain is not tabled yet |
-| the same on main `57d5640d7da` | 4,552 | 4,186 | the same; 34 over |
-| built | 4,376 | 4,010 | only if a receive makes it; its chain is not read |
-| second | 4,344 | 3,978 | only if a receive makes it: its open peaks at 4,344 in the main scene as well, which step a does not move |
+| watch, open | 4,424 | 4,424 | the open's (`place_in`, `state_input`), no frame of the receive in it |
+| second, open | 4,264 | 4,264 | the open's |
+| second, warm-reset | 4,280 | 3,914 | a put received, `walk_behind_front` in it |
+| built, warm-publisher-schema | 4,408 | 4,042 | a Declare received, if the chain listed is the peak's: its frames sum to 3,304, not 4,408 |
 
-So step a is not shown to bring the cell under its limit: on main it is short by about 34 in the watch scene. Step b
-takes the first three frames, 880, off the same chain.
+So step a does not bring the cell under its limit: the open of the watch scene holds it (4,552 in the official run),
+and that is the open's lane to move. Of the receive it is enough for a put, and for a Declare if the chain is the one
+listed. Step b takes three frames more off the same chains, 928 at that main.
+
+**The library's code.** The release of two threads, functions both products have, `4b5e47a8740` against
+`57d5640d7da` **M**:
+
+| body | was | is | what it is |
+| --- | ---: | ---: | --- |
+| `DirectSink::walk_lent` | 9,162 | 167 | held the next two inlined |
+| `DirectSink::take_repeats` | in it | 4,939 | the repeats of a Frame's front |
+| `walk_behind_front` | in it | 2,555 | the walk of the records behind them |
+| `repeated_push::read_body` | none | 1,037 | new work: a repeat known by its body's header |
+| `walk_lending_requests` | 618 | 959 | the loop over the walk |
+
+The first three are one body in three parts, 1,501 less than it was; no old body stands beside them. The five together are
+123 less. Step a deletes the last, 959, whole; what the walk grows by for reading a Request is 165 in the pdef image and
+is not read in this library.
 
 **The images** of step a over main `57d5640d7da` **M**: nostd -544, pdef -816, api -816, RAM 0. `ship` is not read.
 
