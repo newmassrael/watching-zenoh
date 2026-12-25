@@ -3181,6 +3181,17 @@
 "wz-capi-coop:tests::listen_names:::8a695cb7 listen-host-names" = ""
 "wz-capi-coop:tests::listen_names:::8a695cb7 listen-in-background" = ""
 
+# A subscriber's history handed on one thread while another reads the session, under the model
+# checker (`model`): each token told once, the session's own among them (`liveliness-to-self`), and
+# where a neighbour takes the place another left (`listen`, with the query plane its stand-ins speak).
+"wz-capi-coop:tests::liveliness::searches:::e7a8461d" = "wz-capi-coop|lane|tests::liveliness::searches::|"
+"wz-capi-coop:tests::liveliness::searches:::e7a8461d listen" = ""
+"wz-capi-coop:tests::liveliness::searches:::e7a8461d liveliness" = ""
+"wz-capi-coop:tests::liveliness::searches:::e7a8461d liveliness-to-self" = ""
+"wz-capi-coop:tests::liveliness::searches:::e7a8461d model" = ""
+"wz-capi-coop:tests::liveliness::searches:::e7a8461d query" = ""
+"wz-capi-coop:tests::liveliness::searches:::e7a8461d queryable" = ""
+
 # A session's own delivery on a build of one thread and no key-matching listener (`-default`,
 # `local-subscriber`, `std`): the tests of the session's own subscribers, and the whole crate's
 # tests compiled in that form, whose imports no default feature then keeps in use.
@@ -10595,6 +10606,11 @@
 # (`declaration-aggregation`), which no default build keeps.
 "wz-session-core:session_tables::tests::an_aggregate:ab253ff5" = "wz-session-core|hook|session_tables::tests::an_aggregate|"
 "wz-session-core:session_tables::tests::an_aggregate:ab253ff5 declaration-aggregation" = ""
+
+# The fan of an own token, which its walk ends at the entities declared before it
+# (`liveliness-by-key`).
+"wz-session-core:session_tables::tests::an_own_tokens_fan_reaches_no_subscriber_declared_since_the_token:9817c1cc" = "wz-session-core|hook|session_tables::tests::an_own_tokens_fan_reaches_no_subscriber_declared_since_the_token|"
+"wz-session-core:session_tables::tests::an_own_tokens_fan_reaches_no_subscriber_declared_since_the_token:9817c1cc liveliness-by-key" = ""
 
 # Deliveries racing an undeclaration of their row, under the model checker's every schedule
 # (`model`); the build of the prepared puts' row.
