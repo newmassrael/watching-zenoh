@@ -24454,7 +24454,7 @@ layer_z_zenohd_interop() {
     # `routing/router/linkstate/transport_weights` from a config file, read as the
     # weight in the LinkState a router floods, with controls (key absent, a zid that is
     # no neighbour). (3) `queries_default_timeout` from a config file ends a query at
-    # its deadline, and without the key no deadline fires; it needs the silent peer.
+    # its deadline, and without the key it asks for none; it needs the silent peer.
     wz_test_args wz-integration-tests wz_tls_keys_from_a_config_file
     _runci_leg tls-keys-from-a-config-file --after demo.full -- _runci_guarded_test "Z tls keys from a config file" \
         cargo test -p wz-integration-tests \
