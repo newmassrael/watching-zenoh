@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a red unit keeps is one line, and two programs chose it: one for a form that did not compile, one for a leg of a lane. They differed where a build says only that it failed. The compiler's first error and its place are now one reader's, which takes the lines as they come, and the leg's reader calls it and keeps what is its own: which leg, which test, and what that test said.
+'''
+changes = '''
+- scripts/lib/first_error.py: FirstError, read by line; cargo's word that a test program failed is no cause where another is said
+- scripts/lib/leg_words.py: RedReader calls it, its own patterns of an error's place and of a failed test program gone
+'''
+verification = '''
+- first_error.py --selftest: 9 of 9, exit 0; runci_plan.py --selftest: 113 cases, exit 0; the static gates a branch runs before it lands: exit 0
+'''
+carry = '''
+- z8_upstream_suite.py keeps a third reader, of the first three errors of a log, and scripts/c11-lane.sh one in shell
+'''
