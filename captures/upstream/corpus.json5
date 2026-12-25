@@ -3,7 +3,7 @@
 // captures/upstream` reads `file` and `scope` from it and holds every file to
 // being one the anonymiser would leave as it is. `packets` is the record count
 // after anonymisation; the behaviour each file holds is read by
-// crates/wz-capture/src/upstream_capture_tests.rs.
+// the test README.md names for it.
 {
   files: [
     {
@@ -15,6 +15,26 @@
       taken: "2026-11-02",
       packets: 42,
       notes: "each JOIN is S clear (the default ring, stated); the SN judge on a multicast group",
+    },
+    {
+      file: "zenoh-1-10-2-chain-abandoned.pcap",
+      scope: "own",
+      protocol: "zenoh/tcp",
+      source: "zenohd 1.10.2, its transmit queue one batch deep, forwarding a 56 KiB droppable Put of zenoh's z_pub to a wz subscriber through a relay that stopped reading for 400 ms",
+      capture: "the segments the relay read on loopback, from the handshake to the first fragment after the abandoned chain",
+      taken: "2026-12-25",
+      packets: 23,
+      notes: "one empty batch where upstream means to write the 0x3 Drop fragment",
+    },
+    {
+      file: "zenoh-1-10-2-chain-waited-out.pcap",
+      scope: "own",
+      protocol: "zenoh/tcp",
+      source: "as zenoh-1-10-2-chain-abandoned.pcap, the relay stopped for 5 ms",
+      capture: "the segments the relay read on loopback, from the handshake to the last fragment of the chain",
+      taken: "2026-12-25",
+      packets: 35,
+      notes: "the control: the chain completes",
     },
   ],
 }

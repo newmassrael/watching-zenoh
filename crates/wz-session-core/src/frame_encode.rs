@@ -788,9 +788,8 @@ const FRAGMENT_FIRST_EXT_HEADER: u8 = crate::extfragment::FRAGMENT_FIRST_EXT_ID;
 /// the `zgetbatch_rets!` restore arm) and it encodes the header against a
 /// reader that `fragbuf.clear()` has just emptied, so `ZBufReader::siphon`
 /// returns `DidntSiphon`, the codec rewinds past the header, and an EMPTY
-/// batch goes out instead — measured and pinned by
-/// `wz-integration-tests/tests/wz_chain_drop_zenohd_interop.rs` (open-debt
-/// item 575). zenoh-pico's one call site passes `false`
+/// batch goes out instead — recorded, and held by
+/// `wz-integration-tests/tests/it/files/recorded_stalled_chains.rs`. zenoh-pico's one call site passes `false`
 /// (`src/transport/common/tx.c:466`).
 #[cfg(all(feature = "codec-fragment", feature = "reassembly"))]
 const FRAGMENT_DROP_EXT_HEADER: u8 = crate::extfragment::FRAGMENT_DROP_EXT_ID;

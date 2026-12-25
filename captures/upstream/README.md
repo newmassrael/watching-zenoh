@@ -1,8 +1,8 @@
 # Captures of upstream software
 
 Real captures of upstream zenoh, each taken to hold one behaviour of this
-workspace's reader to the bytes upstream writes, and read by
-`crates/wz-capture/src/upstream_capture_tests.rs`.
+workspace's reader to the bytes upstream writes, and read by the test each
+section below names.
 
 They are real captures, as the files of `../corpus/` are, and are anonymised
 the same way (`scripts/lib/capture_anonymise.py`, scope `own`: the capturer
@@ -21,6 +21,8 @@ anonymiser (`capture_anonymise.py --verify-corpus captures/upstream`), as it
 does the corpus.
 
 ## `zenoh-1-10-0-udp-multicast.pcap`
+
+Read by `crates/wz-capture/src/upstream_capture_tests.rs`.
 
 Two stock `eclipse/zenoh:1.10.0` peers on one UDP multicast group, and 30 PUTs.
 
@@ -63,3 +65,44 @@ python3 scripts/lib/capture_anonymise.py --in raw.pcap \
 
 The SNs start at a random value and the zids are new on every run, so a new
 capture is a new file: the tests read the counts above, not its bytes.
+
+## `zenoh-1-10-2-chain-abandoned.pcap` and `zenoh-1-10-2-chain-waited-out.pcap`
+
+Read by `crates/wz-integration-tests/tests/it/files/recorded_stalled_chains.rs`.
+
+One stock zenohd 1.10.2 sending a 56 KiB Put as a fragment chain to a subscriber
+whose link stopped reading inside the chain, twice: for 400 ms, longer than the
+50 ms the router gives a droppable chain (`max_wait_before_drop_fragments`), and
+for 5 ms.
+
+| | |
+|---|---|
+| link type | 1 (`LINKTYPE_ETHERNET`); the segments are what the relay between the two read, each in a TCP packet of its own from `127.0.0.1:40000` (the subscriber) or `:7447` (the router), 1 us apart, so the times say the order and nothing else |
+| abandoned | 23 packets: the handshake and the subscription, 15 fragments, one empty batch, the first fragment of the next chain, where the capture ends |
+| waited out | 35 packets: the handshake and the subscription, and the 29 fragments of one chain, whose last ends the capture |
+| taken | 2026-12-25 |
+
+The router keeps its default budget; its transmit queue is one batch deep and its
+send buffer small, so it runs out of room inside the first chain. The publisher is
+upstream's `z_pub` with congestion control `drop`, and the subscriber is a wz
+client that offers a batch of 2048 bytes.
+
+### What they hold
+
+The router that gives a chain up means to end it with a `0x3 Drop` fragment and
+writes an empty batch instead. The census reads that wire as one chain superseded
+by the next, and no chain dropped by its sender or out of order; the other wire
+as one chain completed.
+
+### Taking them again
+
+```sh
+cargo run -p wz-integration-tests --example record_stalled_chains
+```
+
+on a host with the pinned zenohd and its `z_pub` example (`scripts/build-zenohd.sh`),
+and when the pin moves: the test says what the recorded release does, so a later
+release that writes the marker is only seen by a new recording. The recorder
+writes a capture only if the wire is the one its name says, and writes it as the
+anonymiser leaves a file. How many fragments leave before the hold is taken
+varies, so the counts of the test and of the table above are the new file's.
