@@ -64,13 +64,37 @@ fn the_peer_mode_is_refused() {
     assert_eq!(code, Z_EINVAL);
 }
 
-/// The refusal is the role's and not the endpoint's: a client that is asked to dial a port
+/// The refusal is the role's and not the endpoint's: a client that is asked to dial a locator
 /// nothing listens on reaches the dial and fails there, with the open's own code and not the
-/// config's.
+/// config's. The dial is one of the simulated world's streams. Turned red by a client's dial
+/// refused as a listener is, before it is made.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 #[test]
 fn a_client_dial_is_not_refused_by_the_build() {
+    use crate::streams::Streams;
+
     let _program = crate::programs::admit();
-    let code = unsafe { open_code(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:1")]) };
-    assert_ne!(code, Z_OK);
-    assert_ne!(code, Z_EINVAL);
+    let world = crate::world::World::new();
+    let streams = Streams::new();
+    let dialler = streams.next_session();
+    // SAFETY: the config is this frame's own, which the open consumes.
+    let refused = unsafe {
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        let endpoint = [(Z_CONFIG_CONNECT_KEY, Streams::LOCATOR)];
+        streams.open_with(&world, &mut config, &endpoint).err()
+    };
+    let dials = streams.dials(dialler, Streams::LOCATOR);
+    assert!(!dials.is_empty(), "the client dials");
+    assert!(
+        dials.iter().all(|dial| !dial.made),
+        "CONTROL: nothing listens on the locator: {dials:?}"
+    );
+    let refused = refused.expect("a dial nothing takes fails the open");
+    assert_ne!(refused, Z_EINVAL, "the open's own code, not the config's");
 }
