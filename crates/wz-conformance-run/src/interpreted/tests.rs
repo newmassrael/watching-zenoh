@@ -325,6 +325,8 @@ struct Implementation {
     cut: u8,
     /// The largest sequence number of its session.
     largest: u64,
+    /// The initial sequence number it states in a session of 8 bits.
+    begins: u64,
     /// The largest batch its peer takes.
     peer_takes: usize,
     /// Whether both sides of the session stated the patch 1.
@@ -1531,9 +1533,8 @@ impl Implementation {
         self.peer_takes = usize::from(u16::from_le_bytes([message[zid + 1], message[zid + 2]]));
         self.largest = (1 << [7, 14, 28, 63][usize::from(resolution & 0x03)]) - 1;
         if self.largest == 0x7f {
-            // Near the largest, so that a few Frames pass it.
-            self.numbered = 120;
-            self.cut = 120;
+            self.numbered = self.begins;
+            self.cut = self.begins;
         }
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
         let extension = message.get(cookie + COOKIE);
@@ -1768,6 +1769,13 @@ fn recorded(id: &str, fault: Fault) -> (TestCaseResult, Record) {
 }
 
 fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
+    // Near the largest of 8 bits, so that a few Frames pass it.
+    recorded_from(prepared, fault, 120)
+}
+
+/// The run of a case over an implementation that states the initial sequence number `begins` in a
+/// session of 8 bits.
+fn recorded_from(prepared: &Prepared, fault: Fault, begins: u64) -> (TestCaseResult, Record) {
     let case = executable(prepared).unwrap();
     let implementation = Implementation {
         fault,
@@ -1782,6 +1790,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         numbered: 5,
         cut: 5,
         largest: 0,
+        begins,
         peer_takes: 0,
         patched: false,
         declared: None,
@@ -1870,6 +1879,22 @@ fn every_fault_is_judged_by_a_case_and_stands_in_the_order_of_the_names() {
     for (name, fault) in FAULTS {
         let mut judged = verdicts.iter().flat_map(|(_, faults)| faults);
         assert!(judged.any(|(of, _)| of == fault), "{name}");
+    }
+}
+
+/// A library picks its initial number at random, and the first message passes the largest number
+/// where it begins near it.
+#[test]
+fn a_skipped_number_is_found_wherever_the_numbers_begin() {
+    let prepared = prepared("TP-FRAG-6");
+    for begins in 121..=127 {
+        for (fault, verdict) in [
+            (Fault::None, Verdict::Pass),
+            (Fault::CountsFragments, Verdict::Fail),
+        ] {
+            let (result, _) = recorded_from(&prepared, fault, begins);
+            assert_eq!(result.verdict, verdict, "{fault:?} from {begins}");
+        }
     }
 }
 
