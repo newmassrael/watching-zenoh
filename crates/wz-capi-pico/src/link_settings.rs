@@ -2125,6 +2125,33 @@ mod tests {
             read(&unread),
             Err(OpenRefused::NotCarried(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
         );
+        // One of several is refused whichever list names it and wherever it is read, and a config that
+        // names none is refused as one that would scout on the sockets.
+        for (listens, dials) in [
+            (None, &[DIAL.to_str().unwrap(), unknown][..]),
+            (None, &[unknown, DIAL.to_str().unwrap()]),
+            (Some(unknown), &[DIAL.to_str().unwrap()]),
+        ] {
+            let mut several = ConfigState::default();
+            for dial in dials {
+                assert_eq!(several.insert(Z_CONFIG_CONNECT_KEY, dial), Z_OK);
+            }
+            if let Some(listen) = listens {
+                assert_eq!(several.insert(Z_CONFIG_LISTEN_KEY, listen), Z_OK);
+            }
+            handed(&mut several);
+            assert_eq!(
+                read(&several),
+                Err(OpenRefused::NotCarried(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)),
+                "{listens:?} {dials:?}"
+            );
+        }
+        let mut none = ConfigState::default();
+        handed(&mut none);
+        assert_eq!(
+            read(&none),
+            Err(OpenRefused::NotCarried(ZEXT_ERR_UNSUPPORTED))
+        );
         let named = alloc::ffi::CString::new(unknown).unwrap();
         assert_eq!(state(&mut cfg, &named, &system), Z_OK);
         assert!(!rides_program(&cfg, unknown));

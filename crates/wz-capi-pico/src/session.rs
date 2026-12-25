@@ -1665,7 +1665,7 @@ pub(crate) enum OpenRefused {
     /// A stated id pico's reader cannot take ([`session_zid`]).
     Zid(ZResult),
     /// The program's transport the config is handed carries a locator it names no link of, or it
-    /// names none and would scout on the system's sockets (`crate::app_transport::refused_open`).
+    /// names none and would scout on the system's sockets (`crate::app_transport::carries`).
     #[cfg(feature = "app-transport")]
     NotCarried(ZResult),
     /// The document asks for the program's transport and the config is handed none
@@ -1858,24 +1858,26 @@ fn read_open_in<'r, 'cfg>(
     // else the reading refuses, the policies it has composed by now among it.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_some() && !endpoints.all_tcp {
-        let rides = |locator: &&str| rides_transport(cfg, locator);
+        let left = |locator: &str, listen: bool| {
+            rides_transport(cfg, locator) && !crate::app_transport::carries(locator, listen)
+        };
         // Every address of a listen list is one the transport carries or is refused.
         #[cfg(feature = "listen-set")]
-        let carried_listen = open.listen_each().filter(rides);
+        let mut listens = open.listen_each();
         #[cfg(not(feature = "listen-set"))]
-        let carried_listen = open.listen.filter(rides);
-        #[cfg(not(feature = "listen-set"))]
-        let listens_carried = carried_listen.is_some();
-        #[cfg(feature = "listen-set")]
-        let listens_carried = carried_listen.clone().next().is_some();
-        if scouts || listens_carried || open.connect.iter().any(|locator| rides(&locator)) {
-            if let Some(code) = crate::app_transport::refused_open(
-                open.connect.iter().filter(rides),
-                carried_listen,
-            ) {
-                cold_path();
-                return Err(OpenRefused::NotCarried(code));
-            }
+        let mut listens = open.listen.into_iter();
+        let code = if scouts {
+            Some(crate::result::ZEXT_ERR_UNSUPPORTED)
+        } else if listens.any(|locator| left(locator, true))
+            || open.connect.iter().any(|locator| left(locator, false))
+        {
+            Some(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            cold_path();
+            return Err(OpenRefused::NotCarried(code));
         }
     }
     #[cfg(feature = "app-transport")]

@@ -418,7 +418,7 @@ the program's transport. The reading's answer is gathered in a frame and then mo
 | OC-1 | a word of the config's table says each key a value was written under, so a key not held is answered without a walk; the counts of rows and text share the word beside it | 700 | the walk of the rows in each body that looks a key up; the walk for the keys of an open's persistence and of TLS |
 | OC-2 | the reading's answer is built where the open keeps it | 110 | the move of the answer to its place |
 | OC-3a | the reading of the endpoints says whether each is a `tcp/` one it takes, and an open over a program's transport reads no locator again where each is | 300 | nothing yet: the second reading stays for every other config |
-| OC-3b | the row of a locator says its scheme and where its address ends; the locators to dial are counted once | 300 | the scheme's reading in the kind's guess and the transport's, the count of the walk |
+| OC-3b | the program's transport judges a locator by the one reading of an endpoint, and an open that names none by what the kind of the session asked already | 60, where a locator is no `tcp/` one | `refused_open`, its two lists read one ahead, and the reading of a scheme it asked of the core's table of links |
 | OC-4 | a text the caller hands is told ASCII a word at a time, and is UTF-8 with no second reading | 340 | nothing: a text of other bytes is read as before |
 | OC-5a | the carrier of a link is read without its whole statement, which an open asked of each link | 85 | the statement built and copied for one member of it |
 | OC-5b | the stated id and the persistence answer at once where nothing states them | 375 | the searches of what is not stated |
