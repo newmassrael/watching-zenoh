@@ -629,6 +629,9 @@ pub mod proto_encode;
 pub mod proto_encode_json;
 #[cfg(test)]
 mod proto_encode_tests;
+// The writer's judged values, between the judge and the bytes: what it borrows and
+// the order it holds them in are nobody else's.
+mod proto_judged;
 // The `.proto` tokenizer behind the schema reader, whose positions the writer's
 // diagnostics carry. Named here and not re-exported, for the reason
 // `payload_builtin` is private.

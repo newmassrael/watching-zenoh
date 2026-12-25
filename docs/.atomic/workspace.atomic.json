@@ -5340,6 +5340,435 @@
       "carry_forward_bullets": [
         "No carry."
       ]
+    },
+    "Round 7533": {
+      "decision_summary": "A put of a session of peers was written to every peer it holds, those that subscribe to none of it\nincluded, where zenoh's peer hat sends it only to the peers that subscribe or have not ended their\ninitial declarations. write-filter-scope takes a fourth value, peer-told, that is that rule, and it is\nthe default of the zenoh and zenoh-c builds. zenoh-pico's builds keep session, their own rule, and\nhold no code of the new one.",
+      "changes_bullets": [
+        "write-filter-scope: peer-told, zenoh's and zenoh-c's own value",
+        "filter_scope: one judgement of a face, asked by a filtered, a bare and an unnamed put alike",
+        "a put kept for its faces is kept under peer-told and forgotten as a peer's subscriber arrives",
+        "a build none of whose values asks a peer reads no matching in a reach"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop:",
+        "filter_scope tests with push, listen, query, queryable, filter-links and prepared-group-puts: 12 pass, four of them of peer-told, counting the frames written to each of two peers",
+        "clippy -D warnings: default, --all-features, queryable alone, no push: rc 0",
+        "wz-session-core:",
+        "filter_verdicts::held with model, codec-push and session-unicast: 11 pass, one a model check of a subscriber heard beside a put",
+        "clippy -D warnings: default, --all-features: rc 0",
+        "wz-capi-core: clippy default and --all-features rc 0, cargo check --release rc 0",
+        "zenoh: the system tests over the cooperative engine: 20 pass",
+        "size-verdict.sh: nostd -192, pdef -800, api -816, ship -680 flash, RAM 0 in each",
+        "Not measured: the fan-in latency on the measurement host."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the fan-in latency and the named puts of the zenoh builds, on the measurement host"
+      ]
+    },
+    "Round 7534": {
+      "decision_summary": "A submission waits some 20 seconds for the number the queue's integrator gives its item, of a median of 28. bx ends it once its refs are on the remote, and says the item by its id. What submits, waits and judges here reads both kinds: an item has a number or none yet, and it is called by its id.",
+      "changes_bullets": [
+        "land_preflight.py counts the items the queue has received and not numbered yet as open items behind the numbered ones, so an item that conflicts with one sent a moment ago is refused at the door; a document of the queue that does not say them whole is read as no queue.",
+        "land.sh takes \"item - <id>\" for a submission, keeps the item by its id, and waits for one named by its number under the id the queue gives that number (land_preflight.py --id-of).",
+        "queue_forms.py judges an item with no number, and gives the verdict its number and branch once the queue has them."
+      ],
+      "verification_bullets": [
+        "The selftests of land_preflight.py and queue_forms.py pass, with arms for a submission of each kind, a wait by number, a number the queue does not know, a conflict with a received item, one that is numbered and received both, and a verdict made before the number.",
+        "shellcheck of scripts/land.sh passes, and the landing preflight of the tip alone refuses nothing.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first submission through the bx that waits for no number is read for its seconds beside those before it."
+      ]
+    },
+    "Round 7535": {
+      "decision_summary": "- wz-capi-coop engine/replay.rs: owed_where_not_lent, a test's reader, has the cfg of the module that calls it\nA reader that one test uses was compiled in every form that tells its faces apart, while the test that calls it stands in a module of fewer forms. The other forms, the default one among them, refused the crate's tests for a method nobody calls.\n\nThe reader now carries the caller's cfg. It stays beside the engine, since it reads items the engine keeps to itself.",
+      "changes_bullets": [
+        "wz-capi-coop engine/replay.rs: owed_where_not_lent is compiled where tests::congestion::stalled_link is"
+      ],
+      "verification_bullets": [
+        "cargo check --tests of wz-capi-coop, exit 0 in each: the default form, the form of leg ee1e8921 with link-dtls, all features",
+        "before the change the default form and the ee1e8921 form failed to compile its tests",
+        "not run: clippy, the tests themselves, the gates, the layers"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7536": {
+      "decision_summary": "A receive that blocks inside a callback waits as upstream's does, on the zenoh crate over the cooperative engine; it was refused by name, a reply that had already come among the rest. What has arrived is given at once. With nothing arrived the callback marks the owner it runs on, the pool's other owners read that owner's other faces, and the worker of the receive runtime is replaced, so more callbacks may wait at once than upstream's two workers. A get whose replies only the callback's own link brings ends at its timeout with the timeout reply, as upstream's does: the statement that upstream hangs there was wrong, since its timeout runs on another runtime than its receive, and the engine-exit note says so now. A wait that would leave no owner, or no shared receive buffer, to read with is refused, naming which it is and how many may wait. Four defects the case showed are fixed with it: a get was asked of peers known to have declared no queryable its key meets, and waited for the Final of the very peer whose callback was waiting; a send that found the topology list it stood behind already written by another thread was refused rather than asked again; a face whose read found its send place held, or no receive buffer free, was given back to the session's seat, where no callback may wait; and four tests asked a get before the peers' queryables were heard.",
+      "changes_bullets": [
+        "callback-waits (wz-capi-coop, off by default): mark_wait_in_callback and its answer, which names an owner or a receive buffer as what is short and how many may wait",
+        "get-asks-answerers (wz-capi-coop, off by default): a query goes to no peer known to answer nothing on its key, as upstream's route holds the faces; the zenoh crate turns both on",
+        "fifo and ring handlers receive through one body, wait_for: what has arrived, else the mark, else the refusal",
+        "Session::ownable gives a face back to the seat for a reading stopped for room, a link that is over and a gated or port-sharing face alone; the owner keeps one that waits for its place or for a buffer",
+        "A send held behind a topology list asks once more where another thread wrote that list",
+        "The search over a face given back while a send is under way now holds the face to its owner; its twin over a waiting read task is deleted, since no face comes to that seat for that reason",
+        "The engine-exit note, 1.3, 2.3, 3.8 and decision 4 of section 6, and decision D4 of the API note, state what such a wait answers"
+      ],
+      "verification_bullets": [
+        "Size of f7c6ab65a9b against its merge base 787f13661d0, flash and RAM: nostd, pdef, api and ship +0 each; the commits after it change tests and leg rows and merge main",
+        "On the merged tree: the pool's owners 39 passed, the searches of its marks 4 passed with the model checker, the waits over loopback in tests/system/files/read_team.rs 9 passed, the two callback tests of the simulated world 2 passed",
+        "On f7c6ab65a9b: owned faces 11 passed, gossip rc 0, the cooperative engine's tests of the zenoh crate 93 passed",
+        "The waits over loopback were repeated 3,000 rounds once with the fixes in, all answered; the repeat is not in the tree",
+        "Mutations: with the old ownable both owned-face tests turn red; a let go that wakes no owner turns the owed write's test red",
+        "Clippy with warnings denied, rc 0: wz-capi-coop in its default and a wide form, zenoh in its default and its cooperative form",
+        "land_preflight on aa2ec7ea735 onto fb0674073ad: no gate refuses it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A callback made in the seat's turn, as for a link whose reading stopped for room, may not wait and is refused by name",
+        "A put made in a callback meets the same want of room and is refused or dropped as its congestion control says",
+        "two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_room fails with wz-session-core/limits-zenoh on and passes without it; no leg builds that form",
+        "The refusal of a receive with a timeout or a deadline has no test of its own; it is the body the receive with no bound goes through"
+      ]
+    },
+    "Round 7537": {
+      "decision_summary": "A landing that changes the C ABI's baseline gate waited 74 s for its selftest at the door. Most of it was one question asked eight times one after another, and in each the configuration's declaration was parsed 26 times. The declaration's parse is kept in the process, and the eight are asked side by side.",
+      "changes_bullets": [
+        "wz_config.py keeps the parsed text of a declaration; each load is a copy of its own, so what one caller changes the next does not see.",
+        "wz_config.py finds a workspace crate by its manifest instead of walking every package for each question.",
+        "The process arms of capi_abi_baseline_gate.py's selftest make their commits first and ask of them at once."
+      ],
+      "verification_bullets": [
+        "The selftests of capi_abi_baseline_gate.py and wz_config.py pass, with an arm for a loaded declaration its caller changed; wz_config.py --check passes.",
+        "The gate's selftest took 74 s before and 34 s after at a load of 75 to 79, and 19 s at a load of 40.",
+        "The landing preflight of the tip alone refuses nothing; static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz_config.py's own selftest is 31 to 38 s of a landing that changes it."
+      ]
+    },
+    "Round 7538": {
+      "decision_summary": "What a declaration holds on its stack under its send lies there once. The row an undone declaration takes back is written to the place it is let go from, the tables are lent what the declaration asks, and a made key waits as its message, an id and a text, while the change of its entity is read. This is step S2R-2, for the declarations of the first session with one thread.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: undo writes the taken row to its caller's place and answers the join alone; declare_row reads the step's answer where it lies; Replays::tell_made holds one whole change, a key beside it as its KeyMessage, and a key whose entity goes apart or tells nothing is read again and told alone",
+        "crates/wz-session-core: SessionTables::declare is lent the entity's ask",
+        "docs/size/steps/session2-stack.md section 9.13 and the size-step row S2R-2"
+      ],
+      "verification_bullets": [
+        "the tip is 8cffa1a56a1, merged with main 2fa81336f1f; the images were measured at c39b154a614 and what follows it is that merge and documents",
+        "images over 6f0bd337c4b: nostd -496, pdef -412, api -928, static RAM 0; in the api image declare_row's frame is 328 from 584 and undeclare_row_as's 264 from 536",
+        "wz-capi-coop full form 1706 passed, 1 failed: a_group_join_under_way_with_no_open_timeout_is_waited_on, red at main 50cb40bbcc9 alone too",
+        "wz-capi-coop narrow form 732 passed and link form 958 passed, both at 35b5bccb58e, the same step before it was moved onto main; at the tip the link form's tests do not compile, for owed_where_not_lent is never used, as at main b5bbf583da0 alone",
+        "wz-session-core session_tables 361 passed with all features at the tip and 324 in the lend-only form at 35b5bccb58e",
+        "one line changed, a key passed over with its entity, turned an_entity_and_its_own_key_are_told_in_one_frame red",
+        "clippy rc 0 at 35b5bccb58e for wz-capi-coop in two forms and wz-session-core; the one-thread library form was checked by the compiler at the tip",
+        "land_preflight.py --tip rc 0 and the static gates rc 0; the tests of wz-capi-pico were not run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The frames of declare_row and Replays::tell_made in the one-thread library, and the peak of its first session's declarations, are to be read by the measuring lane."
+      ]
+    },
+    "Round 7539": {
+      "decision_summary": "On 2026-12-25 the count of the C library's instructions went red after a landing, and the search for the landing that raised it ended with no answer: the landing it asked at had changed nothing the library is made from, so its plan held no unit. The unit a search names is planned whatever that landing changed.",
+      "changes_bullets": [
+        "perf_landings.py --count-plan plans the unit BX_LAND_UNIT names, though the library is the one it last passed with, its red is of the same reading, or it runs.",
+        "A unit whose two commits build one library passes at once and runs no pair."
+      ],
+      "verification_bullets": [
+        "perf_landings.py --selftest passes, 144 arms, with arms for a search at a landing that changed no library, of a red unit, of one that runs, and of a name that is no unit.",
+        "The landing preflight of the tip alone refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The two operations that rose at 7b92df0fe0d (declare-recv +31, open +552) are repaired or given a reason in the ratchet's rows by the owner of that change."
+      ]
+    },
+    "Round 7540": {
+      "decision_summary": "A change can break a package that names none of it. On 2026-12-25 a type of the session core gained a destructor under one feature, and a const fn of another crate that returned such a type stopped compiling where a feature of each was on. The forms asked for a change were those of its cfgs and of the uses of the names it moved, and neither says this. The form was compiled in the queue only because another change of the same span asked for it.\n\nThe forms that build the dependents of a changed package are now always asked for: first the one that turns on the most features of what changed, then, each time, the one that holds the most pairs of a feature of a dependent and a feature of the changed package that nothing asked for so far holds, up to nine in ten of all pairs. The first is ranked before every other form, so a cut never drops it; the rest stand where forms that answer no condition stand, which is after the landing where the cut is reached.\n\nNothing is held for them: the queue's judge tells a red and the postsubmit tier compiles the rest, as before.",
+      "changes_bullets": [
+        "leg_forms.widest picks them from the configurations Layer C1bf clippies of the packages that depend on one whose library changed",
+        "forms ranks the first of them before the features the change switches, and its report says how many there are"
+      ],
+      "verification_bullets": [
+        "leg_forms.py --selftest exits 0, with new cases: the form with the changed package's features is first, one that holds nothing new is not asked for, a package nothing depends on asks for none",
+        "On ten landings of 2026-12-25 that changed Rust sources it adds 0 to 6 forms and 0.1 to 0.6 s of CPU to derivations of 2 to 83 s",
+        "For the landing that broke the const fn, the form that shows it is 11th of 53, and 8th of 25 where only the session core is taken as changed; both are inside the 30 the queue's judge compiles",
+        "land_preflight.py --tip exits 0 in 46.3 s with every gate judged",
+        "Not run: Layer C0; no form was compiled for this round"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A form of 53 the incident's landing asks for that shows it is ranked 11th, past the first, as many packages changed with it",
+        "A verdict is still written when every form of the run has ended"
+      ]
+    },
+    "Round 7541": {
+      "decision_summary": "An open can return before its links, and the session's own steps open them, whoever makes the steps. link-activation at-first-run had meant that for one kind of session only, the one whose read task the program starts itself, and there the start of the task opened the links on its caller's thread and waited for them. The value now covers every session: the open checks the config, makes the session and returns; the first step of the library's task, of a task the program runs, or of the program itself opens the ports, joins the groups and begins the first dial by the same body the waiting open uses, and waits for no answer; the steps after it carry the handshake. A failure ends the session and is kept, and the session's state answers the code the open would have answered. at-open stays the default and keeps its promise. This is step 4 of the replacement of the open.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/router_role.rs: begin_links is the one body of ports, groups and first dial; open_first calls it at the first step, in the reader's seat; settle_opening ends the opening where a read looks at a face; opening_failed answers why it ended.",
+        "deleted: Session::open_links_seated, Session::open_held_links, open_held_links_to_start, CoopDrive's door to them, and the start of the read task that opened held links on its caller's thread.",
+        "crates/wz-capi-pico/src/session.rs, session_state.rs, session_task.rs: zp_start_read_task returns at once; zp_send_keep_alive and zp_send_join of a session its program drives make its first step; zext_session_state_t names open_failure in a byte it held reserved.",
+        "two ABI records: the addition of open_failure, and the changed meaning of the open and of zp_start_read_task under at-first-run.",
+        "docs/design/link-activation.md, docs/size/steps/open-engine-driven.md: the switch as built, and what open/start has to hold with it on."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop in the features of its engine leg, --lib returning_open -- ended_session redial_step held start_window prepared redial_heap listener_heap router_role dial_set walk_lookup: 151 passed; the same subjects in the default features: 84 passed.",
+        "cargo test -p wz-capi-pico in its rich multi-threaded form, session_task_door -- open_declared_sessions session_state session_step link_activation session_check: 9 and 13 passed.",
+        "cargo clippy --all-targets -D warnings: wz-capi-pico in that form and by default, wz-capi-coop by default and with all features, wz-capi-c, wz-session-core: clean.",
+        "size-verdict.sh nostd api pdef, the switch off, against the merge base 7fab145102: +0, -64, -240 of flash, static RAM +0.",
+        "land_preflight.py --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "With the switch on, a listen endpoint told to be tried again waits for its retry inside the first step, as the open of a session its program drives does today; the next steps of the replacement take it out.",
+        "With link-pipeline, a link takes its heap blocks when it comes up, so under the returning open those of the first dial are taken in a step after the open, as a redial's are today.",
+        "Two bodies still read the two conditions that end an opening, the steps' and the waiting open's; the third step of the replacement leaves one.",
+        "open/start and open/call are not measured with the switch on. They stay counted as lost, one promise against another. By count open/start is won by it and open/call only with the steps of the prepare, 4,220 instructions short without them.",
+        "The deepest place of a first session's open is now the reading of the config document; it is the next work of this lane."
+      ]
+    },
+    "Round 7542": {
+      "decision_summary": "A put dropped behind another send reaches the session's own subscribers by the session's own rule, however the put is named.\n\nUnder send-without-link accept, zenoh's rule, a put no link took is still handed to the subscribers of the session that made it. Where every face shares one send lock, a put that found the lock held was answered before its key was read when it was named by its publisher's write filter, so those subscribers never heard it, while the same put named by its key reached them.\n\nSuch a put is now decided by a take of its own, which reads the key it is delivered on, as the builds whose faces each hold a send place already do. Under refuse, zenoh-pico's rule, nothing changes, and a build whose domain leaves accept out carries none of it.",
+      "changes_bullets": [
+        "Session::dropped_answer asks accepts_unlinked, the one rule hands_on asks too; SendWithoutLink::MAY_ACCEPT_UNLINKED leaves it out of a build that never accepts",
+        "a test makes a put inside another's write, by its key and by its filter, under both values of the policy",
+        "a test holds a write filter's row past its session's close, where a put reads its key's text",
+        "the congestion legs by faces and by the send lock carry the session's own subscribers"
+      ],
+      "verification_bullets": [
+        "red before the fix in the send-lock form: under accept the filter's put was answered HeldConduit and not heard; refuse passed as the control",
+        "on 3c957d440c6b: 40 tests pass in the send-lock form and 9 by faces, none failed; before main was merged, 44 in the one-lock form, which does not build the new put test",
+        "images nostd, api and pdef: +0 flash and +0 RAM each, measured before main was merged; the DLL image was not measured",
+        "on 3c957d440c6b: 18 static and ported gates exit 0, the door's preflight onto main 0329e37d7a19 exit 0",
+        "clippy, warnings denied, on 3c957d440c6b: wz-capi-coop with all features and leg d20155fe's one-lock form exit 0; leg a05824e1's one-thread form exit 101 on owed_where_not_lent in replay.rs, which this item does not touch",
+        "not run: Windows, whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7543": {
+      "decision_summary": "A verdict on the queue's tip was written once every form of the run had ended. Six runs of thirty forms, of 2026-12-21 and 2026-12-24, took from 641 to 4,529 seconds. A form that failed in the first minutes was known to nobody until the last one ended, and by then its item had mostly landed.\n\nbx writes a line of results as each unit ends. The judge now reads them while the run goes, and keeps a failed form at once with its command, the compiler's first error and the items that are new at the tip. It charges none of them yet: which one the form starts failing at, or that main has it already, is asked after the run, as before. queue_forms.py --watch with no item is told both times, first of the form and then of the item.\n\nWhat is said early is a failure of the compiler at the tip, not a verdict on an item. It holds no landing.",
+      "changes_bullets": [
+        "leg_forms.bx_run tells its caller of each unit as its line is whole in the results file, once",
+        "leg_forms.judged_span hands on the ones whose compile failed, with the first error",
+        "queue_forms.judge keeps them as failing, beside the verdicts, until its own verdict replaces them; --watch and --show say them"
+      ],
+      "verification_bullets": [
+        "leg_forms.py --selftest exits 0, with a program in bx's place that ends its second unit only once the first was heard, and cases for one that failed, one that passed and a line half written",
+        "queue_forms.py --selftest exits 0, 39 cases: the failed form is said before any verdict, names the items new at the tip and charges none",
+        "The run times are read from the results files the judge left behind; none of those six runs had a red form",
+        "land_preflight.py --tip exits 0 in 43.7 s with every gate judged",
+        "Not run: Layer C0; no red of the real queue was told early yet, so the minutes it saves are not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The order in which bx starts the units of a run is its own, so the first form by rank is not promised to end first"
+      ]
+    },
+    "Round 7544": {
+      "decision_summary": "bx keeps the last line of a unit judged after a landing, and that of scripts/run-ci.sh names a log file on the machine that ran it, so on 2026-12-25 eight red gates said nothing of why. The last line of a red lane is now its reason. The two sets of the forms and the lanes, and that of the counts, can also be asked by hand for one unit at a commit, where their plans refused any call but a turn's.",
+      "changes_bullets": [
+        "runci_plan.py passes on what a lane prints and ends a red one with the first leg its ledger failed and that leg's first failing line, or the last line it printed (leg_words.RedReader).",
+        "postsubmit_forms.py --plan and --plan-lanes, and perf_landings.py --count-plan, given no word of a turn, list every unit of the set at the checkout's commit; --unit derives the units it names alone."
+      ],
+      "verification_bullets": [
+        "runci_plan.py --selftest passes, 113 cases, with arms for a gate's finding, a selftest's arm, a panic, a traceback, a leg that printed nothing, a lane with no ledger and a child that passed.",
+        "postsubmit_forms.py --selftest passes, 183 cases, and perf_landings.py --selftest, 145 arms.",
+        "The landing preflight of the tip alone refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The status text of land.sh is a line or more for each red unit; it is to be one table by reason.",
+        "The counts' unit is to say which functions a red cell rose by, and to name the landing's item and branch."
+      ]
+    },
+    "Round 7545": {
+      "decision_summary": "A selftest of the gates' wrapper links the wrapper into a tree of its own with ln, and the reader of a lane's inputs took the word after the wrapper's name for a gate a variable names. Every unit that calls the wrapper was then keyed by the whole tree, so any landing asked for it again. A command that links, copies, moves or removes files is now read as running none of them.",
+      "changes_bullets": [
+        "scripts/lib/lane_digest.py: the operands of cp, ln, mv and rm are no run of the gates' wrapper; a run put in such a command, or beside it, still is",
+        "scripts/lib/lane_digest.py: a gate's run between backticks is read, where it was missed"
+      ],
+      "verification_bullets": [
+        "lane_digest.py --select over a commit that adds one file nothing names: 231 units with the reader of 26a1334d81, 146 with this one",
+        "lane_digest selftest 576 cases; taking the rule out, or letting it take a command put in the operands, turned a case red, each alone",
+        "land_preflight.py --tip at 846191257d onto 4800609de6 ended 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no gate says yet, at the door, that an item leaves a lane keyed by the whole tree",
+        "units that build or read a source whose test code names scripts/lib still hold every file of it"
+      ]
+    },
+    "Round 7546": {
+      "decision_summary": "- wz-capi-coop tests::step, tests::app_step: ask wz_runtime_link_steps, whether a link of the runtime keeps a timer of its own\nA link whose own layer keeps a timer has no row that rests on its input alone: its owner asks it at each step. A test of that rest left builds with quic out by the name of the feature, and a build with a DTLS link, which keeps such a timer too, failed it.\n\nThe test asks the runtime's own statement now, which every such link sets, so the next one needs no edit here. In a build with one it no longer goes away: it holds the answer to 0. The tests of the marked links ask the same statement.",
+      "changes_bullets": [
+        "wz-capi-coop tests/step.rs: a row's rest is held in builds with a link that keeps its own timer, as 0",
+        "wz-capi-coop tests/app_step.rs, engine/direct.rs: the tests' cfg asks wz_runtime_link_steps in place of the feature quic"
+      ],
+      "verification_bullets": [
+        "tests::step:: in the form of leg ee1e8921: 14 passed and 1 failed before, 15 passed after",
+        "a_row_answers_until in a form with no such link: 1 passed; tests::app_step:: with app-transport and link-dtls: 7 passed",
+        "with stands_at_rest left out of Session::rests_until the test fails in the ee1e8921 form",
+        "clippy of wz-capi-coop, all targets, warnings denied, two forms: exit 0",
+        "the static gates and the door's judgement of the tip: exit 0",
+        "not run: the layers, a form with quic"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7547": {
+      "decision_summary": "Two landed items met in one test: a kept put's read now hands the faces it reached beside the put, and\nthe model test of a late subscriber still asked the put for them, so the lib tests of wz-session-core\nwith every feature did not compile.",
+      "changes_bullets": [
+        "the model test of a late subscriber takes the faces HeldPuts::read hands beside the put"
+      ],
+      "verification_bullets": [
+        "cargo check of wz-session-core, all targets of its tests, every feature: 0",
+        "The named tests of held puts were still running when this was sent"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7548": {
+      "decision_summary": "A red of the instruction counts judged after a landing named the cell, the rise and the subject of one of the landing's many commits, so whoever owed it read the whole landing. The unit now prints what the cell's functions moved by, the twenty largest first, and names the landing by the commit submitted and the first sentence of the round it carried.",
+      "changes_bullets": [
+        "opcount_waits.py --functions writes the instructions of an operation in each function, outside its waits, from the callgrind files it already reads; they add up to the figure the ratchet holds. pico-compare.sh leaves them as functions.tsv beside waits.tsv.",
+        "perf_landings.py prints for each cell that rose the two libraries' figures of its twenty largest moves and the sum of the others, above the unit's last line.",
+        "perf_landings.py names a landing by its commit, its item's commit and its round's first sentence; one with no round by its own commit's subject."
+      ],
+      "verification_bullets": [
+        "opcount_waits.py --selftest passes, 11 arms, one that the functions add up to the figure outside the waits.",
+        "perf_landings.py --selftest passes, 150 arms, with a cell that rose, moves up and down past the twenty, a run that left no functions and a landing with and without a round.",
+        "The landing preflight of the tip alone refuses nothing. No pair was run with it: the first is the next turn whose library changed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The branch of a landing's item is not in the unit's lines, since no name of it is in main's history; the queue's status is to say it."
+      ]
+    },
+    "Round 7549": {
+      "decision_summary": "In a program of one thread, a session that closes while another session of the program is open no longer waits for its peers' ends: its links stay until each peer ended, read by the other sessions' reads, and the last session to close waits for all that stand. The wait for a peer's end is kept as it was, since a connection let go of with input unread is reset and takes from the peer what it had not read.",
+      "changes_bullets": [
+        "wz-runtime-coop: reading_out keeps the closed sessions whose links' peers are still read, each in the row it holds since its open, so a close takes no memory",
+        "wz-own, wz-runtime-coop: a value may stand past its last holder once its children retired (RetiresFirst::stands_on), and is ended once by the turn that ends its last link",
+        "wz-capi-coop: a close beside an open session of the same thread waits for none; each read of another session gives those that stand a turn, and no callback of another session runs inside a close",
+        "wz-capi-coop: an open refused for memory waits for the closed sessions that hold theirs, then asks once more",
+        "wz-capi-pico: a session in memory the program provides, or in a region its config names, gives it back as its drop ends, as zext/memory.h states",
+        "wz-integration-tests: the system test pico_close_beside_an_open_session closes one of two sessions while its peer holds the link",
+        "builds with threads, and builds that do not listen, compile none of it"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop in a one-thread form: 50 tests named close passed, five of them new (close_beside); with the change turned off four of the five failed, the close waiting 10,000 times for its peer, and the fifth, a session alone, passed in both",
+        "wz-runtime-coop: 3 tests of reading_out and 19 of kept passed; wz-capi-pico in one-thread forms: 5 of memory_provider, 4 of session_region, 1 of session_memory_beside_a_session passed",
+        "system tests against the libraries: pico_close_beside_an_open_session and pico_close_unread_twice_and_diff, 2 passed",
+        "clippy: 4 forms of the 19 the change selects, no warning; the other 15 were not run",
+        "14 static gates exit 0; fact_owner_gate, facade_forward_gate, prose_feature_gate and deterministic_test_layer_gate exit 0; the preflight of the tip exits 0",
+        "flash and RAM of nostd, pdef and api against the merge base: +0; ship +0 on the change before its list moved crates; no image measured here is a one-thread build that listens, so its bytes are not measured",
+        "not run: the interpreter's lane, Windows, and a program of two sessions each other's peers on a host's sockets"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the drop of a session in memory the program provides still waits for its peers, up to ten seconds, where another session of the thread is the peer; the change after this one",
+        "a closed session's sockets stay while the program neither steps nor closes its other session",
+        "the reproduction close-one-thread.c was not run on the fixed library"
+      ]
+    },
+    "Round 7550": {
+      "decision_summary": "Two abstract test cases judge a session its user closes. TP-CLOSE-1 asks for a Close of reason generic with nothing after it, and TP-CLOSE-2 for the three puts asked for before the close, in their order and with no Close before the last of them. They are apart because an implementation that sends every put and no Close fails the first alone. That is what zenoh-pico does, whose z_close ends the link with no Close, and wz's library in its place does the same.",
+      "changes_bullets": [
+        "conformance/suite/ats: the cases, components and configurations of TP-CLOSE-1 and TP-CLOSE-2, and the templates send_session_close and send_session_put_block",
+        "conformance/suite/purposes/transport.toml: TP-CLOSE-2 judges the order of the puts and leaves to TP-CLOSE-1 whether a Close comes",
+        "conformance/suite/requirements/base-transport.toml: the note of B-CLOSE-3 on zenoh-pico corrected; its close sends no Close",
+        "crates/wz-conformance-run: five faults of the made implementation, ClosesFirst, LosesLastPut, ClosesUnsaid, ClosesOtherReason and SpeaksClosed",
+        "conformance/suite/ats/records: both cases of zenoh-pico and of wz-zenoh-c",
+        "conformance_cases_netns.rs: the verdicts of both cases, and TP-INIT-3 of wz-pico, which passes since a failed handshake ends with a Close by default"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-run --lib -- interpreted catalog: 62 passed",
+        "cargo test -p wz-conformance-suite --lib -- ats documents structure check upper: 94 passed",
+        "wz_conformance_run_it records: 4 passed",
+        "wz_integration_tests_system conformance_cases_netns: 2 passed over six libraries on the merged tip",
+        "clippy -D warnings of wz-conformance-run on the merged tip, and of wz-conformance-suite and wz-integration-tests before the merge: exit 0",
+        "land_preflight.py --tip: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-CLOSE-1 fails on wz-pico as it does on zenoh-pico: a session its user closes sends no Close",
+        "TP-CLOSE-3, TP-KA-2, TP-KA-3, TP-DECL-3, TP-DECL-4, TP-ROUTE-3, TP-JOIN-1 and TP-JOIN-2 have purposes and no cases"
+      ]
+    },
+    "Round 7551": {
+      "decision_summary": "The protobuf value door spent nine tenths of its time writing hex, asking the allocator once a byte, and most of the rest decoding base64 and copying each submessage into the one around it. A message is now judged once into a flat list that borrows the values and knows its exact length, and one walk of that list writes it. Every place of the capture and dissect crates that wrote a run of bytes in hex a byte at a time through the formatter writes by the document writer's own body. Answers, refusals, their order and the 4 MiB bound are as they were. Deleted: proto_encode base64_decode and the writer that returned a Vec per submessage; proto_write put_repeated and map_entry, and the owned form of Wire; e2e_json and transport_build_json push_hex; payload_described hex; doc_out hex_pair and HEX_DIGITS.",
+      "changes_bullets": [
+        "crates/wz-capture/src/proto_judged.rs: new, the judged list, its lengths, and base64 judged first and decoded where it is written. proto_encode.rs: values are judged onto the list; encode_message, encode_tree and so the @body of the end-to-end wrap share it. crates/wz-session-core/src/doc_out.rs: hex_onto, a run of digits at a time, behind JsonOut and CborOut too. crates/wz-app-frame/src/proto_write.rs: Wire borrows. Hex sites moved: proto_encode_json, payload_described, payload_cbor, payload_builtin, payload_decode, ros_type_hash, link, selector_term, e2e_json, transport_build_json. crates/wz-capture/benches/proto_encode_cost.rs: new, the door's time by its parts."
+      ],
+      "verification_bullets": [
+        "wz-capture (dissect,fixtures): 666 lib tests of the touched areas passed, new ones among them holding every base64 remainder past two runs, nested lengths on both sides of one more length byte, map entries that move with a map inside, and the bound at its last byte. wz-app-frame 38, wz-session-core 1 and wz-capi-dissect 28 by name. The bench on one machine, one run before and one after: the document of a 3.2 MB bytes field 91.3 ms and 4.3 ms, of 1.6 MB 36.8 and 3.0, of 160 KB 3.7 and 0.45, of 16 KB 0.37 and 0.04; its hex at 3.2 MB 72.6 ms and 0.7. nostd, pdef and api images: 0 bytes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Small messages gain only their hex: 200 thousand of them, 3.6 MB on the wire, still take most of their time in reading the JSON text and in judging, which builds the text of a path and a field name for every value though only a refusal shows them. Reading the JSON text is now over half of the time of a large bytes field. wz-app-frame message_payload counts a nested message once per level above it and then again to write it, so work doubles with each level; read in the code, not measured."
+      ]
+    },
+    "Round 7552": {
+      "decision_summary": "Structural step LC-9P3a: a publisher put whose upstream options are absent and whose extended options state levels alone asks its plan at the door, in the body a bare put runs, and publisher_write is entered only where there is no plan or where the options state a retry, a destination, an attachment or a report. Refusal codes are unchanged. Bodies deleted: the two whole copies of the extended put and delete options, lies_as_a_delete, the two doors of the defaults. Product lines -158.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/publication.rs: the door reads the extended options field by field; a whole copy is left only for a short or misaligned struct",
+        "crates/wz-capi-pico/src/pubsub.rs: a put of levels alone asks the plan before publisher_write",
+        "deploy/size-steps: LC-9P3a, pending and register"
+      ],
+      "verification_bullets": [
+        "publication tests of wz-capi-pico in two forms: 28 and 35 passed; redial_world: 10 passed on the tip",
+        "Images against 83fae866d88: nostd 0, pdef -16, api -16, ship 0; RAM 0 in all four",
+        "Instructions of one put, stepped on one thread: priority 1,438 to 1,240, express 3,177 to 2,979, empty extended options 1,325 to 1,125, bare 810 to 813",
+        "Not run: the whole suite, clippy of the other forms, the performance cells"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Upstream options that state only defaults still go through publisher_write, and put_own is not yet put_prepared"
+      ]
     }
   },
   "inventory_entries": {

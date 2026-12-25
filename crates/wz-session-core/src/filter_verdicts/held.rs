@@ -743,4 +743,69 @@ mod tests {
             assert!(met[at].load(Order::Relaxed) > 0, "CONTROL: {what} was read");
         }
     }
+
+    /// A put that starts once a peer's subscriber was heard goes to that peer's face, however the
+    /// hold that hears it falls beside another put's take and keep, in every schedule the model
+    /// checker searches: a put reads what is kept or, where nothing is, takes the session, reads
+    /// the peers and keeps the faces it found, as the hold that hears a subscriber writes the
+    /// peers' tables and forgets every put kept before it lets go. A put that starts before may go
+    /// without it or with it, and both are met, as is one read as it was kept. Turned red by a
+    /// hold that forgets nothing, or one that forgets before it writes with the session let go of
+    /// between.
+    #[cfg(feature = "model")]
+    #[test]
+    fn a_put_after_a_subscriber_was_heard_reaches_its_face_whatever_was_kept() {
+        use std::sync::atomic::{AtomicUsize as Met, Ordering as Order};
+        use std::sync::Arc;
+        use wz_host_sync::{model, spawn_fn, Mutex};
+
+        const OLD: usize = 0;
+        const LATE: usize = 1;
+        /// One put, made as a door makes one: whether it reached the face of the peer that
+        /// subscribed late, and whether it was sent as it was kept.
+        fn put(puts: &HeldPuts<1>, session: &Mutex<bool>) -> (bool, bool) {
+            if let Some((_, reached)) = puts.read(handle(3), false) {
+                return (reached.contains(LATE), true);
+            }
+            let subscribed = session.lock();
+            let mut faces = FaceSlots::none(1);
+            faces.insert(OLD);
+            if *subscribed {
+                faces.insert(LATE);
+            }
+            // SAFETY: the session's lock is held, as every keep and forget of the test holds it.
+            unsafe { puts.keep(handle(3), "demo/late", head(7), SEND, false, &faces) };
+            (*subscribed, false)
+        }
+        let met: Arc<[Met; 3]> = Arc::new(core::array::from_fn(|_| Met::new(0)));
+        let counted = Arc::clone(&met);
+        model::check(move || {
+            let puts = Arc::new(HeldPuts::<1>::new());
+            let session = Arc::new(Mutex::new(false));
+            assert_eq!(put(&puts, &session), (false, false), "none is kept yet");
+            let hears = {
+                let (puts, session) = (Arc::clone(&puts), Arc::clone(&session));
+                spawn_fn(move || {
+                    let mut subscribed = session.lock();
+                    *subscribed = true;
+                    puts.forget_all();
+                })
+                .expect("a thread of the model")
+            };
+            let (reached, kept) = put(&puts, &session);
+            hears.join();
+            counted[usize::from(reached)].fetch_add(1, Order::Relaxed);
+            counted[2].fetch_add(usize::from(kept), Order::Relaxed);
+            assert!(
+                put(&puts, &session).0,
+                "a put after the subscriber was heard"
+            );
+        });
+        for (at, what) in ["a put without it", "a put with it", "a kept put"]
+            .iter()
+            .enumerate()
+        {
+            assert!(met[at].load(Order::Relaxed) > 0, "CONTROL: {what} was met");
+        }
+    }
 }

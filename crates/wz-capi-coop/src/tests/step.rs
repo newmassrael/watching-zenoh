@@ -532,9 +532,9 @@ fn a_step_report_is_due_at_once_while_a_link_holds_input() {
 /// its life's due and its link's, and an instant that came, 0, while its link holds input, so the
 /// turn leaves the next step nothing to end by. The CONTROL is the rest told again once that input
 /// was read. Turned red by an answer that leaves the link's due out, or its life's, and by one that
-/// takes a row owing a step for one at rest (`Session::rests_until`). A build whose stacks keep a
-/// timer of their own has no row at rest.
-#[cfg(all(feature = "listen", not(feature = "quic")))]
+/// takes a row owing a step for one at rest (`Session::rests_until`). In a build with a link whose
+/// own layer keeps a timer (`wz_runtime_link_steps`) no row tells that it rests, and each answers 0.
+#[cfg(feature = "listen")]
 #[test]
 fn a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input() {
     let sim = Sim::new(SEED);
@@ -543,6 +543,13 @@ fn a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input() {
     sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
     sim.rest(&engine);
     let of_link = engine.up_row_rests_until(u64::MAX).expect("one link up");
+    if cfg!(wz_runtime_link_steps) {
+        assert_eq!(
+            of_link, 0,
+            "a link that may keep a timer is asked each step"
+        );
+        return;
+    }
     assert!(
         of_link > 1 && of_link != u64::MAX,
         "the link's own due: {of_link}"
