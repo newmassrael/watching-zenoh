@@ -214,9 +214,12 @@ fn routed(config: super::Stated) -> super::Stated {
     })
 }
 
+/// What a test asks of the session it opens, beside what every node here states.
+type Asked = fn(super::Stated) -> super::Stated;
+
 /// The sessions whose start conditions are read: off the session's own tables, and off its
 /// router's.
-fn sessions() -> Vec<(&'static str, fn(super::Stated) -> super::Stated)> {
+fn sessions() -> Vec<(&'static str, Asked)> {
     vec![
         ("of its own tables", |config| config),
         #[cfg(feature = "router")]
@@ -230,7 +233,7 @@ fn sessions() -> Vec<(&'static str, fn(super::Stated) -> super::Stated)> {
 fn met_before_and_after(
     seed: u64,
     role: WhatAmI,
-    asked: fn(super::Stated) -> super::Stated,
+    asked: Asked,
     telling: Command,
 ) -> [[bool; 2]; 2] {
     let sim = Sim::new(seed);
