@@ -245,13 +245,13 @@ mod publish_code_tests {
 
 // --- opaque loaned sample --------------------------------------------------
 
-/// Loaned sample (pico `z_loaned_sample_t`): a [`SampleCell`], the cell of an owned sample or the
+/// Loaned sample (pico `z_loaned_sample_t`): a `SampleCell`, the cell of an owned sample or the
 /// one a callback is lent. Most C callbacks only ever hold a pointer to it and pass it back to
 /// `z_sample_keyexpr` / `z_sample_payload`, so the cell does not reproduce all ~224 B of pico's
 /// concrete `_z_sample_t`.
 ///
 /// The exception is upstream's `z_pong.c`, which reads `sample->payload` as a struct field, so
-/// the cell holds pico's layout up to and including that member; see [`SampleShape`].
+/// the cell holds pico's layout up to and including that member; see `SampleShape`.
 #[repr(C)]
 pub struct z_loaned_sample_t {
     _opaque: [u8; 0],

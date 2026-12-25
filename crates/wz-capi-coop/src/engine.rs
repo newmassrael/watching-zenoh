@@ -6901,7 +6901,7 @@ fn retraction_of<K: KeyBacking>(
 
 /// The callbacks of an entity this engine keeps a row of, by kind: a kind the port states and this
 /// build keeps no row of, which another crate of the build turned on in the port, names
-/// [`core::convert::Infallible`], so an ask of it cannot be made ([`built_ask`]) and the declaration
+/// [`core::convert::Infallible`], so an ask of it cannot be made (`built_ask`) and the declaration
 /// under the session's lock has no arm for it.
 pub trait BuiltCallbacks: EngineCallbacks {
     /// A liveliness subscriber's.
