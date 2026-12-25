@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The first declaration of a session that holds a dictionary of shared key ids asks once for the id it takes. The mint counted from 1 and asked for each id whether the dictionary leaves it, so a dictionary that names its keys from 1 on was passed one id at a time. The rule a mint asks now answers the first id from one on that may be taken, and the dictionary finds it in one walk of its ordered entries. The ids handed out and their order are the ones they were.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables.rs: the rule of the ids a declaration may take answers the next one; the mint asks it from the count to the last id, then below
+- crates/wz-session-core/src/shared_key_ids.rs: the next free id is one search and a walk of the entries in a row
+- crates/wz-capi-coop/src/engine.rs: the engine's rule answers through the dictionary
+- docs/size/steps/open-engine-driven.md, deploy/size-steps: the design of the step
+'''
+verification = '''
+- wz-session-core with every feature, the mint, dictionary and key table tests: 73 passed
+- wz-capi-coop with every feature, the shared_key_ids, held_keys and key_table tests: 82 passed
+- without the mark that the count went past the last id, the new test mints an id still declared and fails
+- clippy of both crates, default and with every feature, all targets, warnings denied: passes
+- the static gates and the landing preflight: pass
+- the instructions are not measured yet; the size of the four judged images follows
+'''
+carry = '''
+- measure the preparation of a second session under a profile of shared key ids
+'''
