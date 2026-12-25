@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The race detector reported one race in the packaged pico library's tests: the test that holds a session's memory door to the bytes its open mapped also printed every byte the open wrote, and read them while the session's read task wrote its own state there. The read is the test's; the program and the library share no such read. The bytes are read and printed by the two measurements alone now, which no sweep runs.
+'''
+changes = '''
+- wz-capi-pico, tests/region_pages.rs: open_read reads the process's mappings alone, and open_measured, which waits for the open to settle and prints what it wrote, is what the two measurements and their client process open with
+'''
+verification = '''
+- In the library's features and limits, with no sanitizer: region_pages 14 passed, and its two measurements 2 passed run by name
+- clippy of wz-capi-pico, all targets, default: 0
+- Not run: the lane under ThreadSanitizer, which the night runs
+'''
+carry = '''
+- None
+'''
