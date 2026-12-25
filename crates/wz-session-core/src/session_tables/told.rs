@@ -55,8 +55,8 @@ use crate::slot_map::{RawHandle, SlotHead};
 
 use super::{
     DeclaredRow, DeclaredTable, FilterInterest, Keyexprs, Plane, Presence, Retracting,
-    RowCallbacks, SessionRows, SessionTables, Subscriber, SubscriberRow, Subscribers, WireForm,
-    WriteFilters, WriteFiltersKept, FILTER_ROWS, SUBSCRIBER_ROWS,
+    RowCallbacks, SessionTableRows, SessionTables, Subscriber, SubscriberRow, Subscribers,
+    WireForm, WriteFilters, WriteFiltersKept, FILTER_ROWS, SUBSCRIBER_ROWS,
 };
 
 /// The faces a row's peers hold it on: a bit for each place of the engine's face table, `WORDS`
@@ -1557,7 +1557,7 @@ struct ToldParts<'a, F: RowCallbacks, P: Storage> {
     subscribers: &'a mut Subscribers<F, P>,
     write_filters: &'a mut WriteFiltersKept<F, P>,
     /// The handle the tables read their set's rows by, borrowed of them.
-    rows: &'a P::Lend<SessionRows<F, P>>,
+    rows: &'a P::Lend<SessionTableRows<F, P>>,
 }
 
 impl<F: RowCallbacks, P: Storage>

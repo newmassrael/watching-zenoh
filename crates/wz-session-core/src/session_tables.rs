@@ -4862,7 +4862,7 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// rows ([`Storage::ROWS_LENT_BY_SET`]), which the walk of the tables' description writes: of
     /// the provenance of the block they lie in, so a row read in place by a call made after the
     /// tables are let go is reached through no reference to them. Nothing elsewhere.
-    rows: P::Lend<SessionRows<F, P>>,
+    rows: P::Lend<SessionTableRows<F, P>>,
 }
 
 /// The session's own tokens are the rows of its tokens' table, where the tables keep one: what a
@@ -8823,7 +8823,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // ---- the tables, to read ---------------------------------------------------------------
 
     /// What the tables' set lends the table of the key expression declarations: its rows in the
-    /// set's [`SessionRows`] on the lent and the region policies, nothing where the table keeps
+    /// set's [`SessionTableRows`] on the lent and the region policies, nothing where the table keeps
     /// them itself.
     #[allow(clippy::type_complexity)] // An alias of it would be a type that keeps the rows.
     fn keyexprs_lend(
@@ -8841,7 +8841,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// [`Self::keyexprs_lend`], of the set's `rows`.
     #[allow(clippy::type_complexity)] // As `keyexprs_lend`'s.
     fn lend_keyexprs(
-        rows: P::Lend<SessionRows<F, P>>,
+        rows: P::Lend<SessionTableRows<F, P>>,
     ) -> SlotsLend<
         KeyDeclarationRow<P::Key>,
         { caps::MAX_DECLARED_KEYEXPRS },
@@ -8849,9 +8849,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         KeyexprHead<P::KeyLen>,
         told::KeyexprTail<F, P>,
     > {
-        P::lend_field::<SessionRows<F, P>, _>(
+        P::lend_field::<SessionTableRows<F, P>, _>(
             rows,
-            core::mem::offset_of!(SessionRows<F, P>, keyexprs),
+            core::mem::offset_of!(SessionTableRows<F, P>, keyexprs),
         )
     }
 
@@ -8864,11 +8864,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::subscribers_lend`], of the set's `rows`.
     fn lend_subscribers(
-        rows: P::Lend<SessionRows<F, P>>,
+        rows: P::Lend<SessionTableRows<F, P>>,
     ) -> SlotsLend<Subscriber<F, P>, SUBSCRIBER_ROWS, P, (), told::EntityTail<F, P>> {
-        P::lend_field::<SessionRows<F, P>, _>(
+        P::lend_field::<SessionTableRows<F, P>, _>(
             rows,
-            core::mem::offset_of!(SessionRows<F, P>, subscribers),
+            core::mem::offset_of!(SessionTableRows<F, P>, subscribers),
         )
     }
 
@@ -8881,11 +8881,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::write_filters_lend`], of the set's `rows`.
     fn lend_write_filters(
-        rows: P::Lend<SessionRows<F, P>>,
+        rows: P::Lend<SessionTableRows<F, P>>,
     ) -> SlotsLend<WriteFilterRow<P::Key>, FILTER_ROWS, P, (), told::FilterTail<F, P>> {
-        P::lend_field::<SessionRows<F, P>, _>(
+        P::lend_field::<SessionTableRows<F, P>, _>(
             rows,
-            core::mem::offset_of!(SessionRows<F, P>, write_filters),
+            core::mem::offset_of!(SessionTableRows<F, P>, write_filters),
         )
     }
 
@@ -8900,14 +8900,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// What the set lends its held replies their rows by.
     #[cfg(feature = "storage-profile")]
     fn held_lend(&self) -> crate::reply_hold::HeldLend<P> {
-        P::lend_field(self.rows, core::mem::offset_of!(SessionRows<F, P>, held))
+        P::lend_field(
+            self.rows,
+            core::mem::offset_of!(SessionTableRows<F, P>, held),
+        )
     }
 
     /// What the tables' set lends the pending gets' table ([`Self::keyexprs_lend`]).
     fn pending_gets_lend(&self) -> SlotsLend<PendingGet<F, P>, PENDING_GET_ROWS, P> {
-        P::lend_field::<SessionRows<F, P>, SlotRows<PendingGet<F, P>, PENDING_GET_ROWS>>(
+        P::lend_field::<SessionTableRows<F, P>, SlotRows<PendingGet<F, P>, PENDING_GET_ROWS>>(
             self.rows,
-            core::mem::offset_of!(SessionRows<F, P>, pending_gets),
+            core::mem::offset_of!(SessionTableRows<F, P>, pending_gets),
         )
     }
 
@@ -9380,7 +9383,7 @@ pub const SESSION_TABLE_LINES: usize = 6;
 // Each table's rows are written out here and nowhere else: a name for them would be a second type that
 // keeps the rows.
 #[allow(clippy::type_complexity)]
-pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
+pub struct SessionTableRows<F: RowCallbacks, P: Storage = Region> {
     keyexprs: SlotRows<
         KeyDeclarationRow<<P as Storage>::Key>,
         { caps::MAX_DECLARED_KEYEXPRS },
@@ -9398,7 +9401,7 @@ pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
 
 // SAFETY: each table's rows are `SlotRows` (`ZeroEmpty`) or, of a kind not kept, no bytes
 // (`Presence` is sealed to the two); the held replies' rows are `MaybeUninit`.
-unsafe impl<F: RowCallbacks, P: Storage> ZeroEmpty for SessionRows<F, P> {}
+unsafe impl<F: RowCallbacks, P: Storage> ZeroEmpty for SessionTableRows<F, P> {}
 
 impl TableRows {
     /// The counts the lines of the tables' description are lent ([`SessionTables::places`]) but

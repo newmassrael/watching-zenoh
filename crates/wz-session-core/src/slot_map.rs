@@ -2838,9 +2838,11 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead, E: SlotHead> SlotMap<K, T, N
             // SAFETY: the metadata of the slots made, which the table's borrow keeps from change.
             marks: unsafe { Marks::over(at.marks) },
             held: self.core.held,
-            rows: at.rows,
-            stride: P::Layout::cells_of(Self::STRIDE),
-            kind: PhantomData,
+            cells: Cells {
+                rows: at.rows,
+                stride: P::Layout::cells_of(Self::STRIDE),
+                kind: PhantomData,
+            },
         }
     }
 
@@ -2992,9 +2994,11 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead, E: SlotHead> SlotMap<K, T, N
             // through this lend alone.
             marks: unsafe { MarksMut::over(at.marks) },
             core: &mut self.core,
-            rows: at.rows,
-            stride: P::Layout::cells_of(Self::STRIDE),
-            kind: PhantomData,
+            cells: Cells {
+                rows: at.rows,
+                stride: P::Layout::cells_of(Self::STRIDE),
+                kind: PhantomData,
+            },
         }
     }
 
@@ -3214,15 +3218,45 @@ impl<K, T, const N: usize, P: Described, H: SlotHead, E: SlotHead> SlotMap<K, T,
 /// say in whether a lend may cross threads.
 type LendOf<K, R> = PhantomData<(fn() -> K, R)>;
 
+/// Where the cells a lend reaches lie, and as what: the first cell's place by the table's layout, the
+/// bytes of one as that layout keeps them, and what the lend is of ([`LendOf`]).
+struct Cells<L: RowLayout, K, R> {
+    rows: L,
+    stride: L::Stride,
+    kind: LendOf<K, R>,
+}
+
+impl<L: RowLayout, K, R> Clone for Cells<L, K, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<L: RowLayout, K, R> Copy for Cells<L, K, R> {}
+
+impl<L: RowLayout, K, R> Cells<L, K, R> {
+    /// The same cells, for a lend that borrows their rows as `S`.
+    fn again<S>(self) -> Cells<L, K, S> {
+        Cells {
+            rows: self.rows,
+            stride: self.stride,
+            kind: PhantomData,
+        }
+    }
+
+    /// The bytes from one cell to the next, a cell that holds nothing past its row being a `C`.
+    fn step<C>(&self) -> usize {
+        L::cell_bytes(self.stride, core::mem::size_of::<C>())
+    }
+}
+
 /// A table's slots and rows lent for one operation, to read ([`SlotMap::lend_ref`]): every read
 /// of a table of any policy and bound is made through one, so the reads are one body for each row
 /// type. A row is reached through where the lend says the rows lie, never through the table.
 pub struct SlotsRef<'a, K, T, L: RowLayout, H = ()> {
     marks: Marks<'a>,
     held: u16,
-    rows: L,
-    stride: L::Stride,
-    kind: LendOf<K, (&'a T, &'a H)>,
+    cells: Cells<L, K, (&'a T, &'a H)>,
 }
 
 impl<K, T, L: RowLayout, H> Clone for SlotsRef<'_, K, T, L, H> {
@@ -3236,7 +3270,7 @@ impl<K, T, L: RowLayout, H> Copy for SlotsRef<'_, K, T, L, H> {}
 impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     /// The bytes of one cell of the rows' column.
     fn stride(&self) -> usize {
-        L::cell_bytes(self.stride, core::mem::size_of::<RowCell<H, T>>())
+        self.cells.step::<RowCell<H, T>>()
     }
 
     /// The row the place `row` of the rows' column holds, if any.
@@ -3260,7 +3294,13 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
 
     /// The live row `handle` names.
     pub fn get(&self, handle: Handle<K>) -> Option<&'a T> {
-        let row = find_row(self.marks, self.rows, self.stride(), handle.erase(), false)?;
+        let row = find_row(
+            self.marks,
+            self.cells.rows,
+            self.stride(),
+            handle.erase(),
+            false,
+        )?;
         // SAFETY: the place of a live row of this table.
         unsafe { Self::row(row) }
     }
@@ -3269,7 +3309,13 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     /// pointer that reaches the slot's whole cell: what a holder that keeps the head's address
     /// with no borrow of the table reads, and reads its row back by ([`RowCell::row_by_head`]).
     pub fn get_headed(&self, handle: Handle<K>) -> Option<(&'a T, NonNull<H>)> {
-        let place = find_row(self.marks, self.rows, self.stride(), handle.erase(), false)?;
+        let place = find_row(
+            self.marks,
+            self.cells.rows,
+            self.stride(),
+            handle.erase(),
+            false,
+        )?;
         // SAFETY: the place of a live row of this table.
         let row = unsafe { Self::row(place) }?;
         Some((row, RowCell::<H, T>::head_at(place)))
@@ -3282,7 +3328,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
         core::iter::from_fn(move || loop {
             let (bits, place) = next_row(
                 self.marks,
-                self.rows,
+                self.cells.rows,
                 self.stride(),
                 &mut cursor,
                 State::Live,
@@ -3315,7 +3361,13 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
             return None;
         }
         // SAFETY: the place of a slot this table holds a row in.
-        unsafe { Self::row(self.rows.row(self.marks.at, handle.place(), self.stride())) }
+        unsafe {
+            Self::row(
+                self.cells
+                    .rows
+                    .row(self.marks.at, handle.place(), self.stride()),
+            )
+        }
     }
 
     /// The head the slot of the retired row `handle` names keeps beside it, by a pointer that
@@ -3327,14 +3379,24 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
             return None;
         }
         // SAFETY: the place of a slot this table holds a row in.
-        let place = unsafe { self.rows.row(self.marks.at, handle.place(), self.stride()) };
+        let place = unsafe {
+            self.cells
+                .rows
+                .row(self.marks.at, handle.place(), self.stride())
+        };
         Some(RowCell::<H, T>::head_at(place))
     }
 
     /// The row `pinned` holds in its slot, live or retired.
     pub fn pinned(&self, pinned: &Pinned<K>) -> Option<&'a T> {
         let handle = pinned.handle;
-        let row = find_row(self.marks, self.rows, self.stride(), handle.erase(), true)?;
+        let row = find_row(
+            self.marks,
+            self.cells.rows,
+            self.stride(),
+            handle.erase(),
+            true,
+        )?;
         // SAFETY: the place of a slot this table holds a row in.
         unsafe { Self::row(row) }
     }
@@ -3361,7 +3423,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
         let (at, generation) = Core::nth_live(self.marks, rank)?;
         let handle = Handle::at(at, generation)?;
         // SAFETY: `at` is a slot made, which has a row.
-        let row = unsafe { Self::row(self.rows.row(self.marks.at, at, self.stride())) }?;
+        let row = unsafe { Self::row(self.cells.rows.row(self.marks.at, at, self.stride())) }?;
         Some((handle, row))
     }
 
@@ -3382,7 +3444,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     /// call and the check of the row.
     fn next_in(&self, cursor: &mut usize, state: State) -> Option<(Handle<K>, &'a T)> {
         loop {
-            let (bits, row) = next_row(self.marks, self.rows, self.stride(), cursor, state)?;
+            let (bits, row) = next_row(self.marks, self.cells.rows, self.stride(), cursor, state)?;
             // SAFETY: the place of a slot the table made.
             if let Some(row) = unsafe { Self::row(row) } {
                 return Some((Handle::of(bits), row));
@@ -3400,7 +3462,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
         }
         let handle = Handle::at(place, slot.named())?;
         // SAFETY: `place` is a slot made, which has a row.
-        let row = unsafe { Self::row(self.rows.row(self.marks.at, place, self.stride())) }?;
+        let row = unsafe { Self::row(self.cells.rows.row(self.marks.at, place, self.stride())) }?;
         Some((handle, row))
     }
 
@@ -3425,7 +3487,11 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     pub fn row_over(&self, at: *const u8) -> Option<(Handle<K>, &'a T)> {
         let at = at as usize;
         // SAFETY: the lend's rows are the column of the table whose made slots are `marks`.
-        let place = unsafe { self.rows.place_over(self.marks.at, at, self.stride())? };
+        let place = unsafe {
+            self.cells
+                .rows
+                .place_over(self.marks.at, at, self.stride())?
+        };
         self.live_handle_at(place)
     }
 }
@@ -3436,15 +3502,13 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
 pub struct SlotsMut<'a, K, T, L: RowLayout, H = ()> {
     marks: MarksMut<'a>,
     core: &'a mut Core,
-    rows: L,
-    stride: L::Stride,
-    kind: LendOf<K, (&'a mut T, &'a H)>,
+    cells: Cells<L, K, (&'a mut T, &'a H)>,
 }
 
 impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     /// The bytes of one cell of the rows' column.
     fn stride(&self) -> usize {
-        L::cell_bytes(self.stride, core::mem::size_of::<RowCell<H, T>>())
+        self.cells.step::<RowCell<H, T>>()
     }
 
     /// This lend again, for a call that ends before the next use of it.
@@ -3452,9 +3516,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         SlotsMut {
             marks: self.marks.reborrow(),
             core: &mut *self.core,
-            rows: self.rows,
-            stride: self.stride,
-            kind: PhantomData,
+            cells: self.cells.again(),
         }
     }
 
@@ -3463,9 +3525,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         SlotsRef {
             marks: self.marks.read(),
             held: self.core.held,
-            rows: self.rows,
-            stride: self.stride,
-            kind: PhantomData,
+            cells: self.cells.again(),
         }
     }
 
@@ -3474,9 +3534,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         SlotsRef {
             marks: self.marks.into_read(),
             held: self.core.held,
-            rows: self.rows,
-            stride: self.stride,
-            kind: PhantomData,
+            cells: self.cells.again(),
         }
     }
 
@@ -3534,7 +3592,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     pub fn into_mut(self, handle: Handle<K>) -> Option<&'a mut T> {
         let row = find_row(
             self.marks.read(),
-            self.rows,
+            self.cells.rows,
             self.stride(),
             handle.erase(),
             false,
@@ -3554,7 +3612,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     pub fn into_entry(self, handle: Handle<K>) -> Option<Entry<'a, K, T, H>> {
         let row = find_row(
             self.marks.read(),
-            self.rows,
+            self.cells.rows,
             self.stride(),
             handle.erase(),
             false,
@@ -3579,7 +3637,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         RawSlots {
             marks: self.marks,
             core: self.core,
-            rows: self.rows,
+            rows: self.cells.rows,
             stride,
         }
     }
@@ -3661,7 +3719,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         let (handle, place) = RawSlots {
             marks: self.marks.reborrow(),
             core: &mut *self.core,
-            rows: self.rows,
+            rows: self.cells.rows,
             stride,
         }
         .take()?;
@@ -3721,8 +3779,12 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         }
         // SAFETY: the place of a slot made, which has a row, reached through the table's mutable lend.
         let row = unsafe {
-            RowCell::<H, T>::row_at(self.rows.row(self.marks.at, handle.place(), self.stride()))
-                .as_mut()
+            RowCell::<H, T>::row_at(self.cells.rows.row(
+                self.marks.at,
+                handle.place(),
+                self.stride(),
+            ))
+            .as_mut()
         };
         row.as_mut()
     }
@@ -3733,7 +3795,8 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     pub fn retired_handle_over(&self, at: *const u8) -> Option<Handle<K>> {
         // SAFETY: the lend's rows are the column of the table whose made slots are `marks`.
         let place = unsafe {
-            self.rows
+            self.cells
+                .rows
                 .place_over(self.marks.at, at as usize, self.stride())?
         };
         let slot = self.marks.read().get(place)?;
@@ -3752,7 +3815,8 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         let handle = Handle::at(place, slot.named())?;
         // SAFETY: `place` is a slot made, which has a row, reached through the table's mutable lend.
         let row = unsafe {
-            RowCell::<H, T>::row_at(self.rows.row(self.marks.at, place, self.stride())).as_mut()
+            RowCell::<H, T>::row_at(self.cells.rows.row(self.marks.at, place, self.stride()))
+                .as_mut()
         };
         Some((handle, row.as_mut()?))
     }
@@ -3774,7 +3838,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     pub fn into_iter_mut(self) -> impl Iterator<Item = (Handle<K>, &'a mut T)> + 'a {
         let stride = self.stride();
         let marks = self.marks.into_read();
-        let rows = self.rows;
+        let rows = self.cells.rows;
         let mut cursor = 0;
         core::iter::from_fn(move || loop {
             let (bits, row) = next_row(marks, rows, stride, &mut cursor, State::Live)?;
