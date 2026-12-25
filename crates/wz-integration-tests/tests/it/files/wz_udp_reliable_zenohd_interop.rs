@@ -184,7 +184,6 @@ fn wz_publish_routes_through_zenohd_to_pico_zsub_over_udp_reliable() {
             tcp_endpoint.clone(),
             format!("udp/127.0.0.1:{udp_port}?rel=1"),
         ],
-        tcp_port,
         &format!("127.0.0.1:{tcp_port}"),
         || tempfile::tempfile().expect("tempfile for readiness probe stderr"),
     );
