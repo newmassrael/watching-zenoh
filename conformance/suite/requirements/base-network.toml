@@ -442,7 +442,7 @@ strength = "MUST"
 kind = "dynamic"
 aspect = "procedure"
 binds = "sender"
-applies = "T-ROLE-ROUTER or T-ROLE-PEER"
+applies = "N-INTEREST"
 text = '''
 A node that receives an Interest of mode current, or current and future, answers with a
 Declare for each declaration of the kinds the Interest asks for that matches it, each carrying
@@ -465,7 +465,7 @@ strength = "MUST"
 kind = "dynamic"
 aspect = "procedure"
 binds = "sender"
-applies = "T-ROLE-ROUTER or T-ROLE-PEER"
+applies = "N-INTEREST"
 text = '''
 After an Interest of mode future, or current and future, a node sends the matching declarations
 and undeclarations that follow without an interest id. After an Interest of mode final with the
@@ -492,7 +492,7 @@ strength = "SHOULD"
 kind = "dynamic"
 aspect = "procedure"
 binds = "sender"
-applies = "T-ROLE-ROUTER or T-ROLE-PEER"
+applies = "N-INTEREST"
 text = '''
 A node aggregates its replies to an Interest whose option A is set.
 '''

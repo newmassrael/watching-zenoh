@@ -88,9 +88,10 @@ impl<K: PartialEq, V> BoundedSlots<K, V> {
         self.entries.drain(..excess);
     }
 
-    /// The value under `key`, made by `make` when there is none, and marked the
-    /// most recently used. Making one may give up the least recently used.
-    pub(crate) fn touch(&mut self, key: &K, make: impl FnOnce() -> V) -> &mut V
+    /// The value under `key`, made by `make` when there is none, handed the one
+    /// last used, and marked the most recently used. Making one may give up the
+    /// least recently used.
+    pub(crate) fn touch(&mut self, key: &K, make: impl FnOnce(Option<&V>) -> V) -> &mut V
     where
         K: Clone,
     {
@@ -99,7 +100,8 @@ impl<K: PartialEq, V> BoundedSlots<K, V> {
             // back: nothing is removed, so nothing is lost.
             Some(at) => self.entries[at..].rotate_left(1),
             None => {
-                self.entries.push((key.clone(), make()));
+                let value = make(self.entries.last().map(|(_, newest)| newest));
+                self.entries.push((key.clone(), value));
                 self.trim();
             }
         }
@@ -156,7 +158,7 @@ impl<K: PartialEq, V> BoundedSlots<K, V> {
     }
 
     /// Every memory held, oldest first.
-    #[cfg(any(test, feature = "dissect"))]
+    #[cfg(any(all(test, feature = "network-codecs"), feature = "dissect"))]
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().map(|(_, v)| v)
     }
