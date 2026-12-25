@@ -81,8 +81,10 @@ pub(crate) struct ReplyAsk<'f> {
     /// Whether it is an error, whose payload and encoding are the body's.
     error: bool,
     body: LentBody<'f>,
-    /// The body of the responder entry, read as the reply is handed.
+    /// The zid of the node that answered, and its entity's id beside it: apart, so an absent one
+    /// takes no word of the row a reply is left in.
     responder: Option<&'f [u8]>,
+    responder_entity: u32,
     qos: Option<crate::sample::QosLevel>,
 }
 
@@ -110,6 +112,7 @@ impl<'f> ReplyAsk<'f> {
             error: true,
             body: LentBody::plain(&[], None),
             responder: None,
+            responder_entity: 0,
             qos: None,
         }
     }
@@ -119,10 +122,10 @@ impl<'f> ReplyAsk<'f> {
     /// ([`Self::of`]), of which nothing here is to be handed.
     pub(crate) fn read_said(&mut self, read: &ResponseRead<'f>) -> Result<bool, OwedToProjection> {
         let view = &read.view;
-        self.responder = crate::ext_view::kept_zbuf(
-            view.responder.as_option(),
-            crate::ext_header::network_eid::RESPONDER,
-        );
+        if let Some((zid, eid)) = super::kept_responder(view.responder.as_option()) {
+            self.responder = Some(zid);
+            self.responder_entity = eid;
+        }
         self.qos = crate::sample::extract_qos_in(view.qos.as_option());
         match &view.body {
             #[cfg(any(
@@ -261,7 +264,7 @@ impl<'f> ReplyAsk<'f> {
         };
         // Read under the gate the owned path reads it under.
         #[cfg(feature = "reply-source-info")]
-        let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
+        let source_info = body.source_info;
         #[cfg(not(feature = "reply-source-info"))]
         let source_info = None;
         ReplyRef {
@@ -272,7 +275,7 @@ impl<'f> ReplyAsk<'f> {
             attachment: body.attachment.map(crate::byte_run::ReplyRun::of),
             source_info,
             timestamp: body.timestamp(),
-            responder: self.responder.and_then(super::decode_responder_ext_body),
+            responder: self.responder.map(|zid| (zid, self.responder_entity)),
             qos: self.qos,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: true,

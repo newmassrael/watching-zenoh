@@ -360,8 +360,10 @@ mod tests {
             entry[0] |= Z;
             entry
         };
-        // (the chain after the id, the id and the suffix the kept key names)
-        let chains: [(alloc::vec::Vec<u8>, Option<(u16, &str)>); 7] = [
+        // The id and the suffix a kept key names.
+        type Names = Option<(u16, &'static str)>;
+        // (the chain after the id, what the kept key names)
+        let chains: [(alloc::vec::Vec<u8>, Names); 7] = [
             (vec![], None),
             (key(b'a').to_vec(), Some((0, "a"))),
             (

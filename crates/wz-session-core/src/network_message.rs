@@ -1678,7 +1678,7 @@ pub(crate) enum PublicationBody<'a, 'f> {
 /// delivery of a Push, of a Request that carries one, and of a Reply hands of its body, and what a
 /// reply left past its read holds. Each is a value of its own or a range of the frame, so the view
 /// may go once this is read. The attachment and the source info are the entries the body's view
-/// kept as its read decoded the chain, so no chain is walked again; the source info is decoded by
+/// kept as its read decoded the chain, so no chain is walked again; the source info is handed by
 /// its delivery, under the feature that delivery reads it under.
 #[cfg(all(
     feature = "storage-profile",
@@ -1707,9 +1707,9 @@ pub(crate) struct LentBody<'f> {
     /// The encoding's schema.
     schema: Option<&'f [u8]>,
     pub(crate) attachment: Option<&'f [u8]>,
-    /// The body of the source-info entry.
+    /// The source, as the body's view judged it.
     #[cfg(wz_lent_source_info)]
-    pub(crate) source_info: Option<&'f [u8]>,
+    pub(crate) source_info: Option<crate::sample::SourceRef<'f>>,
 }
 
 #[cfg(all(
@@ -1860,8 +1860,6 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
     pub(crate) fn lent(self) -> Result<Option<LentBody<'f>>, ()> {
-        #[cfg(wz_lent_source_info)]
-        use crate::ext_view::ExtEntryBytes;
         match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
             Self::Put(put) => {
@@ -1890,10 +1888,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
                     #[cfg(wz_lent_source_info)]
-                    source_info: put
-                        .source_info
-                        .as_option()
-                        .and_then(ExtEntryBytes::plain_zbuf_in),
+                    source_info: crate::sample::kept_source_info(put.source_info.as_option()),
                     ..LentBody::new(payload, timestamp, encoding)
                 }))
             }
@@ -1912,10 +1907,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
                     #[cfg(wz_lent_source_info)]
-                    source_info: del
-                        .source_info
-                        .as_option()
-                        .and_then(ExtEntryBytes::plain_zbuf_in),
+                    source_info: crate::sample::kept_source_info(del.source_info.as_option()),
                     // Encoding is Put-only on the wire.
                     ..LentBody::new(None, timestamp, None)
                 }))

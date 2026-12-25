@@ -335,12 +335,11 @@ impl ExtEntryView for wz_codecs::ext_entry::ExtEntryView<'_> {
 /// nothing of the view.
 #[cfg(all(
     feature = "storage-profile",
+    feature = "pubsub-attachment",
     any(
-        feature = "codec-response",
-        all(
-            feature = "pubsub-attachment",
-            any(feature = "pubsub-put", feature = "pubsub-delete")
-        )
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
     )
 ))]
 pub(crate) fn kept_zbuf<'f>(
