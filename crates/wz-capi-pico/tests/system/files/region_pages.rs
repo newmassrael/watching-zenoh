@@ -61,7 +61,7 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-use wz_codegen_build::libtest_name;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_host_test_support::stall::until;
 
@@ -470,16 +470,6 @@ unsafe fn holds(session: &z_owned_session_t, count: usize) {
     at_rest();
 }
 
-/// Where the peer of `test` listens: a port of a network of the test's own, which no other process
-/// has. None once the test ran, and passed, in that network (`wz_codegen_build::enter_network`). Not
-/// the network a lane runs its tests in, which they share.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-fn own_endpoint(test: &str) -> Option<&'static str> {
-    use wz_codegen_build::{enter_network, NetworkRun};
-    (enter_network("multicast-loopback", test, &[]) == NetworkRun::Here)
-        .then_some("tcp/127.0.0.1:7447")
-}
-
 /// The process's mappings now, as `/proc/self/maps` lists them.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn mappings() -> String {
@@ -841,10 +831,17 @@ fn a_listening_sessions_resident_pages_measured() {
         be_a_client(&endpoint);
         return;
     }
-    let Some(endpoint) = own_endpoint(&libtest_name!(a_listening_sessions_resident_pages_measured))
-    else {
+    // A port of the test's own network, which no other process has: not the network a lane runs its
+    // tests in, which they share.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_listening_sessions_resident_pages_measured),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
         return;
-    };
+    }
+    let endpoint = "tcp/127.0.0.1:7447";
     let _alone = alone();
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
     let Opened {
@@ -1068,11 +1065,17 @@ unsafe fn subscribe(
 #[test]
 #[ignore = "a measurement of the pages an entity writes; run with --ignored --nocapture"]
 fn the_pages_an_open_and_each_entity_write_measured() {
-    let Some(endpoint) = own_endpoint(&libtest_name!(
-        the_pages_an_open_and_each_entity_write_measured
-    )) else {
+    // A port of the test's own network, which no other process has: not the network a lane runs its
+    // tests in, which they share.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_pages_an_open_and_each_entity_write_measured),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
         return;
-    };
+    }
+    let endpoint = "tcp/127.0.0.1:7447";
     let _alone = alone();
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
     let listener = unsafe { open_measured(|| config(c"peer", Z_CONFIG_LISTEN_KEY, endpoint)) };
@@ -1162,11 +1165,17 @@ const OUTSIDE_THE_BLOCK: &[&str] = &[
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
 #[test]
 fn the_session_memory_door_states_the_bytes_the_open_mapped() {
-    let Some(endpoint) = own_endpoint(&libtest_name!(
-        the_session_memory_door_states_the_bytes_the_open_mapped
-    )) else {
+    // A port of the test's own network, which no other process has: not the network a lane runs its
+    // tests in, which they share.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_session_memory_door_states_the_bytes_the_open_mapped),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
         return;
-    };
+    }
+    let endpoint = "tcp/127.0.0.1:7447";
     let _alone = alone();
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
     let listener = unsafe { open_read(|| config(c"peer", Z_CONFIG_LISTEN_KEY, endpoint)) };
