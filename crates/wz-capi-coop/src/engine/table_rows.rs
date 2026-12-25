@@ -245,24 +245,29 @@ mod tests {
         // SAFETY: the whole arena is its body, and nothing else is lent of it.
         let laid = unsafe { Laid::over(&arena, 0) };
         let rows = Rows::laid(&laid, At::BODY);
+        #[cfg(wz_pushes_apart)]
+        let [first, second] = rows.published;
+        let spans: &[(usize, usize)] = &[
+            #[cfg(wz_owes_answers)]
+            span(rows.owed.rows),
+            #[cfg(wz_owes_answers)]
+            span(rows.owed.bytes),
+            #[cfg(feature = "ticker")]
+            span(rows.jobs),
+            #[cfg(feature = "replay-cache")]
+            span(rows.waited),
+            #[cfg(wz_pushes_apart)]
+            span(first),
+            #[cfg(wz_pushes_apart)]
+            span(second),
+            #[cfg(wz_plans)]
+            span(rows.plans),
+        ];
         let mut end = base.as_ptr() as usize;
-        let mut follows = |(at, bytes): (usize, usize)| {
+        for &(at, bytes) in spans {
             assert_eq!(at, end, "right after the table before it");
             end = at + bytes.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
-        };
-        #[cfg(wz_owes_answers)]
-        {
-            follows(span(rows.owed.rows));
-            follows(span(rows.owed.bytes));
         }
-        #[cfg(feature = "ticker")]
-        follows(span(rows.jobs));
-        #[cfg(feature = "replay-cache")]
-        follows(span(rows.waited));
-        #[cfg(wz_pushes_apart)]
-        rows.published.map(span).into_iter().for_each(&mut follows);
-        #[cfg(wz_plans)]
-        follows(span(rows.plans));
         assert_eq!(end - base.as_ptr() as usize, Rows::BYTES);
     }
 
