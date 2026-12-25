@@ -716,14 +716,14 @@ entity-change = ["wz-session-core/entity-change", "wz-capi-port/entity-change"]
 # stated retry by name.
 admission-retry = ["wz-session-core/publish-statements", "wz-capi-port/admission-retry"]
 # `atomic-tx`: a publish that states the all-or-none form (policy `multi-route-atomic-tx`), as the
-# tokio engine carries it out: every face the publish reaches is asked to promise room for the
-# whole of its frame chain without waiting, under the hold its sends are made under (the face's
+# tokio engine carries it out: every face and group the publish reaches is asked to promise room for
+# the whole of its frame chain without waiting, under the hold its sends are made under (the face's
 # own send place, or the session's lock where the faces share it), and only when none
 # had too little is each sent its chain under its promise; otherwise every promise is given back,
 # nothing is sent to a face or to a subscriber of the session, and a stated retry asks again after
 # its delay. Each face's link's egress gate (`interceptors`) is asked of its Push before its room,
 # and a face it refuses takes no part. Carried out on a build that listens; every other build, and
-# a session whose policy is off or that joins a group, refuses the form by name. A stream link's
+# a session whose policy is off, refuses the form by name. A stream link's
 # promise is room its ring holds back from every other sender until the face's send under it
 # (`wz-runtime-coop`'s `room-promises`).
 atomic-tx = [
