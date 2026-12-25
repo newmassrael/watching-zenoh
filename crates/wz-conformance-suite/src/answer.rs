@@ -554,6 +554,32 @@ pub fn answer_cited(
     Ok(out)
 }
 
+/// The value each PIXIT item has where nothing is configured, by the answers cited of upstream's
+/// libraries.
+///
+/// Refused: a cited answer file that does not read, and two that take another value for one item.
+pub fn configured_by_default() -> Result<BTreeMap<String, String>, String> {
+    defaults_of(&CitedAnswers::committed()?)
+}
+
+fn defaults_of(cited: &[(&'static str, CitedAnswers)]) -> Result<BTreeMap<String, String>, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for (file, answers) in cited {
+        for row in &answers.answers {
+            let (Some(pixit), Some(default)) = (&row.pixit, &row.default) else {
+                continue;
+            };
+            let first = out.entry(pixit.clone()).or_insert_with(|| default.clone());
+            if first != default {
+                return Err(format!(
+                    "{file}: {pixit} is {default} by default, and {first} in another file"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `pics` with each configured answer replaced by the value one test environment's PIXIT states
 /// for it (`pixit`, by PIXIT item id).
 ///
@@ -597,6 +623,21 @@ mod tests {
 
     use super::*;
     use crate::{CitedAnswers, Suite};
+
+    #[test]
+    fn the_unconfigured_values_are_those_every_cited_file_agrees_on() {
+        let defaults = configured_by_default().unwrap();
+        assert_eq!(defaults["X-IUT-LEASE"], "10000");
+        assert_eq!(defaults["X-IUT-BATCH-MCAST"], "8192");
+        let mut cited = CitedAnswers::committed().unwrap();
+        let (file, last) = cited.last_mut().unwrap();
+        let lease = last.answers.iter_mut().find(|row| row.item == "T-LEASE");
+        let lease = lease.unwrap();
+        assert_eq!(lease.pixit.as_deref(), Some("X-IUT-LEASE"), "{file}");
+        lease.default = Some("1".into());
+        let why = format!("{file}: X-IUT-LEASE is 1 by default, and 10000 in another file");
+        assert_eq!(defaults_of(&cited), Err(why));
+    }
 
     fn committed() -> (PicsProforma, AnswerFile, Catalogue) {
         (
