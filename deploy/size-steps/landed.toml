@@ -2606,3 +2606,7 @@ change = "Ic3d5819fbb5263124a0e1b4aa98554d525441c8c"
 [[landed]]
 step = "LC-K8"
 change = "Icdcecc33e732761025e880ee36bcf228c8419e27"
+
+[[landed]]
+step = "S2R-2"
+change = "Id3738e62d314bfc3146e8f839bc581e6e0cf91cd"

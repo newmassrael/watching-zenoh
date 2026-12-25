@@ -5433,6 +5433,66 @@
         "two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_room fails with wz-session-core/limits-zenoh on and passes without it; no leg builds that form",
         "The refusal of a receive with a timeout or a deadline has no test of its own; it is the body the receive with no bound goes through"
       ]
+    },
+    "Round 7537": {
+      "decision_summary": "A landing that changes the C ABI's baseline gate waited 74 s for its selftest at the door. Most of it was one question asked eight times one after another, and in each the configuration's declaration was parsed 26 times. The declaration's parse is kept in the process, and the eight are asked side by side.",
+      "changes_bullets": [
+        "wz_config.py keeps the parsed text of a declaration; each load is a copy of its own, so what one caller changes the next does not see.",
+        "wz_config.py finds a workspace crate by its manifest instead of walking every package for each question.",
+        "The process arms of capi_abi_baseline_gate.py's selftest make their commits first and ask of them at once."
+      ],
+      "verification_bullets": [
+        "The selftests of capi_abi_baseline_gate.py and wz_config.py pass, with an arm for a loaded declaration its caller changed; wz_config.py --check passes.",
+        "The gate's selftest took 74 s before and 34 s after at a load of 75 to 79, and 19 s at a load of 40.",
+        "The landing preflight of the tip alone refuses nothing; static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz_config.py's own selftest is 31 to 38 s of a landing that changes it."
+      ]
+    },
+    "Round 7538": {
+      "decision_summary": "What a declaration holds on its stack under its send lies there once. The row an undone declaration takes back is written to the place it is let go from, the tables are lent what the declaration asks, and a made key waits as its message, an id and a text, while the change of its entity is read. This is step S2R-2, for the declarations of the first session with one thread.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: undo writes the taken row to its caller's place and answers the join alone; declare_row reads the step's answer where it lies; Replays::tell_made holds one whole change, a key beside it as its KeyMessage, and a key whose entity goes apart or tells nothing is read again and told alone",
+        "crates/wz-session-core: SessionTables::declare is lent the entity's ask",
+        "docs/size/steps/session2-stack.md section 9.13 and the size-step row S2R-2"
+      ],
+      "verification_bullets": [
+        "the tip is 8cffa1a56a1, merged with main 2fa81336f1f; the images were measured at c39b154a614 and what follows it is that merge and documents",
+        "images over 6f0bd337c4b: nostd -496, pdef -412, api -928, static RAM 0; in the api image declare_row's frame is 328 from 584 and undeclare_row_as's 264 from 536",
+        "wz-capi-coop full form 1706 passed, 1 failed: a_group_join_under_way_with_no_open_timeout_is_waited_on, red at main 50cb40bbcc9 alone too",
+        "wz-capi-coop narrow form 732 passed and link form 958 passed, both at 35b5bccb58e, the same step before it was moved onto main; at the tip the link form's tests do not compile, for owed_where_not_lent is never used, as at main b5bbf583da0 alone",
+        "wz-session-core session_tables 361 passed with all features at the tip and 324 in the lend-only form at 35b5bccb58e",
+        "one line changed, a key passed over with its entity, turned an_entity_and_its_own_key_are_told_in_one_frame red",
+        "clippy rc 0 at 35b5bccb58e for wz-capi-coop in two forms and wz-session-core; the one-thread library form was checked by the compiler at the tip",
+        "land_preflight.py --tip rc 0 and the static gates rc 0; the tests of wz-capi-pico were not run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The frames of declare_row and Replays::tell_made in the one-thread library, and the peak of its first session's declarations, are to be read by the measuring lane."
+      ]
+    },
+    "Round 7539": {
+      "decision_summary": "On 2026-12-25 the count of the C library's instructions went red after a landing, and the search for the landing that raised it ended with no answer: the landing it asked at had changed nothing the library is made from, so its plan held no unit. The unit a search names is planned whatever that landing changed.",
+      "changes_bullets": [
+        "perf_landings.py --count-plan plans the unit BX_LAND_UNIT names, though the library is the one it last passed with, its red is of the same reading, or it runs.",
+        "A unit whose two commits build one library passes at once and runs no pair."
+      ],
+      "verification_bullets": [
+        "perf_landings.py --selftest passes, 144 arms, with arms for a search at a landing that changed no library, of a red unit, of one that runs, and of a name that is no unit.",
+        "The landing preflight of the tip alone refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The two operations that rose at 7b92df0fe0d (declare-recv +31, open +552) are repaired or given a reason in the ratchet's rows by the owner of that change."
+      ]
     }
   },
   "inventory_entries": {
