@@ -5821,6 +5821,137 @@ fn a_client_node_refuses_a_second_north_bound_remote() {
     });
 }
 
+/// A peer two gateways hold, whose links reach the two at different times.
+#[cfg(all(feature = "gossip", feature = "query", feature = "queryable"))]
+mod two_gateways {
+    use super::*;
+    use wz_router_core::gossip::GossipPolicy;
+
+    /// The port each gateway listens on.
+    const PORT: u16 = 7447;
+
+    /// The hosts of the first gateway, the second and the peer.
+    const HOSTS: [u8; 3] = [3, 4, 5];
+
+    fn at(last: u8) -> SocketAddr {
+        SocketAddr::new(host(last), PORT)
+    }
+
+    /// Turn the world to rest past the time the routers compute their trees after.
+    fn settle(sim: &Sim) {
+        for _ in 0..3 {
+            sim.turns_to_rest();
+            sim.advance_ms(TREES_MS);
+        }
+        sim.turns_to_rest();
+    }
+
+    /// A router node on the first port of its host, the node `id`, dialling `north`.
+    fn gateway(sim: &Sim, last: u8, id: u8, north: &str) -> HandedSession {
+        sim.open_handed(
+            host(last),
+            node_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(id),
+                    ..config
+                })
+                .dial(vec![north.to_owned()])
+                .listen(vec![format!("tcp/{}", at(last))]),
+        )
+    }
+
+    /// A peer that dials both gateways, each a peer of its own, a node itself where `node`.
+    fn peer(sim: &Sim, node: bool) -> HandedSession {
+        let [one, two, last] = HOSTS;
+        sim.open_handed(
+            host(last),
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xc5),
+                    gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
+                    node: node.then(node_ask),
+                    dial_set: crate::DialSet::Every,
+                    persistence: crate::OpenPersistence {
+                        connect: crate::OpenRetry::For { ms: 10_000 },
+                        ..crate::OpenPersistence::default()
+                    },
+                    ..config
+                })
+                .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
+                .listen(vec![format!("tcp/{}:0", host(last))]),
+        )
+    }
+
+    /// What the peer hears of a put made while the network still holds what the peer tells its first
+    /// gateway since it dialled the second, then of one made once the first has read it. The
+    /// CONTROLs are that the peer heard the put before the second gateway was there once, and that
+    /// the second holds the peer's subscriber in the end.
+    fn heard_while_the_first_reads_late(seed: u64, node: bool) -> [Vec<Vec<u8>>; 2] {
+        let sim = Sim::new(seed);
+        let [first, second, last] = HOSTS;
+        let (north, north_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let one = gateway(&sim, first, 0xb3, &north_at);
+        let two = gateway(&sim, second, 0xb4, &north_at);
+        sim.end_dials_unanswered(host(last), at(second));
+        let peer = peer(&sim, node);
+        let hears = hearing(&peer, KEY);
+        sim.turns_until("the first gateway to hold the peer", || one.faces_up() == 2);
+        settle(&sim);
+        put(&north, KEY, b"one gateway");
+        sim.turns_to_rest();
+        assert_eq!(heard(&hears), [b"one gateway".to_vec()], "CONTROL");
+
+        sim.hold_input_at(at(first));
+        sim.answer_dials(host(last), at(second));
+        sim.turns_with_time(10, "the second gateway to hold the peer", || {
+            two.faces_up() == 2
+        });
+        sim.turns_to_rest();
+        put(&north, KEY, b"in between");
+        sim.turns_to_rest();
+        let between = heard(&hears).split_off(1);
+
+        sim.carry_input_at(at(first));
+        settle(&sim);
+        assert_eq!(
+            two.router_holds_remote_subscriber(KEY),
+            Some(true),
+            "CONTROL"
+        );
+        put(&north, KEY, b"two gateways");
+        sim.turns_to_rest();
+        let after = heard(&hears).split_off(1 + between.len());
+        [between, after]
+    }
+
+    /// Each of the two puts once.
+    fn once_each() -> [Vec<Vec<u8>>; 2] {
+        [vec![b"in between".to_vec()], vec![b"two gateways".to_vec()]]
+    }
+
+    /// A put from the north reaches a peer of two gateways once, though the first has not read yet
+    /// that the peer holds the second: for that time the first reads itself the peer's one gateway,
+    /// and the second, which read the peer's list as their link came up, reads both. Which of them
+    /// carries a message down is what each knows of the peer's links
+    /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `// NOTE(regions): in this case, we cannot have a link with`).
+    /// Turned red by a peer that declares to a new gateway while an older one has not read of it.
+    #[test]
+    fn a_put_reaches_a_peer_once_while_its_older_gateway_has_not_read_of_the_newer() {
+        each_seed(|seed| {
+            assert_eq!(heard_while_the_first_reads_late(seed, false), once_each());
+        });
+    }
+
+    /// The test above of a peer that is a node, whose router declares for it.
+    #[test]
+    fn a_put_reaches_a_peer_node_once_while_its_older_gateway_has_not_read_of_the_newer() {
+        each_seed(|seed| {
+            assert_eq!(heard_while_the_first_reads_late(seed, true), once_each());
+        });
+    }
+}
+
 /// The spans of upstream's routing that a session that is no node opens round what its link
 /// declares, read by a subscriber of the test's as upstream's test of its regions reads them.
 #[cfg(all(feature = "tracing-spans", feature = "queryable"))]
