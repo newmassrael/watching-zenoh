@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every operation family of a library built with every extension is read for heap calls after the open, and a family that takes one is a defect of its own. The one family that did was the owned string array, which a hello and a link's own answers are given in: it was a vector of boxed entries, so an array made while a session ran took the heap. It is kept in the payload pools now, a head and its row of entries in one block and each entry's view and bytes in a block of its own, so a refusal of room is a refusal of the pools and the call says so.
+'''
+changes = '''
+- string_array.rs: HeldArray is the block of the head and the entries, widened to twice its room by a push that finds none, and entry_of makes an entry; bytes.rs loses the fallible vector doors nothing calls any more; scout.rs and connectivity.rs carry the held array. no_heap_after_open.rs judges the rows of every extension, names the round and site of each kept block, and counts the held TLS rounds from its thread's first put on, past what the thread's start keeps. no_heap_ratchet.json locks the DTLS, local delivery and link accessor families at 0. fact_owners.json lists the held array as a form a value lies in. docs/c-abi-no-heap-pools.md says where the array lies. Its waits, and those that open a pair in tests/support/pipe_pair.rs, go through stall::until; no helper of the file keeps a deadline of its own.
+'''
+verification = '''
+- With every extension on, 120 operation families read allocs 0, max 0 and grown 0. The string array, hello and heap refusal tests: 21 passed with link-accessors; the held block lines: 1 passed. Clippy of wz-capi-pico in its plain form, the link-accessors form and the every-extension form, clean at the tip. The two traffic counts of allocation_faults.rs, which open the same pair: 2 passed. The static gates and the four ported ones pass. Flash against the merge base: nostd -224, api -120, pdef -144, no RAM moved.
+'''
+carry = '''
+- None.
+'''
