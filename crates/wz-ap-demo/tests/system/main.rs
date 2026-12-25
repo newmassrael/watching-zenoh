@@ -10,11 +10,5 @@
 use wz_test_panics as _;
 
 mod files;
-#[cfg(any(
-    unix,
-    feature = "zenoh-config",
-    feature = "time-hlc",
-    feature = "routing-peer"
-))]
 mod met;
 mod program;

@@ -93,7 +93,6 @@ impl Met {
     }
 
     /// End the session, once all it sent has gone out.
-    #[cfg(any(unix, feature = "time-hlc"))]
     pub(crate) fn part(self) {
         let Met { opened, runtime } = self;
         runtime.block_on(opened.drain_to_close());

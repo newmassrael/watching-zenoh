@@ -40,8 +40,11 @@ pub(crate) const GAVE_UP: Option<i32> = Some(3);
 /// The variable that states the bound of a node's clock.
 const CLOCK_BOUND: &str = "UHLC_MAX_DELTA_MS";
 
-/// The demo with its arguments, to be run. Its log is at `info` and its clock's bound is its own,
-/// whatever the shell that runs the tests states.
+/// The variable that names another prefix for the event a run on Windows is told to stop by.
+const STOP_EVENT_PREFIX: &str = "WZ_STOP_EVENT_PREFIX";
+
+/// The demo with its arguments, to be run. Its log is at `info`, and its clock's bound and the name
+/// of its stop event are its own, whatever the shell that runs the tests states.
 pub(crate) struct Demo(Command);
 
 impl Demo {
@@ -58,7 +61,10 @@ impl Demo {
     }
 
     fn of(mut command: Command) -> Demo {
-        command.env("RUST_LOG", "info").env_remove(CLOCK_BOUND);
+        command
+            .env("RUST_LOG", "info")
+            .env_remove(CLOCK_BOUND)
+            .env_remove(STOP_EVENT_PREFIX);
         Demo(command)
     }
 
@@ -90,7 +96,12 @@ impl Demo {
             .stderr(to(STDERR))
             .spawn()
             .expect("the demo binary runs");
-        Running { child, written }
+        Running {
+            child,
+            written,
+            #[cfg(windows)]
+            told: None,
+        }
     }
 }
 
@@ -118,6 +129,9 @@ const STDERR: &str = "stderr";
 pub(crate) struct Running {
     child: Child,
     written: Dir,
+    /// The event it was told to stop by, held until it has ended.
+    #[cfg(windows)]
+    told: Option<StopEvent>,
 }
 
 impl Running {
@@ -125,7 +139,7 @@ impl Running {
     /// fails the test, with what it wrote.
     #[track_caller]
     pub(crate) fn owes<T>(&mut self, what: &str, mut look: impl FnMut() -> Option<T>) -> T {
-        let Running { child, written } = self;
+        let Running { child, written, .. } = self;
         stall::until(what, || {
             // Asked before the look, so what the run did before it ended is found.
             let ended = child.try_wait().expect("the run says whether it ended");
@@ -142,7 +156,7 @@ impl Running {
 
     /// Tell the run to stop, as a supervisor does.
     #[cfg(unix)]
-    pub(crate) fn tell_to_stop(&self) {
+    pub(crate) fn tell_to_stop(&mut self) {
         let told = Command::new("kill")
             .args(["-TERM", &self.child.id().to_string()])
             .status()
@@ -150,14 +164,70 @@ impl Running {
         assert!(told.success(), "the run is there to be told");
     }
 
+    /// Tell the run to stop, as a parent of a program with no console does.
+    #[cfg(windows)]
+    pub(crate) fn tell_to_stop(&mut self) {
+        let event = StopEvent::of(self.child.id());
+        event.signal();
+        self.told = Some(event);
+    }
+
     /// The run once it has ended.
     pub(crate) fn ended(mut self) -> Ran {
         let status = self.child.wait().expect("the run ends");
+        let stderr = read(&self.written, STDERR);
+        #[cfg(windows)]
+        if let Some(event) = &self.told {
+            assert!(event.was_read(), "the request still stands\n{stderr}");
+        }
         Ran {
             code: status.code(),
             stdout: read(&self.written, STDOUT),
-            stderr: read(&self.written, STDERR),
+            stderr,
         }
+    }
+}
+
+/// The event a run on Windows is told to stop by, as the parent that starts it makes it
+/// (`src/stop_event.rs` states the contract): named after the run's process, reset by hand, and
+/// made not signalled. The run opens the one that is there by that name, so a request made before
+/// the run listens is not lost while this is held.
+#[cfg(windows)]
+struct StopEvent(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl StopEvent {
+    fn of(pid: u32) -> StopEvent {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+
+        let name: Vec<u16> = format!("Local\\wz-stop-{pid}\0").encode_utf16().collect();
+        // SAFETY: the name ends with a NUL and outlives the call; a null descriptor is the default.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+        assert!(!event.is_null(), "the parent makes the event of {pid}");
+        StopEvent(event)
+    }
+
+    fn signal(&self) {
+        // SAFETY: the handle is this value's own, open until it is dropped.
+        let set = unsafe { windows_sys::Win32::System::Threading::SetEvent(self.0) };
+        assert_ne!(set, 0, "the request is made");
+    }
+
+    /// Whether the run took the request: it resets the event before it acts on it.
+    fn was_read(&self) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+        // SAFETY: as in `signal`. A wait of no length asks for the event's state.
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StopEvent {
+    fn drop(&mut self) {
+        // SAFETY: as in `signal`, and nothing uses the handle after this.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
     }
 }
 
