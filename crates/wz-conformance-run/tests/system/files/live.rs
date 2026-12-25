@@ -314,10 +314,11 @@ fn listing_and_preparing_every_case_opens_nothing() {
     .unwrap();
     let (listener, address) = listening();
     let link = format!("tcp/{address}");
+    let group = format!("udp/224.0.0.224:{}#iface=lo", address.port());
     let pixit: Pixit = [
         (LT_LOCATORS, link.as_str()),
         (IUT_LOCATORS, link.as_str()),
-        (GROUP_LOCATOR, "udp/224.0.0.224:7446#iface=lo"),
+        (GROUP_LOCATOR, group.as_str()),
         (GROUP_INTERFACE, "127.0.0.1"),
     ]
     .map(|(item, answer)| (item.to_string(), answer.to_string()))
