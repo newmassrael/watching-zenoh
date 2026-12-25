@@ -1588,7 +1588,6 @@ impl ExchangeFold {
     /// and not with the keyexprs it has seen: the exchanges still open and the
     /// per-row tables. What a reader that keeps the fold across front trims
     /// compares with what the lists hold, to know when it has outgrown them.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn kept_entries(&self) -> usize {
         self.open.len()
             + self.table.closings.len()
@@ -1600,7 +1599,6 @@ impl ExchangeFold {
     /// rows no list holds any more, which nothing will ask for again. The
     /// exchanges still open stay whatever row their request was in, since a
     /// close to come is judged by them.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn forget_rows(&mut self, keep: &impl Fn(&crate::payload::RowKey) -> bool) {
         self.table.row_verdicts.retain(keep);
         self.table.closings.retain(|(row, _)| keep(row));
