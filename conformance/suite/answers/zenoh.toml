@@ -141,6 +141,15 @@ cites = [
 why = "A session declares liveliness tokens."
 
 [[answer]]
+item = "N-INTEREST"
+answer = "yes"
+cites = [
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].send_current_subscribers(`',
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].register_interest(ctx.reborrow(), msg, res);`',
+]
+why = "A session's gateway answers an Interest in what is declared and keeps one in what follows."
+
+[[answer]]
 item = "T-VERSION"
 answer = "9"
 cites = [

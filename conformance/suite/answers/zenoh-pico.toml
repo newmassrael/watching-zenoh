@@ -136,6 +136,14 @@ cites = [
 why = "Liveliness tokens are on in the default build."
 
 [[answer]]
+item = "N-INTEREST"
+answer = "no"
+cites = [
+    '`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`',
+]
+why = "An Interest over a unicast link is taken and nothing is done with it: a peer is told of every declaration, asked or not."
+
+[[answer]]
 item = "T-VERSION"
 answer = "9"
 cites = [

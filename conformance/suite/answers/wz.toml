@@ -113,6 +113,11 @@ capability = "liveliness"
 
 [[answer]]
 abi = "pico"
+item = "N-INTEREST"
+capability = "interest-answer"
+
+[[answer]]
+abi = "pico"
 item = "T-VERSION"
 fixed = "9"
 why = "Every wz session speaks the one protocol version of the pinned upstream."
@@ -235,6 +240,11 @@ capability = "queryable"
 abi = "c"
 item = "N-TOKEN"
 capability = "liveliness"
+
+[[answer]]
+abi = "c"
+item = "N-INTEREST"
+capability = "interest-answer"
 
 [[answer]]
 abi = "c"
@@ -368,6 +378,12 @@ abi = "rust"
 item = "N-TOKEN"
 fixed = "yes"
 why = "The cooperative engine's feature brings the liveliness tokens with it."
+
+[[answer]]
+abi = "rust"
+item = "N-INTEREST"
+fixed = "yes"
+why = "The cooperative engine's feature brings the answers to Interests with it."
 
 [[answer]]
 abi = "rust"

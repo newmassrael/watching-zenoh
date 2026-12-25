@@ -282,6 +282,7 @@ asks = [
     { of = "B-NET-1", words = ["Interest 0x19", "Declare 0x1e"] },
 ]
 configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
 with = "The UT has opened a peer session that listens, declared subscribers on a/b and c/d, and the LT has established a session with it."
 when = "The LT sends an Interest of mode current and future, restricted to a/**, for subscribers, with interest id 9."
@@ -294,7 +295,7 @@ asks = [
     { of = "B-INT-1", words = ["0b01 current", "bit 3 T (tokens)"] },
 ]
 configuration = "CF-UC-LT-DIALS"
-selection = "N-TOKEN"
+selection = "N-INTEREST and N-TOKEN"
 primitives = ["SESSION-OPEN", "TOKEN-DECLARE"]
 with = "The UT has opened a peer session that listens, declared liveliness tokens on a/b and c/d, and the LT has established a session with it."
 when = "The LT sends an Interest of mode current, restricted to a/**, for tokens, with interest id 9."
@@ -307,6 +308,7 @@ asks = [
     { of = "B-INT-1", words = ["0b10 future"] },
 ]
 configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
 with = "The UT has opened a peer session that listens, the LT has established a session with it and sent an Interest for subscribers restricted to a/**, of mode future, and the implementation has read it."
 when = "The UT declares a subscriber on a/b and undeclares it; then the same on c/d, after an Interest of mode current and future restricted to c/**."
@@ -319,6 +321,7 @@ asks = [
     { of = "B-INT-1", words = ["0b00 final"] },
 ]
 configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
 with = "The UT has opened a peer session that listens, the LT has established a session with it, sent an Interest for subscribers restricted to a/**, of mode future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
 when = "The UT declares a subscriber on a/c; the LT sends a Request on e/f with request id 8."
@@ -331,6 +334,7 @@ asks = [
     { of = "B-INT-1", words = ["0b00 final"] },
 ]
 configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
 with = "The UT has opened a peer session that listens, the LT has established a session with it, sent an Interest for subscribers restricted to a/**, of mode current and future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
 when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 8."

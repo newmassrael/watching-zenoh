@@ -23,4 +23,5 @@
   <sce:feature name="n-query"/>
   <sce:feature name="n-queryable"/>
   <sce:feature name="n-token"/>
+  <sce:feature name="n-interest"/>
 </scxml>

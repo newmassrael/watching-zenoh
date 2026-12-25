@@ -98,6 +98,8 @@ faults! {
     ForgetsTold,
     /// It indicates a reply that is an error as one that is a sample.
     GivesErrorAsSample,
+    /// It holds nothing of what it declared for an Interest once it has read the one of mode final.
+    ForgetsTold,
     /// It gives every reply and every end to the first of its gets that has not ended.
     GivesFirstGet,
     /// Its cookie is the one a test case holds for another.

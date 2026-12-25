@@ -144,6 +144,16 @@ status = "o"
 answer = "support"
 reference = ["B-DECL-4", "B-DECL-5"]
 
+[[item]]
+id = "N-INTEREST"
+question = "Does the implementation answer the Interests it receives on a unicast session, and tell what follows them?"
+status = "c"
+condition = "T-ROLE-ROUTER or T-ROLE-PEER"
+then = "o"
+else = "n/a"
+answer = "support"
+reference = ["B-INT-2", "B-INT-3", "B-INT-4"]
+
 # ---------------------------------------------------------------------------------------------
 # Protocol parameters
 
