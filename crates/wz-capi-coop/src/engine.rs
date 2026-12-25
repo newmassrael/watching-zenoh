@@ -22858,6 +22858,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         row.sink.hand(sample);
     }
+
+    /// Tell the column the liveliness subscriber `row` is a side of, if it is one's, that the
+    /// session has no row for the token `sample` tells of. A callback of the program's hears nothing:
+    /// it could never be told the token gone.
+    #[cfg(all(feature = "liveliness", feature = "advanced"))]
+    pub(super) fn tell_missed_token(
+        &self,
+        row: &LivelinessRow<Abi>,
+        retired: bool,
+        sample: LivelinessSample<'_>,
+    ) {
+        use wz_capi_port::PortLiveliness as _;
+        if let (false, Some(route)) = (retired, row.sink.column_route()) {
+            wz_capi_port::SessionApi::walk_column(
+                self,
+                route,
+                wz_capi_port::column::Entry::TokenMissed(&sample),
+            );
+        }
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>

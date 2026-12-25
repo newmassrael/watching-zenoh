@@ -1914,6 +1914,7 @@ fn lend_token<Abi: EngineCallbacks>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
 ) -> TokenLent {
+    use wz_session_core::declare::liveliness_subscriber::Holding;
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
     // A key the frame does not hold whole is composed in the session's room, no key of this chain.
@@ -1964,6 +1965,8 @@ fn lend_token<Abi: EngineCallbacks>(
         declare.interest_id.as_option().copied(),
     );
     let told = tokens.take_token_view(&declare.body, spaces, historical, composed, &mut room.news);
+    // One the rows refused is news to a column alone.
+    let told = told && (cfg!(feature = "advanced") || room.news.holding() != Holding::Missed);
     if told {
         TokenLent::News
     } else {

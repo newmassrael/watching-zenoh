@@ -97,8 +97,8 @@ impl core::fmt::Display for Dropped {
                     DeclKind::Queryable => ("queryable", "every get is asked of the peer"),
                     DeclKind::Token => (
                         "liveliness token",
-                        "no liveliness subscriber is told of it, and an advanced subscriber does \
-                         not ask that publisher's history",
+                        "no liveliness subscriber is told of it, and an advanced subscriber asks \
+                         every publisher's history for it unless its key is too long",
                     ),
                 };
                 write!(
@@ -250,7 +250,7 @@ mod tests {
     }
 
     /// A declaration refused a row names its kind and what the session then does without it; a
-    /// token's says that its publisher's history goes unasked. Turned red by two kinds of one text.
+    /// token's says that every publisher's history is asked for it. Turned red by two kinds of one text.
     #[test]
     fn a_refused_declaration_names_its_kind_and_what_goes_without_it() {
         let what = [
@@ -258,8 +258,8 @@ mod tests {
             ("a queryable the", "every get is asked of the peer"),
             (
                 "a liveliness token the",
-                "no liveliness subscriber is told of it, and an advanced subscriber does not ask \
-                 that publisher's history",
+                "no liveliness subscriber is told of it, and an advanced subscriber asks every \
+                 publisher's history for it unless its key is too long",
             ),
         ];
         for (refused, (named, so)) in REFUSED.iter().zip(what) {

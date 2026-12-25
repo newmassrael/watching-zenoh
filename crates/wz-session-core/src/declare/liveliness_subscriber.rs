@@ -272,6 +272,10 @@ pub enum Holding {
     /// A retraction of a token no table held, told under the key it carries: its `Delete`, which
     /// changes no holder.
     Unheld,
+    /// A token the peer's table refused a row, so its retraction may name nothing: a miss, told to
+    /// no liveliness subscriber and changing no holder. A caller that takes the news
+    /// ([`TokenNews::holding`]) may tell it to what counts no tokens present.
+    Missed,
 }
 
 /// Where a peer token's news comes from, as a row judges whether it is told: whether it answers a
@@ -298,7 +302,7 @@ impl Holding {
     /// The sample a row is told of the news.
     pub fn kind(self) -> LivelinessSampleKind {
         match self {
-            Self::Gained => LivelinessSampleKind::Put,
+            Self::Gained | Self::Missed => LivelinessSampleKind::Put,
             Self::Lost | Self::Unheld => LivelinessSampleKind::Delete,
         }
     }
@@ -499,6 +503,9 @@ fn tell_holding<L: LocalLivelinessSubscribers, X>(
 where
     L::Sink: LivelinessDelivered<X, L::RowId>,
 {
+    if holding == Holding::Missed {
+        return 0;
+    }
     let kind = holding.kind();
     let token_id = subs.token_id_told(token_id);
     subs.fire_news(keyexpr, holding, from, |id, row| {
@@ -2319,7 +2326,7 @@ impl<P: Storage> RemoteTokens<P> {
         let said = crate::declare::remote::RowSaid::token(given);
         let Some(bound) = self.0.bind(keys, TOKEN, id, resolved, said) else {
             self.0.miss(TOKEN);
-            return false;
+            return told(Holding::Missed, resolved, None, id);
         };
         // The first declaration of an id wins and a repeat is silent: firing again would tell an
         // application that counts presence that the same token appeared twice, and the bind kept

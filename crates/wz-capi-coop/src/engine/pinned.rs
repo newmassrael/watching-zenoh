@@ -29,7 +29,7 @@ use super::registry::KnownTokens;
 #[cfg(feature = "liveliness")]
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
-use wz_session_core::declare::liveliness_subscriber::TokenNews;
+use wz_session_core::declare::liveliness_subscriber::{Holding, TokenNews};
 #[cfg(feature = "queryable")]
 use wz_session_core::query::pinned::PinnedQuery;
 #[cfg(feature = "liveliness")]
@@ -192,7 +192,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness-to-self")]
         let fan = fan.beside(holders);
         let mut fan = fan;
-        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), past_close);
+        let walk = match news.holding() {
+            #[cfg(feature = "advanced")]
+            Holding::Missed => Walk::TokenMissed(sample, &mut fan),
+            // One missed is no news in a build with no column (`registry::lend_token`).
+            #[cfg(not(feature = "advanced"))]
+            Holding::Missed => return,
+            Holding::Gained | Holding::Lost | Holding::Unheld => {
+                Walk::Token(sample, Some(&mut fan))
+            }
+        };
+        self.pin_and_call(held, walk, past_close);
     }
 
     /// Hand the session's own token `sample` tells of, declared or retracted on this thread, to each
@@ -338,6 +348,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Walk::Token(_, Some(fan)) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
             Walk::Token(_, None) => return true,
+            #[cfg(all(feature = "liveliness", feature = "advanced"))]
+            Walk::TokenMissed(_, fan) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
             Walk::History(history) => return self.pin_history(held, history, calls),
             #[cfg(feature = "queryable")]
@@ -458,6 +470,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Listener::Tokens(row) => match (open, &*walk) {
                             (true, &Walk::Token(sample, _)) => {
                                 self.tell_token(row, entity.retired(), sample);
+                            }
+                            #[cfg(feature = "advanced")]
+                            (true, &Walk::TokenMissed(sample, _)) => {
+                                self.tell_missed_token(row, entity.retired(), sample);
                             }
                             (true, Walk::History(history)) => {
                                 self.tell_token(row, entity.retired(), history.sample());
@@ -690,6 +706,13 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
     Token(
         wz_session_core::declare::liveliness_sample::LivelinessSample<'w>,
         Option<&'w mut PinnedFanOut<'r>>,
+    ),
+    /// A token the session has no row for, for the columns alone of the liveliness subscribers a
+    /// fan reaches.
+    #[cfg(all(feature = "liveliness", feature = "advanced"))]
+    TokenMissed(
+        wz_session_core::declare::liveliness_sample::LivelinessSample<'w>,
+        &'w mut PinnedFanOut<'r>,
     ),
     /// The history a liveliness subscriber's declaration is owed, a token a pin: each pin takes the
     /// next token the session knows into the walk and pins the subscriber's row alone.

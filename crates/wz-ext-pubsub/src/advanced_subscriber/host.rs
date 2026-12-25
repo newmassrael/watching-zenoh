@@ -1962,6 +1962,7 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     shared: &Shared<E>,
     token: &LivelinessSample<'_>,
     now: u64,
+    missed: bool,
 ) {
     let Some(source) = parse_heartbeat_source(shared.contract, token.keyexpr) else {
         return;
@@ -1970,6 +1971,12 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     // SAFETY: the caller's.
     let finish = unsafe {
         decide(shared, |state| {
+            // Its going would not be told, so it is not marked alive, and one get of every
+            // publisher's history covers however many are missed until it is asked.
+            if missed {
+                state.owe_history(false);
+                return None;
+            }
             if token.kind != LivelinessSampleKind::Put {
                 // A departed publisher has nothing to recover, but its retention flag is how the
                 // sweep learns it is not alive any more.
@@ -2104,7 +2111,9 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::Side(Side::Heartbeat, view) => unsafe { walk_heartbeat(shared, view, now) },
         Entry::Side(Side::LatePublishers, _) => {}
         // SAFETY: as above.
-        Entry::Token(token) => unsafe { walk_late_publisher(shared, token, now) },
+        Entry::Token(token) => unsafe { walk_late_publisher(shared, token, now, false) },
+        // SAFETY: as above.
+        Entry::TokenMissed(token) => unsafe { walk_late_publisher(shared, token, now, true) },
         Entry::Reply { reply, .. } => {
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with.
