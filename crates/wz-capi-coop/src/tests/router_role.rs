@@ -6011,8 +6011,8 @@ mod two_gateways {
     struct Late {
         sim: Sim,
         north: HandedSession,
-        one: HandedSession,
-        two: HandedSession,
+        one: Option<HandedSession>,
+        _two: HandedSession,
         peer: HandedSession,
         hears: Heard,
     }
@@ -6043,38 +6043,38 @@ mod two_gateways {
             Self {
                 sim,
                 north,
-                one,
-                two,
+                one: Some(one),
+                _two: two,
                 peer,
                 hears,
             }
         }
 
-        /// Whether the second gateway holds the peer's subscriber.
-        fn second_holds(&self) -> bool {
-            self.two.router_holds_remote_subscriber(KEY) == Some(true)
+        /// How often the peer hears a put made in the north now.
+        fn times(&self) -> usize {
+            let before = heard(&self.hears).len();
+            put(&self.north, KEY, b"now");
+            self.sim.turns_to_rest();
+            heard(&self.hears).len() - before
         }
 
-        /// What the peer hears of a put made while the first gateway reads late, then of one made
-        /// once it has read. The CONTROL is that the second holds the peer's subscriber in the end.
-        fn heard(self) -> [Vec<Vec<u8>>; 2] {
-            put(&self.north, KEY, b"in between");
-            self.sim.turns_to_rest();
-            let between = heard(&self.hears).split_off(1);
+        /// The first gateway goes, and the peer hears by the second alone.
+        fn lose_the_first(&mut self) {
+            drop(self.one.take());
+            settle(&self.sim);
+        }
 
+        /// How often the peer hears a put made while the first gateway reads late, one made once it
+        /// has read, and one made once it is gone, which only a second gateway the peer declared to
+        /// carries.
+        fn heard(mut self) -> [usize; 3] {
+            let between = self.times();
             self.sim.carry_input_at(at(HOSTS[0]));
             settle(&self.sim);
-            assert!(self.second_holds(), "CONTROL");
-            put(&self.north, KEY, b"two gateways");
-            self.sim.turns_to_rest();
-            let after = heard(&self.hears).split_off(1 + between.len());
-            [between, after]
+            let after = self.times();
+            self.lose_the_first();
+            [between, after, self.times()]
         }
-    }
-
-    /// Each of the two puts once.
-    fn once_each() -> [Vec<Vec<u8>>; 2] {
-        [vec![b"in between".to_vec()], vec![b"two gateways".to_vec()]]
     }
 
     /// A put from the north reaches a peer of two gateways once, though the first has not read yet
@@ -6086,7 +6086,7 @@ mod two_gateways {
     #[test]
     fn a_put_reaches_a_peer_once_while_its_older_gateway_has_not_read_of_the_newer() {
         each_seed(|seed| {
-            assert_eq!(Late::new(seed, Peer::Plain).heard(), once_each());
+            assert_eq!(Late::new(seed, Peer::Plain).heard(), [1; 3]);
         });
     }
 
@@ -6094,7 +6094,7 @@ mod two_gateways {
     #[test]
     fn a_put_reaches_a_peer_node_once_while_its_older_gateway_has_not_read_of_the_newer() {
         each_seed(|seed| {
-            assert_eq!(Late::new(seed, Peer::Node).heard(), once_each());
+            assert_eq!(Late::new(seed, Peer::Node).heard(), [1; 3]);
         });
     }
 
@@ -6117,24 +6117,24 @@ mod two_gateways {
                 client.established() && late.peer.router_made()
             });
             late.sim.turns_to_rest();
-            assert_eq!(late.heard(), once_each());
+            assert_eq!(late.heard(), [1; 3]);
         });
     }
 
     /// A gateway that never says it has handled the list is waited for a second and no longer, by a
-    /// session and by a node's router. Turned red by a wait with no end, or by one that ends at once.
+    /// session and by a node's router: from then on it carries what the first does, which reads itself
+    /// the peer's one gateway. Turned red by a wait with no end, or by one that ends at once.
     #[test]
     fn a_new_gateway_is_told_after_a_second_where_the_older_answers_nothing() {
         for kind in [Peer::Plain, Peer::Node] {
             each_seed(|seed| {
                 let late = Late::new(seed, kind);
-                assert!(!late.second_holds());
                 late.sim.advance_ms(900);
                 late.sim.turns_to_rest();
-                assert!(!late.second_holds(), "a second is not over");
+                assert_eq!(late.times(), 1, "a second is not over");
                 late.sim.advance_ms(100);
                 settle(&late.sim);
-                assert!(late.second_holds(), "a second is over");
+                assert_eq!(late.times(), 2, "a second is over");
             });
         }
     }
@@ -6145,19 +6145,9 @@ mod two_gateways {
     fn a_new_gateway_is_told_at_once_where_the_older_goes() {
         for kind in [Peer::Plain, Peer::Node] {
             each_seed(|seed| {
-                let Late {
-                    sim,
-                    one,
-                    two,
-                    north: _north,
-                    peer: _peer,
-                    ..
-                } = Late::new(seed, kind);
-                let holds = || two.router_holds_remote_subscriber(KEY) == Some(true);
-                assert!(!holds(), "CONTROL");
-                drop(one);
-                sim.turns_to_rest();
-                assert!(holds());
+                let mut late = Late::new(seed, kind);
+                late.lose_the_first();
+                assert_eq!(late.times(), 1);
             });
         }
     }
