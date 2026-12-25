@@ -23,8 +23,8 @@
 //! is the other node.
 //!
 //! The sessions are sessions of the simulated world (`crate::world`) over streams of the program's
-//! transport (`crate::streams`): the moment the restarted node dials is counted in turns from the
-//! redial it meets, so each order of the two dials is a round and not a chance of the host.
+//! transport (`crate::streams`), which holds the two dials under way and answers them so many turns
+//! apart as the round says: each order of the two handshakes is a round and not a chance of the host.
 
 // Two sessions that each listen and each dial the other: one transport apiece.
 #![cfg(all(
@@ -116,17 +116,15 @@ mod restart {
         z_view_keyexpr_t, z_view_string_loan, z_view_string_t,
     };
 
-    #[cfg(feature = "reconnect-pace")]
-    use crate::world::TURN_MS;
+    use crate::streams::Answers;
 
-    /// How often a session under `at-once-then-interval` dials the node it lost again.
+    /// How many turns apart the two dials are answered at the most, either first: past those of a
+    /// handshake, so the two cross at every step of it.
     #[cfg(feature = "reconnect-pace")]
-    const REDIAL_MS: u64 = 1000;
+    const APART: i32 = 6;
 
-    /// How many turns before the redial it meets the restarted node dials at the most: past those
-    /// of a handshake, so the two dials cross at every step of it.
-    #[cfg(feature = "reconnect-pace")]
-    const EARLIEST: u64 = 10;
+    /// How many turns the two handshakes take at the most, each message under way for one.
+    const CROSSED: usize = 8;
 
     struct SetCtx {
         seen: Arc<Mutex<BTreeSet<String>>>,
@@ -234,27 +232,21 @@ mod restart {
 
     /// `a` listens and dials `b`; `b` goes, and under `at-once-then-interval` `a` dials again a node
     /// that listens on `b`'s port; a node of a new zid then takes the port and dials `a` while `a`
-    /// redials it, at each of the turns about the redial. Both ends dial, so the pair admits its
-    /// links (`link-admission` on, as zenoh's sessions do), and keeps one transport on each side that
-    /// carries what each puts. The CONTROL is the redials that reached the restarted node: without
-    /// one no two dials crossed. Turned red by an admission rule that lets both links stand, or that
-    /// has each end keep the link the other closes.
+    /// redials it, the two dials answered at each number of turns apart. Both ends dial, so the pair
+    /// admits its links (`link-admission` on, as zenoh's sessions do), and keeps one transport on
+    /// each side that carries what each puts. Turned red by an admission rule that lets both links
+    /// stand, or that has each end keep the link the other closes.
     #[cfg(feature = "reconnect-pace")]
     #[test]
     fn a_restarted_peer_that_dials_back_while_its_old_dialler_redials_keeps_one_transport() {
         let _program = crate::programs::admit();
-        let crossed: usize = (0..=EARLIEST)
-            .map(|early| {
-                restart_rounds(
-                    &[
-                        (c"link-admission", c"on"),
-                        (c"reconnect", c"at-once-then-interval"),
-                    ],
-                    Some(early),
-                )
-            })
-            .sum();
-        assert!(crossed > 0, "CONTROL: no redial met the restarted node");
+        let stated = [
+            (c"link-admission", c"on"),
+            (c"reconnect", c"at-once-then-interval"),
+        ];
+        for apart in -APART..=APART {
+            restart_rounds(&stated, Some(apart));
+        }
     }
 
     /// `a`, a peer with nothing stated of its redial, or under `none`, listens and dials `b`; `b`
@@ -264,24 +256,16 @@ mod restart {
     #[test]
     fn a_restarted_peer_that_dials_back_opens_the_one_transport_its_old_dialler_dials_no_more() {
         let _program = crate::programs::admit();
-        assert_eq!(
-            restart_rounds(&[], None),
-            0,
-            "nothing stated: `a` redialled"
-        );
+        restart_rounds(&[], None);
         #[cfg(feature = "reconnect-pace")]
-        assert_eq!(
-            restart_rounds(&[(c"reconnect", c"none")], None),
-            0,
-            "`none`: `a` redialled"
-        );
+        restart_rounds(&[(c"reconnect", c"none")], None);
     }
 
-    /// Two rounds of the restart, `a` opened under the policies `stated` names. With `early`, `a`
-    /// dials the node it lost again, and the restarted node dials `a` that many turns before one of
-    /// those redials; without it `a` dials no more. How many of `a`'s dials reached a restarted
-    /// node.
-    fn restart_rounds(stated: &[(&CStr, &CStr)], early: Option<u64>) -> usize {
+    /// Two rounds of the restart, `a` opened under the policies `stated` names. With `crossing`, `a`
+    /// dials the node it lost again, and its dial of the restarted node and that node's of `a` are
+    /// both under way before either is answered: `a`'s first, and the other so many turns after it,
+    /// or before it by as many where the number is negative. Without it `a` dials no more.
+    fn restart_rounds(stated: &[(&CStr, &CStr)], crossing: Option<i32>) {
         // The zids are stated: the restarted node's is lower than `a`'s in the first round and
         // higher in the second, which is the rule's two arms (a link refused, a held link replaced)
         // where both ends dial, and admits the one link whichever end holds the lower zid where one
@@ -293,9 +277,9 @@ mod restart {
             (c"10000000-0000-0000-0000-000000000003", 0x10),
             (c"f0000000-0000-0000-0000-000000000003", 0xf0),
         ];
-        let mut crossed = 0;
         for (b_again_text, b_again_first) in B_AGAIN {
-            let round = format!("{stated:?}, {early:?} turns early, {b_again_first:#x}");
+            let round =
+                format!("{stated:?}, answered {crossing:?} turns apart, {b_again_first:#x}");
             let world = World::new();
             let streams = Streams::new();
             // SAFETY: fresh configs and sessions, each closed before the round ends.
@@ -320,7 +304,7 @@ mod restart {
                 world.until("a to see the node go", || transports(&a).is_empty());
                 let b_quiet = opened(B_PORT, None, B_QUIET);
                 let b_quiet_zid = z_info_zid(z_session_loan(&*b_quiet)).id;
-                if early.is_none() {
+                if crossing.is_none() {
                     world.for_ms(1500);
                     assert!(
                         transports(&b_quiet).is_empty() && transports(&a).is_empty(),
@@ -331,19 +315,20 @@ mod restart {
                         transports(&a) == [b_quiet_zid] && transports(&b_quiet) == [a_zid]
                     });
                 }
+                // A round that crosses the dials holds them from here on, answering neither.
+                let a_at = Streams::at(A_PORT);
+                let dialled = streams.dials(a_index, &b_at).len();
+                if crossing.is_some() {
+                    streams.answer_dials(a_index, &b_at, Answers::Late);
+                }
                 world.close(b_quiet);
                 world.until("a to see the quiet node go", || transports(&a).is_empty());
 
                 // A node of a new zid takes the port and dials `a` at once.
-                #[cfg(feature = "reconnect-pace")]
-                if let Some(early) = early {
-                    let before = streams.dials(a_index, &b_at).len();
-                    world.until("a to redial the empty port", || {
-                        streams.dials(a_index, &b_at).len() > before
-                    });
-                    world.for_ms(REDIAL_MS - early * TURN_MS);
+                let b_index = streams.next_session();
+                if crossing.is_some() {
+                    streams.answer_dials(b_index, &a_at, Answers::Late);
                 }
-                let before = streams.dials(a_index, &b_at).len();
                 let b_again = opened(B_PORT, Some(A_PORT), b_again_text);
                 let b_again_zid = z_info_zid(z_session_loan(&*b_again)).id;
                 assert_eq!(
@@ -352,6 +337,37 @@ mod restart {
                 );
                 let (heard_by_a, mut a_sub) = hearing(&a);
                 let (heard_by_b, mut b_sub) = hearing(&b_again);
+
+                if let Some(apart) = crossing {
+                    let under_way = |from, at: &CStr| {
+                        let dials = streams.dials(from, at);
+                        dials.last().is_some_and(|dial| !dial.made)
+                    };
+                    world.until("the two dials to be under way", || {
+                        under_way(a_index, &b_at) && under_way(b_index, &a_at)
+                    });
+                    let mut answers = [(a_index, &b_at), (b_index, &a_at)];
+                    if apart < 0 {
+                        answers.reverse();
+                    }
+                    let [(first, first_at), (second, second_at)] = answers;
+                    // A message takes a turn to arrive: with none under way, what one session sends
+                    // is read in the other's very next step, and no reservation meets another.
+                    let turn = || {
+                        world.turn();
+                        streams.arrive();
+                    };
+                    streams.hold();
+                    streams.answer_dials(first, first_at, Answers::AtOnce);
+                    for _ in 0..apart.abs() {
+                        turn();
+                    }
+                    streams.answer_dials(second, second_at, Answers::AtOnce);
+                    for _ in 0..CROSSED {
+                        turn();
+                    }
+                    streams.let_go();
+                }
 
                 // One transport each, and each names the OTHER node: a pair that closed both links
                 // lists none, and one that kept a link its peer closed lists one that carries nothing.
@@ -371,8 +387,15 @@ mod restart {
                     [a_zid],
                     "{round}: the restarted session holds one transport and keeps it"
                 );
-                let dials = streams.dials(a_index, &b_at);
-                crossed += dials[before..].iter().filter(|dial| dial.made).count();
+                assert_eq!(
+                    (
+                        streams.dials(a_index, &b_at).len() - dialled,
+                        streams.dials(b_index, &a_at).len()
+                    ),
+                    (usize::from(crossing.is_some()), 1),
+                    "{round}: the dials each session made of the other: those that crossed, and \
+                     none more, which a pair that closed both links would make"
+                );
 
                 put(&a, c"demo/to-b");
                 put(&b_again, c"demo/to-a");
@@ -387,7 +410,6 @@ mod restart {
                 world.close(a);
             }
         }
-        crossed
     }
 }
 
