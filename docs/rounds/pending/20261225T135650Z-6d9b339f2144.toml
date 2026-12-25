@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The first half of the tokio engine's own tests is paired on the cooperative engine, up to its link sockets
+'''
+changes = '''
+- The tests of wz-runtime-tokio are read for their twins before the crate is deleted (docs/design/tokio-engine-exit.md, runtime-twins): 322 tests of the 29 modules from accept_loop to link_socket. 175 have a twin that holds the same promise, 6 are answered by the five tests written here, 94 read a mechanism of the engine that goes with it, 9 wait for the aggregated links of the cooperative engine, 38 wait for the owner's word.
+- Five tests are new: a cache of no depth keeps its newest sample alone, an advanced publisher's matching follows the subscribers of its key, a group's events carry a priority only where it departs from the default, every answer to a question for a member reaches the view, and a write of the admin space that smuggles a second member writes nothing.
+- The leg of a group's tests runs the whole module, with pubsub-qos for the priority. No product code changes.
+'''
+verification = '''
+- Each new test passes, and fails under a defect of its own on a branch that is not to land: a depth of 0 that evicts nothing ([0, 1] for [1]), a matching status that reads the session's own subscribers alone, a default priority written out, a question for a member asked with Latest (the view stays at two), and a value read inside braces of the reader's own (Applied for Refused).
+- wz-ext-pubsub --features group-membership,pubsub-qos group::, the widened leg, passes.
+- clippy -D warnings: zenoh-ext in its cooperative leg's form, wz-ext-pubsub default, group-membership and all features, wz-capi-coop default and all features.
+- The 175 twins that stood already were paired by reading their bodies and their texts; no defect was put under them in this item.
+- The five new tests, their defects and the clippy runs were on 788f7b6ce6f, before the leg was widened and main merged last; the widened leg ran on the tip, 6d9b339f214.
+'''
+carry = '''
+- 38 tests of the engine hold what the cooperative engine does not do and wait for the owner: replacing a standing node's policy, connect list and link weights at run time (18), the load's own ceiling on sessions and its gauges (11), the report of a drive that stands still (2), and the seal of the lifecycle queries (7).
+- The rest of the first half: the modules after link_socket up to session/subscriber.rs, and tests/it.
+'''
