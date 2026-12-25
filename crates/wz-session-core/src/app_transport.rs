@@ -515,6 +515,13 @@ impl AppTransport {
         word != 0 && self.calling.load(Ordering::Relaxed) == word && self.is_bound()
     }
 
+    /// [`Self::in_program_call`] of the calling thread. With `alone`, a build whose sessions one
+    /// thread runs, on a transport no session bound too, whose mark no other thread writes over.
+    pub fn calls_program_here(&self, alone: bool) -> bool {
+        let word = self.caller();
+        word != 0 && self.calling.load(Ordering::Relaxed) == word && (alone || self.is_bound())
+    }
+
     /// Whether a wait for a program event must be a look of no time: on a bound transport the
     /// program may hand its events in on the drive thread alone, after the call that would wait.
     pub fn waits_are_looks(&self) -> bool {
@@ -1968,8 +1975,15 @@ mod tests {
             !transport.call(|_| transport.in_program_call(transport.caller())),
             "CONTROL: not bound, no mark read"
         );
+        assert!(!transport.call(|_| transport.calls_program_here(false)));
+        assert!(
+            transport.call(|_| transport.calls_program_here(true)),
+            "one thread's own mark needs no binding"
+        );
         let word = transport.bind_drive().expect("binds");
         assert!(transport.call(|_| transport.in_program_call(transport.caller())));
+        assert!(transport.call(|_| transport.calls_program_here(false)));
+        assert!(!transport.calls_program_here(true), "no call is under way");
         assert!(
             transport.call(|_| transport.call(|_| transport.in_program_call(transport.caller()))),
             "nested"

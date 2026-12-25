@@ -2015,7 +2015,7 @@ pub mod datagram_pacing;
 
 // R311nv — host tty backend for the SERIAL link (the 2nd layer of the
 // R311nt 2-layer split; the transport-agnostic framing/handshake logic is
-// `wz_session_core::serial_link`). `dial_serial`/`accept_serial` open the
+// `wz_session_core::serial_link`). `dial_serial` and a listener's accept open the
 // tty (`tokio_serial`) + drive the link handshake; `wire_serial_stream`
 // splits the connected stream into the read/write-driver + writer-task
 // triple the session FSM consumes, COBS-framing each payload via the R311ns
@@ -2590,14 +2590,10 @@ pub use wz_router_core::linkstate_interest;
 // (docs/design/router-on-coop-engine.md, step R2), over this engine's locks.
 #[cfg(feature = "routing-peer")]
 pub mod route_cache {
-    //! The router core's route memo ([`wz_router_core::route_cache`]) over this engine's locks
-    //! ([`PlainLocks`](crate::sync::PlainLocks)), at the path it had in this crate.
+    //! What the router core's route memo is read from ([`wz_router_core::route_cache`]), at the
+    //! path it had in this crate.
 
     pub use wz_router_core::route_cache::RouteInputs;
-
-    /// The route memo of a version of the router's tables, its locks this engine's.
-    pub type RouteCache<T, S = wz_routing_graph::Zid> =
-        wz_router_core::route_cache::RouteCache<T, S, crate::sync::PlainLocks>;
 }
 
 // FUTURE-mode subscriber-interest store (R311y146) —
