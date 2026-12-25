@@ -501,7 +501,7 @@ impl z_liveliness_get_options_t {
 /// build's header. Pinned by OFFSET as well as size, because a
 /// wrong size can mean a harmless missing tail or a displaced field, and only an
 /// offset tells those apart. The mechanical gate
-/// (`tests/pico_abi_option_layout.rs`) is what
+/// (`tests/system/files/pico_abi_option_layout.rs`) is what
 /// notices upstream MOVING the field; this const is the compile-time floor under
 /// it. Without the unstable API the struct is the 8 B timeout alone.
 ///

@@ -2629,8 +2629,8 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false }
 # each field by hand and computes the CRC from the model's parameters, not from a parsed profile.
 wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # The reference zenoh-pico build tree and Mbed TLS prefix the option-layout test compiles its probe
-# against (`tests/pico_abi_option_layout.rs`), through their one resolver, which grades each root's
-# provenance.
+# against (`tests/system/files/pico_abi_option_layout.rs`), through their one resolver, which grades
+# each root's provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 # The stacks of the other threads a load test reports when its sessions stop moving on a Windows

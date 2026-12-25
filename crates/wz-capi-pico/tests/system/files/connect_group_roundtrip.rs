@@ -29,8 +29,6 @@
 //! test is about. The group is a real one on the loopback interface, so the test
 //! needs a multicast route on the host, as every group test of the host's sockets does.
 
-#![cfg(all(feature = "multicast-transport", target_os = "linux"))]
-
 use std::ffi::{CStr, CString};
 
 use wz_capi_pico::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;
@@ -40,12 +38,10 @@ use wz_capi_pico::{
     ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
-use wz_host_test_support::free_port;
 
-/// A group of this host's loopback interface on a port no other test is on.
-fn loopback_group() -> CString {
-    CString::new(format!("udp/224.0.0.224:{}#iface=lo", free_port())).unwrap()
-}
+/// A group of the loopback interface. Its port needs no choosing: each test here runs in a network
+/// of its own ([`enter_network`]), where no other program holds one.
+const LOOPBACK_GROUP: &CStr = c"udp/224.0.0.224:7447#iface=lo";
 
 /// A config of `entries`, under the build's policies.
 unsafe fn config_of(entries: &[(u8, &CStr)]) -> z_owned_config_t {
@@ -101,7 +97,6 @@ fn a_client_connecting_to_a_group_dials_it_and_fails_as_an_unanswered_dial() {
         silent.local_addr().expect("its address").port()
     ))
     .unwrap();
-    let group = loopback_group();
     unsafe {
         assert_eq!(
             client_open_code(unanswered.as_c_str()),
@@ -109,7 +104,7 @@ fn a_client_connecting_to_a_group_dials_it_and_fails_as_an_unanswered_dial() {
             "CONTROL: nobody answers the socket"
         );
         assert_eq!(
-            client_open_code(group.as_c_str()),
+            client_open_code(LOOPBACK_GROUP),
             Z_ERR_TRANSPORT_RX_DURATION_EXPIRED
         );
     }
@@ -119,9 +114,9 @@ fn a_client_connecting_to_a_group_dials_it_and_fails_as_an_unanswered_dial() {
 /// The group joined from a connect locator, under `connect-joins-group` on.
 #[cfg(all(feature = "connect-joins-group", feature = "config-policy"))]
 mod joined {
+    use std::collections::BTreeSet;
     use std::ffi::{c_void, CStr};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
 
     #[cfg(feature = "peer")]
     use wz_capi_pico::Z_CONFIG_LISTEN_KEY;
@@ -136,12 +131,9 @@ mod joined {
         Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
     };
     use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
+    use wz_host_test_support::stall;
 
-    use super::{config_of, loopback_group};
-
-    /// How long the members are given to hear each other: a member's puts reach another once that
-    /// one has taken its JOIN, which pico's preset sends every 2.5 s, so several intervals with room.
-    const HEARD_WITHIN: Duration = Duration::from_secs(30);
+    use super::{config_of, LOOPBACK_GROUP};
 
     /// pico's `Z_CONGESTION_CONTROL_BLOCK`: a put that waits for the group's send place rather than
     /// being dropped while another holder has it.
@@ -151,7 +143,7 @@ mod joined {
     const EVERY_KEY: &CStr = c"demo/connect-group/**";
 
     /// The payloads heard by one member's subscriber, shared with its callback.
-    type Heard = Mutex<Vec<Vec<u8>>>;
+    type Heard = Mutex<BTreeSet<Vec<u8>>>;
 
     unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
         let heard = &*(context as *const Heard);
@@ -161,7 +153,7 @@ mod joined {
             let (data, len) = (z_slice_data(loaned), z_slice_len(loaned));
             if !data.is_null() {
                 if let Ok(mut heard) = heard.lock() {
-                    heard.push(std::slice::from_raw_parts(data, len).to_vec());
+                    heard.insert(std::slice::from_raw_parts(data, len).to_vec());
                 }
             }
             z_slice_drop(z_slice_move(&mut slice));
@@ -262,11 +254,7 @@ mod joined {
 
         /// Whether this member's subscriber heard `payload`.
         fn has_heard(&self, payload: &CStr) -> bool {
-            self.heard
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|heard| heard.as_slice() == payload.to_bytes())
+            self.heard.lock().unwrap().contains(payload.to_bytes())
         }
 
         /// Undeclare the subscriber and close the session.
@@ -280,36 +268,17 @@ mod joined {
         }
     }
 
-    /// Each member puts until every member has heard the payload of every other one.
-    unsafe fn exchange(members: &[&Member]) {
-        let deadline = Instant::now() + HEARD_WITHIN;
-        let unheard = move || {
-            members
-                .iter()
-                .flat_map(move |listener| {
-                    members
-                        .iter()
-                        .filter(move |speaker| speaker.says != listener.says)
-                        .filter(move |speaker| !listener.has_heard(speaker.says))
-                        .map(move |speaker| (listener.says, speaker.says))
-                })
-                .collect::<Vec<_>>()
-        };
-        loop {
-            let missing = unheard();
-            if missing.is_empty() {
-                return;
+    /// Both members put until each has heard the other's payload: a member's puts reach another
+    /// once that one has taken its JOIN, so those before it go to nobody.
+    unsafe fn exchange(one: &Member, other: &Member) {
+        stall::until("each member to hear the other over the group", || {
+            if one.has_heard(other.says) && other.has_heard(one.says) {
+                return true;
             }
-            assert!(
-                Instant::now() < deadline,
-                "within {HEARD_WITHIN:?} on the group, these members (listener, speaker) did not hear \
-                 each other: {missing:?}"
-            );
-            for member in members {
-                member.put();
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+            one.put();
+            other.put();
+            false
+        });
     }
 
     /// A client that connects to the group and a peer that listens on it hear each other's puts, the
@@ -327,12 +296,11 @@ mod joined {
         {
             return;
         }
-        let group = loopback_group();
         unsafe {
             let peer = Member::open(
                 &[
                     (Z_CONFIG_MODE_KEY, c"peer"),
-                    (Z_CONFIG_LISTEN_KEY, group.as_c_str()),
+                    (Z_CONFIG_LISTEN_KEY, LOOPBACK_GROUP),
                 ],
                 c"demo/connect-group/peer",
                 c"from-the-listening-peer",
@@ -340,12 +308,12 @@ mod joined {
             let client = Member::open(
                 &[
                     (Z_CONFIG_MODE_KEY, c"client"),
-                    (Z_CONFIG_CONNECT_KEY, group.as_c_str()),
+                    (Z_CONFIG_CONNECT_KEY, LOOPBACK_GROUP),
                 ],
                 c"demo/connect-group/client",
                 c"from-the-connecting-client",
             );
-            exchange(&[&peer, &client]);
+            exchange(&peer, &client);
             client.close();
             peer.close();
         }
@@ -366,12 +334,11 @@ mod joined {
         {
             return;
         }
-        let group = loopback_group();
         unsafe {
             let first = Member::open(
                 &[
                     (Z_CONFIG_MODE_KEY, c"client"),
-                    (Z_CONFIG_CONNECT_KEY, group.as_c_str()),
+                    (Z_CONFIG_CONNECT_KEY, LOOPBACK_GROUP),
                 ],
                 c"demo/connect-group/first",
                 c"from-the-first-client",
@@ -379,12 +346,12 @@ mod joined {
             let second = Member::open(
                 &[
                     (Z_CONFIG_MODE_KEY, c"client"),
-                    (Z_CONFIG_CONNECT_KEY, group.as_c_str()),
+                    (Z_CONFIG_CONNECT_KEY, LOOPBACK_GROUP),
                 ],
                 c"demo/connect-group/second",
                 c"from-the-second-client",
             );
-            exchange(&[&first, &second]);
+            exchange(&first, &second);
             second.close();
             first.close();
         }
