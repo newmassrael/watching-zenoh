@@ -1048,6 +1048,9 @@ _ENTITIES = {
         "z_declare_transport_events_listener({p}_session(), &{v}, {p}_quiet_transport_event(), NULL)",
     "query": "{p}_query(&{v}, {key})",
 }
+#: The calls that declare a subscriber whose key `z_subscriber_keyexpr` does not find in
+#: zenoh-pico: that is that function's own cell, and no part of what these did.
+_KEY_UNREAD = frozenset({"z_liveliness_declare_subscriber", "ze_advanced_subscriber_detect_publishers"})
 #: The closures a cell counts the calls and the drops of, by stem, and what a call hands each.
 _CLOSURES = {
     "closure_hello": "z_loaned_hello_t *", "closure_link": "z_loaned_link_t *",
@@ -1205,20 +1208,23 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         if family == "owned-target":
             after = [f'{_P}_int({key}, "{f}.check", {ns}_internal_{stem}_check(&{o}));',
                      f"if ({ns}_internal_{stem}_check(&{o}) && {_P}_ok) {{",
-                     *("    " + r for r in _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)), "}"]
+                     *("    " + r for r in _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)
+                       if fn not in _KEY_UNREAD), "}"]
             # A target a refused call left unwritten holds what the class put there.
             return Made(decls, f"&{o}", f"&{o}", after, ends=ends and [f"if ({_P}_ok) {ends[0]}"])
         if family == "owned-read":
             return Made(decls, f"&{o}", f"&{o}", ends=ends)
         if family == "moved":
             return Made(decls, f"{ns}_{stem}_move(&{o})", f"&{o}",
-                        [f'{_P}_int({key}, "{f}.source-check", {ns}_internal_{stem}_check(&{o}));'], ends=ends)
+                        [f'{_P}_int({key}, "{f}.left", {ns}_internal_{stem}_check(&{o}));'], ends=ends)
         if family == "loaned-read":
             return Made(decls, f"{ns}_{stem}_loan(&{o})", f"&{o}", ends=ends)
         # What a call leaves of a value it may write.
+        read = _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)
+        if stem in ("session", *_ENTITIES):  # The readers of a handle read through one that holds none.
+            read = [f"if ({ns}_internal_{stem}_check(&{o})) {{", *("    " + r for r in read), "}"]
         return Made(decls, f"{ns}_{stem}_loan_mut(&{o})", f"&{o}",
-                    [f'{_P}_int({key}, "{f}.source-check", {ns}_internal_{stem}_check(&{o}));',
-                     *_readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)], ends=ends)
+                    [f'{_P}_int({key}, "{f}.source-check", {ns}_internal_{stem}_check(&{o}));', *read], ends=ends)
     if family == "options":
         ctype = spelling.removeprefix("const ").removesuffix(" *")
         default = _DEFAULTS.get(ctype, f"{ctype.removesuffix('_t')}_default(&{{v}});").format(v=v)
@@ -1435,7 +1441,7 @@ static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
 #: that plays one script on both arms, and what the cell opens, declares and counts. The peer answers
 #: the handshake (an InitAck of a peer whose id is a0a1a2a3, sequence numbers and request ids of 32
 #: bits, batches of 1,024 bytes; an OpenAck of a lease of 600 s and the sequence number 0), asks one
-#: query of @_asked once the session first says a frame, where the cell set one, and says no more.
+#: query of @_asked once the session declared its queryable, where the cell set one, and says no more.
 #: It ends once the session's end of the link does.
 _WORLD = r'''
 static struct { int called, dropped; } @_counts[16];
@@ -1496,7 +1502,8 @@ static void @_peer(int listener) {
     @_heard(s);
     @_send(s, open, sizeof open);
     if (@_asked != NULL) {
-        while (@_heard(s) != 0x05) {
+        // The first frame is the session's opening put, the second the queryable's declaration.
+        for (int frames = 0; frames < 2; frames += @_heard(s) == 0x05) {
         }
         size_t n = strlen(@_asked);
         uint8_t query[64] = {0x25, 0x00, 0x7c, 0x01, 0x00, (uint8_t)n};
@@ -1526,17 +1533,34 @@ static void @_dials(z_owned_config_t *c) {
     zp_config_insert(z_config_loan_mut(c), Z_CONFIG_MODE_KEY, "client");
     zp_config_insert(z_config_loan_mut(c), Z_CONFIG_CONNECT_KEY, where);
 }
+// A session whose tasks run has sent once before they start: zenoh-pico's first keep-alive goes out as
+// its executor starts unless something was sent, and a DROP put that meets it is refused, by chance.
 static void @_open(z_owned_session_t *s, int tasks) {
     z_owned_config_t c;
     @_dials(&c);
     z_open_options_t o;
     z_open_options_default(&o);
 #if Z_FEATURE_MULTI_THREAD == 1
-    o.auto_start_read_task = tasks != 0;
-    o.auto_start_lease_task = tasks != 0;
+    o.auto_start_read_task = false;
+    o.auto_start_lease_task = false;
 #endif
     z_result_t rc = z_open(s, z_config_move(&c), &o);
     if (rc != 0) @_no_world("no-session", (int)rc);
+#if Z_FEATURE_MULTI_THREAD == 1
+    if (tasks) {
+        z_view_keyexpr_t k;
+        z_owned_bytes_t b;
+        z_put_options_t p;
+        z_put_options_default(&p);
+        p.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+        z_bytes_copy_from_str(&b, "first");
+        if (z_view_keyexpr_from_str(&k, "harness/first") != 0) @_no_world("no-key", 0);
+        rc = z_put(z_session_loan(s), z_view_keyexpr_loan(&k), z_bytes_move(&b), &p);
+        if (rc == 0) rc = zp_start_read_task(z_session_loan_mut(s), NULL);
+        if (rc == 0) rc = zp_start_lease_task(z_session_loan_mut(s), NULL);
+        if (rc != 0) @_no_world("no-tasks", (int)rc);
+    }
+#endif
 }
 static const z_loaned_session_t *@_session(void) {
     if (!@_is_shared) {
@@ -1673,6 +1697,10 @@ def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
     unread = [name for name, value in views.items() if value != "1"]
     if unread:
         return f"{', '.join(unread)}: a refused view was not left empty"
+    kept = [name for name, value in fields.items()
+            if (name.endswith(".left") and value != "0") or (name.endswith(".dropped") and value != "1")]
+    if kept:
+        return f"{', '.join(kept)}: a moved value was not consumed"
     written = [name for name, value in fields.items()
                if name.endswith(".untouched") and name.removesuffix(".untouched") not in views and value != "1"]
     if written:
