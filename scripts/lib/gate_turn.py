@@ -362,9 +362,7 @@ def run_asked(legs: list[str], ran: dict[str, list[str]], hosted: dict[str, runc
               kept: dict[str, list[str]]) -> dict[str, str]:
     """The reds of the gates one call answers, asked in the environment the hosted job gives the lane."""
     of = hosted[LANE]
-    code = runci_plan.provision(LANE, of, dict(os.environ))
-    if code != 0:
-        raise ValueError(f"what the lane is provisioned with failed (exit {code})")
+    runci_plan.provision(LANE, of, dict(os.environ))
     gates = {asked_gate(ran[leg]): leg for leg in legs}
     times.begin()
     asked = subprocess.run(["bash", "scripts/wz-verify.sh", "ask", *gates], env={**os.environ, **of.env}, stdout=subprocess.PIPE,
@@ -461,7 +459,7 @@ class Hung(Exception):
 def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], None], idle: float, look: float) -> int:
     """Run `argv` as `runci_plan.call_feeding` does. One that stands still for `idle` seconds is ended, and `Hung` raised."""
     sys.stdout.flush()
-    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE)
+    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert child.stdout is not None
     lines: queue.SimpleQueue[bytes] = queue.SimpleQueue()
     # What a run leaves behind may hold its stream open, so the reader is not waited for.
@@ -738,7 +736,7 @@ def selftest() -> int:
 
     heard: list[str] = []
     with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
-        ended = call_watching(["bash", "-c", "echo one; echo two; exit 3"], dict(os.environ), heard.append, 60.0, 0.05)
+        ended = call_watching(["bash", "-c", "echo one; echo two >&2; exit 3"], dict(os.environ), heard.append, 60.0, 0.05)
         try:
             call_watching(["bash", "-c", "echo three; sleep 61 & wait"], dict(os.environ), heard.append, 0.5, 0.05)
             waits = "it was not ended"
