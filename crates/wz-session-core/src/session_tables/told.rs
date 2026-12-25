@@ -699,10 +699,6 @@ pub struct ToldRows<K, const WORDS: usize> {
     owed: Range<usize>,
     /// The count the last row that went was given.
     went: u32,
-    /// Whether a row between the span's first and last may be owed too. A declaration marks two
-    /// rows at most, its key expression's and its own, which are the span's two ends: a write
-    /// steps from one to the other and past none of the rows between, until a third is marked.
-    owed_between: bool,
     /// Whether an entity whose row stands was withdrawn from the peers since a face was last owed
     /// nothing with every other: what a write of what a face is owed walks the entities told for.
     #[cfg(feature = "entity-change")]
@@ -724,7 +720,6 @@ impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
             up: FaceBits::NONE,
             owed: 0..0,
             went: 0,
-            owed_between: false,
             #[cfg(feature = "entity-change")]
             withdrew: false,
             entities: [Told::NONE; SUBSCRIBER_ROWS],
