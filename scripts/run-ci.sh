@@ -31082,7 +31082,7 @@ layer_vtsan_thread_sanitizer() {
     fi
     _runci_legs_open Vtsan || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg tests --after verify_plan.selftest -- bash scripts/verify.sh tsan tests
+    _runci_leg tests --after verify_plan.selftest -- bash scripts/verify-tests.sh tsan
     _runci_leg programs --after verify_plan.selftest -- bash scripts/verify.sh tsan programs
     _runci_leg upstream --after verify_plan.selftest -- bash scripts/verify.sh tsan upstream
     _runci_legs_close
@@ -31103,7 +31103,7 @@ layer_vasan_address_sanitizer() {
         return
         ;;
     ?*.?*)
-        bash scripts/verify.sh asan tests "${part%%.*}/${part#*.}"
+        bash scripts/verify-tests.sh asan "${part%%.*}/${part#*.}"
         return
         ;;
     *)
@@ -31113,7 +31113,7 @@ layer_vasan_address_sanitizer() {
     esac
     _runci_legs_open Vasan || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg tests --after verify_plan.selftest -- bash scripts/verify.sh asan tests
+    _runci_leg tests --after verify_plan.selftest -- bash scripts/verify-tests.sh asan
     _runci_leg programs --after verify_plan.selftest -- bash scripts/verify.sh asan programs
     _runci_leg upstream --after verify_plan.selftest -- bash scripts/verify.sh asan upstream
     _runci_legs_close
@@ -31125,12 +31125,12 @@ layer_vmiri_interpreter() {
         return 0
     fi
     # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts miri`): a unit's
-    # tests, whose crate and build scripts/verify.sh holds to the lane's.
+    # tests, whose crate and build scripts/verify-tests.sh holds to the lane's.
     local part="${WZ_VMIRI_PART:-}"
     case "$part" in
     "") ;;
     ?*.?*)
-        bash scripts/verify.sh miri "${part%%.*}/${part#*.}"
+        bash scripts/verify-tests.sh miri "${part%%.*}/${part#*.}"
         return
         ;;
     *)
@@ -31160,7 +31160,7 @@ layer_vmiri_interpreter() {
     fi
     _runci_legs_open Vmiri || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify.sh miri ${shard_units[@]+"${shard_units[@]}"}
+    _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify-tests.sh miri ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
 }
 

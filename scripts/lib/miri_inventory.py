@@ -261,7 +261,7 @@ SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
 #: The members whose units run under permissive provenance, each with the library it links that
 #: strict provenance refuses: there a pointer made from an integer takes the provenance its address
 #: was exposed with, where strict provenance stops the run at the cast. A unit of one carries
-#: PERMISSIVE_ENV, which `scripts/verify.sh` reads as the flag.
+#: PERMISSIVE_ENV, which `scripts/lib/verify-units.sh` reads as the flag.
 PERMISSIVE: dict[str, str] = {
     # parking_lot_core's word lock keeps its queue's head in an integer (`word_lock.rs` @
     # `(self & QUEUE_MASK) as *const ThreadData`), read by a thread that parks on any lock of the
@@ -274,7 +274,7 @@ PERMISSIVE_ENV = "WZ_MIRI_PROVENANCE=permissive"
 
 #: The units run without the weak memory emulation, each named by its member and a filter it holds,
 #: with why: the data race check stays, and only the stores a load may read are narrowed to the
-#: latest. A unit of one carries NO_WEAK_MEMORY_ENV, which `scripts/verify.sh` reads as the flag.
+#: latest. A unit of one carries NO_WEAK_MEMORY_ENV, which `scripts/lib/verify-units.sh` reads as the flag.
 NO_WEAK_MEMORY: dict[tuple[str, str], str] = {
     ("wz-capi-pico", "drive_mode::world_tests::"):
         "Miri panics in its weak memory emulation (an empty store buffer after an atomic write) on "
