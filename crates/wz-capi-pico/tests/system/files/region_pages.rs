@@ -429,7 +429,7 @@ fn at_rest() {
     });
 }
 
-/// The nodes `session` holds links to (`z_info_peers_zid`).
+/// The peers `session` holds links to (`z_info_peers_zid`), every dialler here being one.
 ///
 /// # Safety
 /// `session` is open.
@@ -765,12 +765,13 @@ unsafe fn read_task(session: &mut z_owned_session_t) {
     );
 }
 
-/// The client's part, in a process of its own: open a client session of `endpoint` and hold it until
+/// The client's part, in a process of its own: open a session that dials `endpoint`, in the peer
+/// mode so the listening session lists it ([`faces`]), and hold it until
 /// the peer's process closes this one's input.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn be_a_client(endpoint: &str) {
     // SAFETY: the handles are this process's, made and used on this thread.
-    let opened = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
+    let opened = unsafe { open_measured(|| config(c"peer", Z_CONFIG_CONNECT_KEY, endpoint)) };
     report("open", 1, opened.reservation, opened.written_before);
     let mut rest = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut rest);
@@ -856,7 +857,7 @@ fn a_listening_sessions_resident_pages_measured() {
     report("open", 0, reservation, written_before);
     // A second session of the same process, dialling the first: what one more session takes of
     // the pools both lie beside and of its own reservation.
-    let second = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
+    let second = unsafe { open_measured(|| config(c"peer", Z_CONFIG_CONNECT_KEY, endpoint)) };
     unsafe { holds(&peer, 1) };
     report(
         "second-session",
@@ -1083,7 +1084,7 @@ fn the_pages_an_open_and_each_entity_write_measured() {
     let listener = unsafe { open_measured(|| config(c"peer", Z_CONFIG_LISTEN_KEY, endpoint)) };
     let before = listener.written_before;
     report("listener-open", 0, listener.reservation, before);
-    let dialler = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
+    let dialler = unsafe { open_measured(|| config(c"peer", Z_CONFIG_CONNECT_KEY, endpoint)) };
     let both = |point: &str| {
         unsafe { holds(&listener.session, 1) };
         report(
@@ -1130,7 +1131,20 @@ fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
     // and the transports outlive the sessions over them.
     let listener = unsafe { open_measured(|| config_over(Z_CONFIG_LISTEN_KEY, transports[0])) };
     let alone = mappings();
-    let dialler = unsafe { open_measured(|| config_over(Z_CONFIG_CONNECT_KEY, transports[1])) };
+    let dialler = unsafe {
+        open_measured(|| {
+            let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, transports[1]);
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut cfg),
+                    Z_CONFIG_MODE_KEY,
+                    c"peer".as_ptr()
+                ),
+                Z_OK
+            );
+            cfg
+        })
+    };
     unsafe { holds(&listener.session, 1) };
     let before = listener.written_before;
     report("program-listener-joined", 1, listener.reservation, before);

@@ -2707,6 +2707,7 @@ bytes = 3206
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capture/src/filter.rs:533",
   "crates/wz-session-core/src/driver_loop.rs:1063",

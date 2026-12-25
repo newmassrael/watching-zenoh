@@ -9,7 +9,8 @@
 //! |---|---|
 //! | a subscriber on the key declared, or undeclared | `the_pushes_of_a_run_are_heard_as_each_read_apart` |
 //! | the key the peer's id names | the same |
-//! | a Push that says more than the last, or another key's between | the same |
+//! | the rows or the key of an id kept beside the last | `a_kept_name_is_not_read_past_what_it_stands_on` |
+//! | a Push that says more than the last, or another key's between | the same as the first |
 //! | the time or the attachment a Push says, or that it says one | `the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says` |
 //! | its encoding | `a_publishers_changing_encodings_repeat_one_kept_push` |
 //! | its source, or that it says one | `nodes_that_publish_on_one_key_repeat_one_kept_push` |
@@ -444,9 +445,10 @@ fn a_frame_of_pushes_takes_the_sessions_lock_until_its_key_is_told() {
 }
 
 /// A Push on another key than the last takes the session's lock once where its key is to be read off
-/// the peer's ids, and none where it says its key whole and the rows are told to a read team's
-/// threads (`wz_pushes_apart`); one on the same key takes none. The CONTROL is that each was handed
-/// as a repeat. Red on a key named whole read under the lock there, and on a second take for a key.
+/// the peer's ids, and none where the rows are told to a read team's threads (`wz_pushes_apart`) and
+/// it says its key whole or on an id told before; one on the same key takes none. The CONTROL is that
+/// each was handed as a repeat. Red on a key named whole read under the lock there, and on a second
+/// take for a key.
 #[cfg(feature = "std")]
 #[test]
 fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
@@ -464,8 +466,11 @@ fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
         sim.reads_until(&engine, "the first two", || count() == 2);
         let whole = [(0, Some("demo/x")), (0, Some("demo/y"))];
         let ids = [(7, None), (8, None)];
-        for ([one, other], takes) in [(whole, if cfg!(wz_pushes_apart) { 0 } else { 3 }), (ids, 3)]
-        {
+        let apart = cfg!(wz_pushes_apart);
+        for ([one, other], takes) in [
+            (whole, if apart { 0 } else { 3 }),
+            (ids, if apart { 2 } else { 3 }),
+        ] {
             let frame = vec![one, one, other, one, one];
             let n = frame.len();
             let sent = (Command::PushNamed(frame), n);
@@ -473,6 +478,141 @@ fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
             assert_eq!(ran, n, "CONTROL: each is a repeat");
             assert_eq!(took, takes, "{one:?} and {other:?}");
         }
+    });
+}
+
+/// The texts the peer's ids name in a test, kept as long as the program runs, as a command holds one.
+#[cfg(feature = "std")]
+fn texts(texts: impl IntoIterator<Item = String>) -> Vec<&'static str> {
+    texts.into_iter().map(|text| &*text.leak()).collect()
+}
+
+/// Keys named by ids that take turns are each read with the session held once, and then handed with no
+/// take of it, as many as the names a link's read keeps (`KeptNames`), where the links are read side by
+/// side; past those, a key whose name was put out is read under the lock again, as each is where the
+/// names' texts are longer than their room together. Every Push is heard on its own key whichever way it
+/// went. The CONTROL is that each was handed as a repeat. Red on a link that knows the last key alone, on
+/// a name read off another's place or text, and on a take for a key told.
+#[cfg(feature = "std")]
+#[test]
+fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
+    const NAMES: usize = 16;
+    let numbered = |ids: &[u16]| -> Vec<(u16, &'static str)> {
+        let named = ids.iter().map(|id| format!("demo/{id}"));
+        ids.iter().copied().zip(texts(named)).collect()
+    };
+    let long = texts((1..=4).map(|at| format!("demo/{at}{}", "l".repeat(74))));
+    let all: Vec<u16> = (1..=NAMES as u16).collect();
+    let past = NAMES as u16 + 1;
+    let apart = |takes: usize, elsewhere: usize| {
+        if cfg!(wz_pushes_apart) {
+            takes
+        } else {
+            elsewhere
+        }
+    };
+    // What a peer declares, which is no more than one peer may, and the frames it sends.
+    let peers = [
+        (
+            numbered(&all),
+            vec![
+                (all.clone(), NAMES, "each is told"),
+                (all.clone(), apart(0, NAMES), "each is known"),
+            ],
+        ),
+        (
+            // The one past them shares the place of the first.
+            numbered(&[1, 2, 3, past]),
+            vec![
+                (vec![1, 2, 3], 3, "the three are told"),
+                (
+                    vec![1, past, 1, past],
+                    apart(3, 4),
+                    "two put each other out",
+                ),
+                (vec![2, 3, 2, 3], apart(0, 4), "the others stand"),
+            ],
+        ),
+        (
+            (1..).zip(long).collect(),
+            vec![
+                (vec![1, 2, 3, 4], 4, "the long ones are told"),
+                (vec![1, 2, 3, 4], 4, "no room holds the four"),
+                (vec![3, 4, 3, 4], apart(0, 4), "two of them fit"),
+            ],
+        ),
+    ];
+    for (ids, frames) in &peers {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let heard = Heard::default();
+            hear(&engine, &heard, b'a', "demo/**");
+            let count = || heard.lock().unwrap().len();
+            for (id, text) in ids {
+                router.send(Command::DeclareKeyexpr(*id, text));
+            }
+            router.send(Command::PushBatch("demo/z", 2));
+            sim.reads_until(&engine, "the first two", || count() == 2);
+            for (keys, takes, why) in frames {
+                let before = count();
+                let n = keys.len();
+                let frame = keys.iter().map(|id| (*id, None)).collect();
+                let sent = (Command::PushNamed(frame), n);
+                let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, sent);
+                assert_eq!(ran, n, "CONTROL: each is a repeat: {why}");
+                assert_eq!(took, *takes, "{why}");
+                let told: Vec<_> = keys
+                    .iter()
+                    .zip(0u8..)
+                    .map(|(id, place)| {
+                        let (_, text) = ids.iter().find(|(at, _)| at == id).expect("declared");
+                        (b'a', (*text).to_owned(), vec![place])
+                    })
+                    .collect();
+                assert_eq!(heard.lock().unwrap()[before..], told, "{why}");
+            }
+        });
+    }
+}
+
+/// What the kept names of a peer's ids stand on changes between two frames that name the same ids: a
+/// subscriber more on one of the keys, that one gone again, and an id its peer gives another key. Each
+/// Push reaches the rows its key reaches then. Red on a name kept past a move of the rows, and past a
+/// record that is no Push.
+#[test]
+fn a_kept_name_is_not_read_past_what_it_stands_on() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        router.send(Command::DeclareKeyexpr(7, "demo/seven"));
+        router.send(Command::DeclareKeyexpr(8, "demo/eight"));
+        let mut told = Vec::new();
+        let turns = |told: &mut Vec<(u8, String, Vec<u8>)>, names: [(&[u8], &str); 2]| {
+            router.send(Command::PushNamed([(7, None), (8, None)].repeat(2)));
+            for (place, (rows, key)) in (0u8..).zip(names.repeat(2)) {
+                told.extend(rows.iter().map(|row| (*row, key.to_owned(), vec![place])));
+            }
+            sim.reads_until(&engine, "the frame", || {
+                heard.lock().unwrap().len() >= told.len()
+            });
+            assert_eq!(*heard.lock().unwrap(), *told);
+        };
+        turns(&mut told, [(b"a", "demo/seven"), (b"a", "demo/eight")]);
+        turns(&mut told, [(b"a", "demo/seven"), (b"a", "demo/eight")]);
+        let more = hear(&engine, &heard, b'b', "demo/eight");
+        turns(&mut told, [(b"a", "demo/seven"), (b"ab", "demo/eight")]);
+        let _ = engine.undeclare_entity(more);
+        turns(&mut told, [(b"a", "demo/seven"), (b"a", "demo/eight")]);
+        router.send(Command::PushAliasThenUndeclare(7, b"last"));
+        router.send(Command::DeclareKeyexpr(7, "demo/other"));
+        told.push((b'a', "demo/seven".to_owned(), b"last".to_vec()));
+        turns(&mut told, [(b"a", "demo/other"), (b"a", "demo/eight")]);
+        turns(&mut told, [(b"a", "demo/other"), (b"a", "demo/eight")]);
     });
 }
 
@@ -1233,7 +1373,7 @@ fn a_machine_taken_up_during_a_run_is_walked_with_the_pushes_after_it() {
             .expect("the session declares the subscriber");
         *row.lock().unwrap() = Some(declared.id);
         router.send(Command::PushBatch("demo/x", 8));
-        let handed = || machine.handed.lock().unwrap().len();
+        let handed = || machine.handed.lock().len();
         sim.reads_until(&engine, "the frame's Pushes", || {
             calls.load(Ordering::SeqCst) + handed() >= 8
         });

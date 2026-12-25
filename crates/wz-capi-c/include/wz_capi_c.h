@@ -2255,7 +2255,8 @@ typedef uint8_t wz_capi_c_transfer_end_t;
 #define WZ_CAPI_C_TRANSFER_END_SENT ((wz_capi_c_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define WZ_CAPI_C_TRANSFER_END_UNCONFIRMED ((wz_capi_c_transfer_end_t)2)
-/* it refused the message */
+/* it refused the message: the offer of it, or the message once every piece
+ * was sent (its answer to the end was not that it has it) */
 #define WZ_CAPI_C_TRANSFER_END_REFUSED ((wz_capi_c_transfer_end_t)3)
 /* it never answered the offer */
 #define WZ_CAPI_C_TRANSFER_END_UNANSWERED ((wz_capi_c_transfer_end_t)4)

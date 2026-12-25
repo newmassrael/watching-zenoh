@@ -340,7 +340,7 @@ pub struct z_view_keyexpr_t {
 ///
 /// Its first five words are the key itself (`crate::keyexpr::DeclaredKeyexpr`): its
 /// text, its declaration and the engine its text lies in, with nothing on the heap or
-/// in a pool; the sixth is written zero with the key. Its first four slots are laid out exactly as [`z_loaned_keyexpr_t`], so
+/// in a pool; the sixth says that the struct holds a key. Its first four slots are laid out exactly as [`z_loaned_keyexpr_t`], so
 /// `z_keyexpr_loan` is a pointer reinterpretation, matching every other type in this
 /// module.
 #[repr(C)]
@@ -1247,6 +1247,27 @@ macro_rules! retire_doors {
 
 pub(crate) use retire_doors;
 
+/// Move the owned block of `size` bytes a loan at `src` names into `dst` and leave `src` null, for
+/// every type whose loaned form is its owned one's block (pico `z_*_take_from_loaned`). A null
+/// `src` is refused `Z_ERR_NULL` with `dst` left null, and so is a null `dst`.
+///
+/// # Safety
+/// Each pointer is null or points at an owned block of `size` bytes whose null value is all zero
+/// bits.
+#[inline(never)]
+pub(crate) unsafe fn take_loaned(
+    dst: *mut u8,
+    src: *mut u8,
+    size: usize,
+) -> crate::result::ZResult {
+    if dst.is_null() || src.is_null() {
+        null_block(dst, size);
+        return crate::result::Z_ERR_NULL;
+    }
+    take_block(dst, src, size);
+    crate::result::Z_OK
+}
+
 /// The full-DEF value-type family: the 7-function core plus
 /// `take_from_loaned` (pico `_Z_OWNED_FUNCTIONS_DEF` minus the per-type
 /// `clone`, which is hand-written in the owning module).
@@ -1266,11 +1287,7 @@ macro_rules! impl_value_ownership {
             dst: *mut $Owned,
             src: *mut $Loaned,
         ) -> $crate::result::ZResult {
-            if dst.is_null() || src.is_null() {
-                return $crate::result::Z_ERR_NULL;
-            }
-            $crate::abi::obj_move(dst.cast(), src.cast(), <$Owned>::facts());
-            $crate::result::Z_OK
+            $crate::abi::take_loaned(dst.cast(), src.cast(), usize::from(<$Owned>::facts().size))
         }
     };
 }

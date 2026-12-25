@@ -4352,10 +4352,10 @@ mod stalled_link {
         });
     }
 
-    /// The same where each bare put's key is named in the session's tables rather than planned
-    /// (`write-filter-scope` at `Link`, which plans no way): the blocking put waits for room with
-    /// nothing of the session held, so the droppable one is dropped at once all the same. CONTROL:
-    /// the session named keys for the bare puts. Turned red by a blocking bare put that is sent
+    /// The same where the blocking put's key is named in the session's tables rather than planned
+    /// (`write-filter-scope` at `Link`, under which a row that keeps a plan of its own plans none):
+    /// it waits for room with nothing of the session held, so the droppable one is dropped at once
+    /// all the same. CONTROL: the session named keys for the bare puts. Turned red by a blocking bare put that is sent
     /// under the session's take, which the droppable one's take then waits behind.
     #[test]
     fn under_the_pico_profile_a_named_droppable_put_is_not_held_behind_a_named_blocking_one() {

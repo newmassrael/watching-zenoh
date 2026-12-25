@@ -22,6 +22,8 @@ use core::num::NonZeroU32;
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::records::TxLane;
+#[cfg(wz_room_promises)]
+use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent, TxSlot,
     DEFAULT_LINK_MTU,
@@ -765,6 +767,55 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         RoomAnswer::at_once(LinkRoom::Free)
     }
 
+    /// The promise of room for `frames` frames a datagram link gives
+    /// (`Self::try_reserve_rooms_for`), asked with no wait. A link that keeps what it does not send
+    /// at once promises the records of its ring and holds them, as a stream's does. Any other
+    /// promises that its socket takes a datagram now, for however many frames, with a permit that
+    /// holds nothing: the room is the socket's, which another sender may take before the send, and
+    /// the socket then holds the promise's sends until it takes them
+    /// (`DatagramSocket::hold_next_send`).
+    #[cfg(wz_room_promises)]
+    pub(super) fn promise_datagrams(
+        &self,
+        peer: &DatagramPeer,
+        priority: Priority,
+        frames: usize,
+    ) -> Option<RoomPermit> {
+        #[cfg(feature = "fragment-pacing")]
+        if let Some(answer) = self.wait_paced(peer, RoomWait::Drop { wait_us: 0 }) {
+            return match answer.room {
+                LinkRoom::Free => {
+                    let frames = frames.max(1);
+                    let tx = self.tx.hold();
+                    let past = tx.promised().saturating_add(frames);
+                    tx.region()
+                        .has_room_for_frames(past, TxLane::of(priority))
+                        .then(|| tx.promise(frames))
+                }
+                // As a stream that ended: the send that follows reports the end.
+                LinkRoom::Gone => Some(RoomPermit::trivial()),
+                LinkRoom::Congested => None,
+            };
+        }
+        let _ = (peer, priority, frames);
+        let (room, _) = self.datagram_socket().wait_writable(0);
+        room.then(RoomPermit::trivial)
+    }
+
+    /// [`Self::lend_datagram`] of a frame with no promise of room: none where the frames the link
+    /// promised take the rest of its ring.
+    pub(super) fn lend_datagram_unpromised(
+        &self,
+        want: usize,
+        priority: Priority,
+    ) -> Option<TxLent> {
+        #[cfg(all(wz_room_promises, feature = "fragment-pacing"))]
+        if self.promises_room() && !self.has_room_past_promises() {
+            return None;
+        }
+        self.lend_datagram(want, priority)
+    }
+
     // The room is the reservation itself where the ring has one now; where the session's own lends
     // fill it, the room is still there, and the frame is lent once the session settles them. A link
     // whose session accepts nothing and that paces nothing shares no pool of slots another link
@@ -781,7 +832,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return (answer, None);
         }
         #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
-        let lent = self.lend_datagram(usize::MAX, priority);
+        let lent = self.lend_datagram_unpromised(usize::MAX, priority);
         #[cfg(not(any(feature = "session-unicast-accept", feature = "fragment-pacing")))]
         let lent = {
             let _ = priority;

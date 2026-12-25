@@ -152,6 +152,8 @@ pub(in crate::engine) fn lend_session<
         clock,
         handles,
         ahead,
+        #[cfg(feature = "memory-rows")]
+        plan_again,
     } = asks;
     // Where the memory gives each link over a program's transport past the first its queue as the
     // link takes its row, the arena holds none for it; asked once, so the arena and its lend agree.
@@ -556,16 +558,7 @@ pub(in crate::engine) fn lend_session<
             ),
         );
         #[cfg(feature = "memory-rows")]
-        crate::held_memory::HeldMemory::write_at(
-            addr_of_mut!((*engine_at).memory),
-            state.block_bytes(),
-            plan,
-            limits.key_arena_bytes(),
-            #[cfg(wz_queues_parted)]
-            apart.is_some(),
-            #[cfg(wz_rows_late)]
-            state.late().map(|(_, account)| account),
-        );
+        addr_of_mut!((*engine_at).plan_again).write(plan_again.kept());
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
     }

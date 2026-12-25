@@ -200,12 +200,13 @@ static LEGS: [Leg; 4] = [
     },
 ];
 
+/// The checkout this is run in, at any depth, which is not the one it was compiled in: a build of it
+/// serves every checkout of a machine, and bx lays one in a copy of its own
+/// (`scripts/build-xtask.sh`).
 fn repo_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR = <repo>/xtask; the repo root is its parent.
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask manifest has a parent (the repo root)")
-        .to_path_buf()
+    let here = std::env::current_dir().unwrap_or_else(|e| panic!("the working directory: {e}"));
+    wz_codegen_build::checkout_above(&here)
+        .unwrap_or_else(|| panic!("xtask: {} is in no checkout of wz", here.display()))
 }
 
 /// Regenerate `out/wz-codecs`, every codec of [`CODECS`], as `forge` generates them.
@@ -232,7 +233,7 @@ fn generate_codecs(set: &CodecSet) {
 
 /// Built without SCE's library, the xtask hands the set to the program that links it,
 /// `codec-gen`, which `WZ_CODEC_GEN` names (`scripts/regen-codegen.sh` sets it to the build
-/// `scripts/build-codec-gen.sh` keeps). That build may be another checkout's, so it is told which
+/// `scripts/build-xtask.sh` keeps). That build may be another checkout's, so it is told which
 /// tree's templates and schemas to read.
 #[cfg(not(feature = "forge"))]
 fn generate_codecs(set: &CodecSet) {

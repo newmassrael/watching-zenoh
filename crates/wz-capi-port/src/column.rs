@@ -58,6 +58,15 @@ pub enum Entry<'a> {
         /// The get's tag ([`Ask::tag`]).
         tag: u64,
     },
+    /// Word of a row for a get, after the engine refused the machine one for want of it
+    /// ([`crate::Refusal::TableFull`]), from an engine that tells of it
+    /// ([`crate::SessionApi::tells_get_room`]). Every machine of the engine is told, whichever was
+    /// refused.
+    GetRoom {
+        /// No get left the table by the deadline the refused get would have had: the machine waits
+        /// for a row no longer.
+        last: bool,
+    },
     /// A run of one of its jobs.
     Tick(Job),
     /// A call of the machine's owner on a part of it that its walks also reach (a listener of it
