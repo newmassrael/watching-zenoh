@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three stems of Layer B were red and none of them is a fault of a document. The C++ test sidecar SCE writes now hands the line of a failed row to its caller's report, a form in which the comparison did not mask the line: the wz document and SCE's own fixture hold the row on different lines, so equal bodies read as different. The comparison now masks it as it does every other form. A build without the request-query feature crosses the arm of a Request's Query, and SCE's C++ printer prints no crossing yet, so it refuses request and the network message that imports it. Both are now listed with the words of that refusal, and an entry fails the day SCE lowers the construct.
+'''
+changes = '''
+- scripts/verify-codegen.sh: normalize_tree masks the line in report.differs and report.failed of a C++ sidecar
+- scripts/verify-codegen.sh: request and network_message are listed as refused on C++, with the words of the refusal
+'''
+verification = '''
+- Read in the pinned SCE: the C++ sidecar's template, the two test vectors' lines (51 and 47), and the sentence of the refusal and of an import that carries it
+- The new expression run by itself on three lines: it masks the two of a report and leaves another call alone
+- Not run: Layer B and the script itself, which need the pinned generator
+'''
+carry = '''
+- None
+'''
