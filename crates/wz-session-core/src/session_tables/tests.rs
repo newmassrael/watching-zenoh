@@ -12129,6 +12129,36 @@ fn one_pin_takes_the_rows_of_its_records_kind_alone() {
     );
 }
 
+/// The fan of the session's own token, pinned under a later hold than the one that declared it,
+/// reaches the liveliness subscribers that stood then and none declared since, whose history reads
+/// it. The CONTROL is the fan of a token declared after both rows, which reaches both. Turned red
+/// by a fan that is not fenced at the token's id (`PinnedFanOut::declared_as`).
+#[cfg(feature = "liveliness-by-key")]
+#[test]
+fn an_own_tokens_fan_reaches_no_subscriber_declared_since_the_token() {
+    let mut tables = latched_tables();
+    let declare = |tables: &mut LatchedTables, number| {
+        tables
+            .declare_liveliness_subscriber("demo/t", true, KeyForm::default(), latched(number))
+            .unwrap();
+    };
+    declare(&mut tables, 1);
+    let token = tables.take_entity_id().unwrap();
+    assert_eq!(tables.last_entity_id(), token);
+    declare(&mut tables, 2);
+    let since = tables.take_entity_id().unwrap();
+    let reached = |tables: &mut LatchedTables, id| {
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        let mut fan = PinnedFanOut::token("demo/t", false).declared_as(id);
+        assert!(tables.pin_subscribers(&mut fan, &mut calls));
+        let rows = numbers(&calls);
+        assert!(!end_all(&mut calls));
+        rows
+    };
+    assert_eq!(reached(&mut tables, since), std::vec![1, 2], "CONTROL");
+    assert_eq!(reached(&mut tables, token), std::vec![1]);
+}
+
 /// A peer token's fan is the same one walk as a message's, over the same table: it pins, in one
 /// hold and in the table's order, each liveliness subscriber whose pattern meets its key, and of a
 /// historical token only the rows that asked for history, each call of the liveliness kind; a

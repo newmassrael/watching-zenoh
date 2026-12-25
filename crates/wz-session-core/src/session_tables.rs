@@ -6095,6 +6095,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.next_entity.next()
     }
 
+    /// The last entity id handed out, 0 before the first: each entity declared since holds a later
+    /// one.
+    pub fn last_entity_id(&self) -> EntityId {
+        self.next_entity.given
+    }
+
     /// Hand out entity ids from `next` on, or none with `None`: for a host that carries a
     /// session's numbering over, and for a test that reaches the end of the space. No id is 0, so
     /// ids from 0 are ids from 1.
@@ -9744,8 +9750,8 @@ pub(crate) struct PinPlace {
     /// The place the next row is looked for from: the one after the row pinned last.
     next: usize,
     /// The last entity id a row the walk reaches holds, set where a pin first stopped at a full
-    /// room: a row declared since holds a later one. `EntityId::MAX`, which passes no row, until
-    /// then.
+    /// room, or by the walk of the session's own token: a row declared since holds a later one.
+    /// `EntityId::MAX`, which passes no row, until then.
     fence: EntityId,
 }
 
@@ -10090,6 +10096,15 @@ impl<'k> PinnedFanOut<'k> {
             face: FaceLink::UNNAMED,
             place: PinPlace::START,
         }
+    }
+
+    /// This walk, of the session's own token declared under `id` and pinned under a later hold: a
+    /// row declared since holds a later id, found the token standing, and is reached by its history
+    /// alone, so no row hears the token twice.
+    #[cfg(feature = "liveliness-by-key")]
+    pub fn declared_as(mut self, id: EntityId) -> Self {
+        self.place.fence = id;
+        self
     }
 
     /// The walk of the subscribers a peer's message on `key` reaches, as [`Self::new`], over what

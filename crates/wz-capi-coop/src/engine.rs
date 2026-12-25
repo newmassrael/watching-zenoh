@@ -20542,7 +20542,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
                 let owes = !CoopTables::<Abi>::TOLD_KEPT || knows();
-                owes_history = owes.then(|| (handle, core.engine.transport.links.next_face_id()));
+                owes_history = owes.then_some(handle);
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
@@ -20717,10 +20717,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A liveliness subscriber is handed its history now, past the lock.
         #[cfg(feature = "liveliness")]
-        if let Some((handle, before)) = owes_history {
+        if let Some(handle) = owes_history {
             self.liveliness_subscriber_declared(
                 handle,
-                before,
                 held_back,
                 #[cfg(feature = "liveliness-to-self")]
                 known,
@@ -22900,7 +22899,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own: places.owes(registry::LOCAL_PLACE),
             ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
         };
-        let mut walk = registry::KnownWalk::new(registry::FaceId::MAX);
+        let mut walk = registry::KnownWalk::new();
         while let Some(mut held) = self.live() {
             let core = &mut held.0;
             if !walk.step(&core.app, &core.faces, known) {
@@ -23835,13 +23834,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the liveliness subscriber `handle` names ([`Self::declare_row`]) the tokens the
-    /// session knows of the peers of the faces numbered `before` it was declared, and then ask the
-    /// peers for the rest, told the declarations of its key `held_back` names with that ask.
+    /// session knew as it was declared, and then ask the peers for the rest, told the declarations
+    /// of its key `held_back` names with that ask.
     #[cfg(feature = "liveliness")]
     fn liveliness_subscriber_declared(
         &self,
         handle: LivelinessSubscriberHandle,
-        before: registry::FaceId,
         held_back: HeldBack,
         #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
     ) -> Result<(), DeclareRefusal> {
@@ -23852,7 +23850,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
         self.tell_history(
             handle,
-            before,
             #[cfg(feature = "liveliness-to-self")]
             known,
         );

@@ -260,7 +260,7 @@ impl<P: Storage> RowFacts for PeerDeclaration<P> {
 
     #[cfg(feature = "keyexpr-includes")]
     fn complete(&self) -> bool {
-        self.complete
+        self.said.complete()
     }
 }
 
@@ -708,7 +708,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     ) -> impl Iterator<Item = (u64, &'a str, bool)> + 'a {
         Self::declared_ref(&self.declared, keys, kind)
             .into_entries()
-            .map(|(id, row)| (id, row.keyexpr.as_ref(), row.complete))
+            .map(|(id, row)| (id, row.keyexpr.as_ref(), row.said.complete()))
     }
 
     /// Hold the peer's rows of `kind` to the `MAX_REMOTE_DECLS` the creator of the session's
@@ -900,7 +900,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     fn held_among(&self, keys: &P::Keys, kind: DeclKind, key: &str, complete: bool) -> Option<u64> {
         Self::declared_ref(&self.declared, keys, kind)
             .into_entries()
-            .find(|(_, held)| held.complete == complete && held.keyexpr.as_ref() == key)
+            .find(|(_, held)| held.said.complete() == complete && held.keyexpr.as_ref() == key)
             .map(|(id, _)| id)
     }
 }
@@ -1009,7 +1009,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// one its heap cannot hold, and for a keyexpr longer than a row's text, each counted with the
     /// rows' refusals: what the rows then miss, which the caller marks ([`Self::miss`]). Answers
     /// the row bound and whether the id was held ([`crate::id_map::Bound`]), the change marked as
-    /// [`Self::changed`] marks it, or `None` when refused. The row keeps `met` beside its key. The
+    /// [`Self::changed`] marks it, or `None` when refused. The row keeps `said` beside its key. The
     /// one bind of every kind's rows.
     #[cfg(feature = "codec-declare")]
     #[inline(never)]
@@ -1019,8 +1019,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         kind: DeclKind,
         id: u64,
         resolved: &str,
-        complete: bool,
-        met: Met,
+        said: RowSaid,
     ) -> Option<crate::id_map::Bound<'a, PeerDeclaration<P>>> {
         let quota = *self.quota.of(kind);
         let text = key_text_within::<P>(keys, resolved, *self.key_quota.of(kind));
@@ -1051,8 +1050,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 id,
                 PeerDeclaration {
                     keyexpr: text,
-                    complete,
-                    met,
+                    said,
                 },
                 matches!(kind, DeclKind::Token),
                 |count| quota.admits_in::<P>(count),
@@ -1642,7 +1640,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // or the quota it is refused and counted by the table, and announced to no observer, so
         // what they are told is what the table holds; the rows then miss it.
         let met = watches.meets(resolved);
-        let Some(bound) = peer.bind(keys, kind, id, resolved, complete, watches.kept(met)) else {
+        let said = RowSaid::entity(complete, watches.kept(met));
+        let Some(bound) = peer.bind(keys, kind, id, resolved, said) else {
             return self.missed(kind, peer, keys, local_matching);
         };
         // An entity the peer already declared with this completeness is not news: the row is
@@ -1710,14 +1709,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         };
         peer.changed(kind);
         // As its declaration read it, where no filter was declared or undeclared since.
-        let met = watches.of_row(&row.met, row.keyexpr.as_ref());
+        let met = watches.of_row(row.said.met(), row.keyexpr.as_ref());
         // Told gone when the entity's last declaration goes, under the id it was told by: while
         // one of the rows left still names it, it is not.
         #[cfg(feature = "declaration-repeats-once")]
         let report = {
             let told = peer.alias_remove(keys, kind, id);
             if peer
-                .held_as(keys, kind, row.keyexpr.as_ref(), row.complete)
+                .held_as(keys, kind, row.keyexpr.as_ref(), row.said.complete())
                 .is_some()
             {
                 return met;
@@ -1871,7 +1870,7 @@ impl<'r> Watches<'r> {
     }
 
     /// Whether the key `key` of a row that kept `met` meets a filter.
-    fn of_row(&self, met: &Met, key: &str) -> bool {
+    fn of_row(&self, met: Met, key: &str) -> bool {
         met.under(self.at).unwrap_or_else(|| self.meets(key))
     }
 }
@@ -1941,6 +1940,43 @@ impl Met {
     pub fn under(self, at: FilterMoves) -> Option<bool> {
         let met = self.0 & 1 != 0;
         (self != Self::UNREAD && self == Self::read(at, met)).then_some(met)
+    }
+}
+
+/// What the row of a peer's declaration states beside its key, by its kind, in one room: of a
+/// subscriber or a queryable whether the peer declared it `complete`, which only a queryable
+/// states, and how its key met the session's write filters ([`Met`]); of a token, which states
+/// neither, the last entity id the session had handed out as the token was bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowSaid([u16; 2]);
+
+impl RowSaid {
+    /// Of a subscriber or a queryable.
+    pub fn entity(complete: bool, met: Met) -> Self {
+        Self([u16::from(complete), met.0])
+    }
+
+    /// Of a token bound after `given`, the last entity id handed out: a liveliness subscriber of a
+    /// later id finds the token standing, and one of that id or an earlier one is told it as news.
+    pub fn token(given: crate::wire_id::EntityId) -> Self {
+        let [a, b, c, d] = given.to_ne_bytes();
+        Self([u16::from_ne_bytes([a, b]), u16::from_ne_bytes([c, d])])
+    }
+
+    /// Whether the peer declared the subscriber or the queryable `complete`.
+    pub fn complete(self) -> bool {
+        self.0[0] != 0
+    }
+
+    /// How the key of the subscriber or the queryable met the session's write filters.
+    pub fn met(self) -> Met {
+        Met(self.0[1])
+    }
+
+    /// The last entity id handed out as the token was bound.
+    pub fn given(self) -> crate::wire_id::EntityId {
+        let ([a, b], [c, d]) = (self.0[0].to_ne_bytes(), self.0[1].to_ne_bytes());
+        crate::wire_id::EntityId::from_ne_bytes([a, b, c, d])
     }
 }
 
@@ -2340,6 +2376,27 @@ mod tests {
             assert_eq!(after(&declare, !met, stopped).1, 1, "CONTROL");
             assert_eq!(after(&undeclare, met, stopped), (met, 1), "not counted");
         }
+    }
+
+    /// What a row states beside its key is read back as its kind wrote it, in the room an entity's
+    /// two facts take: a token's id across both halves, a queryable's completeness and answer each
+    /// from its own. Turned red by a half read for the other, or a room as wide as an id beside the
+    /// two facts.
+    #[test]
+    fn a_row_states_what_its_kind_does_in_one_room() {
+        let ids = [0, 1, 0xffff, 0x0001_0000, 0x8001_0002, u32::MAX];
+        for given in ids {
+            assert_eq!(RowSaid::token(given).given(), given);
+        }
+        let met = Met::read(FilterMoves::default(), true);
+        assert_ne!(met, Met::UNREAD, "CONTROL: an answer to keep");
+        for complete in [true, false] {
+            for met in [met, Met::UNREAD] {
+                let said = RowSaid::entity(complete, met);
+                assert_eq!((said.complete(), said.met()), (complete, met));
+            }
+        }
+        assert_eq!(size_of::<RowSaid>(), 2 * size_of::<Met>());
     }
 
     /// The count of the filters' moves stops at its ceiling, where no answer is kept, and an

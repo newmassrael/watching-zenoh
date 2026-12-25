@@ -1651,16 +1651,12 @@ impl<Key: fmt::Debug, Plans: Presence> fmt::Debug for AliasRow<Key, Plans> {
 }
 
 /// What a peer's declaration of a subscriber, a queryable or a liveliness token is remembered as,
-/// in a table that holds one per id: the keyexpr it names and whether the entity answers for it
-/// completely, which only a queryable states and a subscriber's or a token's row leaves `false`.
+/// in a table that holds one per id: the keyexpr it names and what its kind states beside it.
 pub struct PeerDeclaration<P: Storage = Profile> {
     /// The keyexpr the peer declared the entity on, resolved.
     pub keyexpr: KeyText<P>,
-    /// Whether the peer declared it `complete`.
-    pub complete: bool,
-    /// Whether its key met one of the session's write filters, as its declaration read it; a token's
-    /// is read against none.
-    pub met: crate::declare::remote::Met,
+    /// What the row states beside its key.
+    pub said: crate::declare::remote::RowSaid,
 }
 
 /// The subscribers, the queryables or the tokens the peer declared: `id -> (keyexpr,
