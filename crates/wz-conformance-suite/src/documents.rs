@@ -139,8 +139,8 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "tmp/tmp_ind_sample.scxml",
     "tmp/tmp_ind_sample_sample_kind.scxml",
     "tmp/tmp_lower.scxml",
-    "tmp/tmp_lower_message.scxml",
-    "tmp/tmp_lower_message_kind.scxml",
+    "tmp/tmp_lower_pdu.scxml",
+    "tmp/tmp_lower_pdu_kind.scxml",
     "tmp/tmp_msg_command.scxml",
     "tmp/tmp_msg_confirm.scxml",
     "tmp/tmp_msg_hello.scxml",
@@ -185,8 +185,8 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "tmp/tmp_result.scxml",
     "tmp/tmp_stream_frame.scxml",
     "tmp/tmp_upper.scxml",
-    "tmp/tmp_upper_message.scxml",
-    "tmp/tmp_upper_message_kind.scxml",
+    "tmp/tmp_upper_pdu.scxml",
+    "tmp/tmp_upper_pdu_kind.scxml",
 ];
 
 /// The document at `path`, below `conformance/suite/`.
