@@ -1462,9 +1462,9 @@ async fn handshake_within(
 /// dial-out twin of [`open_face`]. Where `open_face` opens an *accepted* link via
 /// [`accept_and_open_session_with_offer`](crate::session_open::accept_and_open_session_with_offer),
 /// this connects to `peer` then opens the *initiated* link via
-/// [`initiate_and_open_session_with_offer`](crate::session_open::initiate_and_open_session_with_offer)
-/// (the same SSOT the single-session initiator drives; reached through its
-/// staging twin so the template's partition rides it), tagged `(id, peer)` so its completion
+/// [`initiate_and_open_session_with_staging`](crate::session_open::initiate_and_open_session_with_staging)
+/// (the same SSOT the single-session initiator drives; the staging carries the
+/// template's partition), tagged `(id, peer)` so its completion
 /// routes through the same `opening` arm. A failed TCP connect surfaces as
 /// [`OpenError::Dial`] (a `FaceFailed`, not a panic), so one unreachable peer
 /// never sinks the mesh.

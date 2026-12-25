@@ -339,7 +339,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// copy holds it until the last of its clones is let go of, so it takes no keep and the Final
     /// cannot leave before it. A closed session answers nothing and refuses nothing;
     /// [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
-    /// link generation or request id it never answered.
+    /// link generation or request id it never answered; [`ReplyError::NoRoom`] for one the program
+    /// makes from inside a call into its own transport (`Session::is_in_program_call`).
     pub(crate) fn reply_query(
         &self,
         row: QueryRow,
@@ -349,6 +350,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), ReplyError> {
         if super::SessionApi::is_closed(self) {
             return Ok(());
+        }
+        // Refused, and not held as a reply its link has no room for is: a reply is written into
+        // bytes by the link's own session, which is out on the send this one is made inside of.
+        #[cfg(feature = "app-transport")]
+        if self.is_in_program_call() {
+            return Err(ReplyError::NoRoom);
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {

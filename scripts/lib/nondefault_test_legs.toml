@@ -339,6 +339,12 @@
 "wz-capi-c:drive_mode::tests:::46149011 os-host" = ""
 "wz-capi-c:drive_mode::tests:::46149011 session-step" = ""
 
+# An event names no link in the zenoh-c ABI a build without the link accessors carries.
+"wz-capi-c:events::tests:::105a79fa" = "wz-capi-c|hook|events::tests::|"
+"wz-capi-c:events::tests:::105a79fa -default" = ""
+"wz-capi-c:events::tests:::105a79fa os-host" = ""
+"wz-capi-c:events::tests:::105a79fa peer" = ""
+
 # A peer on the cooperative engine answers the Scouts of its scouting group (`peer-scouting`,
 # which turns the engine's `scout-answer` on): a client's lookup opens to it.
 "wz-capi-c:files::groups::a_client_finds_a_peer_that_answers_its_scouting_group:880f4577" = "wz-capi-c|hook|files::groups::a_client_finds_a_peer_that_answers_its_scouting_group|"
@@ -374,6 +380,12 @@
 "wz-capi-c:files::links::the_scheme_door_lists_what_the_sessions_links_open:aac8f767 os-host" = ""
 "wz-capi-c:files::links::the_scheme_door_lists_what_the_sessions_links_open:aac8f767 peer" = ""
 "wz-capi-c:files::links::the_scheme_door_lists_what_the_sessions_links_open:aac8f767 transport_unixpipe" = ""
+
+# The same build refuses a listener's access control through its C surface.
+"wz-capi-c:files::listener_auth:::105a79fa" = "wz-capi-c|hook|files::listener_auth::|"
+"wz-capi-c:files::listener_auth:::105a79fa -default" = ""
+"wz-capi-c:files::listener_auth:::105a79fa os-host" = ""
+"wz-capi-c:files::listener_auth:::105a79fa peer" = ""
 
 # Its `unixpipe/` links on that engine (`transport_unixpipe`): a put across a FIFO pair and the
 # request FIFO's mode. No other leg builds it so. The filter is their module; the scheme door's
@@ -444,36 +456,13 @@
 "wz-capi-c:serial:::203f4b11 peer" = ""
 "wz-capi-c:serial:::203f4b11 transport_serial" = ""
 
-# The zenoh-c ABI on the cooperative engine built without `transport_compression`: a peer told to
-# join a group whose batches are compressed is refused by the key before it joins.
-"wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key|"
-"wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa peer" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control|"
-"wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a peer" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links|"
-"wz-capi-c:session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links:abcec67a -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links:abcec67a os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links:abcec67a peer" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity|"
-"wz-capi-c:session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity:abcec67a -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity:abcec67a os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity:abcec67a peer" = ""
-
-# A build of that engine without `transport_quic` refuses a `quic/` endpoint by its text.
-"wz-capi-c:session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint|"
-"wz-capi-c:session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint:abcec67a -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint:abcec67a os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint:abcec67a peer" = ""
-
-# A build of that engine without `transport_vsock` refuses a `vsock/` endpoint by its scheme.
-"wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint|"
-"wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a peer" = ""
+# The zenoh-c ABI on the cooperative engine with a client and a peer alone: each part this build
+# leaves out (a transport, an authentication, compression, more links, timestamps) is refused by
+# the key or the endpoint that asks for it. The longer filters below are of other feature lists.
+"wz-capi-c:session::coop_engine::tests:::105a79fa" = "wz-capi-c|hook|session::coop_engine::tests::|"
+"wz-capi-c:session::coop_engine::tests:::105a79fa -default" = ""
+"wz-capi-c:session::coop_engine::tests:::105a79fa os-host" = ""
+"wz-capi-c:session::coop_engine::tests:::105a79fa peer" = ""
 
 # The library on the cooperative engine (`os-host`, without the tokio default): its lib test
 # build, which no other leg compiles, so a door whose engine calls moved to another port trait
@@ -1936,6 +1925,17 @@
 "wz-capi-coop:tests::app_step:::b145e275" = "wz-capi-coop|hook|tests::app_step::|"
 "wz-capi-coop:tests::app_step:::b145e275 app-transport-lend" = ""
 "wz-capi-coop:tests::app_step:::b145e275 listen" = ""
+
+# The same steps where one thread runs the sessions and a queryable answers: a reply or a query's end
+# made from inside the program's own transport's send, on the locks of a build of one thread.
+"wz-capi-coop:tests::app_step:::ff695d0c" = "wz-capi-coop|hook|tests::app_step::|"
+"wz-capi-coop:tests::app_step:::ff695d0c -default" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c app-transport" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c listen" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c push" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c query" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c queryable" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c std" = ""
 
 # What a session lays out, and when a link takes its memory, where its links take their buffers of
 # their pipeline (`link-pipeline`) and one thread steps it: `tests::arena` and `tests::arena_supply`.

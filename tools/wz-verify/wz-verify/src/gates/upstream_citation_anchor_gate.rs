@@ -2012,7 +2012,8 @@ pub fn tallies(files: &[Cited], own_dirs: &HashSet<String>) -> Tallies {
     rust_tallies(&owned(files), own_dirs)
 }
 
-/// The files of which `of` counts any.
+/// The files of which `of` counts any. A citation is as unanchored in the file its text moves to, so
+/// the counts held by these are summed.
 fn held(files: &[(String, Own)], of: impl Fn(&Own) -> usize) -> BTreeMap<String, usize> {
     let counted = files.iter().map(|(rel, own)| (rel.clone(), of(own)));
     counted.filter(|(_, n)| *n > 0).collect()
@@ -2023,6 +2024,8 @@ fn form_tallies(files: &[(String, Own)], from: usize, to: usize) -> Tallies {
     let of = |at: usize| Tally {
         held: held(files, |own| own.forms[at]),
         repair: REWRITE.to_string(),
+        summed: true,
+        ..Tally::default()
     };
     (from..to)
         .map(|at| (FORMS[at].to_string(), of(at)))
@@ -2053,7 +2056,13 @@ fn rust_tallies(files: &[(String, Own)], own_dirs: &HashSet<String>) -> Tallies 
              citation that exposes a token and the token are usually in different files; rooting \
              them can expose the next segment, so repeat until no new one appears"
         );
-        out.insert(format!("root-less `{seg}`"), Tally { held, repair });
+        let tally = Tally {
+            held,
+            repair,
+            summed: true,
+            ..Tally::default()
+        };
+        out.insert(format!("root-less `{seg}`"), tally);
     }
     out
 }
@@ -2078,6 +2087,8 @@ fn tree_tallies(
     let foreign = Tally {
         held: held(files, foreign),
         repair: REWRITE.to_string(),
+        summed: true,
+        ..Tally::default()
     };
     out.insert("foreign basename line-form".to_string(), foreign);
     out
