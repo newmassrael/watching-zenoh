@@ -19,6 +19,9 @@
 //! [`analyze`] as `&[u8]`, and the binary's own job -- read two paths, print,
 //! choose an exit code -- has nothing left in it to get wrong.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use wz_capture::report::CaptureReport;
 use wz_capture::{CaptureError, Dissection};
 use wz_tls_record::keylog::KeyLog;

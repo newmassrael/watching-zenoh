@@ -41,6 +41,7 @@ wz-conformance-suite = { path = "../wz-conformance-suite" }
 [dev-dependencies]
 # The one wait of a test whose subject is the host, and an address that refuses a dial.
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The tests that run a test case and reach nothing of the host, and those whose subject is the host
 # itself, each as one executable named after the crate: a run of several packages prints a test by

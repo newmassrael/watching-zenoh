@@ -3912,6 +3912,10 @@ layer_c0_test_discipline() {
     # 1n): here the verdict is this tree's alone.
     _runci_leg host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --selftest
     _runci_leg host_test_rule_gate --after host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --check
+    # A panic on a thread that is no test's ends the test process (crates/wz-test-panics), which holds
+    # only of a binary whose root links the hook: each target cargo runs tests of names it.
+    _runci_leg test_panic_hook_gate.selftest -- bash scripts/wz-verify.sh test_panic_hook_gate --selftest
+    _runci_leg test_panic_hook_gate --after test_panic_hook_gate.selftest -- bash scripts/wz-verify.sh test_panic_hook_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.

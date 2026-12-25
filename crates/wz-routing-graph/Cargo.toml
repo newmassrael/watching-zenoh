@@ -61,5 +61,8 @@ sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", def
 # only where a build turns on `wz-session-core/log`, and nothing elsewhere.
 wz-session-core = { path = "../wz-session-core", default-features = false }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

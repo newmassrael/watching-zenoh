@@ -7,6 +7,8 @@
 //! which refuses every allocation of a thread that asks, which is why the file is an executable
 //! of its own.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ffi::CStr;

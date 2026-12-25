@@ -40,5 +40,8 @@ path = "src/lib.rs"
 # The `SpiTransfer` seam. No other wz crate.
 wz-runtime-core = { path = "../wz-runtime-core" }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

@@ -6,6 +6,8 @@
 //! session's own or a peer's, a key no row names does not, and an undeclared attach drives it no
 //! more.
 
+use wz_test_panics as _;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 

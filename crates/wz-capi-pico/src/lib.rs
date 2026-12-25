@@ -96,6 +96,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 /// What `std`'s prelude gave every module and `alloc` does not: brought in by the modules that

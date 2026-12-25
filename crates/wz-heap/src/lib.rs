@@ -23,6 +23,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(feature = "heap")]
 extern crate alloc;
 #[cfg(any(test, feature = "test-doors"))]
