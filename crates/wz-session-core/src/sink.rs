@@ -62,10 +62,10 @@ pub struct SampleRef<'a> {
     pub held: Option<&'a crate::key_arena::KeyRef>,
     /// Payload bytes. Empty for a Del sample.
     pub payload: &'a [u8],
-    /// The head of the receive buffer `payload` lies in, when it lies in one a holder that keeps
-    /// the payload may take a share of rather than copy it; `None` for every other payload. One
-    /// of no bytes may name the buffer its record lies in, which its keeper has nothing to keep of.
-    pub payload_cell: Option<crate::byte_cells::PayloadCell>,
+    /// Where the receive buffer `payload` lies in is found, when it lies in one a holder that keeps
+    /// the payload may take a share of rather than copy it; `None` for every other payload. One of
+    /// no bytes may name one as well, of which its keeper has nothing to keep.
+    pub payload_cell: Option<crate::byte_cells::PayloadCell<'a>>,
     /// Put vs Del discriminant.
     pub kind: SampleKind,
     /// Link-layer reliability classification of the carrying frame.

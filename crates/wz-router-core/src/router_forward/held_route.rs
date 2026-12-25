@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A client leg's route that holds its faces, and the one message it may send through them.
+//! What a client leg's route sends to its faces, and what a face keeps of the routes of its aliases.
 //!
-//! A route named its faces by id and every delivery found each in the version's face table, a
-//! walk of the persistent map that cost a delivery 7 to 15 times what reading held state does
+//! A route names its faces by their seats ([`FaceSeat`]), so that a delivery finds none of them by id
+//! in the version's face table, a walk that cost it 7 to 15 times what reading a face does
 //! (`docs/router-table-snapshots.md`, section 6.9). Upstream's route holds each face's state
 //! (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub(crate) dst_face: Arc<FaceState>,`).
-//! A route outlives the version it was computed from, so what it holds of a face must not change
-//! while the face is up, and what can change must not be read through it. [`HeldFace`] holds the
-//! face's id, tier, routing zid and runtime, all fixed from `register` to `deregister`, which
-//! closes the runtime ([`FaceRuntime::close`]); a send through a closed runtime is skipped.
+//! What lies in a seat is what the face is at run time ([`FaceRuntime`]): its id, tier and routing
+//! zid, fixed while it is up, and what every version of the tables writes alike.
 //!
 //! The one fact of a face a send could read that changes while it is up is its aliases
 //! (`RouterFaceState::keyexpr_table`, moved by the face's own alias declarations). A send reads
 //! them only to resolve the message's key, for the egress interceptors and their verdict cache. A
-//! held route sends only a [`LiteralPush`], whose key is a literal by construction, so its key is
+//! route's send is only of a [`LiteralPush`], whose key is a literal by construction, so its key is
 //! read off the message and no alias table is asked ([`HeldFaceContext`]), or the bytes of one
 //! ([`SharedCarrier`]).
 
@@ -27,44 +25,10 @@ use std::sync::Weak;
 
 #[cfg(feature = "shared-key-ids")]
 use super::face_key_form::{HeadFor, NamedHead};
-use super::face_runtime::{FaceRuntime, SendFace};
+use super::face_runtime::FaceRuntime;
 use super::*;
 use wz_session_core::encoded_push::{EncodedPush, RelayPush, SplicedPush};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
-
-/// One face of a client leg's route: what the router holds of it that is fixed while it is up.
-#[derive(Clone)]
-pub(super) struct HeldFace<F: FaceIo, L: RouterEngine> {
-    pub(super) id: FaceId,
-    pub(super) tier: Region,
-    peer_zid: Option<Zid>,
-    runtime: Arc<FaceRuntime<F, L>>,
-}
-
-impl<F: FaceIo, L: RouterEngine> HeldFace<F, L> {
-    /// Face `id` as `state` holds it in the version a route is computed from.
-    pub(super) fn of(id: FaceId, state: &RouterFaceState<F, L>) -> Self {
-        Self {
-            id,
-            tier: state.tier,
-            peer_zid: state.peer_zid,
-            runtime: Arc::clone(&state.runtime),
-        }
-    }
-
-    /// What a send to the face reads of it.
-    pub(super) fn send_face(&self) -> SendFace<'_, F, L> {
-        SendFace {
-            runtime: &self.runtime,
-            peer_zid: self.peer_zid,
-        }
-    }
-
-    /// Whether the face has left the tables since the route was computed.
-    pub(super) fn is_closed(&self) -> bool {
-        self.runtime.is_closed()
-    }
-}
 
 /// The key of `push` when its key expression is a literal: id 0, the key in its suffix. Read
 /// without any alias table, which a literal needs none of.
@@ -296,11 +260,11 @@ impl<'a> SharedCarrier<'a> {
 /// while the leg is kept.
 ///
 /// Only the face's own thread routes its Puts, so the lock is not contended.
-pub(super) struct AliasRoutes<F: FaceIo, L: RouterEngine> {
-    legs: L::Lock<hashbrown::HashMap<u64, Vec<AliasLeg<F, L>>>>,
+pub(super) struct AliasRoutes<L: RouterEngine> {
+    legs: L::Lock<hashbrown::HashMap<u64, Vec<AliasLeg<L>>>>,
 }
 
-impl<F: FaceIo, L: RouterEngine> Default for AliasRoutes<F, L> {
+impl<L: RouterEngine> Default for AliasRoutes<L> {
     fn default() -> Self {
         Self {
             legs: L::mutex(hashbrown::HashMap::default()),
@@ -309,20 +273,20 @@ impl<F: FaceIo, L: RouterEngine> Default for AliasRoutes<F, L> {
 }
 
 /// The leg of one client region kept for an alias ([`AliasRoutes`]).
-struct AliasLeg<F: FaceIo, L: RouterEngine> {
+struct AliasLeg<L: RouterEngine> {
     region: Region,
-    memo: Weak<HeldClientRoutes<F, L>>,
-    route: Arc<[HeldFace<F, L>]>,
+    memo: Weak<HeldClientRoutes<L>>,
+    route: Arc<[FaceSeat]>,
 }
 
-impl<F: FaceIo, L: RouterEngine> AliasRoutes<F, L> {
+impl<L: RouterEngine> AliasRoutes<L> {
     /// The leg of `region` kept for the alias `id`, when it was read from `memo`.
     pub(super) fn get(
         &self,
         id: u64,
         region: Region,
-        memo: &Arc<HeldClientRoutes<F, L>>,
-    ) -> Option<Arc<[HeldFace<F, L>]>> {
+        memo: &Arc<HeldClientRoutes<L>>,
+    ) -> Option<Arc<[FaceSeat]>> {
         L::with(&self.legs, |legs| {
             legs.get(&id)?
                 .iter()
@@ -339,8 +303,8 @@ impl<F: FaceIo, L: RouterEngine> AliasRoutes<F, L> {
         &self,
         id: u64,
         region: Region,
-        memo: &Arc<HeldClientRoutes<F, L>>,
-        route: &Arc<[HeldFace<F, L>]>,
+        memo: &Arc<HeldClientRoutes<L>>,
+        route: &Arc<[FaceSeat]>,
     ) {
         let leg = AliasLeg {
             region,
@@ -357,17 +321,17 @@ impl<F: FaceIo, L: RouterEngine> AliasRoutes<F, L> {
     }
 }
 
-/// The egress interceptors' view of a face reached through a held route: its fixed facts, and the
-/// key of the message read off the message itself, which a held route only sends as a literal.
+/// The egress interceptors' view of a face reached through a route: what it is at run time, and the
+/// key of the message read off the message itself, which a route's send is only of as a literal.
 pub(super) struct HeldFaceContext<'a, F: FaceIo, L: RouterEngine> {
-    face: SendFace<'a, F, L>,
+    face: &'a FaceRuntime<F, L>,
     /// The router's clock, read only when an interceptor times the message.
     clock: &'a (dyn Fn() -> u64 + Send + Sync),
 }
 
 impl<'a, F: FaceIo, L: RouterEngine> HeldFaceContext<'a, F, L> {
     pub(super) fn new(
-        face: SendFace<'a, F, L>,
+        face: &'a FaceRuntime<F, L>,
         clock: &'a (dyn Fn() -> u64 + Send + Sync),
     ) -> Self {
         Self { face, clock }
@@ -380,15 +344,15 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for HeldFaceContext<'_, F, L
     }
 
     fn with_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
-        self.face.runtime.actions.with_link_subject(read);
+        self.face.actions.with_link_subject(read);
     }
 
     fn username(&self) -> Option<String> {
-        peer_acl_username(&self.face.runtime.actions)
+        peer_acl_username(&self.face.actions)
     }
 
     /// A literal Push's key, and `None` for anything else, which a governed kind is denied on: no
-    /// alias table is read, because none of this face's aliases can name what a held route sends.
+    /// alias table is read, because none of this face's aliases can name what a route sends.
     fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String> {
         use wz_session_core::judged::{JudgedKey, JudgedKind};
         match (facts.kind(), facts.key()) {
@@ -435,15 +399,21 @@ mod tests {
     #[test]
     fn the_held_context_reads_a_literal_key_and_no_alias() {
         let (actions, _sink) = super::super::test_session::recording_actions();
-        let runtime = FaceRuntime::<_, TestLocks>::new(TestFace::new(actions));
         let peer = Zid::from_slice(&[7, 7, 7, 7]);
-        let context = HeldFaceContext::new(
-            SendFace {
-                runtime: &runtime,
-                peer_zid: Some(peer),
+        actions.fact_remote_peer_zid(|s| {
+            *s = wz_session_core::session_zid::SessionZid::new(peer.as_slice()).ok();
+        });
+        let marks = crate::face_marks::MarkRun::new(1, <TestLocks as RouterEngine>::wake_new);
+        let face = FaceRuntime::<_, TestLocks>::new(
+            super::super::face_table::FacePlace {
+                id: FaceId(0),
+                row: crate::rows::Rows::<()>::new().next_place(),
             },
-            &|| 0u64,
+            Region::Local,
+            TestFace::new(actions),
+            marks.of(0),
         );
+        let context = HeldFaceContext::new(&face, &|| 0u64);
         let message = |push: PushOwned| NetworkMessage::Push(Box::new(push));
         let literal = message(build_push_literal("demo/a", b"x").expect("build literal push"));
         let aliased = message(build_push_aliased(5, None, b"x").expect("build aliased push"));
@@ -484,11 +454,11 @@ mod tests {
     /// before. Turned red by a leg served from another memo, region or alias.
     #[test]
     fn an_alias_leg_is_served_only_with_the_memo_it_was_read_from() {
-        let routes = AliasRoutes::<_, TestLocks>::default();
+        let routes = AliasRoutes::<TestLocks>::default();
         let memo = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
         let other = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
-        let first: Arc<[HeldFace<TestFace, TestLocks>]> = Arc::from([]);
-        let second: Arc<[HeldFace<TestFace, TestLocks>]> = Arc::from([]);
+        let first: Arc<[FaceSeat]> = Arc::from([]);
+        let second: Arc<[FaceSeat]> = Arc::from([]);
         assert!(
             routes.get(5, Region::Local, &memo).is_none(),
             "nothing kept"

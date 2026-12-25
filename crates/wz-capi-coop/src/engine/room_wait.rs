@@ -317,6 +317,10 @@ impl SendWait {
     /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
+        // Most messages fail on no link, and nothing below is of one of them.
+        if outcome.is_ok() {
+            return outcome;
+        }
         if self.took.get() && of_a_link(&outcome) {
             return Ok(0);
         }

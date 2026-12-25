@@ -2662,6 +2662,40 @@ pub enum UnsentShared {
     Unshareable,
 }
 
+/// What a message its link had no room for, and which is not its sender's again, is answered on the
+/// conduit `($reliability, $priority)` of `$route`: a congestion drop, refused as another sender's
+/// lane where that is what it met (`$lane_held`), told as no room where a group's
+/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. One answered as
+/// sent is `$messages` lost. The body of the send's own arm, written once for it and for a send held
+/// back, and not a function: one inlined there grows the send of every build that holds none back.
+#[cfg(wz_data_send)]
+macro_rules! answer_no_room {
+    (
+        $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
+        lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
+        messages: $messages:expr $(,)?
+    ) => {{
+        #[cfg(feature = "transport-stats")]
+        Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
+        #[cfg(feature = "alloc")]
+        if $lane_held {
+            return Err(SendWireError::HeldConduit);
+        }
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        if $of_group {
+            return Ok(Dispatched::NoRoom);
+        }
+        if !$droppable && $actions.settle_blocking_expiry() == TxExpiry::Kept {
+            return Err($actions.kept_expiry());
+        }
+        // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
+        // above holds no message the session accepted.
+        #[cfg(feature = "link-loss-count")]
+        Self::count_lost($actions, $messages, &$route, $reliability, $priority);
+        Ok(Dispatched::Sent)
+    }};
+}
+
 /// How a pass through [`SessionLinkActions::dispatch_network_message_at`] ended, when it did not
 /// fail: the message left, or (only on `DispatchStage::Probe`) its conduit had no room for it, or
 /// it is a chain of fragments, and nothing was sent, counted or closed.
@@ -3091,6 +3125,32 @@ pub struct KeptPut<'a, B = ()> {
     parts: KeptParts<'a>,
 }
 
+/// The key a kept Put is on, for a link that reads it: one that judges the Put by its egress gate or
+/// counts it by its key. Nothing where the build has no such link, and then nothing names it.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Clone, Copy)]
+pub struct KeptKey<'a> {
+    #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+    key: crate::named_key::NamedKey<'a>,
+    _lent: core::marker::PhantomData<&'a str>,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl<'a> KeptKey<'a> {
+    /// The key `named` answers, asked only in a build whose links read it; `None` where it then
+    /// answers none.
+    #[inline(always)]
+    pub fn of(named: impl FnOnce() -> Option<crate::named_key::NamedKey<'a>>) -> Option<Self> {
+        #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
+        let _ = named;
+        Some(Self {
+            #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+            key: named()?,
+            _lent: core::marker::PhantomData,
+        })
+    }
+}
+
 /// What a kept Put is made of ([`KeptPut::parts`]).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
@@ -3186,7 +3246,7 @@ impl<'a, B> KeptPut<'a, B> {
     // would be a body of its own beside each of them.
     #[inline(always)]
     pub fn of(
-        key: crate::named_key::NamedKey<'a>,
+        key: KeptKey<'a>,
         put: &'a HeadPut<'a>,
         whole: &'a Option<HeadWrite<'a>>,
         send: SendAs,
@@ -3217,7 +3277,7 @@ impl<'a, B> KeptPut<'a, B> {
             express: send.express,
             #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
             parts: KeptParts {
-                key,
+                key: key.key,
                 put,
                 body: whole.as_ref().map(|whole| whole.body),
             },
@@ -5141,11 +5201,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = self.link.tx.with_ends(&mut visit);
     }
 
-    /// The frames the session handed its link `at` that the link did not write
-    /// ([`crate::transport_tx::LinkTx::lost_frames`]), the links taken in the order
-    /// [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// `read` on the transmit half of the session's link `at`, the links taken in the order
+    /// [`Self::visit_link_ends`] walks them; `None`, `read` not called, past the last.
     #[cfg(feature = "link-loss-count")]
-    pub fn link_lost_frames_at(&self, at: usize) -> Option<u64> {
+    pub fn with_link_tx_at<U>(
+        &self,
+        at: usize,
+        read: impl FnOnce(&crate::transport_tx::LinkTx<R>) -> U,
+    ) -> Option<U> {
         #[cfg(feature = "transport-multilink")]
         {
             let links = self
@@ -5153,48 +5216,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !links.is_empty() {
-                return links.get(at).map(|link| link.tx.lost_frames());
+                return links.get(at).map(|link| read(&link.tx));
             }
         }
-        (at == 0).then(|| self.link.tx.lost_frames())
+        (at == 0).then(|| read(&self.link.tx))
+    }
+
+    /// The frames the session handed its link `at` that the link did not write
+    /// ([`crate::transport_tx::LinkTx::lost_frames`]), as [`Self::with_link_tx_at`] finds it.
+    #[cfg(feature = "link-loss-count")]
+    pub fn link_lost_frames_at(&self, at: usize) -> Option<u64> {
+        self.with_link_tx_at(at, |tx| tx.lost_frames())
     }
 
     /// The messages the session accepted for its link `at` that did not reach the wire in that
-    /// link's current life ([`crate::transport_tx::LinkTx::messages_lost_this_life`]), the links
-    /// taken in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// link's current life ([`crate::transport_tx::LinkTx::messages_lost_this_life`]), as
+    /// [`Self::with_link_tx_at`] finds it.
     #[cfg(feature = "link-loss-count")]
     pub fn link_messages_lost_at(&self, at: usize) -> Option<u64> {
-        #[cfg(feature = "transport-multilink")]
-        {
-            let links = self
-                .links
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !links.is_empty() {
-                return links.get(at).map(|link| link.tx.messages_lost_this_life());
-            }
-        }
-        (at == 0).then(|| self.link.tx.messages_lost_this_life())
+        self.with_link_tx_at(at, |tx| tx.messages_lost_this_life())
     }
 
     /// The data messages the session's link `at` lost after a frame took them, in that link's
-    /// current life ([`crate::transport_tx::LinkTx::framed_data_lost_this_life`]), the links taken
-    /// in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// current life ([`crate::transport_tx::LinkTx::framed_data_lost_this_life`]), as
+    /// [`Self::with_link_tx_at`] finds it.
     #[cfg(feature = "link-loss-detail")]
     pub fn link_framed_data_lost_at(&self, at: usize) -> Option<u64> {
-        #[cfg(feature = "transport-multilink")]
-        {
-            let links = self
-                .links
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !links.is_empty() {
-                return links
-                    .get(at)
-                    .map(|link| link.tx.framed_data_lost_this_life());
-            }
-        }
-        (at == 0).then(|| self.link.tx.framed_data_lost_this_life())
+        self.with_link_tx_at(at, |tx| tx.framed_data_lost_this_life())
     }
 
     /// `resource-snapshot` — what this session's receive path has counted: the
@@ -11698,9 +11746,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
         let _ = own;
-        // Nothing of a lend-only build reads it: every frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let crate::transport_tx::SizeHint = worst_case_payload;
         let Conduit {
             priority, reliable, ..
         } = conduit;
@@ -11813,12 +11858,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // (`TxRoute::push`): the gate is all a send asks here.
         let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         #[cfg(not(feature = "codec-linkstate"))]
-        let (open, stands_back) = (self.sends_open(), false);
-        // One held back behind the owner's list is answered below as one with no room.
+        let open = self.sends_open();
+        // The word that says whether a close was ordered says whether the sends are held back too,
+        // so where it says neither nothing more is asked of a hold, here or below.
         #[cfg(feature = "codec-linkstate")]
-        let (open, stands_back) = {
-            let (open, held) = self.sends_open_or_held();
-            (open, held && !reserved && !self.goes_on_with_a_chain())
+        let open = if self.core.out_of_band.congestion_close_ordered.is_clear() {
+            self.session_send_available()
+        } else {
+            let open = self.sends_open();
+            if open && self.sends_held() && !reserved && !self.goes_on_with_a_chain() {
+                // The senders the arm below for no room hands their message back to.
+                #[cfg(feature = "alloc")]
+                let again = stage == DispatchStage::Probe;
+                #[cfg(wz_chain_to_end)]
+                let again = again || to_end.is_some();
+                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                let again = again || group == Some(false);
+                #[cfg(not(feature = "alloc"))]
+                let again = false;
+                return self.answer_held_back(
+                    stage,
+                    message,
+                    priority,
+                    again,
+                    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                    of_group,
+                    droppable,
+                );
+            }
+            open
         };
         if !open {
             // R2825 — no link can take it: upstream's `no-link` drop.
@@ -12122,10 +12190,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ..route
         };
         let push = || {
+            let mut deadline = deadline;
             route.push(
                 take,
                 crate::transport_tx::PushOn {
                     priority,
+                    class: crate::transport_tx::FrameClass::of(wire_reliability),
                     held,
                     reserved,
                     #[cfg(not(feature = "transport-qos"))]
@@ -12137,20 +12207,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     #[cfg(feature = "transport-lowlatency")]
                     lean,
                 },
-                &mut crate::transport_tx::FrameEmit {
-                    class: crate::transport_tx::FrameClass::of(wire_reliability),
-                    deadline,
-                    #[cfg(not(feature = "tx-lend-only"))]
-                    worst_case_payload,
-                },
+                worst_case_payload,
+                &mut deadline,
                 encode_body,
             )
         };
-        let pushed = if stands_back {
-            Pushed::Written(Ok(PushOutcome::Congested))
-        } else {
-            push()
-        };
+        let pushed = push();
         #[cfg(feature = "alloc")]
         let held_dropped = matches!(pushed, Pushed::NotTaken);
         #[cfg(feature = "alloc")]
@@ -12220,24 +12282,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if group == Some(false) {
                     return Ok(Dispatched::NoRoom);
                 }
-                #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
-                #[cfg(feature = "alloc")]
-                if held_dropped {
-                    return Err(SendWireError::HeldConduit);
-                }
-                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                if of_group {
-                    return Ok(Dispatched::NoRoom);
-                }
-                if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
-                    return Err(self.kept_expiry());
-                }
-                // Answered as sent and on no wire: lost on the link it was for. A sender told of
-                // its drop above holds no message the session accepted.
-                #[cfg(feature = "link-loss-count")]
-                self.count_lost(messages, &route, wire_reliability, priority);
-                Ok(Dispatched::Sent)
+                answer_no_room!(
+                    self,
+                    route,
+                    wire_reliability,
+                    priority,
+                    _count,
+                    lane_held: held_dropped,
+                    of_group: of_group,
+                    droppable: droppable,
+                    messages: messages,
+                )
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
             // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
@@ -17222,13 +17277,66 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.core.out_of_band.congestion_close_ordered.read().held
     }
 
-    /// Whether a data send goes out now ([`Self::sends_open`]) and whether it is held back
-    /// ([`Self::hold_sends`]), read as one word.
+    /// What a message of a session that holds its sends back ([`Self::hold_sends`]) is answered:
+    /// a block-first one is scheduled as ever, whose push meets the hold itself, and any other is
+    /// one its link has no room for, its sender's `again` where it asked once or came back for the
+    /// rest of what it sends. `priority` is its conduit's.
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
-    #[inline(always)]
-    fn sends_open_or_held(&self) -> (bool, bool) {
-        let order = self.core.out_of_band.congestion_close_ordered.read();
-        (!order.raised && self.session_send_available(), order.held)
+    #[cold]
+    #[inline(never)]
+    fn answer_held_back(
+        &self,
+        stage: DispatchStage,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        priority: Priority,
+        again: bool,
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))] of_group: bool,
+        droppable: bool,
+    ) -> Result<Dispatched, SendWireError> {
+        #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
+        let _ = stage;
+        let conduit = message.outbound.conduit;
+        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+        {
+            let qos = message.outbound.qos;
+            let block_first = qos.congestion() == crate::qos::CongestionControl::BlockFirst;
+            #[cfg(feature = "transport-lowlatency")]
+            let block_first = block_first && !self.is_lowlatency();
+            if stage == DispatchStage::Fresh
+                && block_first
+                && self.schedule_block_first(
+                    conduit.priority,
+                    Conduit::new(priority, conduit.reliable),
+                    qos,
+                    message.outbound.size,
+                    message.count,
+                    message.body,
+                )?
+            {
+                return Ok(Dispatched::Sent);
+            }
+        }
+        if again {
+            return Ok(Dispatched::NoRoom);
+        }
+        // What the send's own body counts lost of it.
+        #[cfg(all(feature = "link-loss-count", wz_key_beside))]
+        let messages = if message.pair { 2 } else { 1 };
+        #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
+        let messages = 1;
+        let _route = self.route();
+        let _reliability = crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
+        answer_no_room!(
+            self,
+            _route,
+            _reliability,
+            priority,
+            message.count,
+            lane_held: false,
+            of_group: of_group,
+            droppable: droppable,
+            messages: messages,
+        )
     }
 
     /// Whether the message sent now goes on with a chain a send place keeps for its sender
