@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-26.
 
-Diet TS. The cells it is for: a token's state read by a program whose session has one peer, on many
+Diet TKS. The cells it is for: a token's state read by a program whose session has one peer, on many
 threads and on one, for a token on a plain key and for one on a declared key.
 
 ## 1. What a read costs, body by body
@@ -24,7 +24,7 @@ one runs, so about 20 fewer.
 The conditional branches of a read were 89, and are reckoned at about 30. The mispredictions move with
 where the linker places the code, so a read is judged by its branches and by twenty link orders.
 
-## 2. TS-1
+## 2. TKS-1
 
 A word names a row by its table, its whole generation and its place. A slot holds the row, and past it
 the faces the row is told to. So one look at the slot answers the id, the links and the told set
