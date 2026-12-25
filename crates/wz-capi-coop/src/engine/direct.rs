@@ -14610,6 +14610,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if face.words.owes.word().link_over() {
             self.takes.before_ended_look();
         }
+        #[cfg(all(test, feature = "std", wz_joins_apart, wz_face_places))]
+        if self.takes.before_join.is_set()
+            && face.site.facts().joins()
+            && !face.joined()
+            && self
+                .live()
+                .is_some_and(|held| !Self::link_up(&held.0, face))
+        {
+            if let Some(hook) = self.takes.before_join.take() {
+                hook(face.at());
+            }
+        }
         // The row's send place holds the link of a group's join: taken before the session's lock,
         // as every send on the row takes them, and waited for, since a group's look is made only
         // where its join changes. The session's lock keeps it where no send waits for a place.
@@ -15010,8 +15022,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the session's record of `face` holds its link up (`LinkPhase::Up`), read under the
-    /// session's lock `core`: what the engine's router holds a face's link by.
-    #[cfg(feature = "router")]
+    /// session's lock `core`: what the engine's router holds a face's link by, and what says a link
+    /// established may yet join another face.
+    #[cfg(any(feature = "router", wz_joins_apart))]
     pub(super) fn link_up(core: &EngineState<L, C, Abi>, face: &DirectFace<L, C, Abi>) -> bool {
         core.faces
             .face(face.at())
