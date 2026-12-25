@@ -30,9 +30,10 @@ change one entry apart: of two that change different parts both hold, and of two
 the second finds its text gone and is refused, where a whole new reason would have written over the
 first without a word. The line ends around a text are not part of it.
 
-It is a file of its own, beside a round's descriptor and never in it: `land.sh` takes a round no open
-item holds out of a branch when it writes another, and a lane's edits must stay. An edit file is taken
-out only when main has held its path, since the filing deletes what it applies.
+It is a file of its own, beside a round's descriptor and never in it: a round no open item holds is left
+out of the filing by the next one `land.sh` writes on its branch (`leaves`, `round_descriptor.py`), and a
+lane's edits must stay. An edit file is left out only when main has held its path, since the filing
+deletes what it applies.
 
 The reasons are read as the filing will leave them by `reason_citation_gate.py` (`pending`), so a
 change that deletes a line and the entry's citation of it is one commit.
@@ -56,6 +57,8 @@ from wz_config import read_decl_toml  # noqa: E402
 FOLDER = "docs/rounds/pending/"
 SUFFIX = ".inventory.toml"
 SET, ADD = "inventory_set", "inventory_add"
+#: The key under which a round's descriptor names files beside it that the filing takes out and does not file.
+LEAVES = "leaves"
 #: The keys of each table: those it must have, and those it may.
 KEYS = {
     SET: (("id", "reason_old", "reason_new"), ("status_old", "status_new")),
@@ -95,9 +98,36 @@ def is_edits(path: str) -> bool:
     return path.startswith(FOLDER) and path.endswith(SUFFIX)
 
 
+def leaves(text: str) -> list[str]:
+    """The files beside it a round's descriptor names under `LEAVES`; none of one that does not read, which the
+    filing refuses for that."""
+    try:
+        named = read_decl_toml(text).get(LEAVES)
+    except ValueError:
+        return []
+    return [name for name in named if isinstance(name, str)] if isinstance(named, list) else []
+
+
+def left_out(paths: list[Path]) -> dict[Path, Path]:
+    """Those of the files of a landing that a round's descriptor among them leaves out, each with that descriptor."""
+    by: dict[Path, Path] = {}
+    for path in paths:
+        if path.name.endswith(SUFFIX):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        for name in leaves(text):
+            by.setdefault(path.parent / name, path)
+    return {path: by[path] for path in paths if path in by}
+
+
 def pending(root: Path) -> list[Path]:
-    """The edit files of a tree, in the order the filing takes them."""
-    return sorted((root / FOLDER).glob(f"*{SUFFIX}"), key=lambda path: path.name.encode())
+    """The edit files of a tree the filing applies, in the order it takes them."""
+    files = sorted((root / FOLDER).glob("*.toml"), key=lambda path: path.name.encode())
+    out = left_out(files)
+    return [path for path in files if path.name.endswith(SUFFIX) and path not in out]
 
 
 def _refusal(kind: str, given: dict) -> tuple[str, str] | None:
@@ -333,6 +363,14 @@ def arms(root: Path, arm: Callable[[str, bool, object], None]) -> None:
     edits_of(change.format("four", "4"), "y")
     got, said = as_filed(rows, root)
     arm("one the filing would refuse is said where the tree is read", len(said) == 1 and "y.inventory.toml:3" in said[0], said)
+    # Red when edits main applied are applied again where the tree is read, or when a round is one of them.
+    (folder / "x.toml").write_text('impact = ["a"]\nleaves = ["y.inventory.toml", "w.toml"]\n', encoding="utf-8")
+    got, said = as_filed(rows, root)
+    arm("one a round's descriptor leaves out is not applied", not said and got[0]["reason"] == "OPEN: one, 2 and one.",
+        (got, said))
+    (folder / "x.toml").write_text("leaves = [\n", encoding="utf-8")
+    got, said = as_filed(rows, root)
+    arm("CONTROL: one a descriptor that does not read would leave out is", len(said) == 1, said)
     for path in pending(root):
         path.unlink()
     arm("CONTROL: with none the rows are as they were", as_filed(rows, root) == (rows, []), as_filed(rows, root))

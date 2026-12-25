@@ -2,16 +2,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! What sessions that listen over the program's transport reserve of the host at their open, at
-//! the build's limits: the rows of their links' table and no queue of a link they were not given.
-//! A link's queues are its own once it takes its row, so the address space and, on Windows, the
-//! commit charge an open takes do not grow with the faces and handshakes the limits admit.
+//! the build's limits: the rows of their links' table and the queue of the first link, and none of a
+//! further link. Each of those is given its queue once it takes its row, so the address space and,
+//! on Windows, the commit charge an open takes do not grow with the faces and handshakes the limits
+//! admit.
 //!
 //! [`SESSIONS`] sessions are opened at once, each listening on one endpoint the program answers
 //! up; were each to reserve every admitted link's queues, together they would take more address
 //! space than a 32-bit process has, and their opens would be refused for want of memory. On Linux
 //! the address space the opens added is read from `/proc/self/status` (`VmSize`) and held to
-//! [`OPENS_ADD_AT_MOST`], with the allocator held to one arena ([`one_allocator_arena`]). The form this measures is the one whose tables are laid out at the open
-//! (the release's); a build whose tables take their memory on use reserves no arena and passes
+//! [`OPENS_ADD_AT_MOST`], with the allocator held to one arena ([`one_allocator_arena`]). The form
+//! this measures is the one whose tables are laid out at the open (the release's); a build whose tables take their memory on use reserves no arena and passes
 //! as well. A test binary of its own, of one test, so no other test maps memory while it reads.
 
 #![cfg(all(feature = "app-transport", feature = "peer"))]

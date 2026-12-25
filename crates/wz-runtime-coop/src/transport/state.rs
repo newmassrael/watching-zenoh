@@ -23,7 +23,6 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::link_admission::PlacedAdmission;
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
-use wz_session_core::peer_row::PeerLocked;
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
@@ -51,9 +50,7 @@ use crate::dial::HostWalk;
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
 use crate::faces::PortsFound;
-use crate::faces::{
-    Dial, DialEndpoint, EndpointTexts, FaceId, FacePlaces, LinkSupervisor, PeerLink,
-};
+use crate::faces::{Dial, EndpointTexts, FaceId, FacePlaces, LinkSupervisor, PeerLink};
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::{read_listen_target, DialTarget};
@@ -120,10 +117,10 @@ type LinkHandle<T> =
 /// The session's clock over the transport of `T`.
 type LinkTime<T> = CoopTime<<T as TransportFaces>::Clock>;
 
-/// A connection taken from a port the session listens on: its link, the endpoint the port is
-/// stated for, and the port's row in the list the session listens on.
+/// A connection taken from a port the session listens on: its link, the row of the endpoint the
+/// port is stated for, and the port's row in the list the session listens on.
 #[cfg(feature = "listen")]
-pub type AcceptedOf<T> = (MadeOf<T>, Option<DialEndpoint>, usize);
+pub type AcceptedOf<T> = (MadeOf<T>, Option<usize>, usize);
 
 /// What a face's row keeps of the session of a link over the transport of `T` it places itself
 /// ([`PumpPlace::session`]).
@@ -442,8 +439,9 @@ pub struct OpenedAs<'e> {
     pub face: FaceId,
     /// The role of the link's handshake.
     pub role: SessionRole,
-    /// The endpoint the link was dialled to or taken on, when it was dialled from the session's.
-    pub endpoint: Option<&'e DialEndpoint>,
+    /// The text of the endpoint the link was dialled to or taken on; none for one taken on a port
+    /// that states none.
+    pub endpoint: Option<&'e str>,
     /// The node the link was dialled for, whose zid its InitAck must carry, or the link closes
     /// before its Open, as upstream's dial of a node it found
     /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
@@ -706,12 +704,6 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> Drop for RowLink<B, N, W> {
 }
 
 impl<T: TransportFaces> TransportState<T> {
-    /// The dial role's face, which the session holds for its whole life: the first of the faces,
-    /// placed by the open, so `None` is a session no open made.
-    pub fn dial<'a>(&self, faces: &'a FaceRowsOf<T>) -> Option<&'a PeerLocked<T::Face>> {
-        faces.face(0)
-    }
-
     /// The sink an answer to a query that came in on a group under `generation` goes through,
     /// while the group's session runs. A query that came in on a link is answered over that link,
     /// which the session finds by its own record of the face.
@@ -838,12 +830,8 @@ impl<T: TransportFaces> TransportState<T> {
     /// The key-wire form of a link dialled to or taken on `endpoint`: the one stated for the
     /// endpoint apart from the session's, or the session's (`key-wire-forms`).
     #[cfg(feature = "key-wire-forms")]
-    pub fn key_form_of(
-        &self,
-        endpoint: Option<&DialEndpoint>,
-    ) -> wz_session_core::policy::KeyWireForm {
-        self.key_forms
-            .form_of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
+    pub fn key_form_of(&self, endpoint: Option<&str>) -> wz_session_core::policy::KeyWireForm {
+        self.key_forms.form_of(endpoint)
     }
 
     /// The offer of the link dialled to or taken on `endpoint`: the session's, with the QoS band
@@ -853,11 +841,11 @@ impl<T: TransportFaces> TransportState<T> {
     /// where it offers QoS
     /// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`).
     #[cfg(feature = "session-extqos")]
-    fn offer_of(&self, endpoint: Option<&DialEndpoint>) -> SessionOffer {
+    fn offer_of(&self, endpoint: Option<&str>) -> SessionOffer {
         use wz_session_core::transport_mode::TransportMode;
         let qos_link = match endpoint {
             Some(endpoint) if self.offer.mode == TransportMode::Qos => {
-                let view = wz_session_core::endpoint::read_endpoint(endpoint.text(&self.endpoints));
+                let view = wz_session_core::endpoint::read_endpoint(endpoint);
                 // Every endpoint a link is made on was read by the reader of its text first
                 // (`crate::locator_text`), which refuses one whose values do not read.
                 wz_session_core::extqos::qos_link_from_metadata(view.metadata)
@@ -880,11 +868,11 @@ impl<T: TransportFaces> TransportState<T> {
     #[cfg(feature = "link-settings")]
     pub fn link_settings_of(
         &self,
-        endpoint: Option<&DialEndpoint>,
+        endpoint: Option<&str>,
         node: Option<&crate::faces::NodeZid>,
     ) -> LinkSettings {
         match endpoint {
-            Some(endpoint) => self.link_settings_for(endpoint.text(&self.endpoints), node),
+            Some(endpoint) => self.link_settings_for(endpoint, node),
             None => LinkSettings::default(),
         }
     }
@@ -1416,7 +1404,7 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The next connection that waits on the ports the session listens on: first on the ports
     /// `found` marks, the lowest row first, each asked until it holds none, then from port `*at` on,
-    /// with the endpoint its port is stated for and the port's row in the list the session listens
+    /// with the row of the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
     /// good is let go of, its row left free, and passed. A port whose open, under way

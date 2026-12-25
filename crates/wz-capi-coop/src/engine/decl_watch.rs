@@ -672,7 +672,7 @@ impl Told {
         keyexpr: &str,
         peer: Option<SessionZid>,
     ) -> bool {
-        if keyexpr.len() > caps::MAX_KEYEXPR_BYTES {
+        if keyexpr.len() > self.key.capacity() {
             return false;
         }
         self.key.clear();

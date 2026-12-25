@@ -132,8 +132,12 @@ impl StreamSocket for SteppingSocket {
         self.inner.wait_readable(timeout_ms);
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ZephyrNetError> {
-        self.inner.try_read(buf)
+    fn try_read_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, ZephyrNetError> {
+        self.inner.try_read_by(right, buf)
     }
 
     fn shutdown(&self) {
@@ -174,7 +178,7 @@ impl StreamDial for SteppingDial {
 
 /// Read `into.len()` bytes from `stream`, waiting up to the witness's passes. The wait is the
 /// stream's own, so a dial's stream gives the listener its pass there.
-fn read_exactly<S: StreamSocket>(stream: &S, into: &mut [u8]) -> bool {
+fn read_exactly<S: StreamSocket>(stream: &mut S, into: &mut [u8]) -> bool {
     let mut got = 0;
     for _ in 0..PASSES {
         if got == into.len() {
@@ -233,7 +237,7 @@ pub extern "C" fn wz_app_main() -> i32 {
     }));
 
     // 1. A peer that is no secure channel is not served.
-    let Ok(junk) = ZephyrTcpSocket::connect(at(PORT)) else {
+    let Ok(mut junk) = ZephyrTcpSocket::connect(at(PORT)) else {
         log(c"wz: FAIL - a plain connection to the listener was not taken");
         return 1;
     };
@@ -268,7 +272,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         wait_ms: 5,
         waits: PASSES,
     });
-    let client = match dialling.dial(at(PORT)) {
+    let mut client = match dialling.dial(at(PORT)) {
         Ok(stream) => stream,
         Err(e) => {
             log_line(format!(
@@ -288,7 +292,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         yield_us(5_000);
     }
     let accepted = server.accepted.borrow_mut().take();
-    let Some(served) = accepted else {
+    let Some(mut served) = accepted else {
         log(c"wz: FAIL - the listener yielded no stream for the handshake");
         return 1;
     };
@@ -316,7 +320,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         return 1;
     }
     let mut ping = [0u8; 4];
-    if !read_exactly(&served, &mut ping) || &ping != b"ping" {
+    if !read_exactly(&mut served, &mut ping) || &ping != b"ping" {
         log(c"wz: FAIL - the listener did not read what the dial sent");
         return 1;
     }
@@ -325,7 +329,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         return 1;
     }
     let mut pong = [0u8; 4];
-    if !read_exactly(&client, &mut pong) || &pong != b"pong" {
+    if !read_exactly(&mut client, &mut pong) || &pong != b"pong" {
         log(c"wz: FAIL - the dial did not read what the listener sent");
         return 1;
     }

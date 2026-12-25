@@ -133,7 +133,10 @@ impl<T> PlainMutex<T> {
     /// it.
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn try_lock_guard(&self) -> Option<PlainGuard<'_, T>> {
-        let guard = self.lock.try_lock()?;
+        let Some(guard) = self.lock.try_lock() else {
+            self.made.try_refused();
+            return None;
+        };
         Some(PlainGuard {
             guard,
             holds: self.made.taken(Held::Exclusive),
@@ -189,6 +192,12 @@ impl PlainCondvar {
         mut guard: PlainGuard<'a, T>,
     ) -> Result<PlainGuard<'a, T>, NeverPoisoned<PlainGuard<'a, T>>> {
         let suspended = guard.holds.suspend();
+        #[cfg(test)]
+        if stand_in::stands() {
+            parking_lot::MutexGuard::unlocked(&mut guard.guard, || stand_in::wait(self, None));
+            guard.holds.resume(suspended);
+            return Ok(guard);
+        }
         self.0.wait(&mut guard.guard);
         guard.holds.resume(suspended);
         Ok(guard)
@@ -206,6 +215,14 @@ impl PlainCondvar {
         NeverPoisoned<(PlainGuard<'a, T>, WaitTimeoutResult)>,
     > {
         let suspended = guard.holds.suspend();
+        #[cfg(test)]
+        if stand_in::stands() {
+            let timed_out = parking_lot::MutexGuard::unlocked(&mut guard.guard, || {
+                stand_in::wait(self, Some(limit))
+            });
+            guard.holds.resume(suspended);
+            return Ok((guard, WaitTimeoutResult(timed_out)));
+        }
         let result = self.0.wait_for(&mut guard.guard, limit);
         guard.holds.resume(suspended);
         Ok((guard, WaitTimeoutResult(result.timed_out())))
@@ -213,13 +230,41 @@ impl PlainCondvar {
 
     /// Wake one waiter, if there is one.
     pub fn notify_one(&self) {
+        #[cfg(test)]
+        stand_in::notify(self, false);
         self.0.notify_one();
     }
 
     /// Wake every waiter.
     pub fn notify_all(&self) {
+        #[cfg(test)]
+        stand_in::notify(self, true);
         self.0.notify_all();
     }
+}
+
+/// The clock the deadline of a [`PlainCondvar::wait_timeout`] is reckoned on: the host's, and in a
+/// test the one the test's waits move (`stand_in`).
+#[inline]
+pub(crate) fn now() -> std::time::Instant {
+    #[cfg(test)]
+    let now = stand_in::now();
+    #[cfg(not(test))]
+    let now = std::time::Instant::now();
+    now
+}
+
+#[cfg(test)]
+pub(crate) mod stand_in;
+
+/// Run `turn` as another thread would: the locks this thread holds are not the turn's, so they
+/// order nothing it takes, and a turn that would wait for one of them, which on two threads waits
+/// for as long as this one keeps it, is reported in place of a deadlock.
+#[cfg(test)]
+pub(crate) fn as_another_thread<R>(turn: impl FnOnce() -> R) -> R {
+    #[cfg(debug_assertions)]
+    let _held = lock_order::set_aside();
+    turn()
 }
 
 impl Default for PlainCondvar {
@@ -318,6 +363,17 @@ impl Holds {
 
     #[inline(always)]
     fn resume(&self, _suspended: Suspended) {}
+}
+
+impl Made {
+    /// A try that found the lock held, told to the checker of a test's turn
+    /// ([`as_another_thread`]) and to nothing else.
+    #[cfg_attr(debug_assertions, track_caller)]
+    #[inline(always)]
+    fn try_refused(&self) {
+        #[cfg(all(test, debug_assertions))]
+        lock_order::try_refused(self.id());
+    }
 }
 
 #[cfg(debug_assertions)]
