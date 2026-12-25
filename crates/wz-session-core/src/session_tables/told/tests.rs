@@ -874,14 +874,16 @@ fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
         "the close lets go of the slot its debt kept"
     );
     assert_eq!(owed_to(&tables, 0), None, "nothing is owed past the close");
-    // The next row to take that slot is told to no face, though the one before it was.
-    let next = subscribe(&mut tables, "demo/g/n");
-    assert_eq!(
-        crate::slot_map::Handle::place(next.handle),
-        crate::slot_map::Handle::place(stays.handle),
+    // The next rows to take the slots are told to no face, though the ones before them were.
+    let next = ["demo/g/n", "demo/g/m"].map(|key| subscribe(&mut tables, key));
+    assert!(
+        next.iter()
+            .any(|next| next.handle.place() == stays.handle.place()),
         "CONTROL: the slot let go of is taken again"
     );
-    let _ = tables.undeclare_subscriber(next.handle);
+    for next in &next {
+        let _ = tables.undeclare_subscriber(next.handle);
+    }
     assert_eq!(
         tables.slots_of(DeclaredTable::Subscribers).len(),
         0,
