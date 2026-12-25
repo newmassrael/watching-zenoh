@@ -24,7 +24,6 @@
 ))]
 
 use std::ffi::{CStr, CString};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
@@ -39,22 +38,13 @@ use wz_capi_pico::result::{Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::{
     z_owned_string_t, z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move,
 };
-use wz_host_test_support::stall;
 
 /// How many threads share each handle, and how many calls each makes.
 const THREADS: usize = 4;
-/// Enough that the threads' rounds overlap though the wait for all of them ends for each up to a
-/// millisecond apart ([`wait_for_all`]).
+/// Many times what starting a thread takes, so the threads' rounds overlap with no wait for one
+/// another: a lock of the host's is one the model checker, which searches a test of this file, does
+/// not see.
 const ROUNDS: usize = 1024;
-
-/// Count this thread in and wait for the others. No lock of the host's: a test of this file is
-/// searched by the model checker, which sees none.
-fn wait_for_all(arrived: &AtomicUsize) {
-    arrived.fetch_add(1, Ordering::AcqRel);
-    stall::until("every thread of the test", || {
-        arrived.load(Ordering::Acquire) == THREADS
-    });
-}
 
 /// The profile of the end-to-end doors' own tests: a 16-bit counter, a 16-bit CRC, an identifier
 /// split in two and judged, and a message cell whose sender is derived from the address. Synthetic.
@@ -208,15 +198,12 @@ fn a_sender_and_a_receiver_shared_by_threads_keep_each_streams_counter() {
         assert_eq!(rc, Z_OK, "the receiver is made");
 
         let (tx_at, rx_at) = (Shared::of(&tx), Shared::of(&rx));
-        let arrived = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for stream in 0..THREADS {
-                let arrived = &arrived;
                 scope.spawn(move || {
                     let tx = zext_e2e_sender_loan(tx_at.get());
                     let rx = zext_e2e_receiver_loan(rx_at.get());
                     let payload = [stream as u8; 5];
-                    wait_for_all(arrived);
                     for round in 0..ROUNDS {
                         let mut frame = [0u8; 64];
                         let (mut written, mut counter) = (0usize, 0u64);
@@ -398,15 +385,12 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
         assert_eq!(rc, Z_OK, "the keyer is made");
 
         let at = Shared::of(&keyer);
-        let arrived = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for instance in 0..THREADS {
-                let arrived = &arrived;
                 scope.spawn(move || {
                     let keyer = zext_instance_keyer_loan(at.get());
                     let bay = [12u64, 30][instance / 2];
                     let tilt = [-3i32, 5][instance % 2];
-                    wait_for_all(arrived);
                     for round in 0..ROUNDS {
                         // An undecodable payload between each two, which every thread counts.
                         let mut key = zext_instance_key_t::default();
@@ -488,10 +472,8 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
         assert_eq!(rc, Z_OK, "the schema is read");
 
         let (catalog_at, schema_at) = (Shared::of(&catalog), Shared::of(&schema));
-        let arrived = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for thread in 0..THREADS {
-                let arrived = &arrived;
                 scope.spawn(move || {
                     let catalog = zext_message_catalog_loan(catalog_at.get());
                     let schema = zext_payload_schema_loan(schema_at.get());
@@ -524,7 +506,6 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                     );
                     assert_eq!(rc, Z_OK, "thread {thread}'s payload");
                     let mine = zext_message_payload_loan_mut(&mut payload);
-                    wait_for_all(arrived);
                     for round in 0..ROUNDS {
                         let mut entry = zext_message_entry_t::default();
                         let index = round % 2;
