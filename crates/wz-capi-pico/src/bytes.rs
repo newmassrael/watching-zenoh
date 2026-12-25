@@ -1913,16 +1913,13 @@ unsafe fn holds_block(obj: *const z_owned_slice_t) -> bool {
     unsafe { (*core::ptr::addr_of!((*obj.cast::<ByteBuf>()).block)).is_some() }
 }
 
-/// The view of the owned slice or string at `obj`: its own first two words; null for a null
-/// pointer or a null value. One whose view a take from a loan emptied still lends it, emptied.
-/// A mutable loan is the same place.
-///
-/// # Safety
-/// `obj` is null or a valid owned slice or string.
-unsafe fn run_loan(obj: *const z_owned_slice_t) -> *const z_loaned_slice_t {
-    if obj.is_null() || ((*obj).handle.is_null() && !holds_block(obj)) {
-        return core::ptr::null();
-    }
+/// The view of the owned slice or string at `obj`: its own first two words, whatever it holds. A
+/// null value lends the empty view its null words are, for a program hands a loan on unasked, as
+/// zenoh-pico answers the address it is given
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @
+/// `const z_loaned_##name##_t *z_##name##_loan(const z_owned_##name##_t *obj) { return &obj->_val; }`).
+/// A mutable loan is the same place, and a null pointer's is null.
+fn run_loan(obj: *const z_owned_slice_t) -> *const z_loaned_slice_t {
     obj.cast()
 }
 
@@ -4810,7 +4807,7 @@ pub(crate) mod block_tests {
     /// take moves the words, and a payload made of it takes its block over with no other holder.
     /// A take from its own loan empties the view while the block stays held, so the value checks
     /// as null and lends an empty view, a payload made of it is empty, and its drop lets the block
-    /// go. CONTROL: a null slice makes no payload and lends nothing. Turned red by `run_loan`
+    /// go. CONTROL: a null slice makes no payload. Turned red by `run_loan`
     /// reading another place, by `take_run` sharing the block or reading an emptied view, or by
     /// `release_run` not reading the block word.
     #[test]
@@ -4819,7 +4816,6 @@ pub(crate) mod block_tests {
         // call, and each owned value is dropped once.
         unsafe {
             let mut slice = z_owned_slice_t::null_value();
-            assert!(z_slice_loan(&slice).is_null());
             assert_eq!(z_slice_copy_from_buf(&mut slice, b"abc".as_ptr(), 3), Z_OK);
             let at: *const z_owned_slice_t = &slice;
             assert_eq!(z_slice_loan(&slice), at.cast::<z_loaned_slice_t>());
@@ -4828,7 +4824,7 @@ pub(crate) mod block_tests {
             let mut taken = z_owned_slice_t::null_value();
             z_slice_take(&mut taken, z_slice_move(&mut slice));
             assert!(!z_internal_slice_check(&slice));
-            assert!(z_slice_loan(&slice).is_null());
+            assert_eq!(z_slice_len(z_slice_loan(&slice)), 0);
             let mut bytes = z_owned_bytes_t::null_value();
             assert_eq!(
                 z_bytes_from_slice(&mut bytes, z_slice_move(&mut taken)),
@@ -4902,7 +4898,7 @@ pub(crate) mod block_tests {
             z_string_drop(z_string_move(&mut string));
             assert_eq!(watch.holders(), 1);
             assert!(!z_internal_string_check(&string));
-            assert!(z_string_loan(&string).is_null());
+            assert_eq!(z_string_len(z_string_loan(&string)), 0);
             assert_eq!(
                 lent_bytes(z_string_data(z_string_loan(&copy)).cast(), 5),
                 b"text\0"
@@ -5337,6 +5333,87 @@ mod slice_from_tests {
                 );
                 z_bytes_drop(z_bytes_move(&mut clone));
             }
+        }
+    }
+
+    /// A slice or a string lends its own place whatever it holds: a null one, one dropped, an empty
+    /// one, and one emptied by a take from its loan, with a deleter's block or without. Its length
+    /// reads zero and its data may be asked for, and a program that hands the loan on unasked gets
+    /// an empty value of it. Turned red by a loan that is null for a value with no view.
+    #[test]
+    fn a_slice_or_a_string_with_no_bytes_still_lends_its_place() {
+        // SAFETY: as above; the buffer outlives every value that describes it.
+        unsafe {
+            let source = *b"abc\0";
+            let at = source.as_ptr().cast_mut();
+            let none = core::ptr::null_mut();
+            let runs = AtomicUsize::new(0);
+            let context = core::ptr::from_ref(&runs).cast_mut().cast::<c_void>();
+            for made in ["null", "dropped", "empty", "unowned", "owned"] {
+                let mut string = z_owned_string_t::null_value();
+                let mut slice = z_owned_slice_t::null_value();
+                let deleter = (made == "owned").then_some(counted as unsafe extern "C" fn(_, _));
+                match made {
+                    "null" => {}
+                    "empty" => {
+                        z_string_empty(&mut string);
+                        z_slice_empty(&mut slice);
+                    }
+                    _ => {
+                        let context = if made == "owned" { context } else { none };
+                        assert_eq!(
+                            z_string_from_str(&mut string, at.cast(), deleter, context),
+                            Z_OK
+                        );
+                        assert_eq!(z_slice_from_buf(&mut slice, at, 3, deleter, context), Z_OK);
+                    }
+                }
+                if made == "dropped" {
+                    z_string_drop(z_string_move(&mut string));
+                    z_slice_drop(z_slice_move(&mut slice));
+                }
+                // The second take is from the loan the first emptied.
+                for _ in 0..2 {
+                    let mut string_took = z_owned_string_t::null_value();
+                    let mut slice_took = z_owned_slice_t::null_value();
+                    assert_eq!(
+                        z_string_take_from_loaned(&mut string_took, z_string_loan_mut(&mut string)),
+                        Z_OK,
+                        "{made}"
+                    );
+                    assert_eq!(
+                        z_slice_take_from_loaned(&mut slice_took, z_slice_loan_mut(&mut slice)),
+                        Z_OK,
+                        "{made}"
+                    );
+                    z_string_drop(z_string_move(&mut string_took));
+                    z_slice_drop(z_slice_move(&mut slice_took));
+
+                    let string_at = core::ptr::from_ref(&string).cast();
+                    assert_eq!(z_string_loan(&string), string_at, "{made}");
+                    assert_eq!(z_string_len(string_at), 0, "{made}");
+                    assert!(z_string_is_empty(string_at), "{made}");
+                    assert!(z_string_data(string_at).is_null(), "{made}");
+                    let slice_at = core::ptr::from_ref(&slice).cast();
+                    assert_eq!(z_slice_loan(&slice), slice_at, "{made}");
+                    assert_eq!(z_slice_len(slice_at), 0, "{made}");
+                    assert!(z_slice_is_empty(slice_at), "{made}");
+                    assert!(z_slice_data(slice_at).is_null(), "{made}");
+
+                    let mut bytes = z_owned_bytes_t::null_value();
+                    assert_eq!(
+                        z_bytes_copy_from_string(&mut bytes, string_at),
+                        Z_OK,
+                        "{made}"
+                    );
+                    assert_eq!(z_bytes_len(z_bytes_loan(&bytes)), 0, "{made}");
+                    z_bytes_drop(z_bytes_move(&mut bytes));
+                }
+                z_string_drop(z_string_move(&mut string));
+                z_slice_drop(z_slice_move(&mut slice));
+            }
+            assert_eq!(runs.load(Ordering::SeqCst), 2, "each deleter ran once");
+            assert!(z_string_loan(core::ptr::null()).is_null(), "no value");
         }
     }
 
