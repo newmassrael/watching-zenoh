@@ -688,6 +688,7 @@
 "z_declare_queryable 5 member-out-of-range" = "exempt no member of a z_queryable_options_t of this build has a range"
 "z_declare_queryable 5 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_queryable 5 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_declare_subscriber 0 scene-fragment-missing" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `// Defrag errors don't close transport` by crates/wz-integration-tests/tests/system/files/pico_missing_fragment_twice_and_diff.rs::a_missing_fragment_costs_its_message_alone_on_wz"
 "z_declare_subscriber 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_subscriber 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_subscriber 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
