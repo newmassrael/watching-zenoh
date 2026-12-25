@@ -2122,9 +2122,12 @@ cache = true
 # The inputs are the manifests, what cargo reads beside them, the locks and the scripts; no source, so
 # a candidate that moves none of them does not call it. `cargo_locks.py --check` judges in a copy that
 # holds them alone, and names one that a deeper manifest needs. A pattern has no `**`: it would meet the
-# outputs of `abi-file`, which reads `deploy/**` and so runs after this. The locks are read as well as written, so a merge still resolves one both sides
-# moved ([land.merge.derived]). `cache = true`: `xtask/Cargo.lock` is an input of `regen-codegen`, and bx
-# serves an action of a chain from its key alone (derive_outputs_gate.py, `chain_findings`).
+# outputs of `abi-file`, which reads `deploy/**` and so runs after this. Nor is one `deploy/*/...`: bx
+# reads it as going below the files other derives write in deploy/, so every round called this, and
+# `regen-codegen` with it (derive_outputs_gate.py, `below_file_findings`). The locks are read as well
+# as written, so a merge still resolves one both sides moved ([land.merge.derived]). `cache = true`:
+# `xtask/Cargo.lock` is an input of `regen-codegen`, and bx serves an action of a chain from its key
+# alone (derive_outputs_gate.py, `chain_findings`).
 [actions.cargo-locks]
 run = "python3 -I scripts/lib/cargo_locks.py --write"
 inputs = [
@@ -2137,9 +2140,11 @@ inputs = [
     "crates/*/Cargo.toml",
     "crates/*/rust-toolchain.toml",
     "crates/wz-fuzz/*/Cargo.toml",
-    "deploy/*/.cargo/config.toml",
-    "deploy/*/Cargo.toml",
-    "deploy/*/rust/Cargo.toml",
+    "deploy/host-*/.cargo/config.toml",
+    "deploy/host-*/Cargo.toml",
+    "deploy/mcu-*/.cargo/config.toml",
+    "deploy/mcu-*/Cargo.toml",
+    "deploy/zephyr-*/rust/Cargo.toml",
     "examples/pinned-library/.cargo/config.toml",
     "examples/pinned-library/Cargo.toml",
     "examples/pinned-library/*/Cargo.toml",

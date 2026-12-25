@@ -1856,7 +1856,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 links: RowLinks::ANY,
                 node: None,
                 #[cfg(feature = "link-history-gate")]
-                gate: None,
+                gate: match put.by {
+                    PutBy::Options(opts) => match opts.publisher {
+                        Some(filter) => Self::gates_of_publisher(core, filter)?,
+                        None => None,
+                    },
+                    PutBy::Plain(_) | PutBy::Bare(..) => None,
+                },
             }),
             PutNamed::Row(filter) => {
                 // SAFETY: the filter stands across its entity's put: its entity's owner, the one
@@ -1904,6 +1910,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-history-gate")]
             gate: None,
         }
+    }
+
+    /// What the gates of the publisher holding write filter `filter` read now, for a put that lends
+    /// its own key and names the publisher (`PublishOptions::publisher`). `None` for a filter the
+    /// tables hold no more: its publisher went with its session, and its gate with it, so the put
+    /// is sent nowhere.
+    #[cfg(feature = "link-history-gate")]
+    fn gates_of_publisher(
+        core: &EngineState<L, C, Abi>,
+        filter: FilterId,
+    ) -> Option<Option<crate::engine::history_gates::GatedBy>> {
+        tables(&core.app).kept_write_filter(row_of(filter)?)?;
+        Some(
+            core.engine
+                .history_gates
+                .gated_by(row_of(filter), || core.engine.now_us()),
+        )
     }
 
     /// `key`, read off write filter `filter`'s row under the take `core` is, with what its
@@ -5505,7 +5528,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own: None,
         }) {
             FilteredPut::Sent(sent) => sent,
-            // A publish no publisher made has no filter to hold it back, and is no plain put.
+            // A publish its caller names has no filter to hold it back, and is no plain put; one
+            // whose publisher is gone (`Self::gates_of_publisher`) is sent nowhere.
             FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
     }
