@@ -2426,11 +2426,6 @@ mod tests {
     }
 
     #[test]
-    fn no_heap_ratchet_refuses_the_on_use_release_form() {
-        holds(case_release_form);
-    }
-
-    #[test]
     fn no_heap_ratchet_selftest_counts_the_cases_the_script_counts() {
         let report = selftest_report();
         assert_eq!(

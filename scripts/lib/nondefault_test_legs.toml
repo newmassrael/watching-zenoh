@@ -9423,10 +9423,6 @@
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 session-multicast" = ""
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 transport-stats" = ""
 
-# As `inline_keys_give_room_of_zero_bytes`'s: the bytes an ABI keeps with a write filter's row.
-"wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length|"
-"wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
-
 # A write to the nodes of a list that are reached (`publish-reached-targets`): the list checked, the
 # faces it takes and where it is unreached, beside the sets'.
 "wz-session-core:peer_target:::db463743" = "wz-session-core|hook|peer_target::|"

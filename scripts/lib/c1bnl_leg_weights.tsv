@@ -911,7 +911,6 @@ wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build
 wz-session-core:multicast_member_scope:::1983b24d 0  # wz-session-core --features <6> multicast_member_scope::
 wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba 0  # wz-session-core --features <6> network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged
 wz-session-core:observer::tests::cross_talk:::31b95dd4 0  # wz-session-core --features <14> observer::tests::cross_talk::
-wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678 0  # wz-session-core --features <1> on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length
 wz-session-core:peer_target:::db463743 0  # wz-session-core --features <1> peer_target::
 wz-session-core:peer_target::tests::a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node:f78f564a 0  # wz-session-core --features <1> peer_target::tests::a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node
 wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:5ac04784 0  # WZ_POLICY_DOMAINS=defaults wz-session-core --features <5> policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults

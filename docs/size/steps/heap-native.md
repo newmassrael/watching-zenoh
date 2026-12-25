@@ -2204,27 +2204,16 @@ Nothing of N1, N2, N3a, N3b or N3c's first two steps was built or run by this la
 - N3c, step 2, the D12 form, whose behaviour and bytes it does not change (the region's form
   calls the same bodies through `StateLayout` and `StateHold`): the crate's suites of
   `wz-capi-coop` and `wz-capi-pico` as before, `tests::arena::a_sessions_planes_lie_in_its_own_arena`
-  reading `state_holds`. The on-use form: `cargo test -p wz-capi-coop --features tables-on-use
-  --lib on_use` 6, the same with `--features
-  liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use` 6 (7.6); `cargo clippy
-  -p wz-capi-coop --features tables-on-use --all-targets -- -D warnings` and the same with the
-  second leg's features; the client library in that form, `cargo build -p wz-capi-pico
-  --no-default-features --features os-host,link-udp,wz-capi-coop/tables-on-use`, whose `nm` should
-  name no `wz_capi_coop::region` body. The precedence leg and `--all-features` as for step 1 below.
+  reading `state_holds`. The on-use form, since deleted, by its tests and lints in both of its
+  legs. The precedence leg and `--all-features` as for step 1 below.
 
 - N3c, step 1, the D12 form, whose behaviour and bytes it does not change:
   `cargo test -p wz-session-core --lib on_use::tests` 14 in a debug build (10 before, four added;
   12 in a build without debug assertions), and the crate's suites of `wz-capi-coop` and
-  `wz-capi-pico` as before. The on-use form: `cargo test -p wz-capi-coop --features tables-on-use
-  --lib on_use` 5, the same with `--features
-  liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use` 5 (the two legs of
-  `scripts/lib/nondefault-tests-gate.sh`); `cargo clippy -p wz-capi-coop --features tables-on-use
-  --all-targets -- -D warnings`; the client library in that form, `cargo build -p wz-capi-pico
-  --no-default-features --features os-host,link-udp,wz-capi-coop/tables-on-use`. The precedence of
-  the two forms (9.1): `cargo test -p wz-capi-coop --features runtime-plan,tables-on-use --lib
-  form_precedence_tests` 1 (a leg of that gate beside the two above), and the two gates that
-  build the crate with `--all-features` again: `cargo clippy -p wz-capi-coop --all-features
-  --all-targets -- -D warnings` (pre-push gate 7, `scripts/lib/nondefault-features-gate.sh`)
+  `wz-capi-pico` as before. The on-use form, since deleted, by its tests and lints, and the
+  precedence of the two forms (9.1) by its test, a leg beside them. Then the two gates that build
+  the crate with `--all-features`: `cargo clippy -p wz-capi-coop --all-features --all-targets --
+  -D warnings` (pre-push gate 7, `scripts/lib/nondefault-features-gate.sh`)
   and the census of `nondefault-tests-gate.sh --census` (Layer C1cn), whose only new test of the
   crate is that one. The client library beside `peer` builds, as the peer's D12 form.
 
