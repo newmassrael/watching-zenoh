@@ -588,9 +588,9 @@ store_selftest() {
 
     # This script itself, in the fixture's checkout, asked a gate that allows no build.
     local unbuilt rc=0
-    # Each file by its name: the reader of a lane's inputs (scripts/lib/lane_digest.py) takes a link
-    # to the directory for all of it, in the key of every lane that calls this file.
-    mkdir -p "$tree/scripts/lib"
+    # Each file by its name: the reader of a lane's inputs (scripts/lib/lane_digest.py) takes a word
+    # that names the directory for all of it, in the key of every lane that calls this file.
+    mkdir -p -- "$(dirname -- "$tree/scripts/lib/git_scratch.py")"
     ln -s -- "$root/scripts/wz-verify.sh" "$tree/scripts/wz-verify.sh"
     ln -s -- "$root/scripts/lib/artifact-root.sh" "$tree/scripts/lib/artifact-root.sh"
     ln -s -- "$root/scripts/lib/git_scratch.py" "$tree/scripts/lib/git_scratch.py"
@@ -602,7 +602,7 @@ store_selftest() {
     sources="$plain" keep_entry "$fixture/kept" "$(store_entry "$plain")"
     expect "CONTROL: and is answered where one is" \
         test "$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" = "ran a_gate"
-    rm -rf -- "$tree/scripts"
+    rm -f -- "$tree/scripts/wz-verify.sh" "$tree/scripts/lib/artifact-root.sh" "$tree/scripts/lib/git_scratch.py"
 
     local store="$fixture/store" i now
     # What a slow writer has written so far is read off the store: its file holds the first half.
