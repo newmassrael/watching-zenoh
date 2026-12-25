@@ -476,6 +476,37 @@ fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
     });
 }
 
+/// A record that is no Push comes between two Pushes on one key: the second is known by its bytes
+/// still, its key read again with the session held, as that record may have named the key anew, and
+/// the one after it read no more. Turned red by a kept Push such a record puts out, and by one whose
+/// key it leaves told.
+#[test]
+fn a_record_that_is_no_push_leaves_the_kept_push_its_key_unread() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let named = || engine.takes.keys_named.load(Ordering::SeqCst);
+        router.send(Command::PushBatch("demo/x", 2));
+        sim.reads_until(&engine, "the first two", || {
+            heard.lock().unwrap().len() == 2
+        });
+        assert_eq!(
+            (repeats(&engine), named()),
+            (1, 1),
+            "CONTROL: the first kept"
+        );
+        router.send(Command::DeclareKeyexpr(7, "demo/seven"));
+        router.send(Command::PushBatch("demo/x", 2));
+        sim.reads_until(&engine, "the two behind", || {
+            heard.lock().unwrap().len() == 4
+        });
+        assert_eq!((repeats(&engine), named()), (3, 2));
+    });
+}
+
 /// A key two subscribers hear is known by its bytes, each Push on it handed to both by the walk that
 /// hands any record, in no run: its rows are found with nothing of the session held where they are told
 /// to a read team's threads (`wz_pushes_apart`), and under a take a Push elsewhere. Turned red by a
