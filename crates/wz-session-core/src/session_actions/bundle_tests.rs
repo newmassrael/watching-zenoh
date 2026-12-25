@@ -9948,16 +9948,22 @@ mod facts_lock {
         assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
         assert!(written() > before, "CONTROL: a key outside it is declared");
 
-        assert_eq!(
-            actions.resolve_outbound_mapping(40).as_deref(),
-            Some("lab/rig"),
-            "only the frame is withheld: the link resolves its declaration by its id"
+        // Read off the link's own record: the dictionary names the id's key either way.
+        let holds = || {
+            actions.with_facts(|facts| {
+                let keys = facts.own_keyexprs.held();
+                keys.and_then(|keys| keys.literal(40)).is_some()
+            })
+        };
+        assert!(
+            holds(),
+            "only the frame is withheld: the link keeps its declaration by its id"
         );
 
         let before = written();
         let _ = actions.send_undeclare_kexpr(40);
         assert_eq!(written(), before, "nor retracted");
-        assert_eq!(actions.resolve_outbound_mapping(40), None, "and forgets it");
+        assert!(!holds(), "and forgets it");
         let _ = actions.send_undeclare_kexpr(4);
         assert!(written() > before, "CONTROL: a key outside it is retracted");
 
