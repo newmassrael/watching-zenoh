@@ -26,6 +26,8 @@ use wz_capi_port::{EntityRow, PeerLists, SubscriberSink, WireKey};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing, SessionPolicy};
+use wz_session_core::policy_binding::OutsideDomain;
+use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -44,8 +46,9 @@ pub(super) const INTERVAL_MS: u64 = 10;
 /// where pacing is on.
 ///
 /// The crate's test build keeps every value of a policy and of a limit a session may be opened
-/// under (`policy-selection`, `limit-selection`); `WZ_POLICY_DOMAINS=defaults` narrows it, and
-/// that build fails here by name rather than pass a test it did not run.
+/// under (`policy-selection`, `limit-selection`). A build whose environment narrows a domain to
+/// leave out what is asked fails here by name rather than pass a test it did not run: a test that
+/// such a build runs too asks [`ReplayPacing::REACHABLE`] first and judges the refusal.
 pub(super) fn snapshots(
     value: DeclarationSyncPacing,
     final_in_burst: DeclarationSyncFinalInBurst,
@@ -175,7 +178,23 @@ fn an_unpaced_link_is_told_every_declaration_then_the_final_at_once() {
 /// and nothing between two turns; the Final once, after the last declaration: in that
 /// declaration's turn where `final_in_burst` is off, and alone in the turn after it where it is on.
 /// What the peer has read is asserted just before and at each turn's due time.
+///
+/// A build whose domain of the pacing leaves `on` out, as the C library's does, opens no such
+/// session: there the policy refuses `on` and stays as it was, and every link is told in one lap
+/// ([`an_unpaced_link_is_told_every_declaration_then_the_final_at_once`]).
 fn paced(final_in_burst: DeclarationSyncFinalInBurst) {
+    if !ReplayPacing::REACHABLE {
+        let mut policy = SessionPolicy::defaults();
+        assert_eq!(
+            policy.select_declaration_sync_pacing(DeclarationSyncPacing::On),
+            Err(OutsideDomain {
+                value: DeclarationSyncPacing::On
+            }),
+            "a build that reaches no pace states one"
+        );
+        assert_eq!(policy, SessionPolicy::defaults());
+        return;
+    }
     let (policy, limits) = snapshots(DeclarationSyncPacing::On, final_in_burst);
     // The turn that sends the Final: the last declaration's, or the one after it.
     let final_turn = match final_in_burst {
