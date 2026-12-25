@@ -418,15 +418,6 @@ because = "unwritten"
 why = "The declaration is sent and read, and its undeclaration is neither."
 
 [[unasked]]
-requirement = "B-DECL-2"
-text = "queryable 0x04 and 0x05, token 0x06 and 0x07"
-because = "unwritten"
-why = '''
-A queryable is declared to a router: no case reads one declared, and none undeclares one or
-declares a token.
-'''
-
-[[unasked]]
 requirement = "B-DECL-3"
 text = "Its undeclaration carries the expression id alone."
 because = "unwritten"
@@ -440,12 +431,6 @@ A queryable declaration may carry the queryable info extension, id 0x01, a 64-bi
 '''
 because = "unwritten"
 why = "The case that sends it judges nothing that rests on it, and none reads one."
-
-[[unasked]]
-requirement = "B-DECL-5"
-text = "queryable or token"
-because = "unwritten"
-why = "The undeclarations the cases send and read are of subscribers."
 
 [[unasked]]
 requirement = "B-INT-1"

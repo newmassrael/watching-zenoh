@@ -19,6 +19,7 @@
   <sce:feature name="t-dgram-link"/>
   <sce:feature name="t-compression"/>
   <sce:feature name="t-patch"/>
+  <sce:feature name="t-qos"/>
   <sce:feature name="n-query"/>
   <sce:feature name="n-queryable"/>
   <sce:feature name="n-token"/>
