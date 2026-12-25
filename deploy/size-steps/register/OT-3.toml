@@ -1,12 +1,14 @@
 title = "the package builds its library for one thread where a configuration leaves multi-thread out"
 design = "docs/size/steps/one-thread.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "one-thread-3-1225"
+change = "I2f2b638a0ed1c556a8bc074b8a8fcdb095df979e"
 families = ["publish-tx"]
 cases = ["pico-peer-coop"]
 owner = "one-drive-1220"
-# What the single-threaded arm of the package pays today over OT-2's build: the host's locks, as they
-# are, on every word.
+# The verdict's images do not move: nostd names its arm, and api and pdef are of the threaded one.
+# The package's single-threaded libraries, which no image of the verdict is, lose the host's locks.
 estimate = [0, 0]
 deletes = ["the host's locks of a library whose configuration leaves multi-thread out"]
 adds = []
