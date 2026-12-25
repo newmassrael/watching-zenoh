@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The legs of wz-integration-tests whose wait ran out in a green run wait for an event that tells the answer
+'''
+changes = '''
+- a leg that sent until something arrived asks the router first, through a client whose publisher, querier or liveliness subscriber hears of the entity from the router's tables, and sends once (tests/system/files/router_events.rs)
+- what must not arrive is read once a later token, a later put or the end of the program has come, in place of a silence of 1 to 24 s
+- pico programs are started once; z_get is read to its final notification
+- the control of the config-file query timeout asserts that the expansion asks for no timeout, and no longer times a silence
+- the storage a file declares is written and read by sessions of the test process, with no hold before the put
+'''
+verification = '''
+- clippy of wz-integration-tests --all-targets in the default form and with --all-features: clean
+- the 20 changed modules with --ignored, the demo in the form of Layer Z: 130 passed, 8 failed: 4 need a packaged node, 1 needs a demo with query-attachment, 3 are the shared-memory router legs run at once with each other
+- those shared-memory legs one at a time, as the lane runs them: 7 passed
+- deterministic_test_layer_gate --check and land_preflight --tip exit 0
+'''
+carry = '''
+- a demo built with router-multicast-faces joins the group 224.0.0.225:7452 unasked, so two of its routers on one network route each other's puts; the row demo-router-modes deletes that run
+- the harness's own waits and the clock loops of wz_declared_token_zenohd_interop are the next step
+- wz_declared_node_zenohd_interop and wz_declared_token_zenohd_interop were compiled and not run
+'''
