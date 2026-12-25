@@ -204,6 +204,18 @@ impl GetOf<'_> {
         }
     }
 
+    /// This get of the tokens asked on the link to `node` alone, or on every link for `None`. A
+    /// query keeps the node its own record names.
+    #[cfg(feature = "addressed-tokens")]
+    #[inline(always)]
+    #[must_use]
+    pub const fn tokens_asked_of(mut self, node: Option<SessionZid>) -> Self {
+        if let Self::Tokens { target_peer, .. } = &mut self {
+            *target_peer = node;
+        }
+        self
+    }
+
     /// The one node whose link a get of the tokens is asked on; `None` for one asked on every
     /// link, for a query, whose own record names its node, and in a build whose orders name none.
     #[inline(always)]
@@ -854,19 +866,54 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// stands for everything a bare put's door would judge (the session open and started, the
     /// entity's word saying nothing more than its row's `facts`), so a door asks for it before it
     /// judges the write, and sends one that finds none through [`Self::publish_filtered`]. The
-    /// provided answer is `None`: an engine that keeps no plan. `own` is what the put rides by
-    /// where it states levels of its own ([`crate::FilteredWrite::Bare`]): it goes from the same
-    /// plan, which stays as the entity's levels made it.
+    /// provided answer is `None`: an engine that keeps no plan.
+    ///
+    /// The put of a payload alone has this call of its own, apart from [`Self::publish_kept_own`],
+    /// so that it is asked nothing of what a write may bring.
     #[cfg(feature = "push")]
     fn publish_kept(
         &self,
         filter: FilterId,
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: wz_session_core::qos::OwnLevels,
+    ) -> Option<Result<usize, crate::FanoutError>> {
+        let _ = (filter, payload, facts);
+        None
+    }
+
+    /// [`Self::publish_kept`] for a write that brings `own` ([`crate::FilteredWrite::Bare`]): it
+    /// goes from the same plan, which stays as the entity's levels made it. The payload is read
+    /// where it lies, in however many pieces.
+    #[cfg(feature = "push")]
+    fn publish_kept_own(
+        &self,
+        filter: FilterId,
+        payload: &wz_session_core::byte_run::RunRef<'_>,
+        facts: &wz_session_core::session_tables::FilterFacts,
+        own: &wz_session_core::publish_options::WriteOwn<'_>,
     ) -> Option<Result<usize, crate::FanoutError>> {
         let _ = (filter, payload, facts, own);
         None
+    }
+
+    /// Whether a plan may stand for a write of write filter `filter`'s entity, read in one word with
+    /// nothing taken: what a door asks before it makes a body its entity lays something under, so
+    /// that a write no plan sends makes none for one. `true` is no promise, as the plan may be
+    /// forgotten since. The provided answer is `false`: an engine that keeps no plan.
+    #[cfg(feature = "push")]
+    fn may_be_kept(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
+    }
+
+    /// Whether write filter `filter` holds back a bare write of its entity, which is then answered
+    /// `Suppressed` and counted as [`Self::publish_filtered`] counts one: what a door asks before it
+    /// makes a body for a write nobody receives. The provided answer is `false`, which leaves the
+    /// write to [`Self::publish_filtered`].
+    #[cfg(feature = "push")]
+    fn holds_back(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
     }
 
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
@@ -1077,7 +1124,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The session's own zid, zero-padded to 16 bytes: [`Self::session_zid`] in the form a
     /// C ABI's id holds, so the two cannot disagree.
     fn zid(&self) -> [u8; 16] {
-        self.session_zid().to_padded()
+        self.session_zid().into_padded()
     }
 
     /// The engine's own clock, in whole milliseconds since an epoch of its choosing: monotonic,
@@ -1152,11 +1199,20 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         })
     }
 
-    /// What the engine counts of its links as a whole, beside any one link's facts
-    /// ([`crate::SessionLinkCounts`]). The provided answer counts nothing, for an engine that
-    /// keeps none.
+    /// The session's links counted ([`crate::SessionLinkCounts`]), with no row read and no
+    /// callback; nothing is counted of a closed session. An engine that holds its faces counts them
+    /// in one hold, so the links it says are up were up at one moment. The provided answer, for an
+    /// engine that counts none of its own, counts what [`Self::face_link_facts_at`] says of each,
+    /// a link that comes up or goes down between two of which may be left out or counted twice.
     fn session_link_counts(&self) -> crate::SessionLinkCounts {
-        crate::SessionLinkCounts::default()
+        let mut counts = crate::SessionLinkCounts::default();
+        let mut at = 0;
+        while let Some((_, _, facts)) = self.face_link_facts_at(at) {
+            counts.count(&facts, 1);
+            // No engine holds a row at `usize::MAX`, so the walk ends there.
+            at = at.saturating_add(1);
+        }
+        counts
     }
 
     /// What the session counted since its open, with no callback ([`crate::SessionCounts`]),
@@ -1249,6 +1305,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The next timestamp off this node's clock, strictly after the one before, or `None` for a
     /// node that holds no clock, which is the provided answer.
     fn node_timestamp(&self) -> Option<TimestampHint> {
+        None
+    }
+
+    /// The wall clock's time as the session's own clock tells it, an NTP64 word: what a reader of
+    /// the time asks where no stamp of the node's clock is its answer. `None`, the provided
+    /// answer, from an engine whose wall clock is the host's, which the reader then reads itself.
+    fn wall_ntp64(&self) -> Option<u64> {
         None
     }
 

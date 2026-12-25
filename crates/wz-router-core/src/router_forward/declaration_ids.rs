@@ -96,13 +96,13 @@ impl<
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
-    /// What leaves numbered for `state`: everything for the router that holds this node as a
+    /// What leaves numbered for `face`: everything for the router that holds this node as a
     /// client, tokens for a face of a south region the peer hat serves (its subscribers and
     /// queryables carry the id of the interest that asked for them).
-    fn numbered_for(&self, state: &RouterFaceState<F, L>) -> Numbered {
-        if self.tables.numbers_every_declaration_to(state.tier) {
+    fn numbered_for(&self, face: &FaceRuntime<F, L>) -> Numbered {
+        if self.tables.numbers_every_declaration_to(face.tier) {
             Numbered::Everything
-        } else if self.tables.serves_asking_peers(state.tier) {
+        } else if self.tables.serves_asking_peers(face.tier) {
             Numbered::Tokens
         } else {
             Numbered::Nothing
@@ -113,16 +113,18 @@ impl<
     /// declarations by key, is returned as it came.
     pub(super) fn number_declaration(
         &self,
-        state: &RouterFaceState<F, L>,
+        state: Face<'_, F, L>,
         mut msg: NetworkMessage,
     ) -> NetworkMessage {
-        let numbered = self.numbered_for(state);
+        let numbered = self.numbered_for(state.runtime);
         if numbered == Numbered::Nothing || !matches!(msg, NetworkMessage::Declare(_)) {
             return msg;
         }
         // Declarations leave on the reliable channel.
-        let key =
-            resolve_governed_keyexpr(&JudgedFacts::of_message(&msg, true), &state.keyexpr_table);
+        let key = resolve_governed_keyexpr(
+            &JudgedFacts::of_message(&msg, true),
+            &state.facts.keyexpr_table,
+        );
         let Some(key) = key else {
             return msg;
         };

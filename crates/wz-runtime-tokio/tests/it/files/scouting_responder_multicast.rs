@@ -3,8 +3,7 @@
 
 //! R311y846 — Layer M: the scouting RESPONDER over a real UDP multicast socket.
 //!
-//! The mirror of `scouting_multicast_loopback.rs`, which drives wz as the node
-//! that ASKS. Here a foreign scouter asks and wz answers, which is the direction
+//! A foreign scouter asks and wz answers, which is the direction
 //! that decides whether an existing zenoh network can find a wz node at all.
 //!
 //! ## Why the reply arriving is itself the unicast proof

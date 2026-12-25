@@ -513,7 +513,7 @@ trait object and no walk generic over them. T3a-2 moves them first, then the emi
   `bundle_tests::a_link_compresses_from_its_establishment_what_its_session_negotiated` (red if
   the establishment settles anything but the negotiated capability, if a link compresses before
   it is established, or if a reopen leaves it compressing) and by the compression end-to-end
-  tests (`compression_e2e` and `transport_compose_e2e` of `wz-runtime-tokio`,
+  tests (`tests::compression` of `wz-capi-coop`, `transport_compose_e2e` of `wz-runtime-tokio`,
   `transport_mode_pairs_e2e` of `wz-session-core`).
 - **The counters are the transmit state's.** The wire counters (`stats`), the
   registry partition (`metrics`, under a lock of its own instead of the session's facts lock)
@@ -525,7 +525,8 @@ trait object and no walk generic over them. T3a-2 moves them first, then the emi
   unchanged: the lend-only refusal tests of `bundle_tests` (`lent_handshake`,
   `lent_frame_refusal`: red if `refuse` does not count its cause),
   `a_datagram_dropped_before_the_session_read_it_is_a_receive_drop`, `wz-session-lwip`'s
-  `tx_allocations` and `wz-runtime-tokio`'s `transport_stats_e2e`.
+  `tx_allocations` and `wz-capi-coop`'s
+  `tests::congestion::the_sessions_counters_are_its_links_counters`.
 - **The emit is the transmit state's.** `emit_on_link` moves onto
   `TransportTx` unchanged in what it does and in its `#[inline(never)]`; the session's sends
   (`send_wire`, the per-link keepalive and close, the lent batch and fragment sends) call
@@ -581,7 +582,8 @@ a send, the main session's reading.
 
 Held by every test that sends, unchanged: `session_actions`' `conduit_tx_sn_tests`,
 `window_word_tests`, `window_join_tests`, `sender_inside_tests` and `bundle_tests`;
-`wz-runtime-tokio`'s frame, fragment and reopen tests, `layer3_reassembly_tx` (the fragment
+`wz-runtime-tokio`'s frame, fragment and reopen tests,
+`bundle_tests::chain_cut_without_a_stop_fragment` (the fragment
 credit: red if a draw does not count down or a refill does not take) and the multilink tests (the
 routing). New: `bundle_tests::a_probe_reads_the_lane_the_established_queue_took` (red if a lane
 is bounded before the limits are settled, or the settle records another shape than the session's

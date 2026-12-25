@@ -31,7 +31,11 @@ use crate::session_tables::PinPlace;
 use crate::wire_id::RequestId;
 
 use super::QueryableRef;
-#[cfg(all(feature = "query-get", feature = "carries-local-queryable"))]
+#[cfg(all(
+    feature = "alloc",
+    feature = "query-get",
+    feature = "carries-local-queryable"
+))]
 use crate::query_parts::QueryAsk;
 
 #[cfg(feature = "alloc")]

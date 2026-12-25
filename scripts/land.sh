@@ -37,7 +37,11 @@
 #      an open item ahead of it, the ones that change a path it changes merged in the queue's
 #      order as the integrator stacks them
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
-#      commits on them and how to land the item). It refuses too an item that changes nothing,
+#      commits on them and how to land the item). The program is the one of main's tip, taken out of
+#      the commit fetched, and never the folder's: a branch that left main before a repair of it would be
+#      judged by the program without the repair. What is judged is the merge, so an item that changes the
+#      program is asked its selftest there (gate `arms`). One that cannot be taken out or run is said, and
+#      nothing is submitted. It refuses too an item that changes nothing,
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
 #      names the items that hold it: a round on another item's commit. A landing of the ledger
 #      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`.
@@ -52,8 +56,8 @@
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
 #      white space) and, after step 2, commits it; an item the queue returns keeps that commit, and
 #      `bash scripts/land.sh --commit <sha>`, with no round, lands it again. A new round takes the place of
-#      each one the branch still holds that no open item does: the same commit takes that descriptor out,
-#      by name, and one an open item holds is that item's round (`land_preflight.py --ahead`). Before step 2
+#      each one the branch still holds that no open item does: it names that descriptor as one the filing
+#      deletes and does not file (`round_descriptor.py leave`), and one an open item holds is that item's round (`land_preflight.py --ahead`). Before step 2
 #      it asks that round, and every descriptor the commit carries, what the filing will ask
 #      (`file-round.sh --check`, the same `append-round.sh` the integrator's derive runs: the impact ids,
 #      the home paths, the two citations, the prose's shape) and does not submit an item it refuses:
@@ -407,6 +411,7 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 # validate_once.py there replays the pass this call records. The state is the index with the file in
 # it, read from a copy, so a call that ends early leaves nothing staged. A validation that fails
 # records nothing, and the hook runs its own and says why.
+door=""
 descriptor=""
 validating=""
 validated_index=""
@@ -416,12 +421,13 @@ left=()
 ahead=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
+    [[ -z "$door" ]] || rm -rf -- "$door"
     # The validator reads the file, and a pass it records has to be of a tree that held it.
     [[ -z "$validating" ]] || wait "$validating" || true
     [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
     # Staged and not committed: a folder left so is refused by every landing after this one.
     if [[ $staged -eq 1 ]]; then
-        git reset -q -- "$descriptor" ${readings[@]+"${readings[@]}"} ${left[@]+"${left[@]}"} || true
+        git reset -q -- "$descriptor" ${readings[@]+"${readings[@]}"} || true
     fi
     if [[ -n "$descriptor" ]] && ! git ls-files --error-unmatch -- "$descriptor" >/dev/null 2>&1; then
         rm -f -- "$descriptor"
@@ -430,13 +436,31 @@ descriptor_undone() {
     for reading in ${readings[@]+"${readings[@]}"}; do
         git ls-files --error-unmatch -- "$reading" >/dev/null 2>&1 || rm -f -- "$reading"
     done
-    # Back in the folder and the index, unless the commit that takes it out was made.
-    local round
-    for round in ${left[@]+"${left[@]}"}; do
-        ! git cat-file -e "HEAD:$round" 2>/dev/null || git checkout -q HEAD -- "$round" || true
-    done
 }
 trap descriptor_undone EXIT
+
+# main's preflight, with the scripts it imports beside it (step 2 of the header). Called with nothing it says
+# its usage and ends in 2, which it cannot where a module of it is missing or does not parse; and python keeps
+# what it compiled for the calls after, which read it from here.
+step_rc=0
+step_begin
+door="$(mktemp -d "$(git rev-parse --absolute-git-dir)/wz-land-door.XXXXXX")" \
+    && git archive --format=tar "$main_tip" -- scripts | tar -x -C "$door" || step_rc=$?
+if [[ $step_rc -eq 0 ]]; then
+    said="$(python3 -I "$door/scripts/lib/land_preflight.py" 2>&1)" || step_rc=$?
+    if [[ $step_rc -eq 2 && "$said" == "usage: "* ]]; then
+        step_rc=0
+    elif [[ $step_rc -eq 0 ]]; then
+        step_rc=1
+    fi
+fi
+step_end door "$step_rc"
+if [[ $step_rc -ne 0 ]]; then
+    steps_took
+    [[ -z "${said:-}" ]] || printf '%s\n' "$said" >&2
+    echo "land: not submitted: the preflight of main's tip ${main_tip:0:12} could not be taken out of it or run (rc=$step_rc; the lines above say why), and the folder's own is no answer for it" >&2
+    exit 1
+fi
 if [[ ${#ledger_args[@]} -gt 0 ]]; then
     # Named by when and on what it was written, so two sessions' descriptors never share
     # a name and the integrator files them in the order they were made.
@@ -451,21 +475,25 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
     fi
     # What the open items hold: what they carry of main's runs lands before this item, so it is not carried
     # again; and a round the branch still holds that none of them does is of an item that was returned or
-    # never submitted, whose work the round just written tells. The commit of that one takes it out.
+    # never submitted, whose work the round just written tells. That one names it, and the filing deletes it:
+    # deleted by the item it is a rename to git, and conflicts with an item whose branch holds it too.
     step_rc=0
     step_begin
-    said="$(python3 -I -B scripts/lib/land_preflight.py --ahead --bx "$bx_bin" --commit "$named" --base "$main_tip")" || step_rc=$?
+    said="$(python3 -I "$door/scripts/lib/land_preflight.py" --ahead --bx "$bx_bin" --commit "$named" --base "$main_tip")" || step_rc=$?
     step_end ahead "$step_rc"
     while read -r what one; do
         case "$what" in
         item) ahead+=(--ahead "$one") ;;
         round)
             left+=("$one")
-            rm -- "$one"
-            echo "land: $one is no open item's round: the commit of this landing's round takes it out (git show ${named:0:12}:$one)"
+            echo "land: $one is no open item's round: the filing of this landing's round deletes it and files none of it"
             ;;
         esac
     done <<<"$said"
+    if [[ ${#left[@]} -gt 0 ]] && ! python3 -I scripts/lib/round_descriptor.py leave "$descriptor" "${left[@]}"; then
+        echo "land: not submitted: the rounds above could not be named in this landing's (the line above says why)" >&2
+        exit 1
+    fi
 fi
 # What the filing asks of a round, by the filing's own script: of the round just written and of
 # every descriptor the commit carries. It ends at once where there is none. Where the item's own gates
@@ -505,7 +533,7 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
     fi
     validated_index="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-index.XXXXXX")"
     if cp -- "$(git rev-parse --git-path index)" "$validated_index" \
-        && GIT_INDEX_FILE="$validated_index" git add -- "$descriptor" ${readings[@]+"${readings[@]}"} ${left[@]+"${left[@]}"}; then
+        && GIT_INDEX_FILE="$validated_index" git add -- "$descriptor" ${readings[@]+"${readings[@]}"}; then
         GIT_INDEX_FILE="$validated_index" python3 -I scripts/lib/validate_once.py >/dev/null 2>&1 &
         validating=$!
     fi
@@ -521,7 +549,7 @@ for round in ${left[@]+"${left[@]}"}; do
     preflight_args+=(--left "$round")
 done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
-python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
+python3 -I "$door/scripts/lib/land_preflight.py" --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 step_end preflight "$preflight_rc"
 [[ $preflight_rc -eq 0 ]] || steps_took
 case "$preflight_rc" in
@@ -545,12 +573,12 @@ fi
 submitted="$named"
 if [[ -n "$descriptor" ]]; then
     staged=1
-    git add -- "$descriptor" ${readings[@]+"${readings[@]}"} ${left[@]+"${left[@]}"}
+    git add -- "$descriptor" ${readings[@]+"${readings[@]}"}
     step_rc=0
     step_begin
     [[ -z "$validating" ]] || wait "$validating" || true
     printf '%s\n' "docs: Carry the ledger round of this landing" \
-        | git commit -q -F - -- "$descriptor" ${readings[@]+"${readings[@]}"} ${left[@]+"${left[@]}"} || step_rc=$?
+        | git commit -q -F - -- "$descriptor" ${readings[@]+"${readings[@]}"} || step_rc=$?
     step_end descriptor-commit "$step_rc"
     if [[ $step_rc -ne 0 ]]; then
         echo "land: the commit of the round descriptor was refused (the lines above say why); what this call wrote is taken back, and the same call lands it once that is repaired" >&2
@@ -562,6 +590,13 @@ if [[ -n "$descriptor" ]]; then
         echo "land: not submitted: the round descriptor was committed on $(a_commit HEAD^), not on the commit named, $(a_commit "$named")" >&2
         exit 1
     fi
+    # A round a commit of the branch deleted by hand is no conflict of itself, and is one where git pairs it with
+    # the round just written. The item is submitted: whether another branch holds the first is not known here.
+    while read -r at; do
+        while IFS=$'\t' read -r _ old new; do
+            echo "land: git reads $old as renamed to $new, since ${at:0:12} deleted it: an open item whose branch holds the first will conflict. To land without that, put it back (git checkout ${at:0:12}^ -- $old), commit, and land again: the filing deletes it"
+        done < <(git diff --find-renames --diff-filter=R --name-status "$at^" HEAD -- docs/rounds/pending)
+    done < <(git log --no-merges --diff-filter=D --format=%H "$main_tip..HEAD" -- docs/rounds/pending)
 fi
 
 rc=0

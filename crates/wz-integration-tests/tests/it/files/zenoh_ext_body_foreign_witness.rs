@@ -23,7 +23,7 @@
 //!
 //! ## Both halves foreign, which the two older witnesses could not manage
 //!
-//! `zenohd_wire_dissection.rs` and `pico_wire_dissection.rs` tap a session
+//! `recorded_zenohd_sessions.rs` and `pico_wire_dissection.rs` read a session
 //! between wz and a foreign peer, so one half of every capture is wz's own
 //! encoder. Here NO wz process is on the wire at all:
 //!
@@ -102,7 +102,7 @@ use wz_integration_tests::common::{
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Recording, Side};
 use wz_session_core::passive::Direction;
 
-/// The synthesised endpoint ports, on `zenohd_wire_dissection.rs`'s rule: they
+/// The synthesised endpoint ports. They
 /// are NOT the real ones, and they are named because they DECIDE which half
 /// `Direction::A` is — `FlowKey` orders its endpoints by `(addr, port)` and
 /// both addresses are 127.0.0.1. The mapping is derived and asserted below

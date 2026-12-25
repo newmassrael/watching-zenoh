@@ -7648,7 +7648,8 @@ mod repeated_extension_tests {
         };
         for both in [
             crate::sample::extract_source_info(held_del),
-            crate::sample::extract_source_info_in(walked_del()),
+            crate::sample::extract_source_info_in(walked_del())
+                .map(crate::sample::SourceRef::to_info),
         ] {
             assert_reads_last(
                 "del source info",
@@ -7721,7 +7722,8 @@ mod repeated_extension_tests {
         };
         for both in [
             crate::sample::extract_source_info(held_put),
-            crate::sample::extract_source_info_in(walked_put()),
+            crate::sample::extract_source_info_in(walked_put())
+                .map(crate::sample::SourceRef::to_info),
         ] {
             assert_reads_last(
                 "put source info",
@@ -7873,7 +7875,8 @@ mod repeated_extension_tests {
         let sinfo = |bytes: &[u8]| crate::sample::extract_source_info(&[entry(SOURCE_INFO, bytes)]);
         for both in [
             crate::sample::extract_source_info(held_query),
-            crate::sample::extract_source_info_in(walked_query()),
+            crate::sample::extract_source_info_in(walked_query())
+                .map(crate::sample::SourceRef::to_info),
         ] {
             assert_reads_last(
                 "query source info",
@@ -8000,7 +8003,8 @@ mod repeated_extension_tests {
         };
         for both in [
             crate::sample::extract_source_info(held_err),
-            crate::sample::extract_source_info_in(walked_err),
+            crate::sample::extract_source_info_in(walked_err)
+                .map(crate::sample::SourceRef::to_info),
         ] {
             assert_reads_last(
                 "err source info",

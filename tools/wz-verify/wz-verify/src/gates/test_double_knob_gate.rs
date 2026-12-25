@@ -108,18 +108,26 @@ pub struct TestDoubleKnob;
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &TestDoubleKnob;
 
-/// Whether `code` writes the field `field`: assigns it or mutates through it.
-fn writes_field(field: &str, code: &str) -> bool {
-    let name = pyre::escape(field);
-    let assign = Re::new(
-        &format!(r"\.\s*{name}\s*(?:[+\-*/%|&^]|<<|>>)?=(?![=>])"),
+/// An assignment to a field.
+static ASSIGNED_RE: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"\.\s*(\w+)\s*(?:[+\-*/%|&^]|<<|>>)?=(?![=>])", pyre::NONE));
+
+/// A field mutated through.
+static MUTATED_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        &format!(r"\.\s*(\w+)\s*\.\s*(?:{WRITE_VERBS})\s*\("),
         pyre::NONE,
-    );
-    let mutate = Re::new(
-        &format!(r"\.\s*{name}\s*\.\s*(?:{WRITE_VERBS})\s*\("),
-        pyre::NONE,
-    );
-    assign.is_match(code) || mutate.is_match(code)
+    )
+});
+
+/// A field named other than as an assignment's target.
+static CONSULTED_RE: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"\.\s*(\w+)\b(?!\s*=[^=])", pyre::NONE));
+
+/// The fields `code` writes: those it assigns and those it mutates through.
+fn written_fields(code: &str) -> BTreeSet<String> {
+    let assigned = ASSIGNED_RE.findall(code).into_iter();
+    assigned.chain(MUTATED_RE.findall(code)).collect()
 }
 
 /// Whether a test body reads `field`: mentions it other than as an assignment target.
@@ -208,10 +216,14 @@ type Record = (String, usize);
 
 /// `(findings, knobs, records)` for one file.
 fn scan_file(text: &str) -> (Vec<Finding>, Vec<Knob>, Vec<Record>) {
-    let stripped = wz_corpus::strip(text, Literals::Blank);
     let mut findings = Vec::new();
     let mut knobs_seen = Vec::new();
     let mut records_seen = Vec::new();
+    // A scope opens with one of these and a knob is a bool: a text without them holds none.
+    if !(text.contains("#[cfg(test") || text.contains("#[cfg(all(")) || !text.contains("bool") {
+        return (findings, knobs_seen, records_seen);
+    }
+    let stripped = wz_corpus::strip(text, Literals::Blank);
     for (start, end) in test_scopes(&stripped) {
         let scope = &stripped[start..end];
         let bools: BTreeSet<String> = BOOL_FIELD_RE.findall(scope).into_iter().collect();
@@ -230,21 +242,13 @@ fn scan_file(text: &str) -> (Vec<Finding>, Vec<Knob>, Vec<Record>) {
         }
         let outside = String::from_utf8(outside)
             .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        let knob_fields: BTreeSet<String> = bools
-            .iter()
-            .filter(|field| {
-                Re::new(
-                    &format!(r"\.\s*{}\b(?!\s*=[^=])", pyre::escape(field)),
-                    pyre::NONE,
-                )
-                .is_match(&outside)
-            })
-            .cloned()
-            .collect();
+        let consulted: BTreeSet<String> = CONSULTED_RE.findall(&outside).into_iter().collect();
+        let knob_fields: BTreeSet<String> = bools.intersection(&consulted).cloned().collect();
+        let written = written_fields(&outside);
         let records: BTreeSet<String> = struct_fields(scope)
             .into_iter()
             .map(|(field, _)| field)
-            .filter(|field| !knob_fields.contains(field) && writes_field(field, &outside))
+            .filter(|field| !knob_fields.contains(field) && written.contains(field))
             .collect();
         let scope_line = line_of(&stripped, start);
         records_seen.extend(records.iter().map(|field| (field.clone(), scope_line)));
@@ -695,6 +699,50 @@ mod tests {
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
         assert!(super::GATE.wired());
         assert_eq!(super::GATE.name(), "test_double_knob_gate");
+    }
+
+    /// Red when a field is taken for another one its name begins, or one read for one written.
+    #[test]
+    fn test_double_knob_gate_reads_what_a_double_does_to_a_field() {
+        let code =
+            "d.count += 1; d.count_all == 2; self.a.b = x.c; m.log\n  .lock().d.push_back(1);\n\
+                    if s.fail { t.last = s.next.get(); } f(|| u.at => 1); s.set <<= s.off;";
+        let sets =
+            |found: std::collections::BTreeSet<String>| found.into_iter().collect::<Vec<_>>();
+        assert_eq!(
+            sets(super::written_fields(code)),
+            ["b", "count", "d", "last", "log", "set"]
+        );
+        let consulted = super::CONSULTED_RE.findall(code).into_iter().collect();
+        assert_eq!(
+            sets(consulted),
+            [
+                "a",
+                "c",
+                "count",
+                "count_all",
+                "d",
+                "fail",
+                "get",
+                "lock",
+                "log",
+                "next",
+                "off",
+                "push_back",
+                "set"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_double_knob_gate_finds_nothing_where_no_scope_or_bool_is() {
+        let double = super::SELFTEST_VACUOUS;
+        assert!(!scan_file(double).1.is_empty());
+        for (from, to) in [("#[cfg(test)]", "#[cfg(unix)]"), ("bool", "u8")] {
+            assert!(scan_file(&double.replace(from, to)).1.is_empty(), "{from}");
+        }
+        let all = double.replace("#[cfg(test)]", "#[cfg(all(test, unix))]");
+        assert_eq!(scan_file(&all).1.len(), scan_file(double).1.len());
     }
 
     fn holds(which: &str) {

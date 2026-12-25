@@ -187,6 +187,16 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/held_counts.py --range"],
+        seconds: "not timed; it counts two commits read from git, and builds the gates binary \
+                  where the store does not hold this checkout's",
+        why: "a count of what the tree owes was a number written in its gate: two items that each \
+              repaid one met in its line, a repayment was refused until the number was lowered, \
+              and main was red where the two were not moved together; the gates state none and \
+              this refuses a landing that raises a count of main's tip",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/lib/runci_plan.py --check --tree"],
         seconds: "not timed; six texts read from git and three workflows parsed, and no part \
                   lister runs",
@@ -250,16 +260,6 @@ const REQUIRED: &[Required] = &[
               that comes with the load of its host and not with the change that wrote it, so no run \
               before or after a landing names it; this refuses a landing to main whose tests hold \
               more of them than main's",
-        judges: true,
-    },
-    Required {
-        needles: &["scripts/lib/nondefault_legs.py forms --judge"],
-        seconds: "the fleet's compile of at most 30 forms, one package each, clippy with -D warnings; \
-                  a form a landing at the same tree compiled is read from the set's cache",
-        why: "no form a change reaches was compiled before it landed, and an item that changed the \
-              session core's rows left main red in a form of the cooperative C library that no \
-              build before the landing read; this refuses a landing to main whose first forms, \
-              ranked by the conditions of the change each answers, do not compile",
         judges: true,
     },
     Required {

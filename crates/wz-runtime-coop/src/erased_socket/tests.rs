@@ -118,6 +118,10 @@ impl StreamSocket for Probe {
     fn shutdown(&self) {
         self.note("shutdown");
     }
+
+    fn holds_sent(&self) -> bool {
+        false
+    }
 }
 
 /// A datagram socket that writes down every call and answers each receive with its own mark.
@@ -202,6 +206,22 @@ impl DatagramSocket for Port {
             mark => Ok(mark % 2 == 1),
         }
     }
+
+    fn lost_cause_of(_: &Broken) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &Broken) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
+    }
 }
 
 /// A second datagram socket type, which a stack's place holds beside [`Port`] as its sealed one:
@@ -250,6 +270,22 @@ impl DatagramSocket for SealedPort {
         _right: crate::read_right::ReadRight<'_>,
         _buf: &mut [u8],
     ) -> Result<Option<Received>, Broken> {
+        match *self {}
+    }
+
+    fn lost_cause_of(_: &Broken) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &Broken) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        match *self {}
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
         match *self {}
     }
 }
@@ -350,6 +386,10 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     assert!(
         a.close_with_unread_resets() && !p.close_with_unread_resets(),
         "a stream says its close resets as its type says, and a datagram socket has none"
+    );
+    assert!(
+        !a.holds_sent() && p.holds_sent(),
+        "a stream says what its stack holds as its type says"
     );
 
     assert_eq!(

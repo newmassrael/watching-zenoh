@@ -126,8 +126,10 @@ z_result_t zext_session_get_links(const z_loaned_session_t *session, zext_sessio
 one), found among the session's links by its peer and its two ends as `z_info_links` writes them,
 and answers what the session says of it now. pico's `z_loaned_link_t` is upstream's layout and
 holds no handle on the session's link, so the door takes the session beside it. `zext_session_get_links`
-walks the session's links once, as `z_info_links` does, and counts them; nothing is sent and nothing
-waits. Both answer `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` under
+counts the session's links in one hold of the session (`SessionApi::session_link_counts`), reading no
+row, so the links it counts are those up at one moment. A session that routes asks its router for the
+peer's side of each link's sync, with the session let go of, so it counts one peer at a time. Nothing
+is sent and nothing waits. Both answer `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` under
 the base, nothing written; `_Z_ERR_SESSION_CLOSED` for a closed session. `zext_link_get_facts` answers
 `ZEXT_ERR_LINK_UNKNOWN` when no link of the session is the one named (it went since, or its ends
 were taken out of the value), and `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to write

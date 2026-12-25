@@ -117,6 +117,10 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
   the key of the one before, and every tip of those sources was judged by it;
 - a binary says the digest of the sources it was built from, and one that does not say the key's is
   neither kept nor run;
+- the copy is built in a directory of its own (`target/of-sources`), never in the checkout's. Cargo names a
+  package by its place under its workspace and judges a library by the times of the files it was built from,
+  so in one directory a `cargo test --release` of the checkout took the copy's library for its own, and from
+  2026-12-24 06:35 tested the sources of another commit, red or passed;
 - one key is made once at a time: a lock of the key, and a second caller waits for the first. An
   entry is written under a name of its writer's own and renamed in, so no caller reads half of one;
 - the slots of a build machine share the store (`[view] shared` in bx.toml), so a run in a fresh
@@ -127,8 +131,8 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
 `[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
 product is the binary at `products/wz-verify`; `bx --product wz-verify --at <commit>` makes it
-once in the fleet, and `wz-verify.sh` keeps it in the store under its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
-where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the
+once in the fleet, and `wz-verify.sh` keeps it in the store under its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`, or `none`, by which
+nothing is made and the call ends in 2 (not judged); unset, it is `bx` where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the
 action itself (`BX_ACTION`), else `local` (a hosted runner, a fleet run, the action). A product
 that does not run here (another C library) is refused by name, never run. The declaration needs
 `critical = ["actions.*.products"]` (RFC 0105, 4.15), so its commit lands only once every machine
@@ -208,22 +212,25 @@ lands before the second. A new round on such a branch is therefore allowed when 
 already in its tree is carried, the same blob at the same path, by an item the queue holds open.
 A descriptor no open item carries is the round of an item that was returned or never submitted,
 and arguments after `--` would file a second round for the same work; `bash scripts/land.sh --commit <sha>`
-with no round lands it again, as before. A call that does write a round takes such a descriptor out in
-the commit of its own (`land_preflight.py --ahead`, `rounds_left`), and says its name: the branch gained
-commits since the item came back, so the author tells the whole of it anew. Refused instead, as it
-was, each came back to its author to be taken out by hand: on 2026-12-24 two submissions of 21. What is
-taken out is what the queue's record says, never what a file looks like. A descriptor the merge base with
+with no round lands it again, as before. A call that does write a round names such a descriptor in it
+(`land_preflight.py --ahead`, `rounds_left`; `leaves`, `round_descriptor.py`), and says its name: the branch
+gained commits since the item came back, so the author tells the whole of it anew. The filing deletes what is
+named and files none of it. The item deletes nothing: until 2026-12-25 its commit did, git paired the round it
+deleted with the one it added as a rename, and of the open items whose branches held the first the ones after it
+conflicted, four that day. No merge driver helps, since git asks none where a deletion meets a rename.
+Refused instead, as it was before, each came back to its author to be taken out by hand: on 2026-12-24 two
+submissions of 21. What is left out is what the queue's record says, never what a file looks like. A descriptor the merge base with
 main holds came with an item that landed and is not asked about. One whose path an open item holds in another
 text stays and the preflight refuses it (`--check --new-round`), since this branch may hold that item's
-commit, and taken out here the round would be gone from what that item lands. Where the commit of an
+commit, and left out here the round would be gone from what that item lands. Where the commit of an
 open item cannot be read, or an item ended between the two reads of the queue, the refusal stands too.
 
 **The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
 without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
 called, one added an import main had gained at another line of the same file, and two had added one dependency to
-a manifest. The integrator finds that when the second item's turn comes, after the whole of its wait.
-So `land.sh` starts, once the item is submitted and apart from the call, a compile of the forms gate 1l
-would ask, by its judge, at the commit that holds main and every open item. One runs at a time in a
+a manifest. The compile after the landing finds that once main is red with it.
+So `land.sh` starts, once the item is submitted and apart from the call, a compile of the first forms
+the change asks for, at the commit that holds main and every open item. One runs at a time in a
 clone and one waits for it, so many submissions close together are one compile, of what is new since
 the last. A red is narrowed to the item it starts failing at and is told, never acted on: the item stays
 in the queue. `--wait` ends with it once, in 5, and `--status` shows it. The verdicts are a file of the
@@ -276,7 +283,7 @@ preflight makes git's merge of the item onto main's tip, as the integrator does 
 holds, in a checkout of its own that goes with the call, and runs the hook's gates there against main's tip,
 side by side. Which gates is read off the hook of that merge: each `# ─── gate` section is asked by itself, on
 the ref line the landing pushes, unless a line under its `grades:` says why not (`# preflight: no -- <why>`:
-0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate, 1l compiles). So a
+0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate). So a
 gate added to the hook is asked at the submission with no second list to write it in, and the selftest holds
 that each section is asked, sets up what the others read, or says why it is neither.
 
@@ -302,6 +309,24 @@ git call for each of its rows (`size_register_gate.Git.history` reads the histor
 kept is made, and its gates wait for it: bx is asked from the submitting clone (`WZ_VERIFY_ASK_IN`), which is given
 the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
 fleet answer; past it bx goes on, and the next submission finds the binary.
+
+**The preflight asked is main's** (`land.sh`, step `door`). Until 2026-12-25 `land.sh` ran the folder's copy, so a
+repair of the preflight reached an item only once its branch had merged it: an item whose branch left main before
+the gates were asked of the merge was judged over the range from its merge base and ran sixteen selftests of
+modules main had changed, in 928 seconds, a day after the repair landed. `land.sh` takes `scripts/` out of the tip it
+fetched into its git directory and runs the preflight there, on the folder's commits. The judge is main's and
+what it judges is the merge: the gates' scripts are the merge's, and an item that changes the preflight or a module of
+it is judged by that module's selftest there (gate `arms`). An item that changes how a gate is called keeps the
+old call for one landing, since main's list calls it. A preflight that cannot be taken out or run ends the call with
+nothing submitted, never in the folder's copy. `land.sh` itself is still the folder's.
+
+**One tip is asked alone before it is given to anyone** (`land_preflight.py --tip`). An item its author hands to
+another session to land was told what a gate says of it only at that session's submission. `--tip` is `--check`
+with nothing around the commit: git's merge onto main as the clone holds it, the hook's gates and `TIP_GATES` on
+that merge, the size register there. The list of gates is `--check`'s own, so a gate added to either is in both. It
+asks neither the queue nor the remote nor the fleet, builds nothing (`WZ_TOOL_BUILD=none`: a gate whose binary is
+not kept is not judged, and the end is 2), and writes a temporary directory and the machine's caches, never a ref,
+the index or a file of the checkout. What an item ahead makes of it is left to the submission.
 
 Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a

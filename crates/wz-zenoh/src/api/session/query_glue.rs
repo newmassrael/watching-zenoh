@@ -373,7 +373,10 @@ where
             parameters: parameters.into_owned(),
             qos: qos_from(query.qos),
             #[cfg(feature = "unstable")]
-            source_info: query.source_info.and_then(source_info_from),
+            source_info: query
+                .source_info
+                .map(wz_session_core::sample::SourceInfo::view)
+                .and_then(source_info_from),
             #[cfg(feature = "unstable")]
             timestamp_stack,
             replier,
@@ -966,7 +969,10 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
             #[cfg(feature = "unstable")]
             reliability: zenoh_protocol::core::Reliability::Reliable,
             #[cfg(feature = "unstable")]
-            source_info: reply.source_info.and_then(source_info_from),
+            source_info: reply
+                .source_info
+                .map(wz_session_core::sample::SourceInfo::view)
+                .and_then(source_info_from),
             attachment: reply.attachment.map(|bytes| ZBytes::from(bytes.to_vec())),
             #[cfg(feature = "unstable")]
             timestamp_stack,
