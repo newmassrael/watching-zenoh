@@ -70,6 +70,22 @@ enum Fault {
     GivesNoSample,
     /// It takes a Frame of a sequence number it had.
     TakesRepeated,
+    /// It takes no Frame of a smaller sequence number than the last.
+    NeverBeginsAgain,
+    /// It holds that sequence numbers of 8 bits begin again after 255.
+    CountsEveryBit,
+    /// It holds the sequence numbers of all its peer's channels for those of one.
+    SharesNumbers,
+    /// It rejoins the Fragments of all its peer's channels as those of one.
+    SharesFragments,
+    /// It rejoins what came of a message a Fragment of which is missing.
+    JoinsOverGap,
+    /// It ends the session over rejoined bytes that are no message.
+    EndsOverUnread,
+    /// It does so too, and does nothing a marker of a Fragment asks.
+    IgnoresMarkers,
+    /// It takes what it had of a message its peer gave up.
+    TakesGivenUp,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
     /// It takes what the first write of a batch held for the whole batch.
@@ -205,15 +221,16 @@ struct Implementation {
     declared: Option<(u8, String)>,
     /// The id of the Request of each query it indicated, after the handle of the query.
     queries: Vec<(u8, u8)>,
-    /// The sequence number of the last Frame or Fragment it took.
-    taken: u8,
-    /// The bytes of the Fragments of a message that has not ended.
-    fragments: Vec<u8>,
+    /// The sequence number of the last Frame or Fragment it took on each channel, the best-effort
+    /// one and the reliable one.
+    taken: [u8; 2],
+    /// The bytes of the Fragments of a message that has not ended, on each channel.
+    fragments: [Vec<u8>; 2],
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
     staged: Option<(String, Vec<u8>)>,
     /// The octets the first write of the next batch holds, where it leaves as two.
     first_write: Option<usize>,
-    /// Whether it took a Close of its session.
+    /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
 }
 
@@ -420,6 +437,87 @@ impl Implementation {
         }
     }
 
+    /// The length of the payload of the Push `message`, and what the message holds of it.
+    fn payload_of(message: &[u8]) -> (usize, &[u8]) {
+        let body = &message[3 + usize::from(message[2])..];
+        match body[1] {
+            short @ 0..0x80 => (usize::from(short), &body[2..]),
+            low => (
+                usize::from(low & 0x7f) | (usize::from(body[2]) << 7),
+                &body[3..],
+            ),
+        }
+    }
+
+    /// Takes the bytes `whole` that Fragments carried, where they are a message.
+    fn takes_rejoined(&mut self, whole: &[u8], now: Instant) {
+        const PUSH: u8 = 0x1d;
+        let is_whole = |(length, payload): (usize, &[u8])| length <= payload.len();
+        let reads = whole[0] & 0x1f == PUSH && is_whole(Self::payload_of(whole));
+        match self.fault {
+            Fault::DropsFragments => {}
+            Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => {
+                self.takes(whole, now);
+            }
+            _ if reads => self.takes(whole, now),
+            Fault::EndsOverUnread | Fault::IgnoresMarkers => self.closed = true,
+            _ => {}
+        }
+    }
+
+    /// Takes the Fragment `message` of the channel `channel`, which `follows` the last one there.
+    fn takes_fragment(&mut self, message: &[u8], channel: usize, follows: bool, now: Instant) {
+        const MORE: u8 = 0x40;
+        const EXTENDED: u8 = 0x80;
+        const FIRST: u8 = 0x02;
+        const DROP: u8 = 0x03;
+        let (marker, bytes) = match message[0] & EXTENDED {
+            0 => (None, &message[2..]),
+            _ => (Some(message[2]), &message[3..]),
+        };
+        let channel = match self.fault {
+            Fault::SharesFragments => 0,
+            _ => channel,
+        };
+        let held = &mut self.fragments[channel];
+        if !follows && !held.is_empty() && self.fault != Fault::JoinsOverGap {
+            return held.clear();
+        }
+        match marker {
+            None => {}
+            Some(_) if self.fault == Fault::IgnoresMarkers => {}
+            Some(FIRST) => held.clear(),
+            Some(DROP) => {
+                let given_up = std::mem::take(held);
+                if self.fault == Fault::TakesGivenUp {
+                    self.takes_rejoined(&given_up, now);
+                }
+                return;
+            }
+            Some(other) => panic!("{other} is no marker of a Fragment"),
+        }
+        let ends = message[0] & MORE == 0;
+        if !ends || self.fault != Fault::CutsFragments {
+            held.extend_from_slice(bytes);
+        }
+        if ends {
+            let whole = std::mem::take(held);
+            self.takes_rejoined(&whole, now);
+        }
+    }
+
+    /// Whether the sequence number `number` comes after `last`, as it holds: both are of one byte,
+    /// so what a wider resolution than 8 bits has beyond 127 is not seen here.
+    fn comes_after(&self, number: u8, last: u8) -> bool {
+        let further = number.wrapping_sub(last);
+        match self.fault {
+            Fault::TakesRepeated => true,
+            Fault::NeverBeginsAgain => number > last,
+            Fault::CountsEveryBit => (1..0x80).contains(&further),
+            _ => (1..0x40).contains(&(further & 0x7f)),
+        }
+    }
+
     /// Indicates the sample of the Push `message` to each subscriber whose key expression matches.
     fn takes_push(&mut self, message: &[u8], now: Instant) {
         const NAMED: u8 = 0x20;
@@ -427,13 +525,7 @@ impl Implementation {
         assert!(message[0] & NAMED != 0);
         let (key, body) = message[3..].split_at(usize::from(message[2]));
         assert_eq!(body[0], PUT);
-        let (length, payload) = match body[1] {
-            short @ 0..0x80 => (usize::from(short), &body[2..]),
-            low => (
-                usize::from(low & 0x7f) | (usize::from(body[2]) << 7),
-                &body[3..],
-            ),
-        };
+        let (length, payload) = Self::payload_of(message);
         let key = std::str::from_utf8(key).unwrap();
         let before = match (&self.declared, message[1]) {
             (_, 0) => String::new(),
@@ -442,7 +534,7 @@ impl Implementation {
         };
         let key = &(before + key);
         let payload = match self.fault {
-            Fault::CutsFragments => payload,
+            Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => payload,
             _ => &payload[..length],
         };
         if self.fault == Fault::GivesNoSample {
@@ -830,7 +922,7 @@ impl Implementation {
         const KEEP_ALIVE: u8 = 0x04;
         const FRAME: u8 = 0x05;
         const FRAGMENT: u8 = 0x06;
-        const MORE: u8 = 0x40;
+        const RELIABLE: u8 = 0x20;
         const EXTENDED: u8 = 0x80;
         match message[0] & 0x1f {
             _ if self.closed => return,
@@ -843,13 +935,15 @@ impl Implementation {
                         self.puts(now, &[0x23, 0x02]);
                     }
                     // The number of the Frame that follows.
-                    Fault::CountsKeepAlive => self.taken = 1,
+                    Fault::CountsKeepAlive => self.taken = [1; 2],
                     _ => {}
                 }
                 return;
             }
             _ if message[0] & 0x3f == OPEN_ACK => {
                 self.handle = 1;
+                // The lease is of one byte, and the first number is the one after `taken`.
+                self.taken = [message[2].wrapping_sub(1) & 0x7f; 2];
                 self.confirms_made(now, 1, 1);
                 return match self.fault {
                     Fault::KeepsNothing => {}
@@ -857,28 +951,22 @@ impl Implementation {
                     _ => self.puts(now, &[0x04]),
                 };
             }
-            FRAME | FRAGMENT if message[1] == self.taken && self.fault != Fault::TakesRepeated => {
-                return;
-            }
-            FRAME if self.first_write.is_some() => {
-                self.taken = message[1];
-                return self.takes_two(&message[2..], now);
-            }
-            FRAME => {
-                self.taken = message[1];
-                return self.takes(&message[2..], now);
-            }
-            FRAGMENT => {
-                self.taken = message[1];
-                let ends = message[0] & MORE == 0;
-                if !ends || self.fault != Fault::CutsFragments {
-                    self.fragments.extend_from_slice(&message[2..]);
-                }
-                if ends {
-                    let whole = std::mem::take(&mut self.fragments);
-                    if self.fault != Fault::DropsFragments {
-                        self.takes(&whole, now);
-                    }
+            of @ (FRAME | FRAGMENT) => {
+                let channel = match message[0] & RELIABLE {
+                    _ if self.fault == Fault::SharesNumbers => 0,
+                    0 => 0,
+                    _ => 1,
+                };
+                let last = std::mem::replace(&mut self.taken[channel], message[1]);
+                if !self.comes_after(message[1], last) {
+                    self.taken[channel] = last;
+                } else if of == FRAGMENT {
+                    let follows = message[1] == (last + 1) & 0x7f;
+                    self.takes_fragment(message, channel, follows, now);
+                } else if self.first_write.is_some() {
+                    self.takes_two(&message[2..], now);
+                } else {
+                    self.takes(&message[2..], now);
                 }
                 return;
             }
@@ -1019,8 +1107,8 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         peer_takes: 0,
         declared: None,
         queries: Vec::new(),
-        taken: 0,
-        fragments: Vec::new(),
+        taken: [0; 2],
+        fragments: [Vec::new(), Vec::new()],
         staged: None,
         first_write: None,
         closed: false,
@@ -1226,10 +1314,65 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
         ],
     ),
     (
+        "TP-SN-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NeverBeginsAgain, Verdict::Fail),
+            (Fault::CountsEveryBit, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
         "TP-FRAG-1",
         &[
             (Fault::None, Verdict::Pass),
             (Fault::CutsFragments, Verdict::Fail),
+            (Fault::DropsFragments, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-FRAG-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::JoinsOverGap, Verdict::Fail),
+            (Fault::EndsOverUnread, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-FRAG-3",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::IgnoresMarkers, Verdict::Fail),
+            (Fault::TakesGivenUp, Verdict::Fail),
+            (Fault::DropsFragments, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-FRAG-4",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::SharesNumbers, Verdict::Fail),
+            (Fault::SharesFragments, Verdict::Fail),
+            (Fault::GivesTwice, Verdict::Fail),
             (Fault::DropsFragments, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Fail),
             (Fault::MakesNoEntity, Verdict::Inconclusive),
