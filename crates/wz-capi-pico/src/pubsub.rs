@@ -2673,7 +2673,7 @@ impl WriteFilter {
         }
         let bytes = match payload.joined(0, payload.len()) {
             Ok(bytes) => bytes,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         if let Some((facts, own)) = own {
             match engine.publish_filtered(self.id(), &bytes, FilteredWrite::Bare(facts, own)) {
@@ -5673,7 +5673,7 @@ pub(crate) unsafe fn publisher_write(
         let is_put = write.kind == SampleKind::Put && !payload.is_null();
         let _spent = is_put.then(|| Spent(payload));
         if let Err(no_room) = parts.sent_attachment() {
-            return no_room.code();
+            return crate::bytes::no_room_code(no_room);
         }
         // A put of no payload is one of no bytes, as a session's is ([`write_family`]).
         let held = match write.kind {
@@ -5727,7 +5727,7 @@ pub(crate) unsafe fn publisher_write(
             if let Some(judge) = handle.engine.sample_judge() {
                 let bytes = match payload.joined(0, payload.len()) {
                     Ok(bytes) => bytes,
-                    Err(no_room) => return no_room.code(),
+                    Err(no_room) => return crate::bytes::no_room_code(no_room),
                 };
                 let key = handle.publisher.keyexpr(&handle.engine);
                 return crate::config_e2e::put_protected(judge, key, &bytes, |frame| {

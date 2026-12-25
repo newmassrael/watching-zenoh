@@ -816,7 +816,7 @@ unsafe fn slice_from(
                         // marked as standing only once a payload takes it over
                         // ([`ByteBuf::taken_over`]).
                         if !matches!(makes, Makes::Bytes) {
-                            (*out.cast::<ByteBuf>()).extent = len;
+                            (*out.cast::<ByteBuf>()).read_as_length(len);
                         }
                         return made;
                     }
@@ -2911,7 +2911,7 @@ mod slice_from_tests {
                 );
                 assert_eq!(payload_of(&clone), b"abc");
                 let held = &*core::ptr::from_ref(&clone).cast::<ByteBuf>();
-                assert!(held.block.is_none(), "the clone takes no block");
+                assert!(held.block().is_none(), "the clone takes no block");
                 assert_eq!(
                     held.as_slice().as_ptr(),
                     at.cast_const(),

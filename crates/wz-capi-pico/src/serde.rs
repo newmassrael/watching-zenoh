@@ -375,7 +375,7 @@ pub unsafe extern "C" fn z_bytes_writer_append(
             payload.and_then(|payload| buf.take_with(payload.len(), |buf| buf.append(payload)));
         match appended {
             Ok(()) => Z_OK,
-            Err(no_room) => no_room.code(),
+            Err(no_room) => crate::bytes::no_room_code(no_room),
         }
     })
 }

@@ -12,7 +12,9 @@
 use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use core::sync::atomic::{fence, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
+
+use wz_session_core::byte_cells::{CellHead, PayloadCell};
 
 mod reservation;
 #[cfg(any(test, feature = "test-doors"))]
@@ -79,11 +81,6 @@ pub struct Release {
 }
 
 impl Release {
-    /// Whether nothing is owed: the buffer has no deleter, so it is pico's "static".
-    pub fn owes_nothing(&self) -> bool {
-        self.deleter.is_none()
-    }
-
     /// Release `value` through `deleter` when this drops.
     pub fn new(
         deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
@@ -389,9 +386,42 @@ impl<M: PayloadMemory> Block<M> {
         self.room().saturating_sub(WORD).wrapping_div(Self::PIECE)
     }
 
+    /// Move the pieces of `from` into a table from its piece `at` on: a payload of one piece is its
+    /// piece, those of a chain whose table no other holder reads are moved out of it, and each of a
+    /// chain another holder reads is shared ([`Self::share_in`]). A table grown and an append both
+    /// take their pieces here. Refused for a share, `from` is as it was and the count names those
+    /// written before it.
+    ///
+    /// # Safety
+    /// The block is a table of this one holder, whose count is `at`, with room for the pieces of
+    /// `from` past it.
+    unsafe fn take_in(&self, at: usize, from: &mut ByteBuf<M>) -> Result<(), NoRoom> {
+        let (to, count) = (self.pieces_at().wrapping_add(at), self.count_word());
+        match from.table() {
+            // SAFETY: the old table is its holder's alone, so its pieces are moved, and the count
+            // it is left with keeps none of them, so letting it go lets none go; the caller's room.
+            Some(old) if old.is_unique() => unsafe {
+                let moved = old.count_word().read();
+                core::ptr::copy_nonoverlapping(old.pieces_at(), to, moved);
+                count.write(at.wrapping_add(moved));
+                old.count_word().write(0);
+            },
+            // SAFETY: the caller's.
+            Some(_) => unsafe { self.share_in(at, from.piece_bufs())? },
+            None if from.size() != 0 => {
+                // SAFETY: the caller's: room for the one piece.
+                unsafe {
+                    to.write(core::mem::take(from));
+                    count.write(at.wrapping_add(1));
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     /// Write a share of each of `pieces` into a table from its piece `at` on, its count naming
-    /// each once it is written: a table made its own of a shared one and an append both share
-    /// their pieces in here. Refused for a share, the count names those written before it.
+    /// each once it is written. Refused for a share, the count names those written before it.
     ///
     /// # Safety
     /// The block is a table of this one holder, whose count is `at`, with room for `pieces` past
@@ -460,12 +490,30 @@ impl<M: PayloadMemory> Block<M> {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.contents().add(at), bytes.len());
     }
 
-    /// A holder of the receive buffer `cell` heads, which a payload lent from it is read in by a
-    /// holder that keeps it rather than copy it; `None` as [`Self::share`] answers it.
-    pub fn share_of_cell(cell: wz_session_core::byte_cells::PayloadCell) -> Option<Self> {
+    /// A holder of the receive buffer the payload at `at` lies in, which `cell` names, read there by
+    /// a holder that keeps it rather than copy it; `None` where the buffer is not to be shared
+    /// ([`PayloadCell::head`]) and as [`Self::share`] answers it: the holder copies.
+    // Out of line: one body for a clone and for a sample kept, neither of which a Push handed runs.
+    #[inline(never)]
+    pub fn share_of_cell(cell: PayloadCell<'_>, at: *const u8) -> Option<Self> {
+        // SAFETY: a table that names itself counts by the core's atomic, as `AtomicBool` does.
+        let head = unsafe { cell.head::<AtomicBool>(at) }?;
         // The cell is named while the read that lent it holds a count of the buffer, so the
         // borrowed head counts one more holder and is not let go of here.
-        core::mem::ManuallyDrop::new(Self::headed(cell.head().cast::<BlockHead>())).share()
+        core::mem::ManuallyDrop::new(Self::headed(head.cast())).share()
+    }
+
+    /// The receive buffer this holds a share of, as a sample that keeps the share names it.
+    pub fn payload_cell(&self) -> PayloadCell<'static> {
+        PayloadCell::of_head(self.head.cast::<CellHead<AtomicUsize>>())
+    }
+
+    /// The table this names a receive buffer by, where it is the word of a lent payload's cell and
+    /// no head ([`ByteBuf::lent_in`]).
+    fn by_table(&self) -> Option<PayloadCell<'_>> {
+        // SAFETY: a head is aligned to 16, so a word with a low bit set is a lent payload's cell,
+        // whose table stands while the payload is lent.
+        unsafe { PayloadCell::by_table(self.head.cast::<u8>()) }
     }
 
     /// Another holder of the block; `None` when its holders are past half the address space, a
@@ -571,6 +619,22 @@ const WORD: usize = core::mem::size_of::<usize>();
 // or the block would be. A block is `Send` and `Sync` on its own.
 unsafe impl<M: PayloadMemory> Send for ByteBuf<M> {}
 unsafe impl<M: PayloadMemory> Sync for ByteBuf<M> {}
+
+/// The pieces of a payload, each a payload of one piece, as a run of bytes walks them
+/// ([`ByteBuf::lend_run`]), and how many bytes they are.
+struct PieceWalk<'a, M: PayloadMemory>(&'a [ByteBuf<M>], usize);
+
+impl<M: PayloadMemory> wz_session_core::byte_run::RunWalk for PieceWalk<'_, M> {
+    fn len(&self) -> usize {
+        self.1
+    }
+
+    fn each(&self, mut f: wz_session_core::byte_run::WalkBytes<'_>) {
+        for piece in self.0 {
+            f.call(piece.one());
+        }
+    }
+}
 
 /// What one walk of a payload's pieces reads (`ByteBuf::read`): it passes `skip` pieces, or
 /// `skip` bytes, then copies up to `max` bytes to `out` piece after piece, or, with no `out`,
@@ -788,6 +852,23 @@ impl<M: PayloadMemory> ByteBuf<M> {
         }
     }
 
+    /// The payload that takes over what an owned slice or string held. One with no block describes
+    /// bytes no deleter releases, so it stands.
+    pub fn taken_over(mut self) -> Self {
+        if self.block.is_none() {
+            self.extent |= STANDING;
+        }
+        self
+    }
+
+    /// Leave a payload that describes bytes no deleter releases ([`Self::standing`]) to an owned slice
+    /// or string, whose view reads the extent as a length, `len`: it is marked as standing once a
+    /// payload takes it over ([`Self::taken_over`]).
+    #[inline(always)]
+    pub fn read_as_length(&mut self, len: usize) {
+        self.extent = len;
+    }
+
     /// An empty string's payload: no bytes, its start at the library's terminator, which the
     /// pointer reaches whole, as a C reader of the view reads it.
     fn empty_text() -> Self {
@@ -798,22 +879,23 @@ impl<M: PayloadMemory> ByteBuf<M> {
         }
     }
 
-    /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` heads, when one
+    /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` names, when one
     /// is named: its clone takes a share of that buffer ([`Self::try_clone`]) and copies no byte.
     /// The payload counts no share of its own, so it is never dropped: it is read where its marshal
-    /// holds it, as every lent payload is.
+    /// holds it, as every lent payload is. Its block word is the cell's, which is no head where it
+    /// names a table: only a clone reads it, and one of no bytes takes no share.
     ///
     /// # Safety
-    /// As [`Self::lent`]; and the bytes lie in the buffer `cell` heads, which the read that lent
-    /// them holds until the payload is let go.
+    /// As [`Self::lent`]; and the bytes lie in the buffer `cell` names, which the read that lent
+    /// them holds until the payload is let go, with the table the cell names in its place.
     pub unsafe fn lent_in(
         bytes: &[u8],
-        cell: Option<wz_session_core::byte_cells::PayloadCell>,
+        cell: Option<PayloadCell<'_>>,
     ) -> core::mem::ManuallyDrop<Self> {
         core::mem::ManuallyDrop::new(Self {
             start: NonNull::from(bytes).cast::<u8>(),
             extent: bytes.len(),
-            block: cell.map(|cell| Block::headed(cell.head().cast::<BlockHead>())),
+            block: cell.map(|cell| Block::headed(cell.word().cast::<BlockHead>())),
         })
     }
 
@@ -889,6 +971,32 @@ impl<M: PayloadMemory> ByteBuf<M> {
             None if self.size() == 0 => &[],
             None => core::slice::from_ref(self),
         }
+    }
+
+    /// Lend `f` the payload `held` as one run read where its pieces lie, joining none of them; the
+    /// empty run for none, a delete's. `f` is called in one place, so its body is built once
+    /// however the payload lies.
+    #[inline(always)]
+    pub fn lend_run<R>(
+        held: Option<&Self>,
+        f: impl FnOnce(&wz_session_core::byte_run::RunRef<'_>) -> R,
+    ) -> R {
+        use wz_session_core::byte_run::{Rest, RunRef};
+        let (walk, rest);
+        let run = match held {
+            None => RunRef::EMPTY,
+            Some(held) => match held.flat() {
+                // One piece is lent with no walker made of it.
+                Some(bytes) => RunRef::of(bytes),
+                None => {
+                    walk = PieceWalk(held.piece_bufs(), held.size());
+                    rest = Rest::walked(&walk);
+                    // A put's run holds a rest in every build (`PUT_REST`).
+                    RunRef::along(&[], &rest).unwrap_or(RunRef::EMPTY)
+                }
+            },
+        };
+        f(&run)
     }
 
     /// How many bytes the payload is, over all its pieces (pico `z_bytes_len`).
@@ -1006,15 +1114,25 @@ impl<M: PayloadMemory> ByteBuf<M> {
 
     /// Another holder of the payload: one that SHARES its block, a chain's table and with it its
     /// pieces, as pico's `z_bytes_clone` shares the storage, the receive buffer of a lent payload
-    /// read where a link lent it among them ([`Self::lent_in`]), one that reads the bytes of a
-    /// standing payload where they lie ([`Self::standing`]), or for any other lent payload, whose
-    /// lender's bytes a clone may outlive, a copy.
+    /// read where a link lent it among them while its links have another ([`Self::lent_in`]), one
+    /// that reads the bytes of a standing payload where they lie ([`Self::standing`]), or for any
+    /// other lent payload, whose lender's bytes a clone may outlive, a copy.
     // Out of line in the builds the size cases measure (`query`): the door that clones a payload
     // and a chain's table made its own and its append each call it.
     #[inline(never)]
     pub fn try_clone(&self) -> Result<Self, NoRoom> {
         let block = match &self.block {
-            Some(block) => Some(block.share().ok_or(NoRoom)?),
+            Some(block) => match block.by_table() {
+                // No byte is to be read where it lies, so none keeps a receive buffer from its
+                // link.
+                None if self.extent == 0 && block.is_receive() => return self.copied(),
+                None => Some(block.share().ok_or(NoRoom)?),
+                Some(_) if self.extent == 0 => return self.copied(),
+                Some(cell) => match Block::share_of_cell(cell, self.start.as_ptr()) {
+                    Some(share) => Some(share),
+                    None => return self.copied(),
+                },
+            },
             None if self.stands() => None,
             None => return self.copied(),
         };
@@ -1062,27 +1180,9 @@ impl<M: PayloadMemory> ByteBuf<M> {
         if !ready {
             let (have, size) = (self.piece_bufs().len(), self.size());
             let table = Block::table_for(want.max(have.saturating_mul(2))).ok_or(NoRoom)?;
-            let (at, count) = (table.pieces_at(), table.count_word());
-            match self.table() {
-                // SAFETY: the old table is this holder's alone, so its pieces are moved, and the
-                // count it is left with keeps none of them, so letting it go lets none go.
-                Some(old) if old.is_unique() => unsafe {
-                    core::ptr::copy_nonoverlapping(old.pieces_at(), at, have);
-                    count.write(have);
-                    old.count_word().write(0);
-                },
-                // SAFETY: the new table, of this one holder, has room for every piece; its count
-                // names those shared into it, so a refusal lets them go with it.
-                Some(_) => unsafe { table.share_in(0, self.piece_bufs())? },
-                None if have != 0 => {
-                    // SAFETY: the new table, of this one holder, has room for the one piece.
-                    unsafe {
-                        at.write(core::mem::take(self));
-                        count.write(1);
-                    }
-                }
-                None => {}
-            }
+            // SAFETY: the new table, of this one holder, has room for every piece; its count names
+            // those shared into it, so a refusal lets them go with it.
+            unsafe { table.take_in(0, self)? };
             *self = Self {
                 start: NonNull::dangling(),
                 extent: size | CHAIN,
@@ -1314,28 +1414,38 @@ impl<M: PayloadMemory> ChainWriter<M> {
     }
 
     /// Append another payload's pieces after the writer's (pico `z_bytes_writer_append`, which
-    /// moves the source's slices in): a share of each piece, a copy of a lent one's, so no byte of
-    /// a shared piece is copied; the next write opens a piece of its own, as zenoh-pico's append
-    /// drops its writer's cache. Its pieces are of any number, as zenoh-pico's vector of slices
-    /// is: refused only where there is no block for its table, the writer as it was.
+    /// moves the source's slices in): each piece itself, with no holder counted and no byte copied
+    /// ([`Block::take_in`]), and the whole payload where the writer holds nothing yet, which takes
+    /// no table. The next write opens a piece of its own, as zenoh-pico's append drops its writer's
+    /// cache. Its pieces are of any number, as zenoh-pico's vector of slices is: refused only where
+    /// there is no block for its table, the writer as it was and the payload let go. `other` is a
+    /// payload that may outlive this call, never one its lender takes back ([`ByteBuf::lent`]).
     #[inline(never)]
-    pub fn append(&mut self, other: &ByteBuf<M>) -> Result<(), NoRoom> {
-        let brought = other.piece_bufs();
-        if brought.is_empty() {
+    pub fn append(&mut self, mut other: ByteBuf<M>) -> Result<(), NoRoom> {
+        debug_assert!(
+            other.block.is_some() || other.stands() || other.size() == 0,
+            "a lent payload is copied before it is appended"
+        );
+        let brought = other.piece_bufs().len();
+        if brought == 0 {
             return Ok(());
         }
         let had = self.chain.piece_bufs().len();
-        let size = self.chain.size().checked_add(other.size()).ok_or(NoRoom)?;
-        let want = had.checked_add(brought.len()).ok_or(NoRoom)?;
-        let table = self.chain.own_table(want)?;
-        // SAFETY: the table is this holder's alone, with room for `want` pieces; refused, the
-        // shares past the writer's own pieces are let go once.
-        if unsafe { table.share_in(had, brought) }.is_err() {
-            // SAFETY: as above.
-            unsafe { table.let_go_past(had) };
-            return Err(NoRoom);
+        if had == 0 {
+            self.chain = other;
+        } else {
+            let size = self.chain.size().checked_add(other.size()).ok_or(NoRoom)?;
+            let want = had.checked_add(brought).ok_or(NoRoom)?;
+            let table = self.chain.own_table(want)?;
+            // SAFETY: the table is this holder's alone, with room for `want` pieces; refused, the
+            // shares past the writer's own pieces are let go once.
+            if unsafe { table.take_in(had, &mut other) }.is_err() {
+                // SAFETY: as above.
+                unsafe { table.let_go_past(had) };
+                return Err(NoRoom);
+            }
+            self.chain.extent = size | CHAIN;
         }
-        self.chain.extent = size | CHAIN;
         self.room = CLOSED;
         Ok(())
     }

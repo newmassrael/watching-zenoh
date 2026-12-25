@@ -32,23 +32,23 @@ fn walk(buf: ByteBuf) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// A writer whose table holds one piece, as an append to an empty writer leaves it and as a write
-/// cut back to its first piece does, hands on that piece and no table, not copied. Turned red by a
+/// A writer whose table holds one piece, as a write cut back to its first piece leaves it, and one
+/// handed a payload whole, with no table, each hand on that piece and no table, not copied. Turned red by a
 /// writer that hands on its table (`ChainWriter::finish`), which a reader of one slice reads as a
 /// chain, or by a copy.
 #[test]
 fn a_table_of_one_piece_is_handed_on_as_its_piece() {
     let mut appended = ChainWriter::new();
     appended
-        .append(&ByteBuf::copy_of(b"piece").expect("room"))
+        .append(ByteBuf::copy_of(b"piece").expect("room"))
         .expect("room");
     let mut cut_back = ChainWriter::new();
     cut_back.write_all(b"piece").expect("room");
     cut_back.write_all(b"more").expect("room");
     assert_eq!(cut_back.pieces(), 2, "CONTROL: a piece past the first");
     cut_back.cut_back(5, 0);
-    for writer in [appended, cut_back] {
-        assert!(writer.chain.table().is_some(), "CONTROL: a table");
+    for (writer, tabled) in [(appended, false), (cut_back, true)] {
+        assert_eq!(writer.chain.table().is_some(), tabled, "CONTROL: a table");
         assert_eq!(writer.pieces(), 1, "CONTROL: of one piece");
         let at = writer.piece(0).expect("one piece").as_ptr();
         let made = writer.finish();
@@ -147,9 +147,12 @@ fn a_lent_payloads_clone_is_a_copy() {
 /// A lent payload read where a link lent it from a session's receive buffer clones as a share
 /// of that buffer: the clone reads the bytes where they lie, copying none, the buffer stays out
 /// of its pool after its link lets it go, and the clone's drop gives it back. CONTROL: the same
-/// payload lent with no buffer named clones as a copy. Turned red by a clone that copies a
-/// payload whose buffer is named (`ByteBuf::lent_in` keeping no block), or a drop that gives a
-/// receive buffer to the process pool instead (`Block`'s drop not reading `RECEIVE`).
+/// payload lent with no buffer named clones as a copy. While the pool has no other buffer for its
+/// links to read into, a clone copies, and one of no bytes takes no share. Turned red by a clone
+/// that copies a payload whose buffer is named (`ByteBuf::lent_in` keeping no block), by one that
+/// shares the pool's last buffer (`ByteBuf::try_clone` not copying where none is to be shared),
+/// by one that keeps a buffer for no byte, or by a drop that gives a receive buffer to the
+/// process pool instead (`Block`'s drop not reading `RECEIVE`).
 #[cfg(target_has_atomic = "8")]
 #[test]
 fn a_clone_of_a_lent_payload_shares_its_receive_buffer_and_copies_no_byte() {
@@ -174,8 +177,8 @@ fn a_clone_of_a_lent_payload_shares_its_receive_buffer_and_copies_no_byte() {
     link.as_mut_slice()[10..17].copy_from_slice(b"payload");
     let payload = &link.as_slice()[10..17];
     let at = payload.as_ptr();
-    let cell = pool.payload_cell(at);
-    assert!(cell.is_some(), "the payload lies in the pool");
+    let cell = pool.payload_cell();
+    assert!(cell.is_some(), "the pool's count is atomic");
 
     // SAFETY: `link` holds the buffer the bytes lie in while the lent payloads live.
     let control = unsafe { ByteBuf::lent_in(payload, None) };
@@ -184,9 +187,19 @@ fn a_clone_of_a_lent_payload_shares_its_receive_buffer_and_copies_no_byte() {
 
     // SAFETY: as above.
     let lent = unsafe { ByteBuf::lent_in(payload, cell) };
+    let other = pool.claim().expect("the pool's other buffer");
+    let last = lent.try_clone().expect("room for a copy");
+    assert_ne!(start_of(&last), at, "the links have no buffer beside it");
+    assert_eq!(last.as_slice(), b"payload");
+    drop(other);
     let clone = lent.try_clone().expect("a share takes no room");
     assert_eq!(start_of(&clone), at, "read where the link lent it");
     assert_eq!(clone.as_slice(), b"payload");
+
+    // SAFETY: as above.
+    let none = unsafe { ByteBuf::lent_in(&payload[..0], cell) };
+    let empty = none.try_clone().expect("no byte takes no room");
+    assert!(empty.block.is_none() && empty.as_slice().is_empty());
 
     drop(link);
     assert_eq!(
@@ -263,7 +276,7 @@ fn a_writer_cuts_its_pieces_where_zenoh_pico_cuts_them() {
     writer.write_all(b"gh").expect("room");
     assert_eq!(writer.room, 6, "the third piece is twice the second");
     writer
-        .append(&ByteBuf::copy_of(b"XY").expect("room"))
+        .append(ByteBuf::copy_of(b"XY").expect("room"))
         .expect("room");
     writer.write_all(b"z").expect("room");
     writer.write_all(b"12").expect("room");
@@ -386,15 +399,17 @@ fn a_writer_is_bounded_by_the_arena_alone() {
     });
 }
 
-/// Payloads appended to a writer are pieces of their own, each a share of the payload's block,
-/// and the appended payload is left whole. Turned red by an append that copies a piece's bytes
-/// or merges it into the one before it.
+/// Payloads appended to a writer are pieces of their own, each the payload moved in, so clones
+/// of one appended twice are two holders of its block. Turned red by an append that copies a
+/// piece's bytes or merges it into the one before it.
 #[test]
 fn appended_payloads_are_pieces_of_their_own_and_share_their_blocks() {
     let mut writer = ChainWriter::of(ByteBuf::copy_of(b"head").expect("room"));
     let tail = ByteBuf::copy_of(b"tail").expect("room");
-    writer.append(&tail).expect("room");
-    writer.append(&tail).expect("room");
+    for _ in 0..2 {
+        let share = tail.try_clone().expect("a share takes no room");
+        writer.append(share).expect("room");
+    }
     assert_eq!(bytes_of(&writer), b"headtailtail");
     assert_eq!(writer.len(), 12);
     assert_eq!(writer.pieces(), 3);
@@ -421,7 +436,7 @@ fn appended_payloads_are_pieces_of_their_own_and_share_their_blocks() {
 fn an_append_to_an_empty_writer_starts_at_its_first_piece() {
     let mut writer = ChainWriter::new();
     writer
-        .append(&ByteBuf::copy_of(b"ab").expect("room"))
+        .append(ByteBuf::copy_of(b"ab").expect("room"))
         .expect("room");
     assert_eq!(writer.pieces(), 1);
     assert_eq!(writer.piece(0), Some(&b"ab"[..]));
@@ -440,14 +455,15 @@ fn an_append_to_an_empty_writer_starts_at_its_first_piece() {
 fn a_chain_appends_each_of_its_pieces() {
     let mut writer = ChainWriter::of(ByteBuf::copy_of(b"x").expect("room"));
     writer
-        .append(&ByteBuf::copy_of(b"ab").expect("room"))
+        .append(ByteBuf::copy_of(b"ab").expect("room"))
         .expect("room");
     let mut parts = ChainWriter::of(ByteBuf::copy_of(b"p").expect("room"));
     parts
-        .append(&ByteBuf::copy_of(b"q").expect("room"))
+        .append(ByteBuf::copy_of(b"q").expect("room"))
         .expect("room");
     parts.write_all(b"rs").expect("room");
-    writer.append(&parts).expect("room");
+    let share = parts.try_clone().expect("a share takes no room");
+    writer.append(share).expect("room");
     assert_eq!(bytes_of(&writer), b"xabpqrs");
     let all: Vec<_> = (0..writer.pieces())
         .filter_map(|k| writer.piece(k))
@@ -457,8 +473,54 @@ fn a_chain_appends_each_of_its_pieces() {
     assert_eq!(
         bytes_of(&parts),
         b"pqrs",
-        "the appended payload is left whole"
+        "a chain another holder reads is left whole"
     );
+}
+
+/// An append moves the payload in and counts no holder: one appended to an empty writer is the
+/// writer's as it is, a chain its table with it, with no block taken; one appended after it
+/// takes the one table both lie in; and a chain of its own gives up its pieces. A refused table
+/// leaves the writer as it was. Turned red by an append that shares a piece it was moved, or
+/// that makes a table for one piece.
+#[test]
+fn an_append_moves_the_payload_and_takes_one_table_for_two() {
+    let payload = |bytes: &[u8]| ByteBuf::copy_of(bytes).expect("room");
+    let (first, second) = (payload(b"ab"), payload(b"cd"));
+    let at = [start_of(&first), start_of(&second)];
+    let mut writer = ChainWriter::new();
+    assert_eq!(
+        blocks_refused(|| writer.append(first)),
+        Ok(()),
+        "no table for one payload"
+    );
+    assert!(writer.table().is_none());
+    assert_eq!(
+        blocks_refused(|| writer.append(second.try_clone()?)),
+        Err(NoRoom)
+    );
+    assert_eq!((bytes_of(&writer), writer.pieces()), (b"ab".to_vec(), 1));
+    writer.append(second).expect("room for the table");
+    let held: Vec<_> = (writer.piece_bufs().iter())
+        .map(|piece| (start_of(piece), piece.holders()))
+        .collect();
+    assert_eq!(held, [(at[0], 1), (at[1], 1)], "each piece itself");
+    let table = writer.table().map(Block::contents);
+
+    let mut whole = ChainWriter::new();
+    assert_eq!(blocks_refused(|| whole.append(writer.finish())), Ok(()));
+    assert_eq!(whole.table().map(Block::contents), table, "its table too");
+
+    let mut after = ChainWriter::of(payload(b"x"));
+    after.append(whole.finish()).expect("room for the table");
+    let held: Vec<_> = (after.piece_bufs().iter())
+        .map(|piece| (start_of(piece), piece.holders()))
+        .collect();
+    assert_eq!(
+        held[1..],
+        [(at[0], 1), (at[1], 1)],
+        "moved out of the chain"
+    );
+    assert_eq!(walk(after.finish()), [&b"x"[..], b"ab", b"cd"]);
 }
 
 /// An empty payload appended brings no piece, not an empty one, and the writer's own bytes
@@ -467,7 +529,7 @@ fn a_chain_appends_each_of_its_pieces() {
 #[test]
 fn an_empty_payload_appended_brings_no_piece() {
     let mut writer = ChainWriter::of(ByteBuf::copy_of(b"x").expect("room"));
-    writer.append(&ByteBuf::new()).expect("room");
+    writer.append(ByteBuf::new()).expect("room");
     assert!(writer.table().is_none());
     assert_eq!(writer.pieces(), 1);
     assert_eq!(writer.piece(0), Some(&b"x"[..]));
@@ -483,7 +545,7 @@ fn a_write_after_an_append_opens_a_piece_of_its_bytes() {
     let mut writer = ChainWriter::new();
     for part in [&b"ab"[..], b"c", b"def"] {
         writer
-            .append(&ByteBuf::copy_of(part).expect("room"))
+            .append(ByteBuf::copy_of(part).expect("room"))
             .expect("room");
     }
     writer.write_all(b"gh").expect("room");
@@ -500,7 +562,7 @@ fn a_write_after_an_append_opens_a_piece_of_its_bytes() {
     );
     let mut held = ChainWriter::of(ByteBuf::copy_of(b"x").expect("room"));
     held.write_all(b"y").expect("room");
-    held.append(&ByteBuf::copy_of(b"z").expect("room"))
+    held.append(ByteBuf::copy_of(b"z").expect("room"))
         .expect("room");
     assert_eq!(
         walk(held.finish()),
@@ -515,12 +577,12 @@ fn a_write_after_an_append_opens_a_piece_of_its_bytes() {
 fn a_chain_shared_by_a_clone_is_left_to_it() {
     let mut writer = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
     writer
-        .append(&ByteBuf::copy_of(b"cd").expect("room"))
+        .append(ByteBuf::copy_of(b"cd").expect("room"))
         .expect("room");
     let held = writer.try_clone().expect("a share takes no room");
     assert_eq!(held.holders(), 2, "the table is shared");
     writer
-        .append(&ByteBuf::copy_of(b"ef").expect("room"))
+        .append(ByteBuf::copy_of(b"ef").expect("room"))
         .expect("room");
     writer.write_all(b"gh").expect("room");
     assert_eq!((held.holders(), writer.holders()), (1, 1));
@@ -550,7 +612,8 @@ fn forty_appends_are_forty_pieces_and_a_write_after_them_opens_its_own() {
     let mut writer = ChainWriter::new();
     let (mut tables, mut table) = (0usize, None);
     for part in &parts {
-        writer.append(part).expect("room");
+        let share = part.try_clone().expect("a share takes no room");
+        writer.append(share).expect("room");
         let now = writer.table().map(|t| t.contents());
         if now != table {
             tables += 1;
@@ -572,11 +635,12 @@ fn forty_appends_are_forty_pieces_and_a_write_after_them_opens_its_own() {
     let (extent, room, before) = (writer.extent, writer.room, bytes_of(&writer));
     let mut many = ChainWriter::new();
     for part in &parts {
-        many.append(part).expect("room");
+        let share = part.try_clone().expect("a share takes no room");
+        many.append(share).expect("room");
     }
     let many = many.finish();
     assert_eq!(
-        blocks_refused(|| writer.append(&many)),
+        blocks_refused(|| writer.append(many)),
         Err(NoRoom),
         "no block for a table of eighty pieces"
     );
@@ -589,7 +653,7 @@ fn forty_appends_are_forty_pieces_and_a_write_after_them_opens_its_own() {
         ),
         (extent, room, 40, before)
     );
-    assert_eq!(parts[0].holders(), 3, "the refused append's shares let go");
+    assert_eq!(parts[0].holders(), 2, "the refused payload let go");
     writer.write_all(b"w").expect("room");
     assert_eq!(writer.pieces(), 41);
     assert_eq!(writer.piece(40), Some(&b"w"[..]));
@@ -602,8 +666,8 @@ fn forty_appends_are_forty_pieces_and_a_write_after_them_opens_its_own() {
     }
 }
 
-/// An append refused for a piece it cannot copy, after it has shared the pieces before it,
-/// lets those shares go and leaves the writer as it was: its length, its room, its pieces and
+/// An append of a chain another holder reads, refused for a piece it cannot copy after it has
+/// shared the pieces before it, lets those shares go and leaves the writer as it was: its length, its room, its pieces and
 /// its bytes, and the shared piece's block held by its payload alone again. Turned red by a
 /// refusal that keeps a share it wrote, or one that lets a piece of the writer's own go.
 #[test]
@@ -633,8 +697,9 @@ fn an_append_refused_halfway_lets_its_shares_go() {
         1,
         "CONTROL: the first piece held by the chain alone"
     );
+    let held = chain.try_clone().expect("a share takes no room");
     assert_eq!(
-        blocks_refused(|| writer.append(&chain)),
+        blocks_refused(|| writer.append(chain)),
         Err(NoRoom),
         "no block for the lent piece's copy"
     );
@@ -647,8 +712,8 @@ fn an_append_refused_halfway_lets_its_shares_go() {
         ),
         (extent, room, pieces, before)
     );
-    assert_eq!(first(&chain), 1, "the share let go");
-    drop(chain);
+    assert_eq!(first(&held), 1, "the share let go");
+    drop(held);
     writer.write_all(b"d").expect("room");
     assert_eq!(walk(writer.finish()), [b"ab".to_vec(), b"cd".to_vec()]);
 }
@@ -664,7 +729,7 @@ fn appends_keep_every_piece_as_the_table_grows() {
         .collect();
     for part in &parts {
         writer
-            .append(&ByteBuf::copy_of(part).expect("room"))
+            .append(ByteBuf::copy_of(part).expect("room"))
             .expect("room");
         whole.extend_from_slice(part);
     }
@@ -685,7 +750,7 @@ fn one_reading_reads_each_readers_bytes_at_the_pieces_edges() {
     let mut writer = ChainWriter::new();
     for part in [&b"ab"[..], b"cde", b"f"] {
         writer
-            .append(&ByteBuf::copy_of(part).expect("room"))
+            .append(ByteBuf::copy_of(part).expect("room"))
             .expect("room");
     }
     let chain = writer.finish();
@@ -721,7 +786,7 @@ fn one_reading_reads_each_readers_bytes_at_the_pieces_edges() {
 fn a_chain_is_read_across_its_pieces() {
     let mut chain = ChainWriter::of(ByteBuf::copy_of(b"abc").expect("room"));
     chain
-        .append(&ByteBuf::copy_of(b"defg").expect("room"))
+        .append(ByteBuf::copy_of(b"defg").expect("room"))
         .expect("room");
     let mut out = [0u8; 8];
     // SAFETY: `out` holds as many bytes as each copy is given.
@@ -767,9 +832,8 @@ fn a_table_of_one_piece_lets_its_piece_go_once() {
     // SAFETY: `bytes` and the count outlive every holder of the payload, dropped below.
     let given = unsafe { ByteBuf::aliased(bytes.as_ptr(), bytes.len(), release) };
     let given = given.expect("room");
-    let mut writer = ChainWriter::new();
-    writer.append(&given).expect("room");
-    drop(given);
+    let mut writer = ChainWriter::of(given);
+    writer.chain.own_table(1).expect("room");
     let made = writer.finish();
     assert_eq!(made.as_slice().as_ptr(), bytes.as_ptr(), "not copied");
     assert_eq!(released.load(Ordering::SeqCst), 0, "held by the payload");
@@ -787,7 +851,7 @@ fn a_range_of_one_piece_and_of_a_chain_is_copied_alike() {
     let one = ByteBuf::copy_of(b"abcdef").expect("room");
     let mut writer = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
     writer
-        .append(&ByteBuf::copy_of(b"cdef").expect("room"))
+        .append(ByteBuf::copy_of(b"cdef").expect("room"))
         .expect("room");
     let chain = writer.finish();
     assert_eq!((one.pieces(), chain.pieces()), (1, 2), "CONTROL");
@@ -826,7 +890,7 @@ fn a_range_of_one_piece_and_of_a_chain_is_copied_alike() {
 fn a_slice_of_a_chain_holds_its_bytes_joined() {
     let mut writer = ChainWriter::of(ByteBuf::copy_of(b"x").expect("room"));
     writer
-        .append(&ByteBuf::copy_of(b"ab").expect("room"))
+        .append(ByteBuf::copy_of(b"ab").expect("room"))
         .expect("room");
     let slice = writer.finish().kept().expect("room");
     assert_eq!(slice.as_slice(), b"xab");

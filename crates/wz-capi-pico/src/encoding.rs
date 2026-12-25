@@ -738,7 +738,7 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
         // and only to read it.
         match HeldEncoding::write_at(handle.cast::<HeldEncoding>(), set) {
             Ok(()) => Z_OK,
-            Err(no_room) => no_room.code(),
+            Err(no_room) => crate::bytes::no_room_code(no_room),
         }
     })
 }
