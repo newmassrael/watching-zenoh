@@ -336,6 +336,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.call_pinned(&mut calls, whole, &mut walk, past_close)
     }
 
+    /// Make `call`, begun on a matching listener's row by the hold that declared it, with that hold let
+    /// go of and the status it is told, `matching`; then the calls of the listeners owed a status by
+    /// what moved meanwhile, as after each call of a verdict's walk ([`Self::call_pinned`]).
+    #[inline(always)]
+    pub(super) fn call_listener(
+        &self,
+        call: wz_session_core::row_callback::RowCall<
+            wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>,
+        >,
+        matching: bool,
+    ) {
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+        let kept = calls.put(call).is_ok();
+        debug_assert!(kept, "an empty room holds a call");
+        self.call_pinned(&mut calls, false, &mut Walk::Verdict(matching), false);
+    }
+
     /// Pin under `held`, into `calls`, the rows `walk` reaches from where it stands: the
     /// subscribers its fan reaches, or the queryables its query reaches. Whether the walk reached the
     /// table's end; a walk of the rows it names alone (a routed token's) pins none and has none left,
