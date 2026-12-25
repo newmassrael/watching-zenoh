@@ -13435,7 +13435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links ended has rows a program's put or its close may be writing on beside this walk: where
     /// a link's send half keeps no hold of its own, the session's send lock, which each of those is
     /// made under, keeps the turn apart from them.
-    #[cfg(any(feature = "listen", feature = "group", feature = "driven-reader"))]
+    #[cfg(any(feature = "listen", feature = "group"))]
     #[inline]
     fn read_out_turn(
         &self,
@@ -21491,7 +21491,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let mut held = face.hold_slot();
                 if let Some(pump) = pump_of(&held.0) {
                     if let wz_runtime_coop::session_drive::CloseTurn::Reads { due_us } =
-                        self.read_out_turn(pump.link(), now_us)
+                        pump.link().read_out_turn(now_us)
                     {
                         let on = pump.link().input_wait();
                         owed(
