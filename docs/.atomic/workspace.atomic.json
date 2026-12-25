@@ -5541,6 +5541,29 @@
         "open/start and open/call are not measured with the switch on. They stay counted as lost, one promise against another. By count open/start is won by it and open/call only with the steps of the prepare, 4,220 instructions short without them.",
         "The deepest place of a first session's open is now the reading of the config document; it is the next work of this lane."
       ]
+    },
+    "Round 7542": {
+      "decision_summary": "A put dropped behind another send reaches the session's own subscribers by the session's own rule, however the put is named.\n\nUnder send-without-link accept, zenoh's rule, a put no link took is still handed to the subscribers of the session that made it. Where every face shares one send lock, a put that found the lock held was answered before its key was read when it was named by its publisher's write filter, so those subscribers never heard it, while the same put named by its key reached them.\n\nSuch a put is now decided by a take of its own, which reads the key it is delivered on, as the builds whose faces each hold a send place already do. Under refuse, zenoh-pico's rule, nothing changes, and a build whose domain leaves accept out carries none of it.",
+      "changes_bullets": [
+        "Session::dropped_answer asks accepts_unlinked, the one rule hands_on asks too; SendWithoutLink::MAY_ACCEPT_UNLINKED leaves it out of a build that never accepts",
+        "a test makes a put inside another's write, by its key and by its filter, under both values of the policy",
+        "a test holds a write filter's row past its session's close, where a put reads its key's text",
+        "the congestion legs by faces and by the send lock carry the session's own subscribers"
+      ],
+      "verification_bullets": [
+        "red before the fix in the send-lock form: under accept the filter's put was answered HeldConduit and not heard; refuse passed as the control",
+        "on 3c957d440c6b: 40 tests pass in the send-lock form and 9 by faces, none failed; before main was merged, 44 in the one-lock form, which does not build the new put test",
+        "images nostd, api and pdef: +0 flash and +0 RAM each, measured before main was merged; the DLL image was not measured",
+        "on 3c957d440c6b: 18 static and ported gates exit 0, the door's preflight onto main 0329e37d7a19 exit 0",
+        "clippy, warnings denied, on 3c957d440c6b: wz-capi-coop with all features and leg d20155fe's one-lock form exit 0; leg a05824e1's one-thread form exit 101 on owed_where_not_lent in replay.rs, which this item does not touch",
+        "not run: Windows, whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
