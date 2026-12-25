@@ -1829,7 +1829,7 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
         ] {
             put(sender, key, b"before");
             for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
-                sim.refuse_next_datagram_of(from, loss);
+                sim.refuse_next_datagram_of(from, 0, loss);
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),

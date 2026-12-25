@@ -39,7 +39,7 @@ import time
 from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from derive_outputs_gate import covers  # noqa: E402 -- after the path insert
+from bx_patterns import covers  # noqa: E402 -- after the path insert
 from derived_merge import _input_files, read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]

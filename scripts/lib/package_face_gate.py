@@ -20,7 +20,8 @@ with no compiler:
 3. The tree's slot depends on the face alone, by path, and implements `Package` for its `Selected`
    with the stamp alone: the default build is the preset's at every point. Its manifest inherits
    nothing from the workspace, which it is no member of (5).
-4. `Cargo.lock` lists the face as the slot's one dependency and the face with none, so a build with
+4. `Cargo.lock` lists the face as the slot's one dependency and the face with none but its
+   dev-dependencies (1), which no build of a package has and the lock tells from no other, so a build with
    `--locked` refuses a package crate that depends on anything else. The slot is in the lock as a
    path dependency of the crates that read it (6), not as a member.
 5. The workspace's root makes the face a member and excludes the slot, since cargo refuses to put a
@@ -321,8 +322,12 @@ def lock_findings(tree: Tree) -> list[str]:
     if packages.get(SLOT) != [FACE]:
         out.append(f"Cargo.lock: {SLOT} depends on {packages.get(SLOT)}; the lock holds it to {FACE} alone, so "
                    "a build with --locked refuses a package crate that depends on more")
-    if packages.get(FACE) != []:
-        out.append(f"Cargo.lock: {FACE} depends on {packages.get(FACE)}; it is a leaf")
+    declared = dependency_entries(tree.read(f"{FACE_DIR}/Cargo.toml") or "")
+    tests = ({name for kind, name, _ in declared if kind == "dev-dependencies"}
+             - {name for kind, name, _ in declared if kind != "dev-dependencies"})
+    linked = None if FACE not in packages else [name for name in packages[FACE] if name not in tests]
+    if linked != []:
+        out.append(f"Cargo.lock: {FACE} depends on {linked}; it is a leaf")
     return out
 
 
@@ -539,6 +544,21 @@ def selftest() -> int:
            changed("Cargo.lock", f'name = "{FACE}"\nversion = "0.1.0"\n',
                    f'name = "{FACE}"\nversion = "0.1.0"\ndependencies = [\n "libc",\n]\n'),
            f"Cargo.lock: {FACE} depends on")
+    # The lock names what the face's tests link beside what it links: red if the first is a finding, or hides the second.
+    tested = changed(face_toml, "[lints]", '[dev-dependencies]\nx = { path = "../x" }\n\n[lints]')
+    for what, listed, needle in (("holds what its tests link", ' "x",\n', None),
+                                 ("and a dependency beside it is refused", ' "libc",\n "x",\n', f"{FACE} depends on ['libc']")):
+        expect(f"a lock of the face {what}", {**tested, "Cargo.lock": tested["Cargo.lock"].replace(
+            f'name = "{FACE}"\nversion = "0.1.0"\n', f'name = "{FACE}"\nversion = "0.1.0"\ndependencies = [\n{listed}]\n')}, needle)
+    # Red if a name the face's tests link is let by where a build of the face links it too.
+    for table in ("dependencies", "build-dependencies"):
+        expect(f"a lock of the face that holds what its tests and its [{table}] both name is refused", {
+            **tested, face_toml: tested[face_toml].replace("[lints]", f'[{table}]\nx = {{ path = "../x" }}\n\n[lints]'),
+            "Cargo.lock": tested["Cargo.lock"].replace(f'name = "{FACE}"\nversion = "0.1.0"\n',
+                                                       f'name = "{FACE}"\nversion = "0.1.0"\ndependencies = [\n "x",\n]\n')},
+               f"Cargo.lock: {FACE} depends on ['x']")
+    expect("a lock without the face is refused",
+           changed("Cargo.lock", f'[[package]]\nname = "{FACE}"\nversion = "0.1.0"\n\n', ""), f"{FACE} depends on None")
     expect("a workspace that patches the slot is refused",
            changed("Cargo.toml", 'ring = { path = "third-party/ring" }\n',
                    f'ring = {{ path = "third-party/ring" }}\n{SLOT} = {{ path = "{SLOT_DIR}" }}\n'),
