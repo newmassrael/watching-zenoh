@@ -11,6 +11,7 @@ use wz_corpus::cargo_answers::CargoAnswers;
 use wz_corpus::trace::{LOCATION, STDIN};
 use wz_corpus::{Corpus, Error, Read, Tracer};
 
+use crate::counts::Parts;
 use crate::text::fnmatch;
 
 pub use wz_corpus::argparse::{Arg, Cli, Exit};
@@ -200,8 +201,9 @@ pub trait Gate: Sync {
     /// What the gate holds to no more than main holds: each count of `tree` by its name, by the one
     /// rule the gate counts by. `wz-verify counts` asks it of the tree a landing puts on main and of
     /// main's tip, and `scripts/lib/held_counts.py` compares the two, so no source states a number
-    /// that two landings meet in. None for a gate that holds none.
-    fn counts(&self, _tree: &Corpus) -> Option<Result<Tallies, String>> {
+    /// that two landings meet in. None for a gate that holds none. One that reads the whole tree asks
+    /// `parts` for what each file gives it.
+    fn counts(&self, _tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
         None
     }
 
