@@ -32,6 +32,8 @@ reading of the text for one data model.
     --macros BASE..HEAD  what the commit HEAD brings of --macros' findings that the commit BASE has not,
                          each read from the commit: what a submission and a landing are refused by
                          (scripts/lib/land_preflight.py, gate 1j of .githooks/pre-push)
+    --filing-reads       read what a filing reads beside the headers it compiles, write nothing and
+                         print the modules that read it (section The landing's action)
     --selftest           every class of change, and C++ linkage, on fixture headers
     --extract --population P --out M
                          write the ABI model of the population file P (any C library's headers,
@@ -2729,16 +2731,26 @@ def cmd_write(reason: str | None) -> int:
 #: The action of bx.toml that files a revision, the script it runs and the program that script starts.
 FILING_ACTION = "abi-file"
 FILING_SCRIPT = "scripts/abi-file.sh"
-FILING_PROGRAM = "scripts/lib/abi_register.py"
+FILING_PROGRAM = "scripts/lib/capi_abi_baseline_gate.py"
 
 
 def filing_reads() -> int:
-    """Read what a filing reads of the tree, all but the headers it hands the compiler (EXT_INCLUDE and
-    PICO_INCLUDE), and print each module that read it: `abi_register.py --filing-reads`, which
-    filing_findings runs under an audit of what it opens."""
+    """Read what a filing reads of the tree whatever records it holds, all but the headers it hands the
+    compiler (EXT_INCLUDE and PICO_INCLUDE), and print each module that read it: what filing_findings runs
+    under an audit of what it opens."""
+    import abi_register
+
     refused = interpreter()
     if refused:
         raise Refusal(refused)
+    read = abi_register.read_fs(ROOT)
+    try:
+        abi_register.pending_records(read, abi_register.pending_fs(ROOT), abi_register._trees(read))
+    except abi_register.Refusal as err:
+        raise Refusal(str(err)) from None
+    for path in sorted({path for family in abi_register.FAMILIES
+                        for path in abi_register.told_documents_fs(ROOT, family)}):
+        read(pathlib.Path(path))
     source_version()
     for arm, _, target, held, _ in pairs():
         if held:
@@ -2760,7 +2772,7 @@ def input_findings(reads: set[str], started: set[str], inputs: list[str],
     runs the action again for a change that changes nothing; and one that meets what another action has
     'written', by its name, and no filing reads, for which bx runs that action first. A program it
     'started' reads what is not seen."""
-    from derive_outputs_gate import covers, may_overlap
+    from bx_patterns import covers, may_overlap
 
     at = f"bx.toml [actions.{FILING_ACTION}] inputs"
     missing = sorted(path for path in reads if not any(covers(i, path) for i in inputs))
@@ -4332,6 +4344,8 @@ def main(argv: list[str]) -> int:
             return cmd_write(args[2] if len(args) == 3 else None)
         if len(args) == 4 and args[0] == "--restate" and args[1].isdigit() and args[2] == "--reason":
             return cmd_restate(int(args[1]), args[3])
+        if args == ["--filing-reads"]:
+            return filing_reads()
         if args == ["--macros"]:
             return cmd_macros()
         if len(args) == 2 and args[0] == "--macros" and all(args[1].partition("..")[::2]):
