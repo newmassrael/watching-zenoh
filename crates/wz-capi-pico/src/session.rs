@@ -1251,6 +1251,8 @@ pub(crate) fn shut_code(engine: &Engine) -> Option<ZResult> {
 /// `code`, what the engine's refusal of a door reads as, or `Z_ERR_TRANSPORT_TX_FAILED` where the
 /// engine refused the door as closed because its thread is inside a call of the session's own
 /// transport ([`shut_code`]).
+// Each door that asks it is a feature's, which a small client leaves off.
+#[allow(dead_code)]
 #[inline(always)]
 pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
     if engine.is_in_program_call() && code == Z_ERR_SESSION_CLOSED {
