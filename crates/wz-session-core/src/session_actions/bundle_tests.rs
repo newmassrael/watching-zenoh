@@ -1108,13 +1108,16 @@ fn a_session_decides_a_bound_only_where_its_link_reads_the_regions() {
 
 /// A request staged on the session from outside its loop is owed until the loop takes it, and no
 /// longer: the word the loop reads at every step follows the requests as each raise and take left
-/// them. CONTROL: a new session owes nothing. Turned red by a raise or a take that leaves the word
+/// them, and it is read under no lock while nothing is owed, in a build with other links too, whose
+/// loop asks besides whether the peer deleted the transport. CONTROL: a new session owes nothing.
+/// Turned red by a deletion read under the requests' lock, or by a raise or a take that leaves the word
 /// as it stood (`OutOfBand::left` not called), whose loop then never sees the request, or sees
 /// one it already took at every step after.
 #[test]
 fn a_staged_request_is_owed_until_the_loop_takes_it() {
     let (actions, _link) = bundle();
-    assert!(!actions.out_of_band_owed(), "CONTROL: nothing staged");
+    let holds = holds_in(|| assert!(!actions.out_of_band_owed(), "CONTROL: nothing staged"));
+    assert_eq!(holds, 0, "asked at every step, under no lock");
     actions.request_congestion_close();
     assert!(actions.out_of_band_owed(), "the request is owed");
     assert!(actions.out_of_band_owed(), "and stays owed while untaken");
@@ -9870,23 +9873,23 @@ mod facts_lock {
         let written = || link.written.load(Ordering::SeqCst);
 
         let before = written();
-        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
-        assert_eq!(actions.resend_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(actions.send_declare_keyexpr(40, "lab/rig"), Ok(()));
+        assert_eq!(actions.resend_declare_keyexpr(40, "lab/rig"), Ok(()));
         assert_eq!(written(), before, "the dictionary's key is not declared");
         assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
         assert!(written() > before, "CONTROL: a key outside it is declared");
 
         let kept = (!cfg!(feature = "session-keeps-keyexprs")).then_some("lab/rig");
         assert_eq!(
-            actions.resolve_outbound_mapping(3).as_deref(),
+            actions.resolve_outbound_mapping(40).as_deref(),
             kept,
             "only the frame is withheld: the link resolves its declaration by its id"
         );
 
         let before = written();
-        let _ = actions.send_undeclare_kexpr(3);
+        let _ = actions.send_undeclare_kexpr(40);
         assert_eq!(written(), before, "nor retracted");
-        assert_eq!(actions.resolve_outbound_mapping(3), None, "and forgets it");
+        assert_eq!(actions.resolve_outbound_mapping(40), None, "and forgets it");
         let _ = actions.send_undeclare_kexpr(4);
         assert!(written() > before, "CONTROL: a key outside it is retracted");
 
@@ -9896,13 +9899,13 @@ mod facts_lock {
         actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
         let written = || link.written.load(Ordering::SeqCst);
         let before = written();
-        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(actions.send_declare_keyexpr(40, "lab/rig"), Ok(()));
         assert!(
             written() > before,
             "a router is declared the dictionary's key"
         );
         let before = written();
-        let _ = actions.send_undeclare_kexpr(3);
+        let _ = actions.send_undeclare_kexpr(40);
         assert!(written() > before, "and told it went");
     }
 
