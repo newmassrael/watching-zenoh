@@ -1353,6 +1353,14 @@ stream-socket-buffers = [
     "wz-runtime-coop/stream-socket-buffers",
     "wz-runtime-posix?/stream-socket-buffers",
 ]
+# Where the socket of a `tcp/`, `tls/`, `udp/` or `quic/` link is bound and how its packets are
+# marked (`wz-runtime-coop`'s and `wz-runtime-posix`'s `link-socket-place`): the `iface`, `bind` and
+# `dscp` of an endpoint's `#config` read and applied. Without it an endpoint that states one is
+# refused by the key's name, the `iface` of a `udp/` one apart.
+link-socket-place = [
+    "wz-runtime-coop/link-socket-place",
+    "wz-runtime-posix?/link-socket-place",
+]
 # The `quic/` link on a host (`quic`): the host's QUIC connections (`wz-link-quic`, quinn-proto
 # over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
@@ -2069,6 +2077,7 @@ workspace = true
 get-asks-answerers = "use: A get of a peer that holds many sessions waits only for those that can answer it, and one that nobody can answer ends at once, in place of waiting for each peer's end of an answer it has none of."
 callback-waits = "use: A callback that blocks for a reply another link brings gets it, and one whose wait would leave no thread to read any link is refused with the number that may wait, instead of hanging the session."
 app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 

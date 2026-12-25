@@ -1607,6 +1607,24 @@ impl ExchangeFold {
         self.table.answers.retain(|(row, _)| keep(row));
     }
 
+    /// Give up the exchanges still open whose request's row `keep` says no to: a
+    /// final that closes one later names no request, as it would to a fold that
+    /// began at the oldest row held.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn forget_open(&mut self, keep: &impl Fn(&crate::payload::RowKey) -> bool) {
+        self.open.retain(|_, exchange| keep(&exchange.row));
+    }
+
+    /// The keyexpr bindings of every message taken, each stamped with the packet
+    /// it went past at: a reader that resolves a row at its own packet
+    /// ([`KeyexprSpaces::at_packet`]) reads them as the fold did when it took
+    /// that row. Where the reader leaves the walk's place in them is nobody's:
+    /// the fold sets it at each message.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn spaces_mut(&mut self) -> &mut KeyexprSpaces {
+        &mut self.spaces
+    }
+
     /// The table with every exchange still open given its verdict, over a copy.
     pub(crate) fn table(&self) -> ExchangeTable {
         let mut table = self.table.clone();
@@ -1714,6 +1732,9 @@ impl crate::ordered_fold::OrderedFold for ExchangeFold {
                 entry.unclosed = Some(truth);
             }
         }
+        table.row_verdicts.settle();
+        table.closings.settle();
+        table.answers.settle();
     }
 
     fn feed(
@@ -1780,7 +1801,7 @@ pub(crate) mod tests {
     }
 
     /// `M=0` — the id lives in the RECEIVER's space.
-    fn receiver_space<'a>(
+    pub(crate) fn receiver_space<'a>(
         id: wz_session_core::wire_id::ExprId,
         suffix: Option<&'a str>,
     ) -> Wireexpr<'a> {

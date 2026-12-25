@@ -86,12 +86,19 @@ whose tree took the sheriff's declaration while it ran was refused ("did not run
 key"). A derive passes there when its `when` names only the pending inputs it consumes: main never
 holds one, so on main's trees it is a recorded no-op.
 
+And no input goes below a file a derive writes (`below_file_findings`). bx reads two patterns as
+meeting once one of them is used up, so `deploy/*/Cargo.toml` of `cargo-locks` met the file
+`deploy/gate-landings.toml` of `file-round`, and the filing of a round stood before the locks and,
+through one of them, before `regen-codegen`: from 2026-12-25 every landing that carried a round
+generated the code again, 122 to 521 s each.
+
 No action writes a source an item edits: a round and a revision are written as rows of files
 the actions write whole (docs/design/derived-values-in-derived-files.md), so every path under
 scripts/lib and the C ABIs' source directories is out of the 4.5a rule: a conflict there is the
 item's.
 
   python3 scripts/lib/derive_outputs_gate.py --check
+  python3 scripts/lib/derive_outputs_gate.py --order      the order of the actions alone, of bx.toml
   python3 scripts/lib/derive_outputs_gate.py --selftest
 """
 
@@ -118,6 +125,10 @@ import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
+
+#: What the arm that builds nothing reads (changed_gate_selftests.py), so a submission that moves the
+#: declaration is told before it lands: bx.toml, and a module its imports read out of scripts/lib.
+ARM_READS = {"--order": ("bx.toml", "scripts/host-bench/opcount_agree.py")}
 
 ROOT = Path(__file__).resolve().parents[2]
 BX_TOML = Path("bx.toml")
@@ -420,7 +431,33 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
             pattern = (atomic_ledger.STORE.parent / SEGMENT).as_posix()
             findings += [f"{seg}: a ledger segment the store lists and {pattern!r} does not cover"
                          for seg in segments if not covers(pattern, seg)]
-    return findings + chain_findings(actions, consumed) + cycle_findings(actions)
+    return findings + chain_findings(actions, consumed) + order_findings(actions, derive)
+
+
+def order_findings(actions: dict, derive: list[str]) -> list[str]:
+    """What the order bx puts the actions in has wrong, read of the declaration alone."""
+    return below_file_findings(actions, derive) + cycle_findings(actions)
+
+
+def below_file_findings(actions: dict, derive: list[str]) -> list[str]:
+    """Each input pattern that meets a file a derive action writes only by going below it. Nothing is below a
+    file, so the pattern reads nothing of that action, and bx still puts the one before the other: what calls
+    the first calls the second and all that read it. An output of a derive with no `**` is a file, or a
+    pattern of files (`check` holds it to what the code writes)."""
+    files = {name: [o for o in actions[name].get("outputs") or [] if "**" not in o.split("/")]
+             for name in derive if isinstance(actions.get(name), dict)}
+    findings: list[str] = []
+    for later, a in sorted(actions.items()):
+        for i in (a.get("inputs") or []) if isinstance(a, dict) else []:
+            for earlier, written in sorted(files.items()):
+                deep = [o for o in written if earlier != later and "**" not in i.split("/")[:o.count("/") + 2]
+                        and i.count("/") > o.count("/") and may_overlap(i, o)]
+                if deep:
+                    findings.append(f"[actions.{later}] inputs: {i!r} goes below {deep[0]!r}, a file "
+                                    f"[actions.{earlier}] writes: it reads nothing there, and bx runs {earlier} before "
+                                    f"{later} for it and calls {later} for what calls {earlier}. Name the directories "
+                                    "it reads more narrowly")
+    return findings
 
 
 def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
@@ -501,6 +538,21 @@ def run_check(root: Path) -> int:
     derive = (read_decl_toml(bx_text).get("land") or {}).get("derive") or []
     print(f"derive-outputs: the outputs of {len(derive)} derive action(s) ({', '.join(derive)}) are "
           "what their code writes")
+    return 0
+
+
+def run_order(root: Path) -> int:
+    """`--order`: the order of the actions alone, in a moment, for a submission that moves bx.toml."""
+    try:
+        decl = read_decl_toml((root / BX_TOML).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        print(f"derive-outputs: FAIL bx.toml cannot be read: {err}", file=sys.stderr)
+        return 1
+    findings = order_findings(decl.get("actions") or {}, (decl.get("land") or {}).get("derive") or [])
+    if findings:
+        print("derive-outputs: FAIL\n" + "\n".join(f"  - {f}" for f in findings), file=sys.stderr)
+        return 1
+    print("derive-outputs: each action runs after those that write what it reads, and after no other")
     return 0
 
 
@@ -617,6 +669,17 @@ def selftest() -> int:
     expect("an action named in `deps` is in the chain as well",
            any("[actions.sheriff] runs before [actions.after] (it is named in `deps`)" in f
                for f in check(bx(exact) + sheriff + named, read, [])))
+    # Red when an input that can only be read below a file of the filing passes: every round then calls what
+    # reads it. Red too when an input that can be the file itself, or is beside it, is refused.
+    after = '[actions.after]\nrun = "y"\ninputs = ["{}"]\noutputs = ["z"]\n'
+    deep = check(bx(exact).replace("outputs = [", "cache = true\noutputs = [", 1) + after.format("deploy/*/x.toml"),
+                 read, [])
+    expect("an input that goes below a file a derive writes is named", len(deep) == 1 and deep[0].startswith(
+        "[actions.after] inputs: 'deploy/*/x.toml' goes below 'deploy/gate-landings.toml', a file "
+        "[actions.file-round] writes"), deep)
+    for pattern in ("deploy/**", "deploy/*", "deploy/*/**", "deploy/a-*/x.toml"):
+        found = check(bx(exact).replace("outputs = [", "cache = true\noutputs = [", 1) + after.format(pattern), read, [])
+        expect(f"the input {pattern} goes below no file", found == [], found)
     # Red when the overlap reads two patterns as bx does not.
     expect("two patterns meet as bx reads them",
            may_overlap("backends/rust/*/Cargo.toml", "backends/rust/tests/Cargo.toml")
@@ -780,7 +843,9 @@ def main() -> int:
         return selftest()
     if argv in ([], ["--check"]):
         return run_check(ROOT)
-    print("usage: derive_outputs_gate.py [--check | --selftest]", file=sys.stderr)
+    if argv == ["--order"]:
+        return run_order(ROOT)
+    print("usage: derive_outputs_gate.py [--check | --order | --selftest]", file=sys.stderr)
     return 2
 
 

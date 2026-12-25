@@ -1835,6 +1835,13 @@ mod tests {
     ))]
     mod router_rules;
     #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod routers;
+    #[cfg(all(
         feature = "shared-memory",
         feature = "app-transport",
         feature = "program-driver",

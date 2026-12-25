@@ -215,6 +215,12 @@ engine-coop = [
     # each link at its making (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`).
     "wz-capi-coop/stream-socket-buffers",
     "wz-runtime-posix/stream-socket-buffers",
+    # Where the socket of a `tcp/`, `tls/`, `udp/` or `quic/` link is bound and how its packets are
+    # marked, from the `iface`, `bind` and `dscp` of the endpoint's `#config`, as upstream places
+    # the socket of each (`io/zenoh-link-commons/src/quic/socket.rs` @
+    # `pub async fn new(epconf: &Config<'a>) -> ZResult<Self> {`).
+    "wz-capi-coop/link-socket-place",
+    "wz-runtime-posix/link-socket-place",
     # Upstream's `zenoh` always carries `tracing`, and its own test of regions counts the spans of
     # its routing; a node's router and a session that is no node open the same ones.
     "wz-capi-coop/tracing-spans",

@@ -33,6 +33,7 @@ use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
 use wz_session_core::session_init_params::{SessionInitParams, WiderInitAckBatch};
+use wz_session_core::transport_refusal::HandshakeLoss;
 // R311it — craft_initack_wire + the transport constants come from the
 // shared no_std SSOT (was copy-pasted across the session_fsm_* test files).
 // T_MID_INIT / FLAG_T_INIT_S / FLAG_T_INIT_A / T_MID_KEEP_ALIVE stay imported
@@ -2106,6 +2107,11 @@ fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
              for exactly these fields)"
         );
         assert_eq!(
+            actions.handshake_loss(),
+            HandshakeLoss::SizesRefused,
+            "{failure:?}: which the reason does not say apart"
+        );
+        assert_eq!(
             close_reason_byte(&recorder),
             // The literal, not `Invalid as u8`: this is the byte a stock peer names,
             // and a cast would agree with whatever the enum happened to say.
@@ -2139,6 +2145,11 @@ fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
             actions.close_reason(),
             Some(CloseReason::Invalid),
             "a framing error is not an establishment-extension reject"
+        );
+        assert_eq!(
+            actions.handshake_loss(),
+            HandshakeLoss::LinkLost,
+            "CONTROL: INVALID for bytes that do not read, no answer this end refused"
         );
         assert_eq!(
             close_reason_byte(&recorder),

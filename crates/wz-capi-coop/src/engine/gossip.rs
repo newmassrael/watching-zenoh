@@ -363,6 +363,34 @@ where
         })
 }
 
+/// The oldest face whose list the session's gossip owes, younger than the face `after` and older
+/// than the one at place `than`, each left out where it is `None`: its number and its place.
+#[cfg(not(wz_told_at_once))]
+fn oldest_owed_list<L, C, Abi>(
+    core: &EngineState<L, C, Abi>,
+    after: Option<FaceId>,
+    than: Option<usize>,
+) -> Option<(FaceId, usize)>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+{
+    let gossip = core.engine.gossip.as_ref()?;
+    let than = than
+        .and_then(|at| core.faces.face(at))
+        .map(|place| place.id);
+    core.faces
+        .placed()
+        .map(|(at, place)| (place.id, at))
+        .filter(|&(id, _)| {
+            after.is_none_or(|after| id > after)
+                && than.is_none_or(|than| id < than)
+                && gossip.owes_list(id)
+        })
+        .min()
+}
+
 /// The lists the session's gossip owes, made debts of their faces under the hold that made them:
 /// each such face marked as owing (`SessionTables::owe_face`), so whatever is decided next is
 /// written to it after its list. None where the router speaks for the session on its faces, whose
@@ -418,14 +446,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Write the lists owed to those of `faces`, where a send found no room, that are owed one:
-    /// whether any was. A send held behind a list alone finds its room once it is written, so it
-    /// writes it as an operation that stands behind the declarations writes those, and waits for
-    /// no turn of the reader: it may be the reader's own.
+    /// How many faces the session's gossip still owes a list.
+    #[cfg(all(
+        test,
+        feature = "threads",
+        feature = "model",
+        wz_plans,
+        not(wz_told_at_once)
+    ))]
+    pub(crate) fn lists_owed(&self) -> usize {
+        self.live().map_or(0, |live| {
+            let gossip = live.0.engine.gossip.as_ref();
+            gossip.map_or(0, |gossip| gossip.owing_faces().count())
+        })
+    }
+
+    /// Write every list owed where one of `faces`, where a send found no room, is owed one
+    /// (`Self::tell_older_lists`): whether any was. A send held behind a list alone finds its room
+    /// once it is written, so it writes it as an operation that stands behind the declarations
+    /// writes those, and waits for no turn of the reader: it may be the reader's own.
     #[cfg(all(wz_send_waits, not(wz_told_at_once)))]
     #[inline(never)]
     pub(super) fn tell_lists(&self, faces: &DroppedOn) -> bool {
-        let mut told = false;
         let mut from = 0;
         while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
@@ -435,16 +477,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .is_some_and(direct::DirectRow::owes_told)
                 && self.live().is_some_and(|live| owes_list_at(&live.0, at));
             if owes {
-                told = true;
-                #[cfg(wz_plans)]
-                let _ = self.write_told_of(at, true, None);
+                self.tell_older_lists(None);
+                return true;
             }
         }
-        #[cfg(not(wz_plans))]
-        if told {
-            self.write_told();
+        false
+    }
+
+    /// Write the list each face older than the one at place `than` is owed, or every face where it
+    /// is `None`, from the oldest. A new face's sends are held until its own list is written, and
+    /// what goes to its node may reach an older face's at once, which carries it on by the lists it
+    /// holds: written before the new face's, no older face's list comes after what the new one is
+    /// sent. Each link is asked for room once, so one with none holds no face back. A place another
+    /// send holds is waited for, as that send waits for no room while it holds it
+    /// (`Self::write_leg_on`); passed over, the list would come after what the same send tells the
+    /// new face next. A place the program keeps across its own calls (`transmit-hold`) is tried.
+    #[cfg(not(wz_told_at_once))]
+    #[inline(never)]
+    pub(super) fn tell_older_lists(&self, than: Option<usize>) {
+        #[cfg(all(wz_plans, wz_transmit_hold))]
+        let wait = self.transmit_holder.load(Ordering::Acquire) == 0;
+        #[cfg(all(wz_plans, not(wz_transmit_hold)))]
+        let wait = true;
+        let mut after = None;
+        loop {
+            let owed = self
+                .live()
+                .and_then(|live| oldest_owed_list(&live.0, after, than));
+            let Some((id, at)) = owed else {
+                return;
+            };
+            after = Some(id);
+            #[cfg(wz_plans)]
+            let _ = self.write_told_of(at, wait, None);
+            #[cfg(not(wz_plans))]
+            self.write_told_at(at);
         }
-        told
     }
 
     /// Whether the session gossips, and so holds a face's sends back behind the lists it owes.
