@@ -97,7 +97,7 @@ fn admit_face_rows(plan: &OpenRows, place: usize) -> Result<(), ArenaRefused> {
 /// ([`reserve_session`]): the image and the counts of it, and what the session holds of the heap and
 /// of the system beside it. Let go of in this order where the open goes no further: what the links
 /// lent before the links, and the image after everything that lies in it.
-pub(in crate::engine) struct Reserved<
+pub(in crate::engine) struct OpenReserved<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
@@ -119,7 +119,7 @@ pub(in crate::engine) struct Reserved<
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Reserved<L, C, Abi>
+    OpenReserved<L, C, Abi>
 {
     /// The place of the engine's state beside its lock, in the engine's place.
     #[inline(always)]
@@ -240,7 +240,7 @@ pub(in crate::engine) fn reserve_session<
     plan: &OpenRows,
     memory: &'static dyn ArenaMemory,
     asks: ReserveAsks<'_, C>,
-) -> Result<Reserved<L, C, Abi>, OpenError> {
+) -> Result<OpenReserved<L, C, Abi>, OpenError> {
     let ReserveAsks {
         #[cfg(any(feature = "app-transport", feature = "lookup-walk"))]
         config,
@@ -308,7 +308,7 @@ pub(in crate::engine) fn reserve_session<
         memory,
     )?;
     let arena = SessionArena::over(tail);
-    let core = Reserved::<L, C, Abi>::core(&claim);
+    let core = OpenReserved::<L, C, Abi>::core(&claim);
     // The links, made where the engine keeps them and lent there, never a value of this frame;
     // let go of there on a refusal below, before the image they lie in goes back.
     // SAFETY: the place of the links lies in the engine's place, valid for writes of them, aligned
@@ -416,7 +416,7 @@ pub(in crate::engine) fn reserve_session<
     if let Some(ports) = plan.transport().ports_from(&laid) {
         links.lend_ports(ports).map_err(heap_refused)?;
     }
-    Ok(Reserved {
+    Ok(OpenReserved {
         rooms,
         #[cfg(feature = "grow-with-peers")]
         growing,
@@ -466,7 +466,7 @@ pub(in crate::engine) unsafe fn lend_session<
             from: plan_again,
     } = rows;
     let engine_at = claim.value().as_ptr();
-    let core = Reserved::<L, C, Abi>::core(claim);
+    let core = OpenReserved::<L, C, Abi>::core(claim);
     // SAFETY: the prepare wrote each of these fields whole at its place, which stands while the
     // engine is held, and nothing writes one of them again before the engine is whole.
     let (limits, keys, arena, state) = unsafe {

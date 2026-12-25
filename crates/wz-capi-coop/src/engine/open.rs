@@ -80,7 +80,7 @@ pub(in crate::engine) struct ReserveAsks<'a, C> {
 }
 
 /// What the open was lent that the session's tables are made of, kept with what was reserved
-/// ([`region::Reserved::keep`]): the texts of its endpoints, the session's policy where the chain
+/// ([`region::OpenReserved::keep`]): the texts of its endpoints, the session's policy where the chain
 /// buffers read it, and what the groups' rows are made of beside their endpoints.
 pub(in crate::engine) struct KeepAsks<'a> {
     /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
