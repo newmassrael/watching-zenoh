@@ -19,6 +19,8 @@ use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
 use wz_conformance_lt::stream_link::WriteRefused;
 use wz_conformance_lt::tap::{Crossings, Tap};
 
+use crate::catalog::Prepared;
+use crate::interpreted::executable;
 use crate::log::{head, lines, LogRecord};
 use crate::record::Record;
 use crate::watch::{Seen, Watched};
@@ -177,7 +179,7 @@ pub fn execute(
             };
         }
     };
-    let ran = run(&case, adapter, &watch, cancel);
+    let ran = drive(&case, adapter, &watch, cancel);
 
     let crossed = watch
         .crossings
@@ -215,6 +217,24 @@ pub fn execute(
             .map(|line| line.detail.clone())
             .next(),
         record,
+    }
+}
+
+/// Run the test case `prepared` is of to its end, as [`execute`] does.
+pub fn run(
+    prepared: &Prepared,
+    over: Over<'_>,
+    clock: Arc<dyn Clock>,
+    log: &mut dyn FnMut(LogRecord<'_>),
+    cancel: &Cancel,
+) -> Outcome {
+    match executable(prepared) {
+        Ok(case) => execute(case, over, clock, log, cancel),
+        Err(why) => Outcome::TestSystem {
+            at: At::Suite,
+            why,
+            record: Record::of("", &prepared.test_case(), &Recorded::default()),
+        },
     }
 }
 
@@ -378,7 +398,7 @@ struct Ran {
     cancelled: bool,
 }
 
-fn run(
+fn drive(
     case: &Executable,
     adapter: Box<dyn SystemAdapter>,
     watch: &Watch<'_>,
