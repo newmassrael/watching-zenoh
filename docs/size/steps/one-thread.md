@@ -18,6 +18,7 @@ to one of two sets.
 | the library's calls alone | a session's state, a conduit, a place, a send half, a sender's name, the counts of a session's memory | a flag, a load and a store |
 | a hand-in of the program's thread too | the transport's table, its links' wakes | locked, as in any build |
 | a last commit of a lent place too | the counts, and the memory of the sessions | locked, in a build with `app-transport-lend` |
+| a call of a shared handle too | the handle's state, and the process's pools | locked, as in any build |
 
 A hand-in reaches a session's memory: it wakes the links' wake by a counted waker, and the end of the last count gives
 the memory back through the lock of the area it came from. A count kept with a load and a store would lose an update
@@ -30,17 +31,34 @@ the wakers its links' slots keep, so none outlives the session with the transpor
 One door cannot keep that: the commit of a place lent to the program's stack (`app-transport-lend`) gives back what the
 place kept, on the thread that makes it. A build with it keeps its counts locked (`threads-let-go` of `wz-own`).
 
+A second door is older than this build: a handle of the additional features (an end-to-end sender or receiver, a
+payload, a segment sender, a transfer's sender, receiver and endpoint, a supervisor, a replay cache) may be called from
+several threads, and a catalog read by several (`crates/wz-capi-core/include/zext`). The promise stands in both arms, so
+each handle's lock is one of threads whatever the build (`ThreadsMutex` of `wz-host-sync`). The process's pools are
+behind one too (`process_pool`'s `RESERVED`): the reason a call is refused with lies in a block of theirs, which the call
+takes and the thread that read it gives back. A payload's values lie in the program's own storage and reach no pool. A
+session's own functions called on another thread meanwhile are two calls at once, which `session.h` leaves to the
+program; each handle's clause says so.
+
 ## 2. What a put runs
 
 Counted by `files::locked_instructions` in `wz-capi-pico`, which steps the processor through the puts of a session of
 one thread over the program's transport, on x86-64. Zenoh-pico's are 0.
 
-| locked instructions a put | OT-1 | OT-2 |
-|---|---:|---:|
-| in an open batch | 4, each a count | 0 |
-| sent alone, with the pass that follows it | 16: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | 8 |
+| locked instructions a put | OT-1 | OT-2 | OT-3 |
+|---|---:|---:|---:|
+| in an open batch | 4, each a count | 0 | 0 |
+| in an open batch, its bytes copied by the library | not read | not read | 4: the pools' lock for the block, taken and given back |
+| sent alone, with the pass that follows it | 16: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | 8 | 8 |
 
-The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it.
+The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it. The copied
+put is the one that pays for the shared handles' promise: a program that puts bytes of its own (`z_bytes_from_buf` with
+no deleter, `z_bytes_from_static_buf`) takes no block.
+
+| locked instructions a call of a shared handle | OT-3 |
+|---|---:|
+| a frame of an end-to-end sender | 2: its lock |
+| the same refused, its reason read and dropped | 7: its lock, the pools' twice, the block's count |
 
 ## 3. The steps
 
@@ -58,7 +76,8 @@ of them.
 the package's single-threaded libraries are the build this note measures. The declaration states it once, and what
 builds from a configuration reads it there. The cost gate's pico cases each name their arm, as no configuration makes a
 build of neither. None of those libraries holds a door that starts a thread of its own, which a build of one thread
-refuses: `std`, the tasks of paths and the scouting beside a session are in no pico library.
+refuses: `std`, the tasks of paths and the scouting beside a session are in no pico library. The package's own rule of a
+single-threaded arm reads `off_features` too (`scripts/lib/pico_windows_package.py`).
 
 ## 4. What holds it
 
@@ -73,6 +92,7 @@ refuses: `std`, the tasks of paths and the scouting beside a session are in no p
 | no waker where the table's counts do not tell of it | `assert_counted` of `app_link_table`'s tests |
 | a dropped session's memory, beside a session still open | `session_memory_beside_a_session` |
 | a last commit beside a call of the library | `files::last_commit_beside_a_call` |
+| a shared handle's calls from several threads, and two refused at once | `files::ext_handles_across_threads`, in both arms |
 | a lock that keeps threads out in every build | `a_threads_lock_keeps_a_thread_out_in_every_build` |
 | a mark of the send half, in both arms | `a_mark_of_the_send_half_reads_the_word_it_leaves_held` |
 | a send named apart, in both arms | `each_send_is_named_apart` |

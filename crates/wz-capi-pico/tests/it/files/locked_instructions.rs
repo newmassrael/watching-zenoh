@@ -357,7 +357,9 @@ fn a_put_locks_no_word_but_those_the_programs_threads_reach() {
 
 /// What a call of a handle several threads may share costs in locked instructions: its own lock's
 /// take and let-go, and for a call refused with a reason the program then drops, those of the pools'
-/// lock for the reason's block, taken and given back. Turned red by one lock more on the path.
+/// lock for the reason's block, taken and given back, and the end of the block's one count. The C
+/// library's own, which its allocator runs for the reason's text in a process of several threads,
+/// are not counted. Turned red by one lock more on the path.
 #[cfg(all(
     feature = "e2e-sender",
     feature = "e2e-receiver",
@@ -408,15 +410,17 @@ fn a_call_of_a_shared_handle_locks_its_own_lock_alone() {
                 assert_eq!(protect(0, std::ptr::null_mut()), Z_OK);
             }
         });
-        let refused = sender_locks(|| {
+        let (steps, mut locked) = sender_locks(|| {
             for _ in 0..PUTS {
                 let mut reason: z_owned_string_t = std::mem::zeroed();
                 assert_eq!(protect(usize::MAX, &mut reason), Z_EINVAL);
                 z_string_drop(z_string_move(&mut reason));
             }
         });
+        locked.retain(|(_, trace)| trace.is_some());
+        let refused = (steps, locked);
         at_most("a frame of a shared sender", 2 * PUTS, &sent);
-        at_most("a frame refused with a reason", 6 * PUTS, &refused);
+        at_most("a frame refused with a reason", 7 * PUTS, &refused);
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
     }
 }
