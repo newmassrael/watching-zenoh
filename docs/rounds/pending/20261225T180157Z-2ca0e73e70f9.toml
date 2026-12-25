@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The report of what a session holds of memory is made from the plan its open laid the block out by, read again when the report is asked for: from the region the open took, or laid out once more from the config's shape under the session's own limits. The session keeps which of the two, and no copy of the plan's rows.
+'''
+changes = '''
+- An open of a build that reports its memory writes no copy of the plan's rows; it keeps where the plan is read again from.
+- The held copy of the plan's rows and its writes are deleted; a build without the report is unchanged.
+'''
+verification = '''
+- The region tests of the engine with every feature: 12 pass, one of them over sessions laid out by each of the ways an open lays one out; the library's memory report tests in a build that reports: 3 pass.
+- Lints of the engine with every target in its default form, with every feature, and in the form the library's report builds it in: no finding.
+- The four release images: no byte of text, data or memory moves, as none of them reports its memory.
+'''
+carry = '''
+- The bytes the open no longer writes in a build that reports are not measured on a running session.
+'''
