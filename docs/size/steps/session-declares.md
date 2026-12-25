@@ -16,6 +16,7 @@ history, a publisher whose matching is watched. The bar is the reference's total
 | SD-12 | a pass of the session's own entry to tell a matching listener | a declaration received on a key written |
 | SD-13 | a second round of the watches' hand-out, to find it empty | a declaration received on a key watched |
 | SD-14 | the walk of the peers' rows for a filter a declaration opened | a declaration received on a key written |
+| SD-15 | the walk that looks for the matching listener just declared | a publisher's matching |
 
 Instructions of the session that declares, on main of `57d5640d7da` (M):
 
@@ -229,3 +230,25 @@ answer was kept in.
 
 **Expected (E).** Of a subscriber declared to a session that writes the key, 170; with a matching listener on it 600, of
 which 443 are SD-12's too. Not measured.
+
+## 9. SD-15: a matching listener's first call is begun where it is declared
+
+A listener declared on a filter that matches already is called before its declaration returns. The hold that declared it read
+the filter's status and let the session go. The telling then took the session again, walked the table of entities for a
+listener owed its status, and found the row just written; after the call it walked once more, to find none owed.
+
+| a listener declared | before | after |
+|---|---|---|
+| holds of the session after the declaring one, the filter matching | two | one, after the call |
+| walks of the table of entities, the filter matching | two | one, after the call |
+| both, the filter not matching | one each | none |
+
+The hold begins the call on the row it wrote and records the status as told. The walk after the call stays: a status that
+moves while the call runs is told by the thread that ran it.
+
+The door that names the filter's row for the declaration is part of its caller's body now, and no function of its own.
+
+What goes: the walk that looked for the row just written. Memory: none.
+
+**Expected (E).** 13 lines of the first level of the cache for a publisher declared with its listener, and 3 for the door.
+Not measured.
