@@ -363,8 +363,17 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
     fn claim(&'static self) -> Option<RowClaim> {
         ROWS_LOCK.with(|locked| {
             let locked: &Locked = locked;
-            let vacant = self.rows(locked).filter(|row| row.is_vacant(locked));
-            if let Some(row) = vacant.min_by_key(|row| generation(row.mark())) {
+            let mut vacant: Option<&Row> = None;
+            // One look in the loop's own body: an adapter's fold writes it once for the rows in
+            // static memory and once for those the table grew by.
+            for row in self.rows(locked) {
+                if row.is_vacant(locked)
+                    && vacant.is_none_or(|least| generation(row.mark()) < generation(least.mark()))
+                {
+                    vacant = Some(row);
+                }
+            }
+            if let Some(row) = vacant {
                 row.set_mark(row.mark() | CLAIMED);
                 return Some(RowClaim { row });
             }
