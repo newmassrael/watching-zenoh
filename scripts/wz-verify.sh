@@ -89,6 +89,8 @@
 # fleet run, the action. A placed binary that does not run here (a C library older than the one it
 # was linked against) is refused by name and never kept; nothing falls back to a build here, which
 # is the cost WZ_TOOL_BUILD=local takes on knowingly. A checkout with no store builds here.
+# With `none` nothing is built or asked of the fleet: where no binary answers the call, it says so
+# and ends in 2, which is no judgment.
 #
 # A run bx placed takes the binary bx laid in its copy at products/wz-verify, where the run's action
 # names that product among its inputs (`[actions.file-round]`): the landing makes it once, beside its
@@ -531,6 +533,19 @@ store_selftest() {
         test "$plain $(sources_digest "$tree")" = "$sources $sources"
     rm -rf -- "$tree/tools/wz-verify/target"
 
+    # This script itself, in the fixture's checkout, asked a gate that allows no build.
+    local unbuilt rc=0
+    ln -s -- "$root/scripts" "$tree/scripts"
+    unbuilt="$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" || rc=$?
+    # Red when it builds the binary it lacks, or passes a gate nothing asked.
+    expect "a call that allows no build judges nothing where no binary is kept: $unbuilt" \
+        test "$rc ${unbuilt##*so }" = "2 \`a_gate\` was not asked"
+    printf '#!/bin/sh\n[ "$1" != sources ] || { echo %s; exit; }\necho "ran $3"\n' "$plain" >"$fixture/kept"
+    sources="$plain" keep_entry "$fixture/kept" "$(store_entry "$plain")"
+    expect "CONTROL: and is answered where one is" \
+        test "$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" = "ran a_gate"
+    rm -f -- "$tree/scripts"
+
     local store="$fixture/store" i now
     # What a slow writer has written so far is read off the store: its file holds the first half.
     half_written() {
@@ -801,7 +816,7 @@ bx_bin() {
 # How a missing entry is made (the header): bx or local, printed.
 tool_build() {
     case "${WZ_TOOL_BUILD:-}" in
-    bx | local) printf '%s\n' "$WZ_TOOL_BUILD" ;;
+    bx | local | none) printf '%s\n' "$WZ_TOOL_BUILD" ;;
     "")
         if [[ -z "${BX_RUN_SLICE:-}" && -z "${BX_ACTION:-}" ]] && bx_bin >/dev/null; then
             echo bx
@@ -810,7 +825,7 @@ tool_build() {
         fi
         ;;
     *)
-        echo "wz-verify.sh: WZ_TOOL_BUILD is bx or local, not '$WZ_TOOL_BUILD'" >&2
+        echo "wz-verify.sh: WZ_TOOL_BUILD is bx, local or none, not '$WZ_TOOL_BUILD'" >&2
         return 2
         ;;
     esac
@@ -859,6 +874,11 @@ fi
 if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$entry" ]] &&
     ! of_sources "$entry" && passes_as_of "$WZ_VERIFY_AS_OF" "$@"; then
     exit 0
+fi
+if [[ "${WZ_TOOL_BUILD:-}" == none ]] && ! laid_binary && { [[ -z "$entry" ]] || ! of_sources "$entry"; }; then
+    echo "wz-verify.sh: no binary of this checkout's tools/wz-verify is kept and WZ_TOOL_BUILD=none makes none," \
+        "so \`$*\` was not asked" >&2
+    exit 2
 fi
 if [[ -z "$entry" ]]; then
     laid_binary || build_here "$root"

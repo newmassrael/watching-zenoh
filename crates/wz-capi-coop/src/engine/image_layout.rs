@@ -30,12 +30,13 @@ type Own = StateLayout<FaceRec<Clock, Links, Abi>, Abi>;
 const PAGE: usize = 4096;
 
 /// The fields of the engine and of its half a test build alone has.
-const TEST_ONLY: [&str; 13] = [
+const TEST_ONLY: [&str; 14] = [
     "sites",
     "takes",
     "reach",
     "test_pool",
     "let_go_runs",
+    "verdict_writes",
     "due_readings",
     "services",
     "clock_reads",
@@ -386,6 +387,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("let_go_at", offset_of!(Half, let_go_at)));
     #[cfg(all(test, feature = "std"))]
     half.push(("let_go_runs", offset_of!(Half, let_go_runs)));
+    #[cfg(all(test, feature = "std"))]
+    half.push(("verdict_writes", offset_of!(Half, verdict_writes)));
     #[cfg(feature = "listen")]
     half.push(("besides", offset_of!(Half, besides)));
     #[cfg(feature = "lease-beside-read")]

@@ -3892,7 +3892,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// How far into the arena the first receive buffer and the first transmit slot lie.
-    #[cfg(all(test, feature = "host-pages", wz_links_lent))]
+    #[cfg(all(test, feature = "std", feature = "host-pages", wz_links_lent))]
     pub(crate) fn link_buffers_at(&self) -> (usize, usize) {
         let links = LentByteCells::links_bytes(self.transport.links);
         (

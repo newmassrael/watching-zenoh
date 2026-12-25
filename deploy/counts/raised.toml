@@ -1,0 +1,2 @@
+# The counts the last landing that raised one was allowed to raise (scripts/lib/held_counts.py), and
+# why. The landing writes this file whole from deploy/counts/pending/; a row on main is spent.
