@@ -761,6 +761,7 @@ mod tests {
     use std::sync::Mutex;
 
     use sce_rust_runtime::json::Value;
+    use socket2::SockRef;
     use wz_host_test_support::stall::until;
 
     use super::*;
@@ -1514,6 +1515,56 @@ mod tests {
         let faults = adapter.faults();
         drop(adapter);
         assert_eq!(*faults.lock().unwrap(), []);
+    }
+
+    /// The message is far larger than what the two sockets hold, and the upper tester takes one
+    /// octet of it: the run is in the write, and only the cancel ends it.
+    #[test]
+    fn a_cancel_ends_a_write_that_waits_for_the_other_end() {
+        const HELD: usize = 16 * 1024;
+        const MAX: u32 = 1 << 20;
+        let upper = listener();
+        // The accepted socket has the listener's bound.
+        SockRef::from(&upper)
+            .set_recv_buffer_size(HELD)
+            .expect("a bound on what waits to be read");
+        let lower = TcpStream::connect(upper.local_addr().unwrap()).expect("the dial");
+        SockRef::from(&lower)
+            .set_send_buffer_size(HELD)
+            .expect("a bound on what waits to be sent");
+        let (mut peer, _) = upper.accept().expect("the dial");
+
+        let kept = Kept::default();
+        let environment = Environment {
+            tap: Some(Arc::new(kept.clone())),
+            ..on(WallClock::starting_now())
+        };
+        let cancel = environment.cancel.clone();
+        let mut adapter = LiveAdapter::new(environment);
+        adapter
+            .tmp("ut", lower, "TmpUpper", MAX)
+            .expect("the channel");
+        let message = vec![0x5a; MAX as usize];
+        let mut frame = MAX.to_be_bytes().to_vec();
+        frame.extend_from_slice(&message);
+        let sending = thread::spawn(move || {
+            adapter.send("ut", &octets("TmpLower", &message), 0);
+            adapter
+        });
+        let mut sent = vec![0u8];
+        peer.read_exact(&mut sent).expect("the write has begun");
+        cancel.cancel();
+        until("the end of the send", || sending.is_finished());
+        let adapter = sending.join().expect("the run");
+
+        assert_eq!(adapter.next_input(), None);
+        assert_eq!(*adapter.faults().lock().unwrap(), []);
+        sent.extend(sent_until_shut(peer));
+        assert!(sent.len() < frame.len(), "all {} octets left", sent.len());
+        assert!(frame.starts_with(&sent));
+        let kept = kept.0.lock().unwrap();
+        let told: Vec<_> = kept.iter().map(|(_, to, _, octets)| (to, octets)).collect();
+        assert_eq!(told, [(&Direction::ToImplementation, &sent)]);
     }
 
     #[test]

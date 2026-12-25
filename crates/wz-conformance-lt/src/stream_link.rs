@@ -129,7 +129,7 @@ pub enum WriteRefused {
         /// The bound.
         max: u32,
     },
-    /// The run was cancelled between the two writes of a split.
+    /// The run was cancelled before the message was written whole.
     Cancelled,
     /// The socket refused the write.
     Io(HostError),
@@ -155,7 +155,9 @@ impl fmt::Display for WriteRefused {
                     "a message of {octets} octets, past the channel's bound of {max}"
                 )
             }
-            WriteRefused::Cancelled => f.write_str("the run was cancelled after the first write"),
+            WriteRefused::Cancelled => {
+                f.write_str("the run was cancelled before the message was written whole")
+            }
             WriteRefused::Io(error) => write!(f, "the write failed: {error}"),
         }
     }
@@ -328,17 +330,24 @@ impl StreamLink {
         Ok(first..=first + 1)
     }
 
-    /// One write of `octets`, which the tap is told of once it is made.
+    /// One write of `octets`, which the tap is told of once it is made. Of one that ends early the
+    /// tap is told what left: the implementation may read that much.
     fn write_part(&mut self, octets: &[u8]) -> Result<(), WriteRefused> {
         let at = self.clock.elapsed();
-        (&*self.stream)
-            .write_all(octets)
-            .map_err(|error| WriteRefused::Io(HostError::from(error)))?;
-        self.written += 1;
-        if let Some(tapping) = &self.tapping {
-            tapping.hand(Direction::ToImplementation, at, octets);
+        let (left, ended) = write_whole(&*self.stream, octets);
+        if left > 0 {
+            self.written += 1;
+            if let Some(tapping) = &self.tapping {
+                tapping.hand(Direction::ToImplementation, at, &octets[..left]);
+            }
         }
-        Ok(())
+        ended.map_err(|error| {
+            if self.cancel.is_cancelled() {
+                WriteRefused::Cancelled
+            } else {
+                WriteRefused::Io(HostError::from(error))
+            }
+        })
     }
 }
 
@@ -350,6 +359,20 @@ impl Drop for StreamLink {
             let _ = reader.join();
         }
     }
+}
+
+/// Write `octets` to `stream`: how many it took, and why it did not take them all.
+fn write_whole(mut stream: impl Write, octets: &[u8]) -> (usize, io::Result<()>) {
+    let mut left = 0;
+    while left < octets.len() {
+        match stream.write(&octets[left..]) {
+            Ok(0) => return (left, Err(io::ErrorKind::WriteZero.into())),
+            Ok(taken) => left += taken,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return (left, Err(error)),
+        }
+    }
+    (left, Ok(()))
 }
 
 /// One message read by its framing, or a TMP frame whose body is past the bound.
@@ -427,8 +450,10 @@ fn closed_by(error: &io::Error) -> Closed {
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, TcpListener};
-    use std::sync::mpsc::{self, Receiver};
+    use std::sync::mpsc::{self, Receiver, TryRecvError};
     use std::sync::Mutex;
+
+    use wz_host_test_support::stall::until;
 
     use super::*;
     use crate::clock::WallClock;
@@ -758,6 +783,79 @@ mod tests {
         let mut rest = Vec::new();
         peer.read_to_end(&mut rest).expect("the end of the stream");
         assert_eq!(rest, []);
+    }
+
+    /// The peer sends the first octet of a length and no more, and stays: the reader has read the
+    /// octet and asks for the next, and only the cancel ends that read.
+    #[test]
+    fn a_cancel_ends_a_read_that_waits_inside_a_message() {
+        let cancel = Cancel::default();
+        let kept = Arc::new(Kept::default());
+        let tap = LinkTap {
+            tap: Arc::clone(&kept) as Arc<dyn Tap>,
+            port: "link".to_string(),
+            interface: None,
+        };
+        let (_link, arrivals, mut peer) = cancellable(Framing::Batch, Some(tap), &cancel);
+        peer.write_all(&[3]).expect("the first octet of a length");
+        until("the read of the first octet", || {
+            !kept.0.lock().unwrap().is_empty()
+        });
+        assert_eq!(arrivals.try_recv(), Err(TryRecvError::Empty));
+        cancel.cancel();
+        let ended = until("the end of the read", || arrivals.try_recv().ok());
+        let Heard::Link(Arrival { event, .. }) = ended else {
+            panic!("{ended:?} is no arrival");
+        };
+        assert!(matches!(event, LinkEvent::Closed { .. }), "{event:?}");
+    }
+
+    /// A writer that takes `takes` octets, then answers as `then` says.
+    struct Takes {
+        takes: usize,
+        then: fn() -> io::Result<usize>,
+        interrupted: bool,
+    }
+
+    impl Write for Takes {
+        fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
+            if !std::mem::replace(&mut self.interrupted, true) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.takes == 0 {
+                return (self.then)();
+            }
+            let taken = self.takes.min(octets.len()).min(2);
+            self.takes -= taken;
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_write_that_ends_early_says_how_much_was_taken() {
+        let wrote = |takes, then| {
+            let taker = Takes {
+                takes,
+                then,
+                interrupted: false,
+            };
+            let (left, ended) = write_whole(taker, &[1, 2, 3, 4, 5]);
+            (left, ended.map_err(|error| error.kind()))
+        };
+        assert_eq!(wrote(5, || Ok(0)), (5, Ok(())));
+        assert_eq!(
+            wrote(3, || Ok(0)),
+            (3, Err(io::ErrorKind::WriteZero)),
+            "a socket that takes nothing"
+        );
+        assert_eq!(
+            wrote(3, || Err(io::ErrorKind::BrokenPipe.into())),
+            (3, Err(io::ErrorKind::BrokenPipe))
+        );
     }
 
     #[test]
