@@ -10,6 +10,7 @@ the retraction of the key it never sent. Declaring it runs the telling of a row 
 |---|---|
 | DRX-21 | the telling, the debt and the send of a key every node holds, and the telling of a matching listener's row |
 | DRX-22 | the debt of a retraction the link takes as its row goes |
+| DRX-23 | the judging of the write filters by a session that keeps none |
 
 ## 1. DRX-21: a row is asked whom it is told to before it is told
 
@@ -63,3 +64,17 @@ hands is found by every test that undeclares.
 What goes: the mark, the walk and the look after it, of a retraction its link takes. Memory: none.
 
 **Expected (E).** 740 instructions and 79 lines of each undeclaration that is told on a link with room. Not measured.
+
+## 3. DRX-23: a session that keeps no write filter judges none
+
+A let-go that finds what the write filters are judged by moved judges each filter and writes its word. The undeclaration of the
+last filter moves it, and the judging then read the session's policy, its links, its groups and its peers, to walk a table of
+no row and clear the one word the filter left. Measured at `fa15374d30a` (M), a publisher undeclared with its listener spends
+336 instructions over 21 to 29 lines there.
+
+The words of the rows that went are cleared at once where no filter is kept, and nothing is read to judge by. A session that
+keeps another filter judges it as before.
+
+What goes: the question whether any word is written, which the clearing answers. Memory: none.
+
+**Expected (E).** 160 instructions and 14 to 18 lines of the undeclaration of a session's last publisher. Not measured.
