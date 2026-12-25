@@ -21,6 +21,7 @@
   <sce:import kind="test-case" src="cases/tp_batch_2.scxml" as="TpBatch2"/>
   <sce:import kind="test-case" src="cases/tp_ka_2.scxml" as="TpKa2"/>
   <sce:import kind="test-case" src="cases/tp_ka_3.scxml" as="TpKa3"/>
+  <sce:import kind="test-case" src="cases/tp_ka_4.scxml" as="TpKa4"/>
   <sce:import kind="test-case" src="cases/tp_close_1.scxml" as="TpClose1"/>
   <sce:import kind="test-case" src="cases/tp_close_2.scxml" as="TpClose2"/>
   <sce:import kind="test-case" src="cases/tp_close_3.scxml" as="TpClose3"/>
@@ -89,6 +90,7 @@
   <sce:execute test-case="TpBatch2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpKa2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpKa3" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpKa4" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpClose1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpClose2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpClose3" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
