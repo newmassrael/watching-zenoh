@@ -1772,7 +1772,7 @@ mod tests {
                 seen = wrap.seen;
             },
         );
-        assert_eq!(walked, Some(Walked::Done));
+        assert_eq!(walked, Some(Walked::Held), "the units not read stay held");
         assert_eq!(read.taken(), 1, "the wrapping hand reads no further unit");
         assert_eq!(seen, 1, "the unit went through the wrapping hand");
         assert_eq!(*read.beside(), Some(1), "and on to the session's hand");
