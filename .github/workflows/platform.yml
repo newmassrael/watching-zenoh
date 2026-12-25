@@ -1295,17 +1295,16 @@ jobs:
         timeout-minutes: 30
         shell: bash
         run: |
-          # Two peers over tcp/ on the loopback exchange round trips, the listening one answering
-          # from inside its subscriber's callback; then each teardown call of the dialling one
-          # returns in time, with its peer open and with its peer gone
-          # (crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs). A filter that selects
-          # nothing passes, so the leg is judged by the tests its listing names
+          # A session over tcp/ whose peer ended the link and let its port go is torn down while it
+          # dials that port again, which each host refuses in its own way: at once, or after tries
+          # of its own (crates/wz-capi-pico/tests/system/files/teardown_after_the_peer.rs). A filter
+          # that selects nothing passes, so the leg is judged by the tests its listing names
           # (scripts/lib/guarded-test.sh).
           source scripts/lib/guarded-test.sh
           verdict=FAIL
           if _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features os-host,link-tcp,peer,multi-thread,object-pool --test wz_capi_pico_it files::coop_tcp_teardown::; then
+            --features os-host,link-tcp,peer,multi-thread --test wz_capi_pico_system files::teardown_after_the_peer::; then
             verdict=PASS
           fi
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict"
@@ -1396,40 +1395,6 @@ jobs:
             verdict "PASS (ran=$ran in $targets targets)"
           else
             verdict "FAIL (rc=$rc, ran=$ran in $targets targets, it ran: $merged)"
-            exit 1
-          fi
-
-      # zenoh-c's shared-memory arm (`zenoh-c-shared-memory`) on the cooperative engine, on Windows
-      # alone, beside the `capi` job's arm on the tokio engine: the library moves onto this engine,
-      # and its segments must map on Windows before it does (docs/design/tokio-engine-exit.md, 5.2
-      # and A7). The segment is the named file mapping `wz-shm-host` makes through `zenoh-shm`, as
-      # on the tokio engine; on Linux the row table runs the sessions' shared-memory tests
-      # (scripts/lib/nondefault_test_legs.toml). `peer`: its sessions listen. A pass needs the
-      # library's tests to have run and among them its shared-memory ones (`shm::` and the
-      # sessions' `shared_memory` tests), so a feature set that compiled them out is no pass.
-      - name: the zenoh-c library's shared memory on the cooperative engine (observed)
-        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
-        timeout-minutes: 30
-        continue-on-error: true
-        shell: bash
-        run: |
-          # One verdict line: the library's tests ran, its shared-memory ones among them.
-          verdict() {
-            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1"
-            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1" >> "$GITHUB_STEP_SUMMARY"
-          }
-          log="$(mktemp)"
-          rc=0
-          source scripts/lib/guarded-test.sh
-          _runci_guarded_test "capi-coop zenoh-c shared memory" cargo test -p wz-capi-c --no-default-features \
-            --features os-host,peer,zenoh-c-shared-memory --lib > "$log" 2>&1 || rc=$?
-          cat "$log"
-          ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
-          shm_ran="$(grep -Ec '^test (shm::[^ ]*|[^ ]*shared_memory[^ ]*) \.\.\. ok$' "$log" || true)"
-          if [ "$rc" = 0 ] && [ "$ran" -gt 0 ] && [ "$shm_ran" -gt 0 ]; then
-            verdict "PASS (ran=$ran, shared memory ran=$shm_ran)"
-          else
-            verdict "FAIL (rc=$rc, ran=$ran, shared memory ran=$shm_ran)"
             exit 1
           fi
 

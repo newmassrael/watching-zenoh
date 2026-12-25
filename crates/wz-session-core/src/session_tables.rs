@@ -3145,8 +3145,25 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// entity said: read off the levels the row's facts word keeps ([`FilterFacts::levels`]).
     #[cfg(feature = "alloc")]
     pub fn plain_params(&self) -> Option<crate::publish_options::PlainPutParams> {
+        self.plain_params_by(None)
+    }
+
+    /// The facts a write that states the levels `own` is sent the plain way from: plain where the
+    /// entity's writes are, and sent by those levels, or by the entity's ([`Self::plain_params`])
+    /// where it states none.
+    #[cfg(feature = "alloc")]
+    pub fn plain_params_by(
+        &self,
+        own: Option<QosLevels>,
+    ) -> Option<crate::publish_options::PlainPutParams> {
         self.plain.get()?;
-        self.words.facts.levels().plain_params()
+        let word = || {
+            self.words
+                .facts
+                .word()
+                .load(core::sync::atomic::Ordering::Relaxed)
+        };
+        QosLevels::plain_params_in(own.map_or_else(word, QosLevels::to_bits))
     }
 
     /// Whether the session's own entities count.
@@ -4625,18 +4642,20 @@ pub enum ReplyAdmitted<C> {
     Dropped,
 }
 
-/// The request id the get `handle` names carries on every leg: the handle's word, never zero. A
+/// The request id the get `handle` names carries on every leg: the handle's word with its
+/// generation just above the row ([`crate::wire_id::request_id_of_word`]), never zero. A
 /// row held again is taken at another generation, so the id of the get it held before names no
 /// get; an id is held again only once its row's generation wraps.
 pub fn request_of(handle: PendingGetHandle) -> RequestId {
-    handle.to_bits().get()
+    crate::wire_id::request_id_of_word(handle.to_bits().get())
 }
 
 /// The get whose legs carry `request`, read off the id with no look at the tables: [`request_of`]
 /// read back, `None` for an id no handle makes. Whether that get stands, and is a query's, is its
 /// row's to say (`SessionTables::admit_reply`, [`SessionTables::pending_get`]).
 pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
-    PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
+    let word = crate::wire_id::request_word(request);
+    PendingGetHandle::from_bits(core::num::NonZeroU32::new(word)?)
 }
 
 /// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it
@@ -6093,6 +6112,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The entity id the next declaration takes, `None` once every one has been handed out.
     pub fn next_entity_id(&self) -> Option<EntityId> {
         self.next_entity.next()
+    }
+
+    /// The last entity id handed out, 0 before the first: each entity declared since holds a later
+    /// one.
+    pub fn last_entity_id(&self) -> EntityId {
+        self.next_entity.given
     }
 
     /// Hand out entity ids from `next` on, or none with `None`: for a host that carries a
@@ -9698,8 +9723,8 @@ pub(crate) struct PinPlace {
     /// The place the next row is looked for from: the one after the row pinned last.
     next: usize,
     /// The last entity id a row the walk reaches holds, set where a pin first stopped at a full
-    /// room: a row declared since holds a later one. `EntityId::MAX`, which passes no row, until
-    /// then.
+    /// room, or by the walk of the session's own token: a row declared since holds a later one.
+    /// `EntityId::MAX`, which passes no row, until then.
     fence: EntityId,
 }
 
@@ -10044,6 +10069,15 @@ impl<'k> PinnedFanOut<'k> {
             face: FaceLink::UNNAMED,
             place: PinPlace::START,
         }
+    }
+
+    /// This walk, of the session's own token declared under `id` and pinned under a later hold: a
+    /// row declared since holds a later id, found the token standing, and is reached by its history
+    /// alone, so no row hears the token twice.
+    #[cfg(feature = "liveliness-by-key")]
+    pub fn declared_as(mut self, id: EntityId) -> Self {
+        self.place.fence = id;
+        self
     }
 
     /// The walk of the subscribers a peer's message on `key` reaches, as [`Self::new`], over what

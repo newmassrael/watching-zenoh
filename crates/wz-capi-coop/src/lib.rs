@@ -369,14 +369,15 @@ pub use wz_runtime_coop::either_links;
 pub use wz_runtime_coop::erased_socket::{OneDatagram, OneOf, OneStream};
 pub mod held_sockets;
 /// What an ABI composes the links of its system's sockets of, by the links its build carries: the
-/// IP stack's links over a datagram socket and a stream dial (`IpLinks`), the datagram socket of
-/// a build that links no `udp/` link (`NoDatagramOf`), the dial of one that links no stream
-/// (`NoDial`), and the joiner of no group (`NoGroups`).
+/// IP stack's links over a datagram socket and a stream dial (`IpLinks`) and what they are made of
+/// where they are kept (`IpMaking`), the datagram socket of a build that links no `udp/` link
+/// (`NoDatagramOf`), the dial of one that links no stream (`NoDial`), and the joiner of no group
+/// (`NoGroups`).
 pub mod ip_links {
     pub use wz_runtime_coop::group_transport::NoGroups;
-    pub use wz_runtime_coop::ip_stack::IpLinks;
+    pub use wz_runtime_coop::ip_stack::{IpLinks, IpMaking};
     pub use wz_runtime_coop::stream_link::NoDial;
-    pub use wz_runtime_coop::udp_link::NoDatagramOf;
+    pub use wz_runtime_coop::udp_link::{DatagramSocket, NoDatagramOf};
 }
 /// The joiner of the groups over raw Ethernet (`raweth_group::RawethJoiner`), which an ABI wraps
 /// the host's groups in where its build joins `reth/` groups.

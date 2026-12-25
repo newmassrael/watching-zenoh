@@ -979,6 +979,46 @@ it, as a table grows from one end and a run has two: the first face's row lies i
 the rows past it, so the run's two ends each take a table, and the run is three pages. The step's
 design is to give each byte its place before any row moves.
 
+### 6.13 What a region keeps of its numbers
+
+The regions of 6.10 are constants of the image, one for each shape over each stack. In the package's
+extended form, 7 shapes over 2 stacks, they were 7,728 B of it, two tables of 3,864. Read in the form
+of several threads over a program's transport, one region was 496 B:
+
+| part of a region | before | after |
+|---|---:|---:|
+| the transport's rows | 136 | 92 |
+| the session's rows | 96 | 48 |
+| the places | 104 | 56 |
+| the refusal of a walk, which a region that is laid out never holds | 32 | 0 |
+| the bytes of the head and of the body, the handles | 24 | 12 |
+| the shape it was laid out for | 56 | 32 |
+| the links' shape, the lookup's place and whether the limits are the build's | 48 | 0 |
+| all | 496 | 240 |
+
+**What moved.** Three things, and no row with them:
+
+- A plan counted in words of the address and placed in 32 bits. It counts in the 32 bits it places in
+  (`Count`), and refuses a number past them where it refuses an offset past them, as past the address
+  space.
+- The refusal belongs to the walk (`ArenaPlan`), and an open and a region hold the rows alone
+  (`LaidPlan`).
+- What every region of a set is laid out under is one value beside them (`LaidOver`). The lookup's
+  place is asked of the sessions that look up alone.
+
+The type that laid the tables of a region out by themselves, before the engine's places were known
+(`ArenaRegion`), and the open of one region apart from a set go: a set of one shape is that.
+
+**What does not move.** The regions of one shape over the two stacks lie at other offsets, a
+program's links taking rows of their own, and the offsets are what an open by a region exists not to
+work out. A table of the shapes
+alone with the offsets summed at the open is smaller by the most of what is left and gives back the
+walk 6.10 took out of the open, so the offsets stay.
+
+**The open.** It reads the numbers it read, each a load of 32 bits where it was one of 64, and
+compares the shape by the same fields. A session that walks writes a plan of 240 B on its stack where
+it wrote one of 384.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default

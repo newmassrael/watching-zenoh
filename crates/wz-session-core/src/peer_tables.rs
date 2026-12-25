@@ -575,18 +575,20 @@ pub const KEEPS_INTEREST_ROWS: bool = cfg!(all(
 ));
 
 /// How many rows each kind of what the peers of one session write by their own choice is lent
-/// ([`lend_peer_pools`]): one pool of each kind, which every face of the session shares.
+/// ([`lend_peer_pools`]): one pool of each kind, which every face of the session shares. `N` is what
+/// a number of them is counted in: a plan that keeps them for every shape of session keeps them
+/// narrower than an address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PeerPoolRows {
+pub struct PeerPoolRows<N = usize> {
     /// The peers' keyexpr aliases (`SESSION_MAX_PEER_KEYEXPR_ALIASES`).
-    pub aliases: usize,
+    pub aliases: N,
     /// The peers' declarations of one kind (`SESSION_MAX_REMOTE_DECLS`): the subscribers, the
     /// queryables and the tokens each this many, and with `alloc` the repeats of the subscribers
     /// and of the queryables each this many, as a repeat is an id its kind's table holds.
-    pub remote_decls: usize,
+    pub remote_decls: N,
     /// The peers' subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`); none in a build
     /// without `interest-future`.
-    pub interests: usize,
+    pub interests: N,
 }
 
 /// The kind of row of the peer's keyexpr aliases: a key's place and, where the region policy keeps

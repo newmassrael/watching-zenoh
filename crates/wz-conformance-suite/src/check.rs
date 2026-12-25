@@ -53,6 +53,12 @@ const NEEDLE_MAX: usize = 200;
 const PICO_ROOT: &str = "vendor/zenoh-pico/";
 const PICO_KINDS: &[&str] = &[".c", ".h", ".h.in", ".cmake"];
 
+/// The first segment of a path of zenoh-c, whose sources an answer of zenoh-c cites, and the kinds
+/// of its files the upstream citation gate resolves at the version `scripts/zenoh-c-oracle.pin`
+/// states.
+const ZENOH_C_ROOT: &str = "zenoh-c/";
+const ZENOH_C_KINDS: &[&str] = &[".rs", ".h", ".c", ".in", ".toml", ".txt", ".cmake"];
+
 /// The path and the needle of a source written as an anchor, `` `<path>` @ `<needle>` ``, or
 /// `None` when the source is not of that form.
 fn anchor(source: &str) -> Option<(&str, &str)> {
@@ -74,15 +80,19 @@ fn anchored_path(source: &str) -> Option<&str> {
 }
 
 /// Whether `cite` is an anchor the upstream citation gate resolves: to a Rust file of the
-/// pinned upstream, or to a source of the zenoh-pico submodule.
+/// pinned upstream, or to a source of the zenoh-pico submodule or of the pinned zenoh-c.
 fn resolvable_cite(cite: &str) -> bool {
     anchor(cite).is_some_and(|(path, _)| {
-        let pico = path.strip_prefix(PICO_ROOT).is_some_and(|rest| {
-            PICO_KINDS
-                .iter()
-                .any(|kind| rest.len() > kind.len() && rest.ends_with(kind))
-        });
-        pico || (path.ends_with(".rs") && is_upstream(path))
+        let of = |root: &str, kinds: &[&str]| {
+            path.strip_prefix(root).is_some_and(|rest| {
+                kinds
+                    .iter()
+                    .any(|kind| rest.len() > kind.len() && rest.ends_with(kind))
+            })
+        };
+        of(PICO_ROOT, PICO_KINDS)
+            || of(ZENOH_C_ROOT, ZENOH_C_KINDS)
+            || (path.ends_with(".rs") && is_upstream(path))
     })
 }
 
@@ -743,7 +753,7 @@ pub fn check_cited_answers(suite: &Suite, answers: &CitedAnswers) -> Vec<String>
         for cite in &row.cites {
             if !resolvable_cite(cite) {
                 out.push(format!(
-                    "{at}: {cite:?} is not an anchor `<path>` @ `<needle>` to a Rust file of the pinned upstream or to a source under {PICO_ROOT}"
+                    "{at}: {cite:?} is not an anchor `<path>` @ `<needle>` to a Rust file of the pinned upstream or to a source under {PICO_ROOT} or {ZENOH_C_ROOT}"
                 ));
             }
         }
@@ -1046,15 +1056,18 @@ why = "The fixture says so."
     }
 
     #[test]
-    fn a_cite_resolves_to_a_rust_file_of_the_pin_or_a_pico_source() {
+    fn a_cite_resolves_to_a_source_of_an_upstream_library() {
         let cite = |path: String| format!("`{path}` @ `x`");
         let pico = PICO_ROOT.trim_end_matches('/');
+        let c = ZENOH_C_ROOT.trim_end_matches('/');
         for good in [
             path("commons", &["zenoh-protocol", "src", "lib.rs"]),
             path(pico, &["src", "net", "session.c"]),
             path(pico, &["include", "zenoh-pico", "config.h"]),
             path(pico, &["include", "zenoh-pico", "config.h.in"]),
             path(pico, &["cmake", "feature_config.cmake"]),
+            path(c, &["src", "session.rs"]),
+            path(c, &["Cargo.toml"]),
         ] {
             assert!(resolvable_cite(&cite(good.clone())), "{good}");
         }
@@ -1064,6 +1077,8 @@ why = "The fixture says so."
             path(pico, &["README.md"]),
             path(pico, &["src", "lib.rs"]),
             path(pico, &[".cmake"]),
+            path(c, &["README.md"]),
+            path(c, &[".toml"]),
         ] {
             assert!(!resolvable_cite(&cite(bad.clone())), "{bad}");
         }
