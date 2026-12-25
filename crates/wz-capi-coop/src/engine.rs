@@ -5226,13 +5226,8 @@ impl RoomTable {
     /// The place `at`, for its face to take, the free ones before it that no face took yet written
     /// first; `None` past the table.
     fn place_to_take(&mut self, at: usize) -> Option<&mut Option<RoomPlace>> {
-        if let Some(ahead) = at.checked_sub(self.places.len()) {
-            if ahead >= self.places.free_slots() {
-                return None;
-            }
-            for _ in 0..=ahead {
-                self.places.push(None).ok()?;
-            }
+        while self.places.len() <= at {
+            self.places.push(None).ok()?;
         }
         self.places.get_mut(at)
     }

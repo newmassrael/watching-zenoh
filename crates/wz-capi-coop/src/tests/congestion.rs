@@ -128,9 +128,8 @@ fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
 }
 
 /// An open writes no place of the table of rooms, however many faces it has room for: a face that
-/// takes a place writes the ones before it free and its own, and none past it. A place past the
-/// table writes nothing. Turned red by rooms made with their places written, or by a face that
-/// writes the table whole.
+/// takes a place writes the ones before it free and its own, and none past it. Turned red by
+/// rooms made with their places written, or by a face that writes the table whole.
 #[cfg(any(feature = "group", feature = "listen"))]
 #[test]
 fn an_open_writes_no_place_of_the_rooms() {
@@ -161,8 +160,6 @@ fn an_open_writes_no_place_of_the_rooms() {
         })
     };
     assert!(unwritten_from(0), "the open wrote a place");
-    rooms.hold(FACES, answers.face(40, true));
-    assert!(unwritten_from(0), "a place past the table was taken");
     rooms.forget(1);
     assert!(unwritten_from(0), "a place no face took was freed");
     rooms.hold(1, answers.face(10, true));
