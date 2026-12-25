@@ -26116,11 +26116,12 @@ layer_e5_router_forward() {
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
-    _e5_cargo() {
-        (cd crates && cargo "$@")
+    # The build of the demo this lane's tests name (`wz_ap_demo_binary_with`).
+    _e5_demo() {
+        WZ_FIXTURE_FEATURES=routing-routes _runci_fixture wz-ap-demo
     }
     _runci_legs_open E5 || return 1
-    _runci_leg demo -- _e5_cargo build -p wz-ap-demo --features routing-routes --quiet
+    _runci_leg demo -- _e5_demo
     # The file's three ignored legs: the two Push forwards and the wz querier
     # reaching a wz queryable across the router (the query plane's leg that needs
     # no foreign oracle).
@@ -26134,7 +26135,7 @@ layer_e5_router_forward() {
     # the FOREIGN pico CLI, so SKIP green when it is absent (WZ_PICO_REQUIRE
     # escalates to FAIL, per the E/E2/E6/E8 rule); the self-contained wz<->wz
     # wz_router_forward leg above stays a hard gate. Rides the SAME routing-routes
-    # demo binary (built above), so no extra build. --test-threads=1 keeps the
+    # demo fixture (made above), so no extra build. --test-threads=1 keeps the
     # per-router pico spawns from contending.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
