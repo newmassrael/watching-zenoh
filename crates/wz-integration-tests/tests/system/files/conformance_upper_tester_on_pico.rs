@@ -426,9 +426,9 @@ impl Node {
         }
     }
 
-    /// The next sample of the upper tester's.
-    fn sample(&self) -> Sample {
-        until("a sample at the node", || {
+    /// The next sample of the upper tester's, which `what` put.
+    fn sample(&self, what: &str) -> Sample {
+        until(format_args!("the node's sample of {what}"), || {
             self.samples.try_recv().expect("the subscriber is there")
         })
     }
@@ -445,10 +445,20 @@ fn carried(sample: &Sample) -> (SampleKind, String, Vec<u8>, Encoding, Option<Ve
     )
 }
 
-/// The rows of one run: a request, and what the upper tester answered.
-struct Rows(Vec<(&'static str, String)>);
+/// The rows of one run: a request, and what the upper tester answered. Each is printed as it is
+/// made, so a run that waits says which row it stands after.
+struct Rows {
+    arm: PicoHeaderArm,
+    made: Vec<(&'static str, String)>,
+}
 
 impl Rows {
+    fn keep(&mut self, what: &'static str, confirm: &Confirm) {
+        let said = answer(confirm);
+        println!("{:?} | {what} | {said}", self.arm);
+        self.made.push((what, said));
+    }
+
     /// Asks for `request` and keeps its answer as the row `what`.
     fn ask(
         &mut self,
@@ -457,16 +467,20 @@ impl Rows {
         request: TmpRequest<Heap>,
     ) -> Confirm {
         let confirm = upper.ask(request);
-        self.0.push((what, answer(&confirm)));
+        self.keep(what, &confirm);
         confirm
     }
 }
 
-/// Every service primitive asked of the upper tester `program`, in the order the rows are listed.
-fn every_primitive(program: &Path) -> Vec<(&'static str, String)> {
+/// Every service primitive asked of the upper tester `program` of the build `arm`, in the order the
+/// rows are listed.
+fn every_primitive(arm: PicoHeaderArm, program: &Path) -> Vec<(&'static str, String)> {
     let node = Node::listening();
     let mut upper = UpperTester::started(program);
-    let mut rows = Rows(Vec::new());
+    let mut rows = Rows {
+        arm,
+        made: Vec::new(),
+    };
 
     rows.ask(
         &mut upper,
@@ -556,9 +570,9 @@ fn every_primitive(program: &Path) -> Vec<(&'static str, String)> {
     let reset = upper.confirmed(|sequence_number| {
         TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number })
     });
-    rows.0.push(("reset", answer(&reset)));
+    rows.keep("reset", &reset);
     upper.end();
-    rows.0
+    rows.made
 }
 
 fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) {
@@ -595,7 +609,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
             ..put_by(publisher, b"one")
         }),
     );
-    let put = node.sample();
+    let put = node.sample("PUBLISHER-PUT");
     assert_eq!(
         carried(&put),
         (
@@ -635,7 +649,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
             attachment: None,
         }),
     );
-    let delete = node.sample();
+    let delete = node.sample("PUBLISHER-DELETE");
     assert_eq!(
         (delete.kind(), delete.key_expr().as_str()),
         (SampleKind::Delete, "upper/put/a")
@@ -651,9 +665,9 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
             }),
         })
     });
-    rows.0.push(("periodic-put", answer(&periodic)));
+    rows.keep("periodic-put", &periodic);
     for _ in 0..3 {
-        assert_eq!(node.sample().payload().len(), 5);
+        assert_eq!(node.sample("periodic-put").payload().len(), 5);
     }
     rows.ask(
         upper,
@@ -673,7 +687,8 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
         upper.settled(session);
         let put = upper.ask(TmpRequest::PUBLISHERPUT(put_by(publisher, b"best")));
         assert_eq!(answer(&put), "Ok");
-        assert_eq!(node.sample().reliability(), Reliability::BestEffort);
+        let put = node.sample("the best-effort PUBLISHER-PUT");
+        assert_eq!(put.reliability(), Reliability::BestEffort);
     }
 
     rows.ask(
@@ -688,7 +703,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
             ..put_on(session, "upper/put/c")
         }),
     );
-    let put = node.sample();
+    let put = node.sample("SESSION-PUT");
     assert_eq!(
         carried(&put),
         (
@@ -719,7 +734,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
             keyexpr: key("upper/put/c"),
         }),
     );
-    assert_eq!(node.sample().kind(), SampleKind::Delete);
+    assert_eq!(node.sample("SESSION-DELETE").kind(), SampleKind::Delete);
 }
 
 fn subscriptions(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) {
@@ -1003,10 +1018,7 @@ fn expected(unstable: bool, local: bool) -> Vec<(&'static str, &'static str)> {
 fn answers(arm: PicoHeaderArm, libdir: &Path, rows: &[(&str, &str)]) {
     let scratch = wz_codegen_build::ScratchDir::new("wz-conformance-ut-pico");
     let program = program(arm, libdir, "zenohpico", scratch.path());
-    let seen = every_primitive(&program);
-    for (what, said) in &seen {
-        println!("{arm:?} | {what} | {said}");
-    }
+    let seen = every_primitive(arm, &program);
     for ((what, said), (held_what, held)) in seen.iter().zip(rows) {
         assert_eq!(what, held_what);
         // A handle's number is the run's, so a handle nothing has is held by the result alone.
