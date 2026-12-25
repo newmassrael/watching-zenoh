@@ -155,11 +155,11 @@ fn answer(cx: &Context, command: &str, rest: &[String]) -> u8 {
         return run(cx, rest);
     }
     if command == "brings" || command == "ask" {
-        let reports = KeptReports::of_this_machine(&cx, SOURCES);
+        let reports = KeptReports::of_this_machine(cx, code());
         let code = emit(if command == "ask" {
-            brings::ask(gates::ALL, &rest, &reports)
+            brings::ask(gates::ALL, rest, &reports)
         } else {
-            brings::command(&cx, gates::ALL, &rest, &reports)
+            brings::command(cx, gates::ALL, rest, &reports)
         });
         reports.keep();
         return code;
