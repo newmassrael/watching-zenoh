@@ -23382,7 +23382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the session's links are its steps' to open and not open yet: held back to the
     /// first step, or an opening under way.
-    pub(crate) fn opens_by_steps(&self) -> bool {
+    pub fn opens_by_steps(&self) -> bool {
         held::RETURNS
             && matches!(
                 self.links_held.load(Ordering::Acquire),
@@ -27704,6 +27704,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of it ([`Session::hold_links_to_first_step`]), in place of [`Self::open_links`].
     pub fn hold_links_to_first_step(&self) {
         self.engine_ref().hold_links_to_first_step()
+    }
+
+    /// [`Session::opens_by_steps`].
+    pub fn opens_by_steps(&self) -> bool {
+        self.engine_ref().opens_by_steps()
     }
 
     /// [`Session::driven_by_program`].

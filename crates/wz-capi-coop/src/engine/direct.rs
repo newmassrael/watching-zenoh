@@ -9754,6 +9754,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Why a look ended the session its open is opening: what the look kept, partial connectivity
     /// where an end of the dial role's walk is the open's (`partial`, `dial_refusal`).
+    // Out of line: the open asks it of its first look and of each read's, and links it once.
+    #[cold]
+    #[inline(never)]
     fn why_ended(&self, partial: bool) -> OpenError {
         let why = self.lock_called().0.engine.ended_by.take();
         dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial)

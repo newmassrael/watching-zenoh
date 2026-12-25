@@ -6185,8 +6185,6 @@ struct Opening {
     purpose: crate::open_purpose::OpenPurpose,
     /// How far the open takes the first dial before it returns.
     until: wz_capi_coop::OpenUntil,
-    /// The open returns before its links, which the first step made of the session begins.
-    first_step: bool,
     /// The read task starts with the open.
     #[cfg(feature = "multi-thread")]
     start_read_task: bool,
@@ -7154,7 +7152,6 @@ unsafe fn place_in(
     let opening = Opening {
         purpose,
         until,
-        first_step: policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun,
         #[cfg(feature = "multi-thread")]
         start_read_task,
         // A session `zext_open` leaves prepared opens no link and starts no read task: its start
@@ -7171,6 +7168,17 @@ unsafe fn place_in(
         // Read where the answer holds it: a refusal is never moved out of it to be read.
         Err(ref refused) => return Err(purpose.refused(refused)),
     };
+    // An open that returns before its links hands them on to the first step made of the session,
+    // stated on the engine here, where the policy is at hand, and read off it by the open's step
+    // that would open them (`open_session_links`): a build whose domain leaves the value out holds
+    // neither. One the application drives is one before that step.
+    if policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun {
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        if app_driven {
+            drive.driven_by_program();
+        }
+        drive.hold_links_to_first_step();
+    }
     // The session keeps a place for its handle among this ABI's places; a session that lends
     // none is answered as memory with no room for it, the session closed as the drive drops.
     let Some(place) = drive.with_places((), crate::session_places::PicoPlaces::claim_handle) else {
@@ -7300,13 +7308,9 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
     let Some(handle) = session_handle(z_session_loan_mut(zs)) else {
         return Z_OK;
     };
-    // A session the application drives is one from here, before its first step.
-    if opening.first_step && opening.until == wz_capi_coop::OpenUntil::DialBegun {
-        handle.drive.driven_by_program();
-    }
     #[cfg(feature = "open-declared")]
     if opening.start_later {
-        let after = if opening.first_step {
+        let after = if handle.drive.opens_by_steps() {
             wz_capi_coop::AfterStart::FirstStep
         } else {
             wz_capi_coop::AfterStart::Open(opening.until)
@@ -7319,8 +7323,7 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
         );
         return Z_OK;
     }
-    if opening.first_step {
-        handle.drive.hold_links_to_first_step();
+    if handle.drive.opens_by_steps() {
         return Z_OK;
     }
     // Read where the answer holds it: a refusal is never moved out of it to be read.
