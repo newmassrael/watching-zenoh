@@ -1864,6 +1864,10 @@ def selftest() -> int:
             (failed + ".F\nfailures:\n\n---- t::a stdout ----\nError: no such row\n\nfailures:\n    t::a\nerror: test failed, to rerun pass `--lib`\n" + over,
              "t::a: Error: no such row"),
             (failed + "---- t::a stdout ----\nquiet\n---- t::b stdout ----\nError: later\n" + over, "test t::a ... FAILED"),
+            # ... or if a gate's own word, said by the fixture of a test that passed, is. The compiler's error is no test's.
+            (began + "a-gate: FAIL -- the fixture holds it\ntest t::b ... ok\ntest t::a ... FAILED\n---- t::a stdout ----\n"
+             "thread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: thread 't::a' (7) panicked at its line: no row"),
+            (began + "error[E1]: this\n---- t::a stdout ----\nthread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: error[E1]: this"),
             (failed + "---- t::a stdout ----\nquiet\nerror: test failed, to rerun pass `--lib`\n" + over, "test t::a ... FAILED"),
             # Red if that a build failed stands for why.
             (failed + "error: could not compile `p` (lib) due to 1 previous error\nerror[E1]: this\n  --> its place\nerror[E2]: later\n  --> later\n"
