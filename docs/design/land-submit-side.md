@@ -212,14 +212,17 @@ lands before the second. A new round on such a branch is therefore allowed when 
 already in its tree is carried, the same blob at the same path, by an item the queue holds open.
 A descriptor no open item carries is the round of an item that was returned or never submitted,
 and arguments after `--` would file a second round for the same work; `bash scripts/land.sh --commit <sha>`
-with no round lands it again, as before. A call that does write a round takes such a descriptor out in
-the commit of its own (`land_preflight.py --ahead`, `rounds_left`), and says its name: the branch gained
-commits since the item came back, so the author tells the whole of it anew. Refused instead, as it
-was, each came back to its author to be taken out by hand: on 2026-12-24 two submissions of 21. What is
-taken out is what the queue's record says, never what a file looks like. A descriptor the merge base with
+with no round lands it again, as before. A call that does write a round names such a descriptor in it
+(`land_preflight.py --ahead`, `rounds_left`; `leaves`, `round_descriptor.py`), and says its name: the branch
+gained commits since the item came back, so the author tells the whole of it anew. The filing deletes what is
+named and files none of it. The item deletes nothing: until 2026-12-25 its commit did, git paired the round it
+deleted with the one it added as a rename, and of the open items whose branches held the first the ones after it
+conflicted, four that day. No merge driver helps, since git asks none where a deletion meets a rename.
+Refused instead, as it was before, each came back to its author to be taken out by hand: on 2026-12-24 two
+submissions of 21. What is left out is what the queue's record says, never what a file looks like. A descriptor the merge base with
 main holds came with an item that landed and is not asked about. One whose path an open item holds in another
 text stays and the preflight refuses it (`--check --new-round`), since this branch may hold that item's
-commit, and taken out here the round would be gone from what that item lands. Where the commit of an
+commit, and left out here the round would be gone from what that item lands. Where the commit of an
 open item cannot be read, or an item ended between the two reads of the queue, the refusal stands too.
 
 **The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
