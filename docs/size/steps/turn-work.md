@@ -737,6 +737,21 @@ its own body, as one the walk lends is (`count_known`); the host is told the fra
 (`SampleRef::lie_in`), so a callback that keeps one takes a reference and copies nothing. The count is a second read of the record,
 with nothing of the session held, in such a build alone; the others are handed a type of no size for the frame.
 
+Read at `641851fe772` over main `6d048604573f`, instructions of a turn, twenty link orders **M**. The profile's peers share the ids of
+their keys; the comparison is with zenoh-pico's:
+
+| cell | threads, default | threads, profile | one thread, default | one thread, profile | against |
+|---|---:|---:|---:|---:|---:|
+| receive-gathered-keys-2 | 15,686 | 15,686 | 19,721 | - | 19,040 |
+| receive-gathered-keys-8 | 26,695 to 15,686 | 68,031 to 15,686 | 19,721 | 65,535 to 72,785 | 21,361 with threads, 19,424 in one |
+| receive-keys-8 | 3,921 to 3,232 | 6,505 to 3,232 | - | 6,019 to 6,474 | 3,755 with threads |
+| cells lost, of 71 | 16 to 0 | 16 to 0 | 8 to 6 | 16 to 16 | |
+
+With threads it is won by more than was estimated. In one thread it is not: the default's six cells miss by 297 to 681, of which
+`name_repeat` is 259 a message where 90 was estimated, and the compares of the fronts 71. In the profile the row of a shared id holds
+no plan, so each message matches its key against every row, and the split of `name_repeat` adds a second body to it. The next step is the
+names kept in one thread as well.
+
 The room of the names, by link:
 
 | bytes of a link's kept Pushes | |
