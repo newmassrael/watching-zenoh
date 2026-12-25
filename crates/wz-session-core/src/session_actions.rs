@@ -8324,15 +8324,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .unwrap_or_default();
         #[cfg(feature = "session-extqos")]
         let class = stated.reliability;
-        #[cfg(not(feature = "session-extqos"))]
-        let class = None;
-        let class = class.unwrap_or_else(|| {
+        let of_scheme = || {
             if crate::link::LinkKind::scheme_is_reliable(view.scheme.as_str()) {
                 Reliability::Reliable
             } else {
                 Reliability::BestEffort
             }
-        });
+        };
+        #[cfg(feature = "session-extqos")]
+        let class = class.unwrap_or_else(of_scheme);
+        #[cfg(not(feature = "session-extqos"))]
+        let class = of_scheme();
         let same = |link: &LinkState<R>| {
             #[cfg(feature = "session-extqos")]
             if link.class.band() != stated.priorities {
