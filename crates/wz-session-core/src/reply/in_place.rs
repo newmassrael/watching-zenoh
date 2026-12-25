@@ -719,9 +719,9 @@ mod tests {
     #[cfg(wz_asked_replies)]
     #[test]
     fn a_reply_of_a_body_no_response_names_is_handed_to_no_get() {
-        // The id `RID`, key id 5, and a body of tag 6 read as a Reply of one byte; the CONTROL is
-        // the same record with a Reply's own tag.
-        let wire = |tag| [0x1b, RID as u8, 5, tag, 0x01, 1, b'd'];
+        // The id `RID`, key id 5 of the peer's, and a body of tag 6 read as a Reply of one byte; the
+        // CONTROL is the same record with a Reply's own tag.
+        let wire = |tag| [0x5b, RID as u8, 5, tag, 0x01, 1, b'd'];
         for (tag, handed) in [(0x04, 1), (0x06, 0)] {
             let wire = wire(tag);
             let read = read_of(&wire);
