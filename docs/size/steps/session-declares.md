@@ -13,6 +13,7 @@ history, a publisher whose matching is watched. The bar is the reference's total
 | SD-3 | a declaration judged twice for the watches of declarations | a history, a subscriber |
 | SD-4 | a filter's verdict and its matching status, a walk each | a publisher's matching |
 | SD-10 | a key walked against the one it is equal to | a declaration received on a key watched or written |
+| SD-12 | a pass of the session's own entry to tell a matching listener | a declaration received on a key written |
 
 Instructions of the session that declares, on main of `57d5640d7da` (M):
 
@@ -163,3 +164,26 @@ declaration that met a filter, and the watches' second round.
 each. The nostd image takes the compare and has no watch whose second judging would leave: `KeyMeets` is 125 more and
 the relation of two keys 50 more. The bytes are owed back by the relation, whose generated body reads the shape of a key
 twice in line, 233 and 257 B: one body for both is 230 less (E), and is SD-2.
+
+## 6. SD-12: a listener is told where its filter is judged
+
+A peer's declaration that met a filter wrote the faces' tables, and that write alone owed the session a pass of its own
+entry: the session taken again, its ledger settled, its due computed, each listener's filter walked once more. The hold that
+read the declaration judges the filters as it lets go. It reads each listener's status beside the verdict, and the thread
+that let go tells the listener with the session free, where zenoh-pico calls it
+(`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`).
+
+A hold whose thread tells no one, as that of a lost link, leaves the telling owed. It is part of the session's due, so the
+session's entry makes it.
+
+| a declaration on a key the session writes | before | after |
+|---|---|---|
+| holds of the session | the step's, and the entry's | the step's |
+| the filter's peers walked | for the verdict, and for each listener | for the verdict, and for a listener whose filter's count moved |
+| what owes the entry | every write of the faces' tables | a listener left owed |
+
+What goes: the walk that read each listener's status, in its two forms, the count of the tables' writes the ledger kept, and
+the count the listeners were last read at, whose place holds the mark of a telling owed. Memory: none.
+
+**Expected (E).** Of a subscriber declared to a session that writes the key, 800; with a matching listener on it 1,258. Not
+measured.

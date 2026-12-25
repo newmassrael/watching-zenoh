@@ -655,8 +655,8 @@ impl ArenaPart {
             | Self::LinkPortDatagramSlots
             | Self::ReassemblyBuffers
             | Self::HandedLegPlaces
-            | Self::LinkCells
-            | Self::AbiPlaces(_) => true,
+            | Self::LinkCells => true,
+            Self::AbiPlaces(per) => per.in_a_table(),
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => true,
             _ => false,
@@ -1254,6 +1254,7 @@ impl LaidFrom {
 
 /// What an open reserves its arena and lends its tables by, laid out or named before the open's
 /// frame is entered.
+#[derive(Clone, Copy)]
 pub(crate) struct LaidOpen<'p> {
     /// The rows of the arena.
     pub(crate) plan: &'p OpenRows,
@@ -3547,9 +3548,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds` ([`CountedRows::kinds`]): for each row a table of a place of its layout
-    /// for the session, of one for each row the session keeps of its kind, or of one for the bytes the session gives its advanced
-    /// caches. A row of no bytes, of a kind the session keeps no row of, or for the caches of a
+    /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds`
+    /// ([`CountedRows::kinds`]): for each row one place of its layout for the session, one for the
+    /// bytes the session gives its advanced caches, or a table of a place for each row the session
+    /// keeps of its kind. A row of no bytes, of a kind the session keeps no row of, or for the caches of a
     /// session that gives them no byte takes none. Refused as past the address space for more rows
     /// than an ABI states at most ([`MOST_PLACE_ROWS`]), or for a row that asks for more alignment
     /// than a span of the arena starts on ([`ARENA_ALIGN`]), or as the plan keeps it otherwise. The
@@ -3585,14 +3587,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             if row.layout.align() > ARENA_ALIGN {
                 return Err(ArenaRefused::TooLarge);
             }
-            if row.count(kinds) != 0 {
+            if row.per.in_a_table() && row.count(kinds) != 0 {
                 tables = tables.saturating_add(1);
             }
         }
         if tables != 0 {
             self.put(ArenaPart::AbiPlaceRecords, tables, RECORD_SLOT);
-            self.lay_places_run(rows, kinds, true);
         }
+        self.lay_places_run(rows, kinds, true);
         Ok(())
     }
 
@@ -3607,15 +3609,21 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.lay_places_run(rows, kinds, false);
     }
 
-    /// Lay out the tables of the `rows` the open writes, or of the others, one after another
-    /// ([`wz_capi_port::PlacesAt`]).
+    /// Lay out the `rows` the open writes, or the others, one after another: a table for a row an
+    /// entity's kind counts, and a place with neither record nor links for one of the session's own
+    /// ([`PlacesPer::in_a_table`]).
     const fn lay_places_run(&mut self, rows: &[PlaceRow], kinds: &KindRows, opened: bool) {
         let mut rest = rows;
         while let Some((row, after)) = rest.split_first() {
             rest = after;
             let count = row.count(kinds);
             if count != 0 && row.per.with_the_open() == opened {
-                self.put_table(ArenaPart::AbiPlaces(row.per), count, row.bytes(kinds));
+                let (part, bytes) = (ArenaPart::AbiPlaces(row.per), row.bytes(kinds));
+                if row.per.in_a_table() {
+                    self.put_table(part, count, bytes);
+                } else {
+                    self.put(part, count, bytes);
+                }
             }
         }
     }
@@ -4892,6 +4900,10 @@ pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as us
 
 /// Every place has its bit.
 const _: () = assert!(MAX_FACE_SETS <= FACE_SLOT_WORDS * u64::BITS as usize);
+
+/// And its bit in each row of the session's tables, where they keep what each face was told.
+#[cfg(not(wz_told_at_once))]
+const _: () = assert!(MAX_FACE_SETS <= wz_session_core::session_tables::told::ROW_FACES);
 
 /// The faces a droppable publish that found the session held was dropped on.
 #[cfg(wz_face_sets)]
@@ -6388,12 +6400,12 @@ mod tests {
     }
 
     /// The ABI's rows are laid out in the order it states them, the records of their tables one
-    /// row ahead of them, each table its places under the part of what counts them: one place for the session's row, one for each
-    /// row the session keeps of a kind for a kind's, read at the kind's own place; a row of a kind
-    /// the session keeps none of, or of no bytes, takes none. The arena the plan reserves lends
-    /// each row's table as the ABI lends it, every byte of the arena and no more. Turned red by a
-    /// count read off another kind or limit, a row laid out for no place, or a lend that differs
-    /// from the plan.
+    /// row ahead of them, each its places under the part of what counts them: one place for the
+    /// session's row, with no record, and one for each row the session keeps of a kind for a kind's,
+    /// read at the kind's own place; a row of a kind the session keeps none of, or of no bytes,
+    /// takes none. The arena the plan reserves lends each row as the ABI lends it, every byte of the
+    /// arena and no more. Turned red by a count read off another kind or limit, a row laid out for
+    /// no place, a record laid for the session's own place, or a lend that differs from the plan.
     #[test]
     fn the_abis_rows_are_laid_out_and_lent_counted_by_what_each_is_per() {
         let rows = [
@@ -6420,7 +6432,7 @@ mod tests {
         assert_eq!(
             laid,
             [
-                (ArenaPart::AbiPlaceRecords, 2, RECORD_SLOT),
+                (ArenaPart::AbiPlaceRecords, 1, RECORD_SLOT),
                 (ArenaPart::AbiPlaces(PlacesPer::Session), 1, 40),
                 (ArenaPart::AbiPlaces(publishers), 4, 24),
             ]
@@ -6428,13 +6440,21 @@ mod tests {
         assert_eq!(ArenaPart::AbiPlaces(publishers).basis(), "MAX_PUBLISHERS");
         assert_eq!(ArenaPart::AbiPlaces(PlacesPer::Session).basis(), "");
         assert_eq!(
+            [
+                ArenaPart::AbiPlaces(publishers).is_table(),
+                ArenaPart::AbiPlaces(PlacesPer::Session).is_table(),
+            ],
+            [true, false],
+            "a report counts links for a table's places alone"
+        );
+        assert_eq!(
             lent_from_plan(&plan, &[rows, of_none].concat(), &kinds),
             [1, 4, 0, 0]
         );
     }
 
     /// How many places each of `rows`, counted by `kinds`, is lent of the arena `plan` reserves,
-    /// whose every byte the rows' tables take.
+    /// whose every byte the rows take.
     fn lent_from_plan(
         plan: &ArenaPlan,
         rows: &[PlaceRow],
@@ -6446,22 +6466,38 @@ mod tests {
         let laid = unsafe { arena.laid(plan.head_bytes()) };
         let mut at = wz_capi_port::PlacesAt {
             record: At::START,
-            opened: At::BODY,
             kept: plan.places().kept_places_at(),
         };
-        let tables: alloc::vec::Vec<LentByteCells> = rows
+        let mut opened = At::BODY;
+        let lent = rows
             .iter()
-            .map(|row| row.lend(&laid, &mut at, kinds))
+            .map(|row| {
+                if row.per.in_a_table() {
+                    let table: LentByteCells = row.lend(&laid, &mut at, kinds);
+                    return table.capacity();
+                }
+                let run = if row.per.with_the_open() {
+                    &mut opened
+                } else {
+                    &mut at.kept
+                };
+                usize::from(!row.place(&laid, run, kinds).is_empty())
+            })
             .collect();
+        assert_eq!(
+            opened,
+            plan.places().kept_places_at(),
+            "the open's run ends where the other starts"
+        );
         assert_eq!(
             (
                 at.record.offset(),
                 Some(at.record.offset() + at.kept.offset())
             ),
             (plan.head_bytes(), plan.reserved_bytes()),
-            "the records take the head and the tables every byte the plan reserved"
+            "the records take the head and the places every byte the plan reserved"
         );
-        tables.iter().map(LentByteCells::capacity).collect()
+        lent
     }
 
     /// The ABI's row for the session's advanced caches is laid out as one place, its head and
@@ -6525,8 +6561,8 @@ mod tests {
         );
         assert_eq!(
             plan.rows().count(),
-            (MOST_PLACE_ROWS + 1) * usize::from(!false),
-            "a row for each table and one for their records"
+            MOST_PLACE_ROWS,
+            "a row for each place of the session's own, and none for a record"
         );
     }
 

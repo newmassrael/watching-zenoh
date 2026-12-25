@@ -19869,6 +19869,196 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(KeepAlivePace, keep_alive_pace),
 ];
 
+/// The values of each policy a session may run and become a node, a bit for each by its place
+/// among the policy's values, in the order of [`SnapshotField`]: every value but where the router
+/// does as some of them alone (`on_node` of the declaration), which
+/// [`SessionPolicy::kept_from_node`] reads.
+pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
+    #[cfg(feature = "carries-multicast-loopback")]
+    0b111,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b1,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b1111,
+    #[cfg(feature = "carries-switch-doors")]
+    0b1,
+    0b11,
+    0b11,
+    0b1,
+    0b1,
+    0b11,
+    0b11,
+    0b111,
+    0b1,
+    0b1111,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b111,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b111,
+    0b1111,
+    0b1111,
+    #[cfg(feature = "carries-declaration-sync-lose-link")]
+    0b11,
+    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+    0b11,
+    0b11,
+    0b1011,
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-multicast-declarations")]
+    0b11,
+    #[cfg(feature = "carries-local-subscriber")]
+    0b11,
+    #[cfg(feature = "carries-local-queryable")]
+    0b11,
+    #[cfg(feature = "carries-advanced-source-retention")]
+    0b11,
+    #[cfg(feature = "carries-advanced-node-clock")]
+    0b11,
+    #[cfg(feature = "carries-advanced-time-grammar")]
+    0b11,
+    #[cfg(feature = "carries-scout-group-socket")]
+    0b11,
+    #[cfg(feature = "carries-scout-wildcard-ask")]
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-scout-rx-verdicts")]
+    0b11,
+    #[cfg(feature = "carries-scouting-ext-read-past")]
+    0b11,
+    #[cfg(feature = "carries-tx-fragment-credit")]
+    0b11,
+    #[cfg(feature = "carries-tx-held-wait")]
+    0b11,
+    #[cfg(feature = "carries-dial-address-reader")]
+    0b11,
+    #[cfg(feature = "carries-handshake-sieve")]
+    0b11,
+    #[cfg(feature = "carries-interest-future")]
+    0b11,
+    #[cfg(feature = "carries-interest-answer")]
+    0b10,
+    0b1,
+    0b11,
+    #[cfg(feature = "carries-reconnect-pace")]
+    0b111111,
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    0b11,
+    #[cfg(feature = "carries-peer-close-final")]
+    0b11,
+    0b111,
+    #[cfg(feature = "carries-listen-in-background")]
+    0b11,
+    #[cfg(feature = "carries-accept-pending-close")]
+    0b11,
+    #[cfg(feature = "carries-concurrent-reads")]
+    0b11,
+    #[cfg(feature = "carries-query-replies-with-final")]
+    0b1,
+    #[cfg(feature = "carries-reassembly-router")]
+    0b11,
+    #[cfg(feature = "carries-multicast-send-hold")]
+    0b11,
+    #[cfg(feature = "carries-group-tx-coalesce")]
+    0b11,
+    #[cfg(feature = "carries-connect-joins-group")]
+    0b11,
+    #[cfg(feature = "carries-access-acl-multicast")]
+    0b11,
+    #[cfg(feature = "carries-link-admission")]
+    0b11,
+    #[cfg(feature = "carries-link-takeover")]
+    0b11,
+    #[cfg(feature = "carries-handshake-regions")]
+    0b11,
+    #[cfg(feature = "carries-ext-body-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-tls-material-at-link")]
+    0b11,
+    #[cfg(feature = "carries-tls-empty-roots-refused")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-initial-final-every-peer-link")]
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    0b11,
+];
+
+/// The policies the build has no row of, as it does not carry their capability, whose one value
+/// keeps a session from becoming a node.
+pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[
+    #[cfg(not(feature = "carries-interest-answer"))]
+    "interest-answer",
+];
+
 /// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`].
 const NAME_PARTS: [&str; POLICY_COUNT] = [
     #[cfg(feature = "carries-multicast-loopback")]
