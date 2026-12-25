@@ -44,5 +44,10 @@ portable-atomic = { version = "1", default-features = false, features = ["fallba
 [target.'cfg(loom)'.dev-dependencies]
 loom = "0.7"
 
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+one-thread = "upstream: zenoh-pico's single-threaded build guards nothing it shares, each of its mutex calls being nothing there (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `static inline z_result_t _z_transport_tx_mutex_lock(`)"
+threads-let-go = "use: A program whose stack receives into a buffer handed to it ahead gives that buffer back on the thread its stack runs on, whichever thread calls the library."
+
 [lints]
 workspace = true

@@ -23,7 +23,6 @@ mod still_program;
 
 use std::alloc::Layout;
 use std::ffi::c_void;
-use std::sync::Mutex;
 
 use wz_capi_pico::app_transport::{
     zext_transport_drop, zext_transport_move, zext_transport_storage_t,
@@ -32,6 +31,7 @@ use wz_capi_pico::memory_provider::{zext_memory_provide, zext_memory_t, ZEXT_MEM
 use wz_capi_pico::session_step::zext_session_step;
 use wz_capi_pico::{z_owned_session_t, z_session_loan, Z_OK};
 use wz_host_sync::model::check;
+use wz_host_sync::Mutex;
 
 use still_program::{end, listening, over, Program};
 
@@ -47,17 +47,14 @@ unsafe extern "C" fn reserve(bytes: usize, align: usize, context: *mut c_void) -
             &*context.cast_const().cast::<Blocks>(),
         )
     };
-    blocks
-        .lock()
-        .expect("no test panicked")
-        .push(block as usize);
+    blocks.lock().push(block as usize);
     block.cast()
 }
 
 unsafe extern "C" fn release(base: *mut c_void, _bytes: usize, context: *mut c_void) {
     // SAFETY: as in `reserve`. The block is left to the process: its size alone names no layout.
     let blocks = unsafe { &*context.cast_const().cast::<Blocks>() };
-    let mut blocks = blocks.lock().expect("no test panicked");
+    let mut blocks = blocks.lock();
     let before = blocks.len();
     blocks.retain(|block| *block != base as usize);
     assert_eq!(blocks.len() + 1, before, "a block given back once");
@@ -87,7 +84,7 @@ fn step(session: &z_owned_session_t) {
 fn a_dropped_sessions_memory_comes_back_beside_a_session_still_open() {
     check(|| {
         for dropped_first in [0, 1] {
-            let blocks = Blocks::default();
+            let blocks = Blocks::new(Vec::new());
             let memory = zext_memory_t {
                 struct_size: size_of::<zext_memory_t>(),
                 base: std::ptr::null_mut(),
@@ -96,7 +93,7 @@ fn a_dropped_sessions_memory_comes_back_beside_a_session_still_open() {
                 release: Some(release),
                 context: std::ptr::from_ref(&blocks).cast_mut().cast(),
             };
-            let held = || blocks.lock().expect("no test panicked").clone();
+            let held = || blocks.lock().clone();
             let program = Program::default();
             let mut storage = zext_transport_storage_t::new();
             // SAFETY: the storage, the program and the blocks outlive the transport and the
