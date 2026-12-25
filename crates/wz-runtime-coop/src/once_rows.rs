@@ -10,6 +10,7 @@
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// A row whose own bytes say whether it was made ([`BlockRows`]): all zero, as the memory it is
 /// laid in reads before its maker writes it, it reads unmade.
