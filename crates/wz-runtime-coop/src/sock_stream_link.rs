@@ -200,6 +200,10 @@ impl<T: FamilySocket> StreamSocket for SockStream<T> {
         self.socket.shutdown();
     }
 
+    fn holds_sent(&self) -> bool {
+        self.family.holds_sent()
+    }
+
     fn input_wait(&self) -> Option<WaitOn> {
         self.socket.input_wait()
     }

@@ -190,6 +190,9 @@ pub(crate) struct ReadEndpoints<'cfg> {
     /// The count of every one it takes, those past the region's rows among them, which
     /// [`judged_endpoints`] refuses the open for.
     dialled: wz_capi_coop::open_source::Counted,
+    /// How long a read of the program's waits, by the connect locators the reading takes.
+    #[cfg(not(feature = "multi-thread"))]
+    read_wait: crate::endpoint::ReadWait,
     /// The codes of the first and of the last connect locator the reading refuses, in the order
     /// pico's open walks them.
     refused: Option<(ZResult, ZResult)>,
@@ -220,6 +223,8 @@ impl<'cfg> ReadEndpoints<'cfg> {
             listen_refused: None,
             dials: DialViews::new_static(),
             dialled: Default::default(),
+            #[cfg(not(feature = "multi-thread"))]
+            read_wait: Default::default(),
             refused: None,
         }
     }
@@ -243,9 +248,9 @@ impl<'cfg> ReadEndpoints<'cfg> {
                 continue;
             }
             match crate::endpoint::checked(endpoint, open.listen_side(port_zero)) {
-                Ok(row) => {
+                Ok(taken) => {
                     // An address past the build's rows has no view: `read_open` refuses the list.
-                    let _ = self.listens.push(row);
+                    let _ = self.listens.push(taken.row);
                     #[cfg(feature = "listen-set")]
                     let _ = self.listen_rows.push(at);
                 }
@@ -259,10 +264,12 @@ impl<'cfg> ReadEndpoints<'cfg> {
         };
         for endpoint in open.connect.iter() {
             match crate::endpoint::checked(endpoint, side) {
-                Ok(row) => {
+                Ok(taken) => {
                     // A dial past the region's rows has no view; the count holds it, to be refused.
-                    let _ = self.dials.push(row);
-                    self.dialled = self.dialled.and([row.written()]);
+                    let _ = self.dials.push(taken.row);
+                    self.dialled = self.dialled.and([taken.row.written()]);
+                    #[cfg(not(feature = "multi-thread"))]
+                    self.read_wait.and(taken.timeout_ms);
                 }
                 Err(code) => {
                     let first = self.refused.map_or(code, |(first, _)| first);
@@ -6409,16 +6416,22 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     let node_clock = coop_node_clock_ask(policy, &process_rows);
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
     let node_clock: Option<wz_capi_coop::NodeClockAsk> = None;
-    // A read waits on the link as long as pico's socket receive times out; a step of a session the
-    // application drives waits for nothing, the application waiting on its own host instead.
-    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    let idle_wait_ms = if app_driven {
-        0
-    } else {
-        pico_socket_timeout(limits)
-    };
-    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
+    // A read waits on the link as long as pico's socket receive times out: what the endpoint
+    // dialled states, where the program makes the read, and the build's time otherwise. A thread's
+    // read shows the program nothing of its wait, and a peer beside a listener is read by the
+    // build's time in pico too (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
+    // `ret = _z_tcp_open(socket, sys_endpoint, Z_CONFIG_SOCKET_TIMEOUT);`).
     let idle_wait_ms = pico_socket_timeout(limits);
+    #[cfg(not(feature = "multi-thread"))]
+    let idle_wait_ms = if reading.endpoints.listens.is_empty() {
+        reading.endpoints.read_wait.ms(idle_wait_ms)
+    } else {
+        idle_wait_ms
+    };
+    // A step of a session the application drives waits for nothing, the application waiting on its
+    // own host instead.
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    let idle_wait_ms = if app_driven { 0 } else { idle_wait_ms };
     let reconnect = pico_reconnect(policy, limits, dial_whatami);
     // The endpoints' texts where the config and the reading keep them, which the engine
     // writes into its rows as it assembles the session: judged here, before the assembly's frame,
@@ -6459,8 +6472,6 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             open_timeout_ms: pico_open_timeout_ms(limits),
             redial_ms: reconnect.map(|(wait, _)| wait),
             reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
-            // A read waits on the link as long as pico's socket receive times out, its
-            // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
             idle_wait_ms: idle_wait_ms,
             // The bounds of an accept are the session's limits: the faces it holds besides
             // its dial (`MAX_FACES`) and the handshakes under way (`MAX_ACCEPT_PENDING`), at
