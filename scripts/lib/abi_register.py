@@ -142,15 +142,16 @@ to be decided so is gone.
 The baseline of them is the declaration of the commit the change grew from. A name or a value of it
 that is no longer taken, or a policy at another value where nothing is stated, is a finding unless a
 change that its approver approved says so: a pending record of a meaning or a break whose summary
-names the policy, and the value it no longer takes or is now at, each in backticks, or the revision
-a landing filed one as. A policy the capability of which is retired is its break's; one that goes
+names the policy, and the value it no longer takes or is now at, each in backticks, or says that the
+name is retired (`<name>` is retired); or the revision a landing filed one as. A policy the capability of which is retired is its break's; one that goes
 alone is a meaning, as no header changes. A policy or a value that is new needs no record.
 
-Whose word approves it turns on what is left. A value of zenoh-pico's own that a cell of the pico
-differential judges its defect, which the policy names (`defect`), is left by the owner's ruling of
-2026-12-24 that no defect of zenoh-pico is followed, so a record of such a change cites that ruling
-(DEFECT_RULING) and waits for no other word. Every other change, a name that goes among them, is the
-owner's to approve by itself. The finding says which of the two it is and what to write.
+Whose word approves it turns on what the change does. Where a program states none, a policy leaves a
+value of zenoh-pico's own that a cell of the pico differential judges its defect, which the policy
+names (`defect`), by the owner's ruling of 2026-12-24 that no defect of zenoh-pico is followed, so a
+record of that cites the ruling (DEFECT_RULING) and waits for no other word. The ruling says nothing of
+a program that states the value: a value no longer taken, a name that goes and every other change are
+the owner's to approve by themselves. The finding says which of the two it is and what to write.
 
 ## Approvers
 
@@ -1452,31 +1453,42 @@ def untold(said: list[str], *names: str) -> bool:
     return not any(all(f"`{name}`" in text for name in names) for text in said)
 
 
+def retired(name: str) -> str:
+    """What a change that takes 'name' away says of it: a change that names it for another reason tells no
+    reader that it is gone."""
+    return f"`{name}` is retired"
+
+
 def owes(*names: str, defect: str | None = None) -> str:
     """The end of a finding that no approved change says: what a record says to pass, and whose word it takes,
-    which is the standing DEFECT_RULING where the value left is an original's that the cell 'defect' judges."""
-    said = " and ".join(f"`{name}`" for name in names)
+    which is the standing DEFECT_RULING where a policy no program states leaves a value of an original's that
+    the cell 'defect' judges."""
+    said = " and ".join(name if name.startswith("`") else f"`{name}`" for name in names)
     word = (f'approved_by = "{DEFECT_RULING}", since the cell `{defect}` judges the value left a defect and that '
-            "ruling keeps none") if defect is not None else \
-        "the owner's own word of this change in approved_by, since no cell judges what is left a defect"
+            "ruling follows none: its reason says so, and it covers this value where none is stated alone") \
+        if defect is not None else \
+        "the owner's own word of this change in approved_by, which no ruling on zenoh-pico's defects stands for"
     return (f"and no approved change says so: a pending record ({PENDING.as_posix()}/<name>.toml) of change = "
             f'"meaning", or the "break" that retires its capability, with {said} in its summary, and {word}')
 
 
 def left_defect(have: dict, left: str) -> str | None:
-    """The cell that judges 'left', a value the policy answer 'have' no longer gives, the original's defect."""
+    """The cell that judges 'left', the value the policy answer 'have' no longer is at where none is stated,
+    the original's defect."""
     return have["defect"] if left == have["own"] else None
 
 
 def profile_findings(base: dict[str, dict[str, str]], now: dict[str, dict[str, str]], answers: dict[str, dict],
                      said: list[str]) -> list[str]:
     """Each profile of 'base' (profile_values) that 'now' has not, or has at another value of a policy both
-    state, and that none of 'said' says (check 6f); 'answers' are the policies' of 'now' (policy_answers). A
-    policy a profile states no more is gone itself."""
-    out = [f"profile {name} is gone: a program that names it is refused, {owes(name)}"
-           for name in base if name not in now and untold(said, name)]
+    state, and that none of 'said' says (check 6f); 'answers' are the policies' of 'now' (policy_answers): a
+    profile that follows a policy's unstated value is changed by whoever changed that. A policy a profile
+    states no more is gone itself."""
+    out = [f"profile {name} is gone: a program that names it is refused, {owes(retired(name))}"
+           for name in base if name not in now and not any(retired(name) in text for text in said)]
     return out + [f"profile {name} states {pid} as {now[name][pid]}, and stated {value}, "
-                  + owes(pid, now[name][pid], defect=left_defect(answers[pid], value))
+                  + owes(pid, now[name][pid], defect=left_defect(answers[pid], value)
+                         if now[name][pid] == next(iter(answers[pid]["builds"].values()))[1] else None)
                   for name, stated in base.items() if name in now
                   for pid, value in stated.items()
                   if now[name].get(pid, value) != value and untold(said, pid, now[name][pid])]
@@ -1489,8 +1501,8 @@ def policy_findings(base: dict[str, dict], now: dict[str, dict], said: list[str]
     for pid, was in base.items():
         have = now.get(pid)
         if have is None:
-            if untold(said, pid):
-                out.append(f"policy {pid} is gone: a program that states it by name is refused, {owes(pid)}")
+            if not any(retired(pid) in text for text in said):
+                out.append(f"policy {pid} is gone: a program that states it by name is refused, {owes(retired(pid))}")
             continue
         for build in (CARRIES, LACKS):
             # A build of a kind the other declaration has none of was one of its one kind.
@@ -1500,7 +1512,7 @@ def policy_findings(base: dict[str, dict], now: dict[str, dict], said: list[str]
             for value in old_values:
                 if value not in values and untold(said, pid, value):
                     out.append(f"policy {pid} no longer takes {value}{at}: a program that states it is refused, "
-                               + owes(pid, value, defect=left_defect(have, value)))
+                               + owes(pid, value))
             if unstated != old and untold(said, pid, unstated):
                 out.append(f"policy {pid} is {unstated} where a program states none{at}, and was {old}, "
                            + owes(pid, unstated, defect=left_defect(have, old)))
@@ -2991,9 +3003,9 @@ def policy_arms(arm, base: dict) -> None:
     order = 'choices = ["first", "last", "none"]\ndefault = "first"'
     retired = POLICY_FIXTURE[POLICY_FIXTURE.index('[[policy]]\nid = "order"'):POLICY_FIXTURE.index('[[policy]]\nid = "built"')]
     cases = [
-        ("a policy that is gone", [(retired, "")], ["policy order is gone"], ["`order` is retired."], ["order"]),
+        ("a policy that is gone", [(retired, "")], ["policy order is gone"], ["`order` is retired."], ["`order` is `last`."]),
         ("a policy the build alone comes to decide", [(order, order + '\nbinding = "build"')], ["policy order is gone"],
-         ["`order` is the build's."], ["order"]),
+         ["The policy `order` is retired: the build decides."], ["`order` is the build's."]),
         ("a value no longer taken", [(order, order.replace(', "none"', ""))],
          ["policy order no longer takes none: "], ["`order` is no more `none`."], ["`order` changed."]),
         ("another value where none is stated", [(order, order.replace('default = "first"', 'default = "last"'))],
@@ -3041,16 +3053,22 @@ def policy_arms(arm, base: dict) -> None:
     judged = ('choices = ["read", "refuse"]\ndefault = "read"\ndefect = "z_get 0 scene"\ncapability = "beta"\n'
               '\n[policy.original_default]\nzenoh-pico = "refuse"\n')
     fixed = answers((left, judged))
-    ruled = [*policy_findings(was, fixed, []),
+    found = policy_findings(was, fixed, [])
+    lost = [f for f in found if " no longer takes " in f]
+    ruled = [*(f for f in found if f not in lost),
              *profile_findings(first, {**then, "other": {"chain": "refuse"}}, fixed, [])]
     ruling, own_word = f'approved_by = "{DEFECT_RULING}"', "the owner's own word of this change"
     arm("policies: the finding of a value left that a cell judges the original's defect says the ruling that approves it",
-        len(ruled) == 4 and all(ruling in f and "`z_get 0 scene`" in f and own_word not in f for f in ruled), ruled)
+        len(ruled) == 3 and all(ruling in f and "`z_get 0 scene`" in f and own_word not in f for f in ruled), ruled)
+    apart = profile_findings({"own": {"chain": "refuse"}}, {"own": {"chain": "read"}},
+                             answers((left, judged.replace('default = "read"', 'default = "refuse"'))), [])
+    arm("policies: a profile's value that is not the policy's unstated one is no part of that ruling",
+        len(apart) == 1 and own_word in apart[0] and ruling not in apart[0], apart)
     back = [*policy_findings(fixed, answers((left, judged.replace('["read", "refuse"]', '["refuse"]')
                                                    .replace('default = "read"', 'default = "refuse"'))), []),
-            *policy_findings(was, {}, []), *policy_findings(was, moved, [])]
-    arm("policies: and that of any other change, a name that goes among them, says the owner's own word is needed",
-        len(back) == 4 + len(was) + 1 and all(own_word in f and ruling not in f for f in back), back)
+            *policy_findings(was, {}, []), *policy_findings(was, moved, []), *lost]
+    arm("policies: and that of any other change, a name that goes and a judged value no longer taken among them, says "
+        "the owner's own word is needed", len(lost) == 1 and len(back) == 4 + len(was) + 1 + 1 and all(own_word in f and ruling not in f for f in back), back)
     record = {"family": PICO.name, "name": "r", "adds": [], "retires": [], "release": False, "corrects": None,
               "reason": None, "approved_by": None}
     kinds = {kind: dict(record, change=kind, summary=f"{kind} says `order`.\n") for kind in ("addition", "meaning", "break")}
