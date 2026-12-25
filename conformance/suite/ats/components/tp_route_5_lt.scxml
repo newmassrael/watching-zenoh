@@ -234,7 +234,7 @@
             sce:template-args="cookie"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
-    <transition sce:receive="lt3" sce:test-template="OpenAckAny" target="declaring_3">
+    <transition sce:receive="lt3" sce:test-template="OpenAckAny" target="declaring_2">
       <sce:stop-timer timer="t_answer"/>
     </transition>
     <transition sce:receive="lt3" target="resetting">
