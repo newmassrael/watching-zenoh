@@ -116,7 +116,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rust_comments import strip_comments  # noqa: E402
 from verify_plan import LANE_ENV, parse_tree  # noqa: E402
-from wz_config import TEST_SUPPORT_FEATURE, read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
+from wz_config import TEST_SUPPORT_FEATURE  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TABLE = ROOT / "deploy" / "crate_layers.toml"

@@ -83,16 +83,16 @@ use wz_session_core::policy::POLICIES;
 use wz_session_core::policy_document::Overrides;
 #[cfg(test)]
 use wz_session_core::policy_document::Resolved;
-#[cfg(all(test, feature = "config-policy"))]
-use wz_session_core::policy_document::Stated;
 #[cfg(feature = "config-policy")]
-use wz_session_core::policy_document::{self, PlacedLayers, PolicySet, Profile, Statement};
+use wz_session_core::policy_document::{self, PlacedLayers, PolicySet, Profile};
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{
     DocumentLayers, LimitSet, LimitStatement, Reason, StatedLimits,
 };
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentTransport, DOCUMENT_VERSION};
+#[cfg(all(test, feature = "config-policy"))]
+use wz_session_core::policy_document::{Stated, Statement};
 
 #[cfg(feature = "config-policy")]
 use crate::abi::z_loaned_config_t;
@@ -386,21 +386,32 @@ impl PolicyStatements {
         None
     }
 
-    /// `policy` is to take `value` in the API layer; an earlier statement of the policy is
-    /// replaced. A policy the build does not have, or a value the policy does not have, is
-    /// `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution gives it.
-    pub(crate) fn state_policy(&mut self, policy: &str, value: &str) -> Result<(), ZResult> {
-        self.api
-            .state(Statement::new(policy, value))
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
+    /// The policy whose id's bytes are `policy` is to take the value whose id's are `value` in the
+    /// API layer; an earlier statement of the policy is replaced. One the open's resolution would
+    /// refuse is `Z_ERR_CONFIG_INVALID_VALUE`, the code it gives it, and changes nothing: the
+    /// layer is judged by the row of each policy it states, so the statement is judged alone
+    /// ([`PolicySet::admit`]), and what the config stated before stays what the open composes.
+    pub(crate) fn state_policy(&mut self, policy: &[u8], value: &[u8]) -> Result<(), ZResult> {
+        if self.api.admit(policy, value) {
+            Ok(())
+        } else {
+            Err(Z_ERR_CONFIG_INVALID_VALUE)
+        }
     }
 
     /// The profile of the build whose id is `id` is the one the sessions start from; a profile
-    /// the build does not have is `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution
-    /// gives it.
+    /// the build does not have, or one that states what the build refuses, is
+    /// `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution gives it, and the profile
+    /// named before stays. It states limits too, which the key ids of a document are counted
+    /// against, so it is judged with the rest ([`crate::session::resolve_snapshots`]).
     fn state_profile(&mut self, id: &str) -> Result<(), ZResult> {
-        self.profile = Some(Profile::find(id).ok_or(Z_ERR_CONFIG_INVALID_VALUE)?);
-        Ok(())
+        let found = Profile::find(id).ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
+        let held = self.profile.replace(found);
+        let judged = crate::session::resolve_snapshots(self).map(|_| ());
+        if judged.is_err() {
+            self.profile = held;
+        }
+        judged
     }
 
     /// Statements of the API layer for a test of what the open does with those it refuses: a
@@ -1297,8 +1308,8 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
     }
 }
 
-/// `change` made to the policies `config` states, kept only when the open would compose the
-/// result ([`crate::session::resolve_snapshots`]); a refused change leaves the config as it was.
+/// `change` made to what `config` states of its policies, where it lies: `change` leaves it as it
+/// was where it refuses.
 ///
 /// # Safety
 /// `config` must be null or a live loaned config.
@@ -1311,17 +1322,23 @@ unsafe fn amend(
         return Z_ERR_NULL;
     }
     let state = &mut *((*config).handle as *mut ConfigState);
-    let mut candidate = state.policies.clone();
-    if let Err(code) = change(&mut candidate) {
-        return code;
-    }
-    match crate::session::resolve_snapshots(&candidate) {
-        Ok(_) => {
-            state.policies = candidate;
-            Z_OK
-        }
+    match change(&mut state.policies) {
+        Ok(()) => Z_OK,
         Err(code) => code,
     }
+}
+
+/// The bytes of a C string argument, `Z_ERR_NULL` for a null one. They are compared with the names
+/// of the build's tables as they are, so those that are no UTF-8 name nothing.
+///
+/// # Safety
+/// `text` must be null or a NUL-terminated string that outlives `'a`.
+#[cfg(feature = "config-policy")]
+unsafe fn bytes_of<'a>(text: *const c_char) -> Result<&'a [u8], ZResult> {
+    if text.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    Ok(CStr::from_ptr(text).to_bytes())
 }
 
 /// The text of a C string argument, `Z_ERR_NULL` for a null one and `Z_ERR_CONFIG_INVALID_VALUE`
@@ -1357,7 +1374,7 @@ pub unsafe extern "C" fn zext_config_set_policy(
 ) -> ZResult {
     guarded(|| {
         amend(config, |statements| {
-            let (policy, value) = (text_of(policy)?, text_of(value)?);
+            let (policy, value) = (bytes_of(policy)?, bytes_of(value)?);
             statements.state_policy(policy, value)
         })
     })
@@ -2667,6 +2684,57 @@ mod tests {
         assert_eq!(entry.value_in(&resolved.policy), value);
         assert_eq!(resolved.provenance.origin(entry.id()), Some(Origin::Api));
         assert_eq!(config.state().policies.api.len(), 1, "only the kept one");
+    }
+
+    /// A refused statement or profile leaves what the config stated as it was, byte for byte: the
+    /// statements of the policies and the profile, with one of each stated before. A policy or a
+    /// value that is no UTF-8 is refused as any other unknown name. The profile is refused by a
+    /// config that holds a statement no door keeps. Turned red by a door that writes before it
+    /// judged and does not put back what it took.
+    #[test]
+    fn a_refused_door_leaves_what_the_config_stated_as_it_was() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        assert_eq!(config.policy(entry.id(), value), Z_OK);
+        let stated = |config: &Config| {
+            let policies = &config.state().policies;
+            (
+                policies.api,
+                policies.profile.map(core::ptr::from_ref::<Profile>),
+            )
+        };
+        let before = stated(&config);
+        let unread = CString::new(&b"\xff\xfe"[..]).unwrap();
+        let id = CString::new(entry.id()).unwrap();
+        for (policy, value) in [(&unread, &unread), (&id, &unread), (&unread, &id)] {
+            // SAFETY: a live config and two live strings.
+            let code =
+                unsafe { zext_config_set_policy(config.loaned(), policy.as_ptr(), value.as_ptr()) };
+            assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
+            assert_eq!(stated(&config), before);
+        }
+        for value in ["", "no-such-value"] {
+            assert_eq!(config.policy(entry.id(), value), Z_ERR_CONFIG_INVALID_VALUE);
+            assert_eq!(stated(&config), before, "{value:?}");
+        }
+        assert_eq!(
+            config.profile("no-such-profile"),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(stated(&config), before);
+
+        // A build that refuses no statement has none to refuse the profile by.
+        let Against::Refused(refused) = PolicyStatements::against_the_resolution() else {
+            return;
+        };
+        config.state_mut().policies = refused;
+        let standard = Profile::find("standard").expect("declared");
+        for held in [None, Some(standard)] {
+            config.state_mut().policies.profile = held;
+            let before = stated(&config);
+            assert_eq!(config.profile("standard"), Z_ERR_CONFIG_INVALID_VALUE);
+            assert_eq!(stated(&config), before, "the profile named before stays");
+        }
     }
 
     /// A behaviour's policy is admitted where the build carries the behaviour, whatever layout it

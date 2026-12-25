@@ -48,6 +48,12 @@ pub struct HeldByPeer {
     pub asked: Vec<u64>,
     /// Whether it was told the end of the node's initial declarations, or is owed none.
     pub ended: bool,
+    /// Whether it is a gateway that was told nothing yet, as the older ones have not handled the
+    /// list that names it ([`FaceRouter::wait_for_gateways`]).
+    pub waits: bool,
+    /// The id of the interest that asked it last whether it had handled its list, 0 for none: the
+    /// router gives it to none of its own.
+    pub question: u64,
 }
 
 /// A face of the node's session as the session hands it over: what stands between the two ends of its
@@ -115,6 +121,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// Sends nothing.
     pub fn go_on_from(&self, id: FaceId, held: &HeldByPeer) {
         let asked = held.asked.iter().copied().max().unwrap_or(0);
+        let asked = asked.max(held.question);
         self.interest_ids
             .fetch_max(asked, std::sync::atomic::Ordering::Relaxed);
         self.on_tables().take_told(id, held);

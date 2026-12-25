@@ -2966,23 +2966,23 @@ impl PushParts<'_> {
         None
     }
 
-    /// `head`, the head its publisher's plain way wrote, kept for every write of that publisher on
-    /// `key` that brings no more than its body ([`SessionLinkActions::send_kept`]), judged once by a
-    /// Push of the publisher's: `None` for a head that does not name `key` by its declaration alone
-    /// or carries another QoS byte, for a Push the build does not write from its parts, and for one
-    /// that starts a timestamp stack, which lies before the body. A session that rewrites the keys it
-    /// originates ([`SessionLinkActions::rewrites_originated_keys`]) writes none from a head, which
-    /// its caller asks of the session.
+    /// The head kept for every write of a publisher on `key`, as the links it reaches name it,
+    /// that brings no more than its body ([`SessionLinkActions::send_kept`]), judged once by a Push
+    /// of the publisher's: `None` for a key an id does not name whole, for a Push the build does not
+    /// write from its parts, and for one that starts a timestamp stack, which lies before the body.
+    /// A session that rewrites the keys it originates
+    /// ([`SessionLinkActions::rewrites_originated_keys`]) writes none from a head, which its caller
+    /// asks of the session.
     pub fn kept_head(
         &self,
         key: crate::named_key::NamedKey<'_>,
-        head: crate::lent_push::PutHead,
     ) -> Option<crate::lent_push::KeptHead> {
         self.form()?;
-        let own = head.names(key.wire())
-            && head.qos() == push_qos(self.meta.qos)
-            && self.meta.carries_no_ts_stack();
-        own.then_some(crate::lent_push::KeptHead(head))
+        if !self.meta.carries_no_ts_stack() {
+            return None;
+        }
+        crate::lent_push::PutHead::on(key.wire(), push_qos(self.meta.qos))
+            .map(crate::lent_push::KeptHead)
     }
 }
 
@@ -10152,9 +10152,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "session-extshm")]
     pub fn shm_take_handoff_update(
         &self,
-    ) -> Option<Option<alloc::boxed::Box<dyn crate::extshm::ShmHandoff>>> {
+    ) -> Option<Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>> {
         // R3123 -- this link's, whichever link of the session asks.
         R::with_mutex_mut(&self.link.shm_rx, |slot| slot.take_update())
+    }
+
+    /// The means of acknowledging the shared-memory slices THIS link's peer sends, shared and left
+    /// with the link ([`ShmRxSlot::handoff`](crate::extshm::ShmRxSlot::handoff)): what the tables
+    /// that read this link's records acknowledge their slices through, beside a forwarder that
+    /// acknowledges the ones it reads through the link ([`Self::acknowledge_shm_slice`]).
+    #[cfg(feature = "session-extshm")]
+    pub fn shm_rx_handoff(&self) -> Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>> {
+        R::with_mutex_mut(&self.link.shm_rx, |slot| slot.handoff())
     }
 
     #[cfg(feature = "action-trace")]
@@ -14182,16 +14191,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "codec-push"))]
         let _ = push_priority;
-        // A Request's and a Response's descriptors are read off the message; a build with neither
-        // routes nothing else here.
-        #[cfg(any(feature = "codec-request", feature = "codec-response"))]
+        #[cfg(feature = "codec-response")]
+        if let NetworkMessage::Response(response) = msg {
+            return self.open_shm_tx_response(response, reliable);
+        }
+        // A Request's descriptors are read off the message; a build without it routes nothing
+        // else here.
+        #[cfg(feature = "codec-request")]
         {
             let (descriptors, extensions, route): (
                 alloc::vec::Vec<&[u8]>,
                 &[wz_codecs::ext_entry::ExtEntryOwned<crate::wire::WireStorage>],
                 Priority,
             ) = match msg {
-                #[cfg(feature = "codec-request")]
                 NetworkMessage::Request(request) => match &request.body {
                     #[cfg(feature = "request-query")]
                     crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => (
@@ -14201,21 +14213,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ),
                     _ => return None,
                 },
-                #[cfg(feature = "codec-response")]
-                NetworkMessage::Response(response) => (
-                    crate::response_build::response_shm_descriptors(response),
-                    crate::held_list::HeldList::entries(&response.extensions).unwrap_or(&[]),
-                    crate::declare_ext_qos::read_response_qos(response).priority(),
-                ),
                 _ => return None,
             };
             self.shm_tx_over(descriptors, extensions, route, reliable)
         }
-        #[cfg(not(any(feature = "codec-request", feature = "codec-response")))]
+        #[cfg(not(feature = "codec-request"))]
         {
             let _ = (msg, reliable);
             None
         }
+    }
+
+    /// [`Self::open_shm_tx`] of a Response, read off the Response itself: what a sender that
+    /// answers with the Response and never wraps it in a message asks for
+    /// ([`Self::send_response_admitted`]).
+    #[cfg(all(
+        feature = "session-extshm",
+        feature = "codec-response",
+        feature = "alloc"
+    ))]
+    fn open_shm_tx_response(
+        &self,
+        response: &ResponseOwned,
+        reliable: bool,
+    ) -> Option<alloc::boxed::Box<dyn crate::extshm::ShmTxTransaction>> {
+        self.shm_tx_over(
+            crate::response_build::response_shm_descriptors(response),
+            crate::held_list::HeldList::entries(&response.extensions).unwrap_or(&[]),
+            crate::declare_ext_qos::read_response_qos(response).priority(),
+            reliable,
+        )
     }
 
     /// [`Self::open_shm_tx`] of a Push, read off the Push itself: what a sender that holds the
@@ -14692,8 +14719,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_key_beside)]
         {
             #[cfg(feature = "key-wire-forms")]
-            if self.with_facts(|facts| facts.link_keys.form())
-                != crate::policy::KeyWireForm::Declared
+            if self
+                .with_facts(|facts| facts.link_keys.form() != crate::policy::KeyWireForm::Declared)
             {
                 return false;
             }
@@ -17029,12 +17056,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         key: crate::named_key::NamedKey<'k>,
     ) -> crate::named_key::NamedKey<'k> {
+        let known = self.known_on_link(key);
         #[cfg(feature = "keyexpr-declare-on-use")]
-        if let Some(named) = self.named_on_use(key) {
-            return named;
-        }
+        return known.unwrap_or_else(|| self.named_on_use(key));
+        #[cfg(not(feature = "keyexpr-declare-on-use"))]
+        known.unwrap_or(key)
+    }
+
+    /// [`Self::named_on_link`] with nothing sent: `None` where the link owes its peer the
+    /// declaration `key` is named by first, which only a send made then can pay (`on-use`). What
+    /// every put of the key names it by on this link until the link is told otherwise, so what a
+    /// plan of those puts asks.
+    #[cfg(feature = "key-wire-forms")]
+    pub fn known_on_link<'k>(
+        &self,
+        key: crate::named_key::NamedKey<'k>,
+    ) -> Option<crate::named_key::NamedKey<'k>> {
         let text = key.text();
-        match self.key_wire_on_link(text) {
+        let wire = self.with_facts(|facts| {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            if facts.link_keys.declares_on_use() {
+                let id = key.wire().id();
+                let told = id == 0 || facts.own_keyexprs.was_told(id);
+                return told.then_some(crate::shared_key_ids::KeyWire::Declared);
+            }
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            Some(facts.link_keys.key_wire(text, to_router))
+        })?;
+        Some(match wire {
             crate::shared_key_ids::KeyWire::Declared => key,
             crate::shared_key_ids::KeyWire::Literal => {
                 crate::named_key::NamedKey::literal(text).unwrap_or(key)
@@ -17052,7 +17101,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     })
                     .unwrap_or(key)
             }
-        }
+        })
     }
 
     /// What an entity's retraction names on this link, `names` being what it names as the session
@@ -17091,23 +17140,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// `key` as a link under `on-use` names it, `None` on a link of another form: as the session
-    /// names it, the declaration it is named by sent first where the link was not told it yet,
-    /// so the peer holds the declaration before the message that names it; whole where that
-    /// declaration cannot be sent. Called only by a send that names the key next.
+    /// `key` as a link under `on-use` that was not told the declaration it is named by names it:
+    /// as the session names it, that declaration sent first, so the peer holds it before the
+    /// message that names it; whole where it cannot be sent. Called only by a send that names the
+    /// key next.
     #[cfg(feature = "keyexpr-declare-on-use")]
     fn named_on_use<'k>(
         &self,
         key: crate::named_key::NamedKey<'k>,
-    ) -> Option<crate::named_key::NamedKey<'k>> {
+    ) -> crate::named_key::NamedKey<'k> {
         let id = key.wire().id();
-        let on_use = self.with_facts(|facts| facts.link_keys.declares_on_use());
-        if !on_use {
-            return None;
-        }
-        if id == 0 || self.told_on_link(id) {
-            return Some(key);
-        }
         let text = key.text();
         let rest = key.wire().suffix().map_or(0, str::len);
         let declared = text
@@ -17116,14 +17158,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Under `south-on-interest` a node south of this one is told only what it asked for.
         #[cfg(feature = "keyexpr-declare-on-interest")]
         if !self.asked_for_on_link(declared) {
-            return Some(crate::named_key::NamedKey::literal(text).unwrap_or(key));
+            return crate::named_key::NamedKey::literal(text).unwrap_or(key);
         }
         // Told by the send itself, where its frame went (`Self::told_if_sent`): a declaration a
         // replay under way keeps for its turn is not told yet, and the key goes whole meanwhile.
         if self.send_declare_keyexpr(id, declared).is_ok() && self.told_on_link(id) {
-            return Some(key);
+            return key;
         }
-        Some(crate::named_key::NamedKey::literal(text).unwrap_or(key))
+        crate::named_key::NamedKey::literal(text).unwrap_or(key)
     }
 
     /// Whether this link's peer holds the session's declaration under `id`: under every form but
@@ -19247,7 +19289,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let Some(ns) = self.egress_namespace() {
             let _ = crate::namespace::apply_egress_response(ns, &mut response);
         }
-        self.dispatch_response(response, /*reliable=*/ true)
+        // A reply that is a buffer of shared memory is counted against the link's handoff before it
+        // leaves, as every message that names one is, and given back when it did not leave.
+        #[cfg(feature = "session-extshm")]
+        let transaction = self.open_shm_tx_response(&response, /*reliable=*/ true);
+        let sent = self.dispatch_response(response, /*reliable=*/ true);
+        #[cfg(feature = "session-extshm")]
+        if let (Ok(()), Some(transaction)) = (&sent, transaction) {
+            transaction.commit();
+        }
+        sent
     }
 
     /// R284 — encode + dispatch a session-layer `Close` frame

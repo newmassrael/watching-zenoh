@@ -371,7 +371,8 @@ import formal_units  # noqa: E402
 import row_table  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import tool_memory  # noqa: E402
-from wz_config import bx_tools, read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
+from wz_config import bx_tools  # noqa: E402
 import git_tree  # noqa: E402
 from git_tree import (Fixture, GitError, GitTree, MemoryTree, git, glob_regex, in_scratch, repo_env,  # noqa: E402
                       scratch_objects)

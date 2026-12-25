@@ -1021,12 +1021,21 @@ fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
 
 /// An ask socket's loopback is set as the session's policy says and left alone where it says the
 /// system's. Turned red by `On` and `Off` read the other way round, or a socket set where the policy
-/// leaves it.
+/// leaves it. A value the build's domain leaves out reaches no socket, so it is not asked here.
 #[test]
 fn an_ask_sockets_loopback_is_the_policys() {
-    assert_eq!(loopback_set(MulticastLoopback::On), Some(true));
-    assert_eq!(loopback_set(MulticastLoopback::Off), Some(false));
-    assert_eq!(loopback_set(MulticastLoopback::OsDefault), None);
+    let mut asked = 0;
+    for (loopback, set) in [
+        (MulticastLoopback::On, Some(true)),
+        (MulticastLoopback::Off, Some(false)),
+        (MulticastLoopback::OsDefault, None),
+    ] {
+        if MulticastLoopback::DOMAIN.contains(loopback) {
+            assert_eq!(loopback_set(loopback), set, "{loopback:?}");
+            asked += 1;
+        }
+    }
+    assert!(asked > 0, "a build's domain holds a value");
 }
 
 /// An ask socket takes the hop limit and the loopback a survey states, and a hop limit no
