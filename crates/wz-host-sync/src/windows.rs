@@ -324,7 +324,8 @@ impl Waiter {
     #[inline(never)]
     fn wait(&self, on: Option<(&AtomicU32, u32)>, deadline_ns: u64) {
         let left_ns = deadline_ns.saturating_sub(crate::monotonic_ns());
-        if left_ns == 0 || !self.set_due(crate::counter::due_in(left_ns)) {
+        let due = crate::counter::due_in(left_ns);
+        if left_ns == 0 || !self.set_due(due) {
             return;
         }
         if let Some((word, _)) = on {
