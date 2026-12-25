@@ -7015,6 +7015,28 @@
       "carry_forward_bullets": [
         "Four more checks of Layer C0 read origin/main of the clone they run in: abi_register.py, capi_manual.py, publish_selector_paths and size_register_gate.py. None is red for it now."
       ]
+    },
+    "Round 7610": {
+      "decision_summary": "The door runs the generators an item needs, and nobody runs them by hand\n\nAn item that changed what a generator of the landing reads was refused at its submission unless bx\nkept a result for it, with a command for a person to run once and land again; and since the\ngenerators of out/** are made by actions of their own, that question had no key to look by and let\nthe item pass unasked. The preflight now runs the action itself, on the merge the landing would make,\nonce nothing else refuses the item: bx answers from a kept result or runs it and keeps it, and the\nintegrator takes that one. A generator that refuses refuses the item by its own words. One that gave\nno answer leaves the item not judged, and nothing is submitted.",
+      "changes_bullets": [
+        "scripts/lib/land_preflight.py: to_generate and generated in place of kept_results and ungenerated; own_copy is kept here",
+        "scripts/lib/queue_forms.py: asks to_generate whether out/** of a tip is whole, and takes own_copy from the preflight",
+        "scripts/land.sh: its header says that a generator is run and waited for",
+        "docs/design/land-submit-side.md: why the run is on the merge, and where"
+      ],
+      "verification_bullets": [
+        "land_preflight.py --selftest: OK, with bx as a stand-in; five mutations each red: another commit, before the gates, any end a refusal, asked alone, in the author's folder",
+        "queue_forms.py --selftest: 40 cases pass",
+        "the static gates and land_preflight.py --tip end in 0",
+        "not run: bx --actions itself in the new worktree, which the first submission that changes a generator's input does"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the first such submission makes the worktree door-generates and is to be read: that bx takes a merge no branch holds is not seen yet",
+        "an item stacked on one ahead that changes the same inputs is derived again by the integrator"
+      ]
     }
   },
   "inventory_entries": {
