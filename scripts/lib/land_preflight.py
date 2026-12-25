@@ -63,6 +63,7 @@ before submission: nothing of them has to wait for the integrator.
      ask of a module of scripts/lib is there and takes what it is given (`sibling_call_gate.py --range`,
      gate `calls`); whether each test it adds behind a feature has a
      leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
+     each leg it adds is named by its rows (`row_table.py --new-legs`, gate `rows`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether each job whose entry
      of job_reads.toml it changes is read as the entry says, or without one (`lane_digest.py --range`,
@@ -328,6 +329,10 @@ TIP_GATES = (
     # says so.
     TipGate("legs", "scripts/lib/leg_filter_gate.py",
             ("python3", "-I", "-B", "scripts/lib/leg_filter_gate.py", "--range", "{base}..{head}")),
+    # the name of each leg the item adds to the table of the feature legs, which its own rows give
+    # (row_table.py, `new_leg_findings`). Layer C0 reads one tree and cannot tell which legs are new.
+    TipGate("rows", "scripts/lib/row_table.py", ("python3", "-I", "-B", "scripts/lib/row_table.py", "--new-legs", "{base}..{head}"),
+            reads=("scripts/lib/nondefault_test_legs.toml",)),
     # what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
@@ -1662,7 +1667,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             encoding="utf-8")
         # main holds the preflight and what it imports, and the script of no gate it could do without, so none is
         # asked of an item here.
-        spared = {SIZE_CHECK, *(gate.script for gate in TIP_GATES)} - {"scripts/lib/git_tree.py"}
+        spared = {SIZE_CHECK, *(gate.script for gate in TIP_GATES)} - {"scripts/lib/git_tree.py", "scripts/lib/row_table.py"}
         program = "scripts/lib/land_preflight.py"
         imported = {f"scripts/lib/{name}.py" for name in import_closure(root, ["land_preflight", "tool_memory"])[0]}
         git(root, "add", "--", *sorted(imported - spared), "scripts/lib/tool_budgets.toml", "scripts/host-bench")
@@ -2651,6 +2656,26 @@ def selftest() -> int:
         followed = fx.commit({**to_root, "scripts/lib/lanes.toml": declared.replace("crates:app", ".:app")})
         got, said, unknown = gates_say(in_crates, followed, lane_gate)
         expect("and one whose declaration follows the workspace passes", got == [] and said == [], (got, said))
+        # Gate `rows`: the real check, over a table one item adds a leg to and another a comment.
+        import row_table
+
+        of_table = ("import sys\nfrom pathlib import Path\n"
+                    f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport row_table\n"
+                    "assert sys.argv[1] == '--new-legs'\n"
+                    "found = row_table.range_findings(Path.cwd(), sys.argv[2])\n"
+                    "print('\\n'.join(found))\nsys.exit(1 if found else 0)\n")
+        at(judged)
+        one_leg = fx.commit({"scripts/lib/row_table.py": of_table, row_table.LEGS_TABLE: row_table.legs_text(["app|hook||m::"])})
+        names_gate = tuple(g for g in TIP_GATES if g.name == "rows")
+        two_legs = fx.commit({row_table.LEGS_TABLE: row_table.legs_text(["app|hook||m::", "app|hook||n::"])})
+        got, said, unknown = gates_say(one_leg, two_legs, names_gate)
+        # Red when a leg may take a name its rows do not give, or the gate is not among TIP_GATES.
+        expect("an item whose new leg is named by hand is refused, and main's own leg is not",
+               [g.name for g, _ in got] == ["rows"] and "'app:n:::1'" in got[0][1] and "'app:m:::0'" not in got[0][1] and said == [], (got, said))
+        at(one_leg)
+        retold = fx.commit({row_table.LEGS_TABLE: row_table.legs_text(["app|hook||m::"], "# the legs")})
+        got, said, unknown = gates_say(one_leg, retold, names_gate)
+        expect("CONTROL: an item that adds no leg passes, whatever main's are named", got == [] and said == [] and unknown == [], (got, said, unknown))
         # Gate `job-reads`: the real check, over a job whose build only its entry says.
         of_rows = ("import sys\nfrom pathlib import Path\n"
                    f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport lane_digest\n"
