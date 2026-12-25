@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing's forms are now asked first by the features its change switches. A form that did not compile reached main with a landing of 13 items: the change put an item of a dependency under a feature, and turned that feature on by a feature of the crate that uses it; the form where another feature turned it on, and the crate's own was off, ranked 38th for the item alone and 132nd for the 13, past the 30 judged before a landing. No question the derivation asked named the pair, since each read the cfgs of one crate.
+
+The count of 30 stays. What changed is what comes first.
+'''
+changes = '''
+- leg_forms.py asks for a new pair: a feature of a dependency on, and the feature of the user's own that turns it on off. It asks only where the change wrote that item into the feature's line of the manifest, or where the cfgs it wrote name both.
+- Each feature that a changed cfg or a changed manifest line names is asked on and off, where a source of its package names it at all.
+- The forms taken for these rank before those of the places that moved.
+- A landing that changes the features of manifests and no source now asks for the packages it changed; it asked for nothing.
+'''
+verification = '''
+- The form that reached main ranks 6th for its item alone, from 38th, and 11th for the landing of 13, from 132nd.
+- The queue's record names the refused forms of a bundle one by one since the evening of 2026-12-24, 11 of them. An item of the bundle asks for nine of them alone; two of the nine ranked past 30 there, 38th and 84th, and now rank 6th and 20th. The other two no single item of their bundle asks for, so they are the items' together.
+- Of the 16 items returned for a form when judged alone, each that had a refused form among its first 30 still has one there. Single forms moved both ways: one from 28th to 31st, one from 3rd to 29th, one from 20th to 5th.
+- The derivation took 2 to 3 forms more at most on an item, and 310 MB against 315 MB on the 13.
+- leg_forms.py --selftest passes, with the escaped form as a case of the fixture; 12 changes of the new lines, each made alone, are red. The selftests of postsubmit_forms.py, queue_forms.py and nondefault_legs.py and the static gates pass on the merge with main.
+- Not run: the compile of any form.
+'''
+carry = '''
+- Which item of a bundle broke a form was read from which of them ask for it, not from a compile of each alone.
+- A form refused because two items meet is judged only where they are together; nothing here ranks it.
+- A crate that names its dependency's item under no cfg, or that gets the feature through a package between the two, is asked by the uses of the changed item alone.
+- The bundles refused from 2026-12-22 to that evening, some 17 forms over 112 more items, were not ranked: the derivations would have taken hours of a machine the landings wait for.
+'''
