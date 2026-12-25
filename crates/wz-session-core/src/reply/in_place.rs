@@ -267,11 +267,11 @@ impl<'f> ReplyAsk<'f> {
         ReplyRef {
             held,
             encoding: body
-                .encoding
+                .encoding()
                 .map(|(id, schema)| (id, schema.map(crate::byte_run::ReplyRun::of))),
             attachment: body.attachment.map(crate::byte_run::ReplyRun::of),
             source_info,
-            timestamp: body.timestamp,
+            timestamp: body.timestamp(),
             responder: self.responder.and_then(super::decode_responder_ext_body),
             qos: self.qos,
             #[cfg(feature = "pubsub-ts-stack")]
