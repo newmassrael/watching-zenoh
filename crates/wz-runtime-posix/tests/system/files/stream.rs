@@ -738,7 +738,7 @@ fn a_close_lets_go_of_a_peer_that_has_every_byte_and_never_ends() {
     assert_eq!(link.lost(), None, "CONTROL: the peer is left to the reader");
     // It comes: the peer's stack has room for the frame.
     until("the peer let go of by the link's reader", || {
-        !matches!(link.read_out_turn(0, true), CloseTurn::Reads { .. })
+        !matches!(link.read_out_turn(0), CloseTurn::Reads { .. })
     });
     assert_eq!(link.lost(), Some(LostCause::ClosedHere));
     drop(link);
@@ -839,7 +839,7 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
     // It comes: the peer reads to this stream's end. Read at one reading of the clock, so the linger
     // is not what ends it.
     until("the peer read out by the link's reader", || {
-        !matches!(link.read_out_turn(0, true), CloseTurn::Reads { .. })
+        !matches!(link.read_out_turn(0), CloseTurn::Reads { .. })
     });
     assert_eq!(
         link.lost(),

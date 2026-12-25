@@ -524,12 +524,6 @@ LOG_FACADE = r"(?<![\w])log::"
 # program ended where a refusing build answers the caller. One such allocation left anywhere in a
 # build links it.
 HEAP_ABORT = r"handle_alloc_error"
-# The one body every table of a session whose tables take their memory on use takes its rows
-# through (`wz_session_core::on_use::take_column`, out of line by `#[inline(never)]`): a library of
-# that form links it, and one whose tables are laid out at the open calls it from nowhere. The
-# allocation it makes (`take_rows`) is not named: nothing keeps it out of line, so the optimiser
-# folds it into its one caller in one build and not in the next.
-ON_USE_ROWS = r"wz_session_core::on_use::take_column"
 # The reader that passes over the extensions of a handshake message longer than a stream link's
 # buffer (`handshake-sieve`, out of line by `#[inline(never)]`): a library that reads such a
 # message through links it, and one that ends the link on it, as zenoh-pico's does, calls it from
@@ -1197,7 +1191,7 @@ CASES: tuple[Case, ...] = (
     # +2,828 capic-client-small, +13,988 capic-scout. Chosen: the boundaries are the structure that
     # keeps a library's code from growing with the number of places that drive it, and each case's
     # budget moves by its own change and keeps its headroom.
-    Case("pico-client","wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp", 2_024_404,
+    Case("pico-client","wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,single-thread", 2_024_404,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 2,007,557 hosted, +9,344 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1232,7 +1226,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +2,364 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-client-small", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp", 1_657_964,
+    Case("pico-client-small", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,single-thread", 1_657_964,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,644,062 hosted, +8,004 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1268,7 +1262,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +1,360 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-client-udp", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-udp,link-tcp", 2_088_660,
+    Case("pico-client-udp", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-udp,link-tcp,single-thread", 2_088_660,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 2,075,981 hosted, +7,732 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1432,28 +1426,6 @@ CASES: tuple[Case, ...] = (
               "every program of the library for that one name (docs/size/win-budget/rss.md, R4). "
               "No `critical-section` "
               "implementation: the locks are the host's own calls through `wz-host-sync`"),
-    # The same client in the form no preset names (`tables-on-use`), read until that form is
-    # deleted (docs/size/steps/tables-at-open.md): each table takes its memory at its first row and
-    # the open reserves no arena, the state its one block. Its package, profile, configuration files,
-    # exports and patterns are pico-client-coop-nostd's, and its features differ by the moment
-    # alone, so the size ledger steps from that case to this one by `tables-on-use`.
-    Case("pico-client-coop-nostd-on-use", "wz-capi-pico", "libwz_capi_pico.so",
-         # 2026-11-28 -- set from its reading at `33bd90da25`, 240,432, by `budget_for`: the
-         # first reading's 246,600 ratcheted down by the on-use bodies taken back since.
-         # 2026-12-10 -- its build host reading at `9026cc8cb8`, 258,491, to the hundred, with
-         # no margin as pico-client-coop-nostd's of this day; its growth is that case's.
-         "os-host,link-udp,link-tcp,single-thread,tables-on-use", 258_500,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, HANDSHAKE_SIEVE, *COOP_REMOVED),
-         require=(UDP, SINGLE_THREADED, COOP_ENGINE, ON_USE_ROWS),
-         exports=443, **NOSTD_RELEASE_FORM,
-         ledger=True,
-         note="pico-client-coop-nostd with its tables on use: each allocation of the form answers "
-              "a refusal as a value (the engine's claim, the state's block, the tables' first "
-              "rows, a key's), so the allocator's abort is forbidden as it is there. Its first "
-              "reading was 241,680 bytes of text, 0.73x zenoh-pico's, +3,702 over its D12 twin "
-              "read in the same run; its budget is set from the later reading its comment states"),
     # The cooperative client with the unstable API, which the reference pico of the test lanes is
     # built with (`-DZ_FEATURE_UNSTABLE_API`): entity global ids, source info, cancellation
     # tokens. Nothing of it is the engine's, so it costs the ABI's own code and no engine's.
@@ -1700,23 +1672,6 @@ CASES: tuple[Case, ...] = (
               "moved to that reading and 5,500. 1,064,448 with the gate that gives a link's "
               "session nothing between its handshake and the decision (+888), the budget "
               "moved to that reading and 5,500 again"),
-    # The cooperative peer with its tables on use (`tables-on-use`): pico-peer-coop's package,
-    # profile and features, its moment alone apart, so the size ledger steps from that case to this
-    # one by `tables-on-use`, as it steps from pico-client-coop-nostd to its on-use twin. Read for
-    # the register's PF-2, the peer's one table body on use (docs/size/steps/peer-as-pico.md 6).
-    Case("pico-peer-coop-on-use", "wz-capi-pico", "libwz_capi_pico.so",
-         # 2026-12-18 -- added before its first reading: pico-peer-coop's budget until that
-         # reading sets its own.
-         "os-host,link-udp,link-tcp,peer,scout,single-thread,tables-on-use", 1_208_400,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_LIMITS,
-                 HANDSHAKE_SIEVE, *COOP_REMOVED),
-         require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
-         **NOSTD_FORM,
-         ledger=True,
-         note="pico-peer-coop with its tables on use: the listening peer whose face table, its "
-              "open and its assemble are the on-use bodies and no lent form, the reading the "
-              "register's PF-2 is judged against pico-peer-coop by"),
     # The like-for-like library of the Windows package (`pico_windows_package.LIKE_PROFILE`, the
     # package's twin, whose rows are `pico-api-windows-<width>`) built on Linux in the package
     # client's form, so its bytes are read area by area by the size ledger, where a DLL's are not.
@@ -1798,7 +1753,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: -28,336 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer,scout", 3_218_864,
+    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer,scout,single-thread", 3_218_864,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 3,241,530 hosted, +2,124 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1827,7 +1782,7 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
                  POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
-                 HANDSHAKE_SIEVE, ON_USE_ROWS, *COOP_REMOVED),
+                 HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          exports=612,
          note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
@@ -5056,7 +5011,6 @@ def cmd_selftest() -> int:
         (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
         (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
         (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
-        (ON_USE_ROWS, "wz_session_core::on_use::take_column"),
         (HANDSHAKE_SIEVE, "<wz_session_core::handshake_sieve::HandshakeSieve>::take"),
         (CONCURRENT_READS, "<wz_capi_coop::engine::Session<L, C>>::lead_read"),
         (CONCURRENT_READS, "<wz_capi_coop::engine::Session<L, C>>::step_lent::<F>"),
@@ -5353,7 +5307,11 @@ def cmd_selftest() -> int:
     stated_base = wz_config.load_decl()["base"]["pico"]
     expect("a case over the pico base is built with the features the declaration gives it",
            feature_list(Case("t", "p", "l", PICO_BASE + ",link-tcp", 1)) == ",".join((*stated_base, "link-tcp"))
-           and feature_list(by_id["pico-client"]) == ",".join((*stated_base, "link-tcp")))
+           and feature_list(by_id["pico-client"]) == ",".join((*stated_base, "link-tcp", "single-thread")))
+    # A build that names no arm is one no configuration makes (`off_features` of `multi-thread`).
+    expect("every pico case of its own features names one threading arm",
+           all(len({"single-thread", "multi-thread"} & set((feature_list(c) or "").split(","))) == 1
+               for c in CASES if c.package == "wz-capi-pico" and c.features is not None))
     if wz_config.kconfiglib_module() is not None:
         like = pico_windows_package.library_features(
             pico_windows_package.resolve_profile(

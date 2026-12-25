@@ -951,15 +951,6 @@
 "wz-capi-coop:*:7ceb4a1c transport-stats" = ""
 "wz-capi-coop:*:7ceb4a1c udp-listen" = ""
 
-# A build that names both `tables-on-use` and `runtime-plan` takes its tables' memory on use,
-# their counts laid out from its config (the crate's build script, `TablePolicy`), whatever
-# faces it takes beside its dial role's: its suite holds the test that reads its row policy and
-# its moment (`form_precedence_tests::`) and the on-use tests over the plan laid out from the
-# config. Not measured on a build host yet.
-"wz-capi-coop:*:7edfaf4e" = "wz-capi-coop|hook||"
-"wz-capi-coop:*:7edfaf4e runtime-plan" = ""
-"wz-capi-coop:*:7edfaf4e tables-on-use" = ""
-
 # The same suite in the form the C library is built in for pico's single-threaded arm: no `threads`,
 # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
 # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
@@ -999,31 +990,6 @@
 "wz-capi-coop:*:8dc7a778 std" = ""
 "wz-capi-coop:*:8dc7a778 ticker" = ""
 "wz-capi-coop:*:8dc7a778 transport-stats" = ""
-
-# The same where the session's links ask its admission (`link-admission`, which turns
-# `listen` on): the admission held in an allocation of its own, apart from the arena, which the
-# crate's all-features build compiles and no other on-use leg does. Not measured on a build
-# host yet.
-"wz-capi-coop:*:92d6c0a2" = "wz-capi-coop|hook||"
-"wz-capi-coop:*:92d6c0a2 link-admission" = ""
-"wz-capi-coop:*:92d6c0a2 tables-on-use" = ""
-
-# The same in a session that takes faces beside its dial role's (`listen`, whose tables are
-# lent from the arena whatever lays its plan out), with the liveliness that owes a departed face's tokens: the registry's
-# faces added, removed and given back with their sets counted as each first comes, the tokens of
-# the faces that went owed as a relation that bounds the faces admitted, the plan that lays out
-# no row of the faces' sets, their index or the tokens owed, each face's read slot made at its
-# place's first face (`once_rows`), and a listener's link past its faces
-# (`tests::on_use_listen::`). It reports its sessions' memory (`memory-rows`), the block its open
-# asked for the state's row and a table's the most it takes
-# (`tests::on_use::an_on_use_open_asks_its_memory_for_its_state_alone`), and with `commit-rows`,
-# which leaves a session whose open places no table as it is.
-"wz-capi-coop:*:aaf27c13" = "wz-capi-coop|hook||"
-"wz-capi-coop:*:aaf27c13 commit-rows" = ""
-"wz-capi-coop:*:aaf27c13 listen" = ""
-"wz-capi-coop:*:aaf27c13 liveliness" = ""
-"wz-capi-coop:*:aaf27c13 memory-rows" = ""
-"wz-capi-coop:*:aaf27c13 tables-on-use" = ""
 
 # The crate's whole suite in the C library's final receive and send (the session core's
 # `rx-lent-only` with `tx-lend-only`): the router stand-in lends its links send slots, so a
@@ -1066,19 +1032,9 @@
 "wz-capi-coop:*:d4d9e385 queryable" = ""
 "wz-capi-coop:*:d4d9e385 ws-link-tests" = ""
 
-# The engine whose tables take their memory at their first row (`tables-on-use`), each build's
-# whole suite: the form changes what every table of the session is made of, and its tests lie
-# in the modules of those tables (the region that holds the session's key budget, the registry
-# counted at the open with no row taken, the rows made at their first use, the lodging and the
-# arena's places) and in `tests::on_use::`, a session that counts a declaration's key against
-# its budget and receives what its subscriber is pushed. The suite is written for both forms
-# (`wz_on_use` / `not(wz_on_use)` on what differs), so the whole crate is what covers the form
-# by construction. Once as a client with a read task and no policy of the defaults, whose every
-# send ends in its call under the one send lock (`wz_in_place`, `wz_send_lock` with no `listen`
-# or `group`): the library a program links that names `multi-thread` and no `peer`, whose suite
-# no other leg runs. It ran with the defaults before, the form the next leg and `runtime-plan`'s
-# run. Once with the planes of a query and of the liveliness, whose counted tables the registry
-# and the session's own gets make.
+# A client with a read task and no policy of the defaults, whose every send ends in its call under
+# the one send lock (`wz_in_place`, `wz_send_lock` with no `listen` or `group`): the library a
+# program links that names `multi-thread` and no `peer`, whose suite no other leg runs.
 "wz-capi-coop:*:e2cf5b5a" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:e2cf5b5a -default" = ""
 "wz-capi-coop:*:e2cf5b5a connectivity" = ""
@@ -1087,7 +1043,6 @@
 "wz-capi-coop:*:e2cf5b5a queryable" = ""
 "wz-capi-coop:*:e2cf5b5a request-put-del" = ""
 "wz-capi-coop:*:e2cf5b5a std" = ""
-"wz-capi-coop:*:e2cf5b5a tables-on-use" = ""
 "wz-capi-coop:*:e2cf5b5a threads" = ""
 "wz-capi-coop:*:e6c8b0f6" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:e6c8b0f6 liveliness" = ""
@@ -1095,14 +1050,12 @@
 "wz-capi-coop:*:e6c8b0f6 local-queryable" = ""
 "wz-capi-coop:*:e6c8b0f6 query" = ""
 "wz-capi-coop:*:e6c8b0f6 queryable" = ""
-"wz-capi-coop:*:e6c8b0f6 tables-on-use" = ""
 
 # A close that keeps each row for its key where the session selects it (`closed-entity-key`).
 "wz-capi-coop:*:e6c8b0f6 zenoh-session-rules" = ""
 
-# The engine's suite where one thread steps the session and its tables take their memory on use,
-# over a runtime plan. Scope `lane`: its tests ran 67 s beside other runs on a 32-core host
-# (2026-12-14).
+# The engine's suite where one thread steps the session, over a runtime plan. Scope `lane`: its
+# tests ran 67 s beside other runs on a 32-core host (2026-12-14).
 "wz-capi-coop:*:ee1e8921" = "wz-capi-coop|lane||"
 "wz-capi-coop:*:ee1e8921 -default" = ""
 "wz-capi-coop:*:ee1e8921 face-send-places" = ""
@@ -1119,7 +1072,6 @@
 "wz-capi-coop:*:ee1e8921 reassembly-router" = ""
 "wz-capi-coop:*:ee1e8921 runtime-plan" = ""
 "wz-capi-coop:*:ee1e8921 std" = ""
-"wz-capi-coop:*:ee1e8921 tables-on-use" = ""
 "wz-capi-coop:*:ee1e8921 tls-mbedtls" = ""
 "wz-capi-coop:*:ee1e8921 transport-compression" = ""
 "wz-capi-coop:*:ee1e8921 udp-listen" = ""
@@ -1445,20 +1397,6 @@
 # that leaves nothing of the heap held (`tests::redial_heap::`). One build for the two rows.
 "wz-capi-coop:engine::reach::tests:::277e4e1f" = "wz-capi-coop|hook|engine::reach::tests::|"
 "wz-capi-coop:engine::reach::tests:::277e4e1f host-pages" = ""
-
-# The same tables on use beside the planes no on-use row above names: a group's face that counts
-# every member's aliases (`engine::registry::counted::`, `multicast-declarations`), and the plans
-# of a session that joins groups and of one that listens on a `udp/` port, each sized with no row
-# laid out (`tests::arena::`, `group` and `udp-listen`). One build for the two rows, the lane's;
-# each filter is its module path. 4 and 49 passed in 69 s and 20 s through bx on a 32-core host
-# (2026-12-03).
-"wz-capi-coop:engine::registry::counted:::b791bf90" = "wz-capi-coop|lane|engine::registry::counted::|"
-"wz-capi-coop:engine::registry::counted:::b791bf90 advanced" = ""
-"wz-capi-coop:engine::registry::counted:::b791bf90 app-transport" = ""
-"wz-capi-coop:engine::registry::counted:::b791bf90 group" = ""
-"wz-capi-coop:engine::registry::counted:::b791bf90 multicast-declarations" = ""
-"wz-capi-coop:engine::registry::counted:::b791bf90 tables-on-use" = ""
-"wz-capi-coop:engine::registry::counted:::b791bf90 udp-listen" = ""
 "wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6" = "wz-capi-coop|hook|engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers|"
 "wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 app-transport" = ""
 "wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 group" = ""
@@ -1940,32 +1878,37 @@
 
 # A build whose config may state its limits (`runtime-plan`) and whose sessions report no memory,
 # the form the C libraries build for it: an open's plan lists no row there, and a region's plan is
-# compared with it (`tests::arena::`). The other legs of `runtime-plan` take the memory on use,
-# or run other tests.
+# compared with it (`tests::arena::`). The other legs of `runtime-plan` run with more features on.
 "wz-capi-coop:tests::arena:::06b6484d" = "wz-capi-coop|hook|tests::arena::|"
 "wz-capi-coop:tests::arena:::06b6484d runtime-plan" = ""
-
-# The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
-# below): the one build of a session that listens and keeps the publishes a held session
-# dropped for its other faces, whose table is then its own, counted at the open and taken as
-# publishes are kept, with no row of the arena. No other leg compiles that table on use; the
-# plan's tests read it (`tests::arena::`). Scope `lane`: not measured on a build host yet.
-"wz-capi-coop:tests::arena:::3eccc9ea" = "wz-capi-coop|lane|tests::arena::|"
-"wz-capi-coop:tests::arena:::3eccc9ea @env:WZ_COOP_VALUE_LOCKS=off" = ""
-"wz-capi-coop:tests::arena:::3eccc9ea listen" = ""
-"wz-capi-coop:tests::arena:::3eccc9ea tables-on-use" = ""
 
 # The rows of the advanced publishers and subscribers and the bytes their caches keep their samples
 # in (`advanced`): a plan counts them and lays out none of its own for the caches
 # (`tests::arena::`).
 "wz-capi-coop:tests::arena:::8ddc8707" = "wz-capi-coop|hook|tests::arena::|"
 "wz-capi-coop:tests::arena:::8ddc8707 advanced" = ""
+
+# The same tables where the session's threads send under its one send lock (`wz_send_lock`, no
+# `face-send-places`), of a session that joins a group and listens: the build of
+# `tests::app_listen::`'s first leg.
+"wz-capi-coop:tests::arena:::91b847e8" = "wz-capi-coop|hook|tests::arena::|"
+"wz-capi-coop:tests::arena:::91b847e8 -default" = ""
+"wz-capi-coop:tests::arena:::91b847e8 app-transport" = ""
+"wz-capi-coop:tests::arena:::91b847e8 group" = ""
+"wz-capi-coop:tests::arena:::91b847e8 listen" = ""
+"wz-capi-coop:tests::arena:::91b847e8 query" = ""
+"wz-capi-coop:tests::arena:::91b847e8 queryable" = ""
+"wz-capi-coop:tests::arena:::91b847e8 std" = ""
+"wz-capi-coop:tests::arena:::91b847e8 threads" = ""
+
+# The plans of a session that joins groups and of one that listens on a `udp/` port, beside the
+# advanced plane's rows (`tests::arena::`, `group` and `udp-listen`). Scope `lane`: 49 passed in
+# 20 s through bx on a 32-core host (2026-12-03).
 "wz-capi-coop:tests::arena:::b791bf90" = "wz-capi-coop|lane|tests::arena::|"
 "wz-capi-coop:tests::arena:::b791bf90 advanced" = ""
 "wz-capi-coop:tests::arena:::b791bf90 app-transport" = ""
 "wz-capi-coop:tests::arena:::b791bf90 group" = ""
 "wz-capi-coop:tests::arena:::b791bf90 multicast-declarations" = ""
-"wz-capi-coop:tests::arena:::b791bf90 tables-on-use" = ""
 "wz-capi-coop:tests::arena:::b791bf90 udp-listen" = ""
 
 # What the peers add grows past the build's rows (`grow-with-peers`): chains to the session's
@@ -2135,6 +2078,20 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
 
+# What a build without a plane does with what names it, three tests of one build: a watch of tokens
+# refused without `liveliness`; below, a publication's Request handed to its subscribers without
+# `queryable`, and a session whose transport is its group (no `multicast-beside-unicast`) reading a
+# burst in one pass.
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6" = "wz-capi-coop|lane|tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens|"
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6 -default" = ""
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6 app-transport" = ""
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6 declarations-synced-event" = ""
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6 group" = ""
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6 push" = ""
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6 request-put-del" = ""
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6 std" = ""
+"wz-capi-coop:tests::decl_watch::watched::a_build_without_liveliness_refuses_a_watch_of_tokens:0ac403e6 threads" = ""
+
 # One declaration told a paced link ahead of its turn (`replay-cache`): at once and alone, the
 # rest in their turns, and none for an entity that went.
 "wz-capi-coop:tests::declaration_pace:::09c7a5f1" = "wz-capi-coop|hook|tests::declaration_pace::|"
@@ -2173,6 +2130,15 @@
 "wz-capi-coop:tests::direct_receive:::74c98ed0 query" = ""
 "wz-capi-coop:tests::direct_receive:::74c98ed0 queryable" = ""
 "wz-capi-coop:tests::direct_receive:::74c98ed0 std" = ""
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6" = "wz-capi-coop|lane|tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables|"
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6 -default" = ""
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6 app-transport" = ""
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6 declarations-synced-event" = ""
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6 group" = ""
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6 push" = ""
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6 request-put-del" = ""
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6 std" = ""
+"wz-capi-coop:tests::direct_receive::a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables:0ac403e6 threads" = ""
 "wz-capi-coop:tests::direct_runtime:::65bc6508" = "wz-capi-coop|hook|tests::direct_runtime::|"
 "wz-capi-coop:tests::direct_runtime:::65bc6508 app-transport" = ""
 "wz-capi-coop:tests::direct_runtime:::65bc6508 group" = ""
@@ -2261,7 +2227,6 @@
 "wz-capi-coop:tests::entity_tables:::e0f31c71 request-put-del" = ""
 "wz-capi-coop:tests::entity_tables:::e0f31c71 scout" = ""
 "wz-capi-coop:tests::entity_tables:::e0f31c71 std" = ""
-"wz-capi-coop:tests::entity_tables:::e0f31c71 tables-on-use" = ""
 "wz-capi-coop:tests::entity_tables:::e0f31c71 threads" = ""
 
 # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
@@ -2541,6 +2506,15 @@
 "wz-capi-coop:tests::group::asked::a_gets_report_names_each_member_of_its_group_where_asked:64d630f6 link-report" = ""
 "wz-capi-coop:tests::group::asked::a_gets_report_names_each_member_of_its_group_where_asked:64d630f6 query" = ""
 "wz-capi-coop:tests::group::asked::a_gets_report_names_each_member_of_its_group_where_asked:64d630f6 queryable" = ""
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6" = "wz-capi-coop|lane|tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows|"
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6 -default" = ""
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6 app-transport" = ""
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6 declarations-synced-event" = ""
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6 group" = ""
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6 push" = ""
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6 request-put-del" = ""
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6 std" = ""
+"wz-capi-coop:tests::group::in_place::a_group_sessions_read_takes_a_burst_in_one_pass_of_two_rows:0ac403e6 threads" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708" = "wz-capi-coop|lane|tests::group::link_slots::|"
 "wz-capi-coop:tests::group::link_slots:::232a6708 app-transport" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 group" = ""
@@ -2943,7 +2917,6 @@
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 request-put-del" = ""
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 scout" = ""
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 std" = ""
-"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 tables-on-use" = ""
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 threads" = ""
 
 # The same two ends over loopback, each stepped by its read task on a thread of its own
@@ -3259,11 +3232,6 @@
 "wz-capi-coop:tests::node_heap:::3feac5e3 host-pages" = ""
 "wz-capi-coop:tests::node_heap:::3feac5e3 router" = ""
 
-# The pipeline's source where the tables take their memory on use: sized to the session's batch.
-"wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef" = "wz-capi-coop|hook|tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap|"
-"wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef link-pipeline" = ""
-"wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef tables-on-use" = ""
-
 # A build of the key-wire forms without `keyexpr-declare-on-use` refuses `on-use` at the open,
 # for the session and for an endpoint. NOT YET MEASURED.
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
@@ -3310,6 +3278,15 @@
 "wz-capi-coop:tests::one_thread::group:::a6c77e72 app-transport" = ""
 "wz-capi-coop:tests::one_thread::group:::a6c77e72 group" = ""
 "wz-capi-coop:tests::one_thread::group:::a6c77e72 std" = ""
+
+# The same form with the listening role: a face attached beside the group that is the session's
+# transport is refused (no `multicast-beside-unicast`).
+"wz-capi-coop:tests::one_thread::group::a_face_attached_beside_a_sessions_group_is_refused:fa331175" = "wz-capi-coop|lane|tests::one_thread::group::a_face_attached_beside_a_sessions_group_is_refused|"
+"wz-capi-coop:tests::one_thread::group::a_face_attached_beside_a_sessions_group_is_refused:fa331175 -default" = ""
+"wz-capi-coop:tests::one_thread::group::a_face_attached_beside_a_sessions_group_is_refused:fa331175 app-transport" = ""
+"wz-capi-coop:tests::one_thread::group::a_face_attached_beside_a_sessions_group_is_refused:fa331175 group" = ""
+"wz-capi-coop:tests::one_thread::group::a_face_attached_beside_a_sessions_group_is_refused:fa331175 listen" = ""
+"wz-capi-coop:tests::one_thread::group::a_face_attached_beside_a_sessions_group_is_refused:fa331175 std" = ""
 
 # The same forms of one thread with each face's own send place (`face-send-places`), which the
 # rows above leave out as the zenoh-pico preset's peer does: here an operation holds every
@@ -4015,7 +3992,7 @@
 
 # What a session that keeps nothing of what its peers were told tells them, in the pico C
 # library's form: faces of its own ports and a group beside a read task (`wz_in_place`, `threads`,
-# `group-host`), its tables taken on use.
+# `group-host`).
 "wz-capi-coop:tests::told_at_once:::e0f31c71" = "wz-capi-coop|hook|tests::told_at_once::|"
 "wz-capi-coop:tests::told_at_once:::e0f31c71 -default" = ""
 "wz-capi-coop:tests::told_at_once:::e0f31c71 c-library-form" = ""
@@ -4035,7 +4012,6 @@
 "wz-capi-coop:tests::told_at_once:::e0f31c71 request-put-del" = ""
 "wz-capi-coop:tests::told_at_once:::e0f31c71 scout" = ""
 "wz-capi-coop:tests::told_at_once:::e0f31c71 std" = ""
-"wz-capi-coop:tests::told_at_once:::e0f31c71 tables-on-use" = ""
 "wz-capi-coop:tests::told_at_once:::e0f31c71 threads" = ""
 
 # The rate and size limits and the QoS overwrite of a session's traffic policy
@@ -4113,7 +4089,6 @@
 "wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d request-put-del" = ""
 "wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d scout" = ""
 "wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d std" = ""
-"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d tables-on-use" = ""
 "wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d threads" = ""
 
 # The walk that looks its node up over the simulated network's scouting group, its node's
@@ -4490,7 +4465,6 @@
 "wz-capi-pico:*:b84a440f query" = ""
 "wz-capi-pico:*:b84a440f queryable" = ""
 "wz-capi-pico:*:b84a440f scout" = ""
-"wz-capi-pico:*:b84a440f tables-on-use" = ""
 
 # The library of the peer build on the cooperative engine with none of the behaviours of wz's own
 # that the zenoh-pico preset turns off, its unit tests whole (`--lib`): every test that reads one
@@ -4528,7 +4502,6 @@
 "wz-capi-pico:*:da57f7f7 query" = ""
 "wz-capi-pico:*:da57f7f7 queryable" = ""
 "wz-capi-pico:*:da57f7f7 scout" = ""
-"wz-capi-pico:*:da57f7f7 tables-on-use" = ""
 
 # The clock a program registers (`zext_clock_source_register` and its two siblings), which
 # the stamp of `z_timestamp_new` reads: the unit tests of the module, and the target that opens a
@@ -4974,8 +4947,8 @@
 "wz-capi-pico:--test=stream_supervision_doors:5da421d4 e2e-supervision" = ""
 "wz-capi-pico:--test=stream_supervision_doors:5da421d4 object-pool" = ""
 
-# A session's bound of subscribers where its tables take their memory at the open, the build
-# without `tables-on-use` (`tests/subscriber_bound.rs`), its session in the simulated world.
+# A session's bound of subscribers (`tests/subscriber_bound.rs`), its session in the simulated
+# world.
 "wz-capi-pico:--test=subscriber_bound:93e587a6" = "wz-capi-pico|hook|--test=subscriber_bound|"
 "wz-capi-pico:--test=subscriber_bound:93e587a6 -default" = ""
 "wz-capi-pico:--test=subscriber_bound:93e587a6 app-transport" = ""
@@ -5338,6 +5311,24 @@
 "wz-capi-pico:door_links:::e51edeb8 publish-retry" = ""
 "wz-capi-pico:door_links:::e51edeb8 switch-doors" = ""
 
+# The drive-thread rule in a build of one thread (`drive_mode::one_thread_world_tests::`, no
+# `multi-thread`): each call that drives a session refused off its drive thread, and a put another
+# thread makes in turn held to the next step. The build of `files::session_check::` below.
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be" = "wz-capi-pico|lane|drive_mode::one_thread_world_tests::|"
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be -default" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be app-transport" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be config-drive" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be connectivity" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be link-tcp" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be link-udp" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be object-pool" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be os-host" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be peer" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be query" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be session-step" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be time-base" = ""
+"wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be udp-listen" = ""
+
 # Sessions the application drives in the simulated world (`drive_mode::world_tests::`) and the
 # world itself (`sim_world::`), both compiled with `app-transport`, `session-step`,
 # `config-drive` and `connectivity` on the cooperative engine: no row above names the two
@@ -5461,6 +5452,19 @@
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 session-step" = ""
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 time-base" = ""
 
+# A build that is the client's (no `peer`) refuses a listener and the peer mode at the open and
+# still dials (`files::client_only_refuses_a_listener::`), the dial one of the simulated world of
+# `it`. One build with the row of `task_attributes::tests::` below that keeps no deadline.
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9" = "wz-capi-pico|lane|files::client_only_refuses_a_listener::|"
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 -default" = ""
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 app-transport" = ""
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 config-drive" = ""
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 link-tcp" = ""
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 object-pool" = ""
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 os-host" = ""
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 task-attributes" = ""
+"wz-capi-pico:files::client_only_refuses_a_listener:::d882eaa9 time-base" = ""
+
 # A session's close tells the peer of each of its links with a Close where its session states
 # `close-tells-peers` on, and not where it states off, read off what the closing session's transport
 # hands its program, between sessions of the simulated world of `it` (`files::close_tells_peers::`);
@@ -5571,6 +5575,21 @@
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 object-pool" = ""
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 session-step" = ""
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 time-base" = ""
+
+# The same handles in a build of one thread (`single-thread`), whose own locks are flags: a handle's
+# lock and the pools' keep the program's threads out there too. With the model checker (`model`), so
+# the two threads that are refused at once run under every schedule of theirs.
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd" = "wz-capi-pico|lane|files::ext_handles_across_threads::|"
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd -default" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd e2e-receiver" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd e2e-sender" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd instance-key" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd message-catalog" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd message-payload" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd model" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd object-pool" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd os-host" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd single-thread" = ""
 
 # The extension handles shared by threads (`files::ext_handles_across_threads`), which needs
 # five doors at once, where each leg of one of them names it alone.
@@ -5743,6 +5762,28 @@
 "wz-capi-pico:files::local_delivery::closing:::80880267 session-step" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 time-base" = ""
 
+# The same in a library with the handles threads share (`files::ext_handles_across_threads`): what a
+# call of one costs, and a put of copied bytes, whose block the pools' lock of threads guards there.
+"wz-capi-pico:files::locked_instructions:::677870c2" = "wz-capi-pico|lane|files::locked_instructions::|"
+"wz-capi-pico:files::locked_instructions:::677870c2 -default" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 app-transport" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 config-drive" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 e2e-receiver" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 e2e-sender" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 instance-key" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 link-tcp" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 link-udp" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 message-catalog" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 message-payload" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 object-pool" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 os-host" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 peer" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 query" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 queryable" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 session-step" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 single-thread" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 time-base" = ""
+
 # What a put costs in locked instructions in a build of one thread (`single-thread`), read from the
 # processor a trap an instruction (`files::locked_instructions::`): one test enters the library, the
 # other reads the counter itself. Shares the build of the leg of the hand-in (above). Loopback only.
@@ -5896,20 +5937,26 @@
 "wz-capi-pico:files::serial_link_roundtrip:::44b748a3 transport-link-serial" = ""
 
 # The cooperative engine without a read task (no `multi-thread`), as the row above builds it:
-# the entry points of that arm answer a closed and an open session, a closed session refuses
-# its entities with a listener the program steps on its own thread (`files::session_check::`,
-# with `peer` and `query`), and its FIFO drops the newest and never blocks
-# (`handlers::tests::`). Without `single-thread` the host's locks are the threaded ones, so the
-# harness's threads may share the build. One build for the two rows, the lane's: 5 and 9
-# passed in 3 s and 1 s through bx on a 32-core host (2026-12-03).
+# the entry points of that arm answer a closed and an open session and a dialler over a stream and
+# over datagrams, a closed session refuses its entities (`files::session_check::`, with `peer`,
+# `query` and the doors of the simulated world its sessions run in), and its FIFO drops the newest
+# and never blocks (`handlers::tests::`). Without `single-thread` the host's locks are the threaded
+# ones, so the harness's threads may share the build. One build for the two rows and the row of
+# `drive_mode::one_thread_world_tests::` above (`connectivity` is that one's), the lane's.
 "wz-capi-pico:files::session_check:::015a9756" = "wz-capi-pico|lane|files::session_check::|"
 "wz-capi-pico:files::session_check:::015a9756 -default" = ""
+"wz-capi-pico:files::session_check:::015a9756 app-transport" = ""
+"wz-capi-pico:files::session_check:::015a9756 config-drive" = ""
+"wz-capi-pico:files::session_check:::015a9756 connectivity" = ""
 "wz-capi-pico:files::session_check:::015a9756 link-tcp" = ""
 "wz-capi-pico:files::session_check:::015a9756 link-udp" = ""
 "wz-capi-pico:files::session_check:::015a9756 object-pool" = ""
 "wz-capi-pico:files::session_check:::015a9756 os-host" = ""
 "wz-capi-pico:files::session_check:::015a9756 peer" = ""
 "wz-capi-pico:files::session_check:::015a9756 query" = ""
+"wz-capi-pico:files::session_check:::015a9756 session-step" = ""
+"wz-capi-pico:files::session_check:::015a9756 time-base" = ""
+"wz-capi-pico:files::session_check:::015a9756 udp-listen" = ""
 
 # A session in several groups over the program's transport, driven by the program on its own time
 # in the simulated world of `it` (`files::session_groups::`): the groups' doors, the program's
@@ -5991,12 +6038,18 @@
 "wz-capi-pico:gossip:::6a346b52 gossip" = ""
 "wz-capi-pico:handlers::tests:::015a9756" = "wz-capi-pico|lane|handlers::tests::|"
 "wz-capi-pico:handlers::tests:::015a9756 -default" = ""
+"wz-capi-pico:handlers::tests:::015a9756 app-transport" = ""
+"wz-capi-pico:handlers::tests:::015a9756 config-drive" = ""
+"wz-capi-pico:handlers::tests:::015a9756 connectivity" = ""
 "wz-capi-pico:handlers::tests:::015a9756 link-tcp" = ""
 "wz-capi-pico:handlers::tests:::015a9756 link-udp" = ""
 "wz-capi-pico:handlers::tests:::015a9756 object-pool" = ""
 "wz-capi-pico:handlers::tests:::015a9756 os-host" = ""
 "wz-capi-pico:handlers::tests:::015a9756 peer" = ""
 "wz-capi-pico:handlers::tests:::015a9756 query" = ""
+"wz-capi-pico:handlers::tests:::015a9756 session-step" = ""
+"wz-capi-pico:handlers::tests:::015a9756 time-base" = ""
+"wz-capi-pico:handlers::tests:::015a9756 udp-listen" = ""
 
 # The `link_history` member of an advanced subscriber's options and the `link_history_ms` member of
 # an advanced publisher's (`link-history-gate`): the doors' reading of them and their refusals.
@@ -6312,6 +6365,7 @@
 "wz-capi-pico:placed_channel:ccaf5a50 scout" = ""
 "wz-capi-pico:placed_channel:ccaf5a50 unstable-api" = ""
 "wz-capi-pico:process_pool:::a031b592" = "wz-capi-pico|hook|process_pool::|"
+"wz-capi-pico:process_pool:::a031b592 log-sink" = ""
 "wz-capi-pico:process_pool:::a031b592 object-pool" = ""
 
 # One write to a set of nodes (`publication-targets`): the set read and admitted, the base of each
@@ -6576,12 +6630,6 @@
 "wz-capi-pico:session_memory_door::a_document:e2fb2680 session-step" = ""
 "wz-capi-pico:session_memory_door::a_document:e2fb2680 time-base" = ""
 
-# The places of a session whose tables take their memory on use (`tables-on-use`), counted by the
-# rows of the advanced plane's objects (`advanced`).
-"wz-capi-pico:session_places:::17010cfa" = "wz-capi-pico|hook|session_places::|"
-"wz-capi-pico:session_places:::17010cfa advanced" = ""
-"wz-capi-pico:session_places:::17010cfa tables-on-use" = ""
-
 # A session's region of the process pool (`object-pool-region`).
 "wz-capi-pico:session_region::tests:::d3759313" = "wz-capi-pico|hook|session_region::tests::|"
 "wz-capi-pico:session_region::tests:::d3759313 object-pool-region" = ""
@@ -6606,6 +6654,18 @@
 # task's start and stop read as stated of the read task and refused of a path's task.
 "wz-capi-pico:task_attributes::tests:::a4cc6a35" = "wz-capi-pico|hook|task_attributes::tests::|"
 "wz-capi-pico:task_attributes::tests:::a4cc6a35 task-deadlines" = ""
+
+# The same door in a build that keeps no deadline (no `task-deadlines`), which refuses one stated.
+# The build of `files::client_only_refuses_a_listener::` above.
+"wz-capi-pico:task_attributes::tests:::d882eaa9" = "wz-capi-pico|lane|task_attributes::tests::|"
+"wz-capi-pico:task_attributes::tests:::d882eaa9 -default" = ""
+"wz-capi-pico:task_attributes::tests:::d882eaa9 app-transport" = ""
+"wz-capi-pico:task_attributes::tests:::d882eaa9 config-drive" = ""
+"wz-capi-pico:task_attributes::tests:::d882eaa9 link-tcp" = ""
+"wz-capi-pico:task_attributes::tests:::d882eaa9 object-pool" = ""
+"wz-capi-pico:task_attributes::tests:::d882eaa9 os-host" = ""
+"wz-capi-pico:task_attributes::tests:::d882eaa9 task-attributes" = ""
+"wz-capi-pico:task_attributes::tests:::d882eaa9 time-base" = ""
 
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's
@@ -6717,6 +6777,12 @@
 # (`declare_request::tests::`, the module path, so a test added there is covered).
 "wz-capi-port:declare_request::tests:::b328d40d" = "wz-capi-port|hook|declare_request::tests::|"
 "wz-capi-port:declare_request::tests:::b328d40d liveliness" = ""
+
+# A group's profile and the port two groups share, in a build of one group dialect (no
+# `group-dialects`), which tells a group as zenoh-pico's default does.
+"wz-capi-port:group::tests:::8c0048c7" = "wz-capi-port|hook|group::tests::|"
+"wz-capi-port:group::tests:::8c0048c7 -default" = ""
+"wz-capi-port:group::tests:::8c0048c7 std" = ""
 
 # How an Interest names its key on a link of each key-wire form, the rule both engines take
 # from the port (`interest_on_link`): its unit tests compile only with `key-wire-forms`.
@@ -8780,7 +8846,7 @@
 "wz-session-core:app_transport:::eed4bd40 app-link" = ""
 
 # Bytes kept with a write filter's row for an ABI, taken where each policy keeps its keys
-# (`filter-room`): the inline ones', the arena's, the on-use budget's, and the row's. One build.
+# (`filter-room`): the inline ones', the arena's, and the row's. One build.
 "wz-session-core:bounded::tests::inline_keys_give_room_of_zero_bytes:9b365678" = "wz-session-core|hook|bounded::tests::inline_keys_give_room_of_zero_bytes|"
 "wz-session-core:bounded::tests::inline_keys_give_room_of_zero_bytes:9b365678 filter-room" = ""
 

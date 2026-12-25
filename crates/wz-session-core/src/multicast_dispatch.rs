@@ -801,7 +801,7 @@ impl<W: MemberRow> PeerSlot<W> {
                 ),
             );
             addr_of_mut!((*at).src).write(None);
-            addr_of_mut!((*at).rx).write(crate::peer_row::PeerCommon::new(0));
+            crate::peer_row::PeerCommon::write_at(addr_of_mut!((*at).rx), 0);
             addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
             addr_of_mut!((*at).told).write(MemberTold::EMPTY);
             #[cfg(feature = "transport-qos")]

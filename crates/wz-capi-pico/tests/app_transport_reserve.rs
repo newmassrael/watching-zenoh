@@ -11,8 +11,10 @@
 //! up; were each to reserve every admitted link's queues, together they would take more address
 //! space than a 32-bit process has, and their opens would be refused for want of memory. On Linux
 //! the address space the opens added is read from `/proc/self/status` (`VmSize`) and held to
-//! [`OPENS_ADD_AT_MOST`], with the allocator held to one arena ([`one_allocator_arena`]). A test
-//! binary of its own, of one test, so no other test maps memory while it reads.
+//! `OPENS_ADD_AT_MOST`, with the allocator held to one arena (`one_allocator_arena`). A build of a
+//! sanitizer (`wz_sanitized`, `build.rs`) opens the sessions and reads nothing: the allocator is the
+//! sanitizer's, which reserves addresses of its own and takes no count of arenas. A test binary of
+//! its own, of one test, so no other test maps memory while it reads.
 
 #![cfg(all(feature = "app-transport", feature = "peer"))]
 
@@ -41,7 +43,7 @@ const SESSIONS: usize = 8;
 /// The most address space the opens of [`SESSIONS`] listeners may add on Linux: each arena's
 /// other tables and the stacks of the threads the opens start, with room to spare, and under one
 /// listener's queues at the build's limits.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wz_sanitized)))]
 const OPENS_ADD_AT_MOST: u64 = 512 << 20;
 
 /// The program's `open`: a listener is up at once; nothing else is asked of it here.
@@ -79,7 +81,7 @@ unsafe extern "C" fn on_drop(_context: *mut c_void) {}
 /// own, 64 MiB of addresses, while the process has fewer than its count of processors allows, so
 /// the address space the opens add would otherwise be the host's processors' as much as the
 /// library's. musl has no such arena.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wz_sanitized)))]
 fn one_allocator_arena() {
     #[cfg(target_env = "gnu")]
     // SAFETY: called before the test opens a session or starts a thread; it changes how many
@@ -90,7 +92,7 @@ fn one_allocator_arena() {
 }
 
 /// The bytes of the process's address space now, `VmSize` of `/proc/self/status`.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wz_sanitized)))]
 fn address_space() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
     let kib = status
@@ -156,9 +158,9 @@ fn listeners_over_the_programs_transport_reserve_no_queue_of_a_link_not_given() 
             ),
             Z_OK
         );
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(wz_sanitized)))]
         one_allocator_arena();
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(wz_sanitized)))]
         let before = address_space();
         let mut sessions: Vec<z_owned_session_t> = Vec::with_capacity(SESSIONS);
         for at in 0..SESSIONS {
@@ -171,7 +173,7 @@ fn listeners_over_the_programs_transport_reserve_no_queue_of_a_link_not_given() 
             );
             sessions.push(session);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(wz_sanitized)))]
         {
             let added = address_space().saturating_sub(before);
             assert!(

@@ -222,6 +222,10 @@
 # `multicast-send-hold` joins with its OFF_AXIS row: its sites are in `pub mod stream_link`,
 # `pub mod udp_link` and `pub mod erased_socket`, nested.
 "axis_reachable wz-runtime-coop multicast-send-hold" = ""
+
+# `placed-reads` joins with its OFF_AXIS row: its sites are in `pub mod stream_link` and
+# `pub mod erased_socket`, nested.
+"axis_reachable wz-runtime-coop placed-reads" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
 
@@ -512,7 +516,7 @@
 "off_axis wz-capi-coop liveliness-get" = "`liveliness-get` gates `InterestTimeout`, the wait `CoopConfig::interest_timeout` ends a session's own liveliness get by in a build that opens from zenoh's document (an empty enum of the same name without `open-plan` or it), which `tests::snapshot::under_a_document` runs"
 "off_axis wz-capi-coop liveliness-to-self" = "`liveliness-to-self` gates `LivelinessToSelf`, a session's own tokens told to its own liveliness subscribers and answering its own liveliness get (an empty enum of the same name without it, so `CoopConfig::liveliness_to_self` is named in either build), which the C ABI crate's `liveliness` turns on and the crate's own `tests::liveliness` and `tests::snapshot` run"
 "off_axis wz-capi-coop lookup-walk" = "`lookup-walk` gates `look_up` (`LookAsk`, `LookSockets`, `LookupPort`, `LookupSockets`), `DialFrom::LookedUp`, and `HeldPlaces::with_lookup`, the lookup a session's walk makes as its first dial over sockets of the ABI's platform held in a transmit slot of its links or in its arena, which the C ABI crate's `scout`, the zenoh crate's scouting and the pico ABI's `scout` and `scout-mcu` turn on, and which `look_up::tests` and `tests::walk_lookup` run"
-"off_axis wz-capi-coop memory-rows" = "`memory-rows` gates `Session::memory_rows`, the rows of what a session's open took of memory, off the layout it reserved by, which the pico ABI's `session-memory` reports and the crate's own `tests::region` and `tests::on_use` hold to the bytes the open asked for"
+"off_axis wz-capi-coop memory-rows" = "`memory-rows` gates `Session::memory_rows`, the rows of what a session's open took of memory, off the layout it reserved by, which the pico ABI's `session-memory` reports and the crate's own `tests::region` holds to the bytes the open asked for"
 "off_axis wz-capi-coop negotiated-axes" = "`negotiated-axes` gates `Session::negotiated_axes`, the axes each face's handshake settled, copied into the face's record as its link came up, which the zenoh crate's `internal` turns on and the crate's own `tests::handshake_axes` reads at both ends of a link of the simulated world"
 "off_axis wz-capi-coop node-clock" = "`node-clock` gates `NodeClockAsk`, `Session::node_clock` and `OpenError::ClockRefused`, the session's node clock the open builds from the config's ask and keeps in the engine's place, which the pico ABI's stampers borrow through the engine and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` and `an_open_whose_clock_bound_is_refused_opens_nothing` run"
 "off_axis wz-capi-coop open-plan" = "`open-plan` gates `open_plan`, this engine's factory of the open plan (`CoopBuild`, `CoopChoices`, `PlannedOpen`), which makes a zenoh document's plan into the config the engine opens a session from and which the module's own tests run on documents of each role"
@@ -1255,6 +1259,11 @@
 # for (`stream_link::paced`), selected by `wz-capi-coop`'s feature of the same name; its sites are
 # fields, functions of the crate and a test's macro call, none an item a consumer names.
 "off_axis wz-runtime-coop multicast-send-hold" = ""
+
+# `placed-reads` joins: input a stream holds in a place of its own (`stream_link::HeldInput`, with
+# the two functions of `StreamSocket` and of `ErasedSocket` that hold it and let it go), selected by
+# `app-link-lend`, whose program lends the place; no consumer names it.
+"off_axis wz-runtime-coop placed-reads" = ""
 "off_axis wz-runtime-coop queryable" = ""
 
 # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,

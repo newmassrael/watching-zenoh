@@ -26,7 +26,7 @@ use core::net::SocketAddr;
 use wz_session_core::byte_cells::{ByteBuf, ByteSource};
 use wz_session_core::session_slot::SlotDriver;
 
-use super::handshake::{answer_request, client_keys, send_request, OPEN_WAIT_US};
+use super::handshake::{answer_request, client_keys, send_request};
 use super::{WsFraming, WsSource};
 use crate::ip_stack::{named, opens_ipv6, IpDriverOf, IpStack, SlotBody};
 use crate::link_body::LinkBody;
@@ -34,6 +34,7 @@ use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, Locator, SlotStack};
 use crate::stream_link::{
     made_within, DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
+    OPEN_WAIT_US,
 };
 use crate::udp_link::DatagramSocket;
 use wz_session_core::transport_refusal::LinkOpenError;

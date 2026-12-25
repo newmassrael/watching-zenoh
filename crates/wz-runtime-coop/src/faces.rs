@@ -4704,6 +4704,8 @@ impl<
     /// says it lies. A dial for a face past the table is let go of.
     pub fn put_dial<P: FacePlaces<K, N>>(&mut self, faces: &mut P, at: usize, dial: Dial<L::Dial>) {
         if let Some(place) = self.relink(faces, at, Link::Dialing) {
+            #[cfg(feature = "link-times")]
+            place.life.dial_addresses(dial.begun.walk.left());
             place.dial.put(dial);
         }
     }
@@ -5001,8 +5003,10 @@ impl<
         let left = dial.begun.walk.left();
         let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts, late);
         let Some(answer) = answer else {
-            // Each address of a host is given the time the first was, which the life counts from
-            // the report of the dial's first ask.
+            #[cfg(feature = "link-times")]
+            row.life.dial_addresses(dial.begun.walk.left());
+            // The next address of a host is given its time by the life, which gives the first its
+            // own at the report of the dial's first ask.
             if let Some(now) = now_us.filter(|_| dial.begun.walk.left() != left) {
                 row.life.dial_passed(now);
             }

@@ -42,7 +42,8 @@
 # capability is exported (core is the model under both ABIs and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
-# capability off. A build of the pico ABI that names nothing
+# capability off. `off_features` is a table of ABIs, each with the features of its crate, none of
+# them a capability, that a build without the capability turns on. A build of the pico ABI that names nothing
 # is zenoh-pico's own default build, and one of the zenoh-c ABI zenoh-c's: a capability is on
 # there exactly where `upstream_on` names that
 # original, so no extension of wz's is on until a build or a document turns it on (owner,
@@ -1856,14 +1857,17 @@ help = "The locality fields of pico's queryable, get and querier options, as its
 # The struct sizes differ between the arms, so a program compiled against one header arm must be
 # linked to a build of the same arm. The model has no thread choice of its own (a wz session drives
 # itself either way); the core feature exists because every capability is one of the core's.
+# Left out, the pico library is built for one thread (its crate's `single-thread`): zenoh-pico's own
+# single-threaded build takes no lock, and this arm's program calls from one thread at a time.
 [[capability]]
 id = "multi-thread"
 kconfig = "WZ_CAP_MULTI_THREAD"
 os_needs = []
 upstream_on = ["zenoh-pico"]
 abis = ["core", "pico"]
+off_features = { pico = ["single-thread"] }
 implies = []
-help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one."
+help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one, whose library takes one call at a time."
 
 # A step of a session the program runs on its own cycle (zext_session_step and its report),
 # opened without its read task; the read task steps the session without it. Off in a build that
@@ -13817,56 +13821,6 @@ help = '''
 Upstream's `mode = router`. It is a peer that also stamps the messages it relays: the
 capability `timestamping` is the node clock that role holds, which upstream's router has on
 by default.
-'''
-
-# When a session of the cooperative engine takes the memory of its tables
-# (docs/size/steps/heap-native.md, section 9). A form and not a capability: no door or plane
-# comes or goes with it, so it selects none and the option adds its cargo feature to the build the
-# configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
-# the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their
-# tables grow whatever is named. Every original takes each object's memory when it first exists;
-# wz's presets of them reserve a session's at its open (the owner's ruling,
-# docs/size/steps/tables-at-open.md), and what a program can tell apart is where a full heap refuses.
-[[axis]]
-id = "table-memory"
-kconfig = "WZ_TABLE_MEMORY"
-prompt = "When a session of the cooperative engine takes the memory of its tables"
-default = "at-open"
-help = '''
-At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
-each table's first row, as the originals allocate. Either way a table holds the build's bound
-of its limit and refuses the one past it; what moves is when its memory is taken, and so whether
-a full heap refuses at the open or at the declaration that needed the room.
-'''
-
-[[axis_option]]
-id = "at-open"
-axis = "table-memory"
-kconfig = "WZ_TABLE_MEMORY_AT_OPEN"
-prompt = "At the open, from the session's limits, and nothing after (D12)"
-# Every original allocates each object as it comes to exist, zenoh-pico from the heap
-# (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)
-# and a zenoh session, which zenoh-c's is, into maps that grow with each declaration
-# (`zenoh/src/api/session.rs` @ `pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`).
-# The preset of each states this option all the same: wz's memory for a session is the open's.
-upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
-help = '''
-The session's tables are laid out at its open (a region the build lays out, or lent from the
-arena the open reserves), and no allocation is made after it. The form of every preset and
-profile.
-'''
-
-[[axis_option]]
-id = "on-use"
-axis = "table-memory"
-kconfig = "WZ_TABLE_MEMORY_ON_USE"
-prompt = "At each table's first row and each declaration's key, as the originals allocate"
-features = ["tables-on-use"]
-basis = "upstream: zenoh-pico allocates each object from the heap as it comes to exist (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)"
-help = '''
-`tables-on-use`: the open writes nothing for a table, and each table takes its rows from the
-allocator at its first row, up to the build's bound of its limit. A full heap refuses the
-declaration that needed the room, not the open.
 '''
 
 [[image]]
