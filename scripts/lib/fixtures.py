@@ -57,7 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_root  # noqa: E402
 import oracle_store  # noqa: E402
 import plan_store  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 #: The checkout this file belongs to.
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -122,6 +122,7 @@ ARM_READS = {
         "scripts/install-zenoh-c-arm.sh",
         "scripts/install-zenoh-c.sh",
         "scripts/lib/artifact-root.sh",
+        "scripts/lib/decl_toml.py",
         "scripts/lib/ensure_zenohd_at_pin.py",
         "scripts/lib/lane-forms.sh",
         "scripts/lib/netns-topology.sh",
