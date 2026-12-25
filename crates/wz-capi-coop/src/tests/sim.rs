@@ -1829,6 +1829,23 @@ pub(super) fn departure_causes(
     causes
 }
 
+/// What the streams of the tapped address of this thread's world carried so far, as `Sim::tapped`
+/// answers it, where no borrow of the simulation reaches: inside what a test set at a point of the
+/// close.
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "listen",
+    feature = "connectivity"
+))]
+pub(super) fn tapped_beside() -> StreamTap {
+    WORLD
+        .with(World::net)
+        .state()
+        .tapped
+        .clone()
+        .unwrap_or_default()
+}
+
 /// Give the streams to `peer`, whose room is withheld (`Sim::withhold_room`), room for one write
 /// on this thread's world, where no borrow of the simulation reaches: inside what a test set beside
 /// a wait (`Sim::beside_withheld_room`). The write takes all its bytes and the room is withheld
