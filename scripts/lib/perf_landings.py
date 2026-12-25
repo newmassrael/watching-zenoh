@@ -208,6 +208,10 @@ COUNTS_LAST = "target/pico-compare/opcount-last"
 COUNTS_NEEDS = ("valgrind", "callgrind_annotate", "cmake", "cc")
 #: The most bytes of a unit's last line, which bx keeps with a verdict and the queue's table shows.
 SAID_MOST = 300
+#: How many functions that sentence names of a cell, and what of a function's path is not its own name.
+MOST_SAID = 4
+_GENERICS = re.compile(r"<[^<>]*>")
+_OWN_NAME = re.compile(r"(?!h[0-9a-f]{16}$)[A-Za-z_]\w*")
 #: How many functions of a cell that rose a unit names.
 FUNCTIONS_NAMED = 20
 OWED_KEYS = {"board": str, "row": str, "landing": str, "subject": str, "date": str}
@@ -1513,6 +1517,22 @@ def by_function(key: str, moves: dict[str, tuple[float, float]]) -> list[str]:
     return out + ([f"{key} {rest:+10.1f}  in the {len(order) - FUNCTIONS_NAMED} others"] if len(order) > FUNCTIONS_NAMED else [])
 
 
+def moved_most(moves: dict[str, tuple[float, float]]) -> str:
+    """The functions a cell moved most by, for its one sentence: each by its own name, and the others' sum. A cell's rise is no
+    landing's where the functions that wait are all that rose, and the queue keeps of a red unit its last line alone."""
+    sums: dict[str, float] = {}
+    for name, (was, now) in moves.items():
+        parts = [part for part in _GENERICS.sub("", name).split("::") if _OWN_NAME.fullmatch(part)]
+        own = parts[-1] if parts else name
+        sums[own] = sums.get(own, 0.0) + now - was
+    order = sorted((own for own, by in sums.items() if abs(by) >= opcount_waits.LEAST_OWN), key=lambda own: (-abs(sums[own]), own))
+    if not order:
+        return " (no count by function)"
+    named = [f"{own} {sums[own]:+.1f}" for own in order[:MOST_SAID]]
+    rest = order[MOST_SAID:]
+    return f" ({', '.join(named + ([f'{len(rest)} others {sum(sums[own] for own in rest):+.1f}'] if rest else []))})"
+
+
 def landing_said(root: Path, landing: str, paths: tuple[str, ...]) -> str:
     """A landing as whoever owes for it knows it: the commit submitted, and the first sentence of the round it carried;
     of one that carried none, what its own commits say. Its branch is no name of main's history."""
@@ -1590,10 +1610,13 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
                  if step.worse] if landings else []
         by = [(landing_said(root, step.end, tuple(sorted(paths))) if step.whole
                else f"a landing after {step.start[:12]}, up to {step.end[:12]}") for step in steps]
-        why_rose.append((f"{key} {after.point - before.point:+.1f}", by or [f"no landing after {start[:12]}"]))
-        lines.append(f"{said}: more, by {', '.join(why_rose[-1][1])}")
+        by = by or [f"no landing after {start[:12]}"]
+        why_rose.append((key, f"{after.point - before.point:+.1f}{moved_most(moves.get(key, {}))}", ", ".join(by)))
+        lines.append(f"{said}: more, by {', '.join(by)}")
         functions += by_function(key, moves.get(key, {}))
-    said = "; ".join(f"{cell} by {', '.join(by)}" for cell, by in why_rose)
+    # Every cell with its functions before any landing, whose words are long: the sentence is cut at its end.
+    said = "; ".join(f"{key} {rise}" for key, rise, _ in why_rose)
+    said += "".join(f"; {key} by {by}" for key, _, by in why_rose) if len(why_rose) > 1 else "".join(f" by {by}" for _, _, by in why_rose)
     said = f"{rose} cell(s) worse, {len(better)} better, {unread} not measured" + (f": {said}" if said else "")
     return Counted(EXIT_ROSE if rose else EXIT_UNREAD if unread else EXIT_OK, lines, said, functions)
 
@@ -1999,7 +2022,7 @@ def counts_selftest(expect: Callable[..., None]) -> None:
 
         got = judged(began, slow)
         expect("a cell that rose ends the unit red with the landing it came in by, read by one pair",
-               got.rc == EXIT_ROSE and pairs == [(began, ())] and got.said.startswith("1 cell(s) worse, 0 better, 0 not measured: put/op +100.0 by ")
+               got.rc == EXIT_ROSE and pairs == [(began, ())] and got.said.startswith("1 cell(s) worse, 0 better, 0 not measured: put/op +100.0 (send +100.0) by ")
                and slow[:12] in got.said, (got, pairs))
         expect("and with what the functions of that cell alone moved by, from the pair's first reading",
                got.functions == ["put/op by function, instructions an operation, the largest moves of 1:",
@@ -2031,6 +2054,11 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         expect("a rise over a landing that could not be read is no one landing's",
                got.rc == EXIT_ROSE and f"by a landing after {near[:12]}, up to {after[:12]}" in got.said, got)
 
+        got = judged(after, fx.commit(sources("1400.0", "300.0")))
+        expect("of two cells both are said with their functions before any landing", got.rc == EXIT_ROSE
+               and got.said.partition(" by ")[0].count("(send +") == 2 and got.said.count(" by ") == 2, got)
+        fx.commit(sources("1300.0"))
+
         def unit(read_pair: Callable[[Path, str], CountPair], since: str = first) -> tuple[int, list[str]]:
             pairs.clear()
             with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -2041,6 +2069,11 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         expect("a unit ends with one line of the whole of it, that a verdict can hold", code == EXIT_ROSE and len(said) > 1
                and said[-1].startswith(f"{COUNT_UNITS[0]} since {first[:12]}: 1 cell(s) worse") and len(said[-1].encode()) <= SAID_MOST
                and f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1" in said and said[-2].endswith("  send"), said)
+        # Red if a cell's sentence names a function by its path, gives two of one name two places, or says nothing of the rest.
+        expect("a cell's sentence names the functions that moved most, by their own names",
+               moved_most({"a::seat_wait": (1.0, 9.0), "<a::B<c::D> as e::F>::pump::h0123456789abcdef": (2.0, 7.0), "g::pump::{closure#0}": (0.0, 1.0),
+                           "x": (9.0, 5.0), "y": (0.0, 3.0), "z": (0.0, 2.0), "w": (3.0, 1.0), "still": (4.0, 4.0)})
+               == " (seat_wait +8.0, pump +6.0, x -4.0, y +3.0, 2 others +0.0)" and moved_most({}) == " (no count by function)")
         many = by_function("put/op", {**{f"f{n:02}": (0.0, float(n)) for n in range(1, 24)}, "gone": (99.0, 0.0), "near": (1.0, 1.01)})
         expect("the largest moves are first, up or down, and what is past them is one line's sum",
                (many[0].endswith("of 24:"), many[1].split()[1:3], many[2].split()[-1], len(many), many[-1])

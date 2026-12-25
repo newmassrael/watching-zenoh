@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A red of the counts was laid at a landing on 2026-12-25 though one commit read twice differs by whether the thread that reads takes another turn of its wait. Which functions rose was printed above the unit's last line, and the last line is all the queue keeps, so the table of what is red could not show it. The last line now names them.
+'''
+changes = '''
+- perf_landings.py: each worse cell of a pair says the four functions it moved most by, by their own names, and the sum of the others; all cells stand before the landings they are laid at.
+'''
+verification = '''
+- perf_landings.py --selftest passes, 152 arms, with one and with two worse cells, two functions of one name, and a run that left no count by function.
+- The landing preflight of the tip alone refuses nothing.
+'''
+carry = '''
+- How the count reads a wait's turns is repaired in opcount, by another landing.
+'''
