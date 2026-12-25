@@ -52,7 +52,7 @@ fn found_by_scouts(
                     }),
                     ..config
                 })
-                .listen(listens.iter().map(ToString::to_string).collect()),
+                .listen(listens.iter().copied()),
         );
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
         engine
