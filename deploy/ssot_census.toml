@@ -6100,8 +6100,8 @@ why = "one compound name in 3 crates, 0 member(s) in common: the window as each 
 #   go: the struct is the ABI, the levels are the core's.
 
 [totals.second_form]
-items = 238
-bytes = 341606
+items = 240
+bytes = 343430
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -9001,6 +9001,30 @@ register = ["LO-2", "WW-E"]
 why = "3 field(s) copied by row"
 
 [[second_form]]
+key = "form:wz-session-core::sample::SourceInfo~wz-session-core::sample::SourceRef"
+count = 2
+bytes = 609
+sites = [
+  "crates/wz-session-core/src/sample.rs:833",
+  "crates/wz-session-core/src/sample.rs:924",
+]
+source = "crates/wz-session-core/src/sample.rs"
+register = []
+why = "3 field(s) copied by view, to_info: a source kept, and one read where its bytes lie, so a sample handed to a callback copies no zid"
+
+[[second_form]]
+key = "form:wz-session-core::session_tables::KeyexprDeclared~wz-session-core::session_tables::KeyexprGone"
+count = 2
+bytes = 1111
+sites = [
+  "crates/wz-session-core/src/session_tables.rs:4079",
+  "crates/wz-session-core/src/session_tables.rs:4926",
+]
+source = "crates/wz-session-core/src/session_tables.rs"
+register = []
+why = "no copy: one door answers the declaration it made and hands out the other one it evicted to make room, and told is where the first stood as it was held, and whether the second is retracted on the wire"
+
+[[second_form]]
 key = "form:wz-session-core::session_tables::KeyexprFacts~wz-session-core::session_tables::KeyexprHead"
 count = 2
 bytes = 1001
@@ -9553,10 +9577,10 @@ why = "4 field(s) copied by taken: where the options hold each value, and the va
 [[second_form]]
 key = "form:wz-session-core::metadata::PushMetadata~wz-session-core::publish_options::WriteBody"
 count = 2
-bytes = 0
+bytes = 1985
 sites = [
   "crates/wz-session-core/src/metadata.rs:31",
-  "crates/wz-session-core/src/publish_options.rs:1044",
+  "crates/wz-session-core/src/publish_options.rs:1046",
 ]
 source = "crates/wz-session-core/src/publish_options.rs"
 register = []
