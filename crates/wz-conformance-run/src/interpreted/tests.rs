@@ -11,6 +11,7 @@ use sce_rust_runtime::test::{
     Instant, RecordingAdapter, SystemAdapter, TestCaseResult, TestCaseRun, TestLogEvent,
 };
 use wz_conformance_lt::clock::instant_of;
+use wz_conformance_lt::stream_link::Closed;
 
 use crate::catalog::tests::{environment, pics};
 use crate::catalog::{cases, prepare};
@@ -18,8 +19,10 @@ use crate::{At, Cancel, Clock, ComponentEnd, Outcome, Over, Pics, PicsAnswer, Re
 
 use super::*;
 
+mod member;
 mod router;
 
+use member::Member;
 use router::Router;
 
 /// What a made implementation, or its upper tester, does otherwise than the protocol says.
@@ -67,6 +70,22 @@ enum Fault {
     GivesNoSample,
     /// It takes a Frame of a sequence number it had.
     TakesRepeated,
+    /// It takes no Frame of a smaller sequence number than the last.
+    NeverBeginsAgain,
+    /// It holds that sequence numbers of 8 bits begin again after 255.
+    CountsEveryBit,
+    /// It holds the sequence numbers of all its peer's channels for those of one.
+    SharesNumbers,
+    /// It rejoins the Fragments of all its peer's channels as those of one.
+    SharesFragments,
+    /// It rejoins what came of a message a Fragment of which is missing.
+    JoinsOverGap,
+    /// It ends the session over rejoined bytes that are no message.
+    EndsOverUnread,
+    /// It does so too, and does nothing a marker of a Fragment asks.
+    IgnoresMarkers,
+    /// It takes what it had of a message its peer gave up.
+    TakesGivenUp,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
     /// It takes what the first write of a batch held for the whole batch.
@@ -119,6 +138,58 @@ enum Fault {
     NeverEnds,
     /// It indicates one sample, or one reply, twice.
     GivesTwice,
+    /// It sends its Close before the last put it was given.
+    ClosesFirst,
+    /// It closes with the last put it was given not sent.
+    LosesLastPut,
+    /// It closes the session and sends no Close.
+    ClosesUnsaid,
+    /// Its Close is of another reason than generic.
+    ClosesOtherReason,
+    /// It sends a message after its Close.
+    SpeaksClosed,
+    /// It sends no KeepAlive.
+    KeepsNothing,
+    /// Its KeepAlive has a reserved bit set.
+    KeepsReserved,
+    /// It counts a KeepAlive as a Frame.
+    CountsKeepAlive,
+    /// It goes on with a session its peer closed.
+    KeepsSession,
+    /// It is done with a session its peer closed, and leaves the link.
+    LeavesLink,
+    /// It answers a Close with none, which it need not.
+    EndsUnsaid,
+    /// It names an undeclared subscriber by no key expression, which it need not.
+    UndeclaresById,
+    /// It names an undeclared subscriber by the key expression that names no key.
+    UndeclaresEmptyKey,
+    /// It undeclares another subscriber than its user did.
+    UndeclaresOther,
+    /// It undeclares a subscriber with the key expression of another.
+    UndeclaresOtherKey,
+    /// It undeclares a subscriber and does not say so.
+    UndeclaresUnsaid,
+    /// It undeclares every subscriber it has.
+    UndeclaresAll,
+    /// It gives every subscriber the id of its first.
+    RepeatsId,
+    /// It goes on with a subscriber that was undeclared.
+    KeepsUndeclared,
+    /// It takes no undeclaration without a key expression.
+    NeedsUndeclaredKey,
+    /// Its Join states no sizes, which is as good as the default ones.
+    StatesNoSizes,
+    /// Its Join states the next sequence numbers of its priorities, too.
+    StatesPriorities,
+    /// A next sequence number of its Join is past the resolution.
+    PassesResolution,
+    /// The next sequence number of a priority of its Join is past the resolution.
+    PriorityPassesResolution,
+    /// It sends a KeepAlive before its Join.
+    KeepsFirst,
+    /// It takes the sender of any Join as a member.
+    TakesAnyMember,
     /// The upper tester could not hold what it observed.
     LosesObservations,
     /// The upper tester does not answer.
@@ -138,8 +209,8 @@ struct Implementation {
     handle: u8,
     /// Whether it listens, and the lower tester opens the session.
     listens: bool,
-    /// The key expression of its last subscriber, whose handle is 2 where it has one.
-    subscribed: String,
+    /// Its subscribers.
+    subscribers: Vec<Subscriber>,
     /// The key expression of each subscriber it made before its peer opened the session.
     before: Vec<String>,
     /// The sequence number of the last Frame or Fragment it sent.
@@ -150,12 +221,25 @@ struct Implementation {
     declared: Option<(u8, String)>,
     /// The id of the Request of each query it indicated, after the handle of the query.
     queries: Vec<(u8, u8)>,
-    /// The sequence number of the last Frame or Fragment it took.
-    taken: u8,
-    /// The bytes of the Fragments of a message that has not ended.
-    fragments: Vec<u8>,
+    /// The sequence number of the last Frame or Fragment it took on each channel, the best-effort
+    /// one and the reliable one.
+    taken: [u8; 2],
+    /// The bytes of the Fragments of a message that has not ended, on each channel.
+    fragments: [Vec<u8>; 2],
+    /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
+    staged: Option<(String, Vec<u8>)>,
     /// The octets the first write of the next batch holds, where it leaves as two.
     first_write: Option<usize>,
+    /// Whether it took a Close of its session, or ended it for a reason of its own.
+    closed: bool,
+}
+
+/// A subscriber of the made implementation.
+struct Subscriber {
+    handle: u8,
+    /// The id it declared it under.
+    id: u8,
+    key: String,
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
@@ -254,18 +338,20 @@ impl Implementation {
         let Some((before, _)) = key.split_once('/') else {
             return (0x20, of_text(0, key));
         };
+        // One id for one text, whichever key expressions it named before.
+        let id = before.as_bytes()[0] & 0x0f;
         let after = &key[before.len()..];
         if self.fault == Fault::NamesWhole {
             return (0x20, of_text(0, key));
         }
-        self.frames(now, &declares(1, before));
+        self.frames(now, &declares(id, before));
         let scope = match self.fault {
-            Fault::NamesUndeclared => 9,
+            Fault::NamesUndeclared => 0x10,
             Fault::NamesOneOfSeveral => {
-                self.frames(now, &declares(2, "b"));
-                1
+                self.frames(now, &declares(0x11, "other"));
+                id
             }
-            _ => 1,
+            _ => id,
         };
         (0x60, of_text(scope, after))
     }
@@ -351,20 +437,95 @@ impl Implementation {
         }
     }
 
-    /// Indicates the sample of the Push `message` where the subscriber's key expression matches.
+    /// The length of the payload of the Push `message`, and what the message holds of it.
+    fn payload_of(message: &[u8]) -> (usize, &[u8]) {
+        let body = &message[3 + usize::from(message[2])..];
+        match body[1] {
+            short @ 0..0x80 => (usize::from(short), &body[2..]),
+            low => (
+                usize::from(low & 0x7f) | (usize::from(body[2]) << 7),
+                &body[3..],
+            ),
+        }
+    }
+
+    /// Takes the bytes `whole` that Fragments carried, where they are a message.
+    fn takes_rejoined(&mut self, whole: &[u8], now: Instant) {
+        const PUSH: u8 = 0x1d;
+        let is_whole = |(length, payload): (usize, &[u8])| length <= payload.len();
+        let reads = whole[0] & 0x1f == PUSH && is_whole(Self::payload_of(whole));
+        match self.fault {
+            Fault::DropsFragments => {}
+            Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => {
+                self.takes(whole, now);
+            }
+            _ if reads => self.takes(whole, now),
+            Fault::EndsOverUnread | Fault::IgnoresMarkers => self.closed = true,
+            _ => {}
+        }
+    }
+
+    /// Takes the Fragment `message` of the channel `channel`, which `follows` the last one there.
+    fn takes_fragment(&mut self, message: &[u8], channel: usize, follows: bool, now: Instant) {
+        const MORE: u8 = 0x40;
+        const EXTENDED: u8 = 0x80;
+        const FIRST: u8 = 0x02;
+        const DROP: u8 = 0x03;
+        let (marker, bytes) = match message[0] & EXTENDED {
+            0 => (None, &message[2..]),
+            _ => (Some(message[2]), &message[3..]),
+        };
+        let channel = match self.fault {
+            Fault::SharesFragments => 0,
+            _ => channel,
+        };
+        let held = &mut self.fragments[channel];
+        if !follows && !held.is_empty() && self.fault != Fault::JoinsOverGap {
+            return held.clear();
+        }
+        match marker {
+            None => {}
+            Some(_) if self.fault == Fault::IgnoresMarkers => {}
+            Some(FIRST) => held.clear(),
+            Some(DROP) => {
+                let given_up = std::mem::take(held);
+                if self.fault == Fault::TakesGivenUp {
+                    self.takes_rejoined(&given_up, now);
+                }
+                return;
+            }
+            Some(other) => panic!("{other} is no marker of a Fragment"),
+        }
+        let ends = message[0] & MORE == 0;
+        if !ends || self.fault != Fault::CutsFragments {
+            held.extend_from_slice(bytes);
+        }
+        if ends {
+            let whole = std::mem::take(held);
+            self.takes_rejoined(&whole, now);
+        }
+    }
+
+    /// Whether the sequence number `number` comes after `last`, as it holds: both are of one byte,
+    /// so what a wider resolution than 8 bits has beyond 127 is not seen here.
+    fn comes_after(&self, number: u8, last: u8) -> bool {
+        let further = number.wrapping_sub(last);
+        match self.fault {
+            Fault::TakesRepeated => true,
+            Fault::NeverBeginsAgain => number > last,
+            Fault::CountsEveryBit => (1..0x80).contains(&further),
+            _ => (1..0x40).contains(&(further & 0x7f)),
+        }
+    }
+
+    /// Indicates the sample of the Push `message` to each subscriber whose key expression matches.
     fn takes_push(&mut self, message: &[u8], now: Instant) {
         const NAMED: u8 = 0x20;
         const PUT: u8 = 0x01;
         assert!(message[0] & NAMED != 0);
         let (key, body) = message[3..].split_at(usize::from(message[2]));
         assert_eq!(body[0], PUT);
-        let (length, payload) = match body[1] {
-            short @ 0..0x80 => (usize::from(short), &body[2..]),
-            low => (
-                usize::from(low & 0x7f) | (usize::from(body[2]) << 7),
-                &body[3..],
-            ),
-        };
+        let (length, payload) = Self::payload_of(message);
         let key = std::str::from_utf8(key).unwrap();
         let before = match (&self.declared, message[1]) {
             (_, 0) => String::new(),
@@ -373,10 +534,10 @@ impl Implementation {
         };
         let key = &(before + key);
         let payload = match self.fault {
-            Fault::CutsFragments => payload,
+            Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => payload,
             _ => &payload[..length],
         };
-        if self.fault == Fault::GivesNoSample || !self.matches(key) {
+        if self.fault == Fault::GivesNoSample {
             return;
         }
         let count = u16::try_from(payload.len()).unwrap().to_be_bytes();
@@ -386,28 +547,36 @@ impl Implementation {
         };
         let (keyexpr, of) = (text("keyexpr"), text("payload"));
         let (subscriber, kind) = (text("subscriber"), text("sample_kind"));
+        let matching: Vec<u8> = self
+            .subscribers
+            .iter()
+            .filter(|of| self.matches(&of.key, key))
+            .map(|of| of.handle)
+            .collect();
         let key = text(key);
-        let sample: [&[u8]; 10] = [
-            &[0xa4],
-            &keyexpr,
-            &key,
-            &of,
-            count,
-            payload,
-            &subscriber,
-            &[2],
-            &kind,
-            &[0],
-        ];
-        self.indicates(now, "SAMPLE", &sample);
-        if self.fault == Fault::GivesTwice {
+        for handle in matching {
+            let sample: [&[u8]; 10] = [
+                &[0xa4],
+                &keyexpr,
+                &key,
+                &of,
+                count,
+                payload,
+                &subscriber,
+                &[handle],
+                &kind,
+                &[0],
+            ];
             self.indicates(now, "SAMPLE", &sample);
+            if self.fault == Fault::GivesTwice {
+                self.indicates(now, "SAMPLE", &sample);
+            }
         }
     }
 
-    fn matches(&self, key: &str) -> bool {
-        let Some((before, after)) = self.subscribed.split_once("**") else {
-            return self.subscribed == key;
+    fn matches(&self, subscribed: &str, key: &str) -> bool {
+        let Some((before, after)) = subscribed.split_once("**") else {
+            return subscribed == key;
         };
         let rest = key.strip_prefix(before);
         match self.fault {
@@ -459,13 +628,24 @@ impl Implementation {
         } else if holds("SUBSCRIBER_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             let made = self.makes(now, number);
+            let id = match self.fault {
+                Fault::RepeatsId => 1,
+                _ => u8::try_from(self.subscribers.len()).unwrap() + 1,
+            };
             if self.listens {
                 self.before.push(keyexpr.clone());
             } else if made && self.fault != Fault::SendsNothing {
                 let (flags, key) = self.names(now, &keyexpr);
-                self.frames(now, &[&[0x1e, 0x02 | flags, 1], &key[..]].concat());
+                self.frames(now, &[&[0x1e, 0x02 | flags, id], &key[..]].concat());
             }
-            self.subscribed = keyexpr;
+            self.subscribers.push(Subscriber {
+                handle: self.handle,
+                id,
+                key: keyexpr,
+            });
+        } else if holds("SUBSCRIBER_UNDECLARE") {
+            self.undeclares(after("subscriber").unwrap()[0], now);
+            self.confirms(now, number, 0);
         } else if holds("QUERYABLE_DECLARE") {
             self.makes(now, number);
         } else if holds("PUBLISHER_DECLARE") {
@@ -477,7 +657,26 @@ impl Implementation {
             self.confirms(now, number, 0);
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
-            self.pushes(now, &keyexpr, &[], &payload);
+            let staged = match self.fault {
+                Fault::ClosesFirst | Fault::LosesLastPut => self.staged.replace((keyexpr, payload)),
+                _ => Some((keyexpr, payload)),
+            };
+            if let Some((keyexpr, payload)) = staged {
+                self.pushes(now, &keyexpr, &[], &payload);
+            }
+        } else if holds("SESSION_CLOSE") {
+            if self.fault != Fault::ClosesUnsaid {
+                let reason = u8::from(self.fault == Fault::ClosesOtherReason);
+                self.puts(now, &[0x23, reason]);
+            }
+            if self.fault == Fault::SpeaksClosed {
+                self.puts(now, &[0x04]);
+            }
+            self.confirms(now, number, 0);
+            if let (Fault::ClosesFirst, Some((keyexpr, payload))) = (self.fault, self.staged.take())
+            {
+                self.pushes(now, &keyexpr, &[], &payload);
+            }
         } else if holds("PUBLISHER_PUT") {
             self.confirms(now, number, 0);
             let payload = after("payload").map(read_octets).unwrap();
@@ -520,6 +719,58 @@ impl Implementation {
         } else if holds("reset") {
             self.confirms(now, number, 0);
         }
+    }
+
+    /// Undeclares the subscriber of the handle `handle`.
+    fn undeclares(&mut self, handle: u8, now: Instant) {
+        let its = |of: &Subscriber| of.handle == handle;
+        let at = self.subscribers.iter().position(its).expect("a subscriber");
+        let other = self.subscribers.iter().find(|of| !its(of));
+        let (its_id, its_key) = (self.subscribers[at].id, &self.subscribers[at].key);
+        let (id, key) = match (self.fault, other) {
+            (Fault::UndeclaresOther, Some(other)) => (other.id, its_key),
+            (Fault::UndeclaresOtherKey, Some(other)) => (its_id, &other.key),
+            _ => (its_id, its_key),
+        };
+        // The wire expression extension, whose body is the flag N, no scope and the text.
+        let length = u8::try_from(key.len()).unwrap() + 2;
+        let keyed = [&[0x1e, 0x83, id, 0x5f, length, 0x01, 0], key.as_bytes()].concat();
+        let ids: Vec<u8> = self.subscribers.iter().map(|of| of.id).collect();
+        if self.fault != Fault::KeepsUndeclared {
+            self.subscribers.remove(at);
+        }
+        match self.fault {
+            Fault::UndeclaresUnsaid => {}
+            Fault::UndeclaresById => self.frames(now, &[0x1e, 0x03, id]),
+            // The flag M, no scope and no text.
+            Fault::UndeclaresEmptyKey => {
+                self.frames(now, &[0x1e, 0x83, id, 0x5f, 0x02, 0x02, 0]);
+            }
+            Fault::UndeclaresAll => {
+                for id in ids {
+                    self.frames(now, &[0x1e, 0x03, id]);
+                }
+            }
+            _ => self.frames(now, &keyed),
+        }
+    }
+
+    /// Ends the link its peer closed the session of.
+    fn ends_link(&mut self, now: Instant) {
+        self.closed = true;
+        match self.fault {
+            Fault::LeavesLink => return,
+            Fault::KeepsSession => {
+                for _ in 0..3 {
+                    self.puts(now, &[0x04]);
+                }
+                return;
+            }
+            Fault::EndsUnsaid => {}
+            // A Close of the reason expired, as zenoh-pico answers one.
+            _ => self.puts(now, &[0x23, 0x07]),
+        }
+        self.says("ac", now, Vec::new());
     }
 
     fn request_of(&self, query: u8) -> u8 {
@@ -668,37 +919,54 @@ impl Implementation {
         const INIT_ACK: u8 = 0x21;
         const OPEN_ACK: u8 = 0x22;
         const CLOSE: u8 = 0x03;
+        const KEEP_ALIVE: u8 = 0x04;
         const FRAME: u8 = 0x05;
         const FRAGMENT: u8 = 0x06;
-        const MORE: u8 = 0x40;
+        const RELIABLE: u8 = 0x20;
+        const EXTENDED: u8 = 0x80;
         match message[0] & 0x1f {
+            _ if self.closed => return,
+            CLOSE if self.handle > 0 => return self.ends_link(now),
             CLOSE => return self.confirms(now, 1, 5),
-            _ if message[0] & 0x3f == OPEN_ACK => {
-                self.handle = 1;
-                return self.confirms_made(now, 1, 1);
-            }
-            FRAME | FRAGMENT if message[1] == self.taken && self.fault != Fault::TakesRepeated => {
+            KEEP_ALIVE => {
+                match self.fault {
+                    Fault::RefusesOptional if message[0] & EXTENDED != 0 => {
+                        self.closed = true;
+                        self.puts(now, &[0x23, 0x02]);
+                    }
+                    // The number of the Frame that follows.
+                    Fault::CountsKeepAlive => self.taken = [1; 2],
+                    _ => {}
+                }
                 return;
             }
-            FRAME if self.first_write.is_some() => {
-                self.taken = message[1];
-                return self.takes_two(&message[2..], now);
+            _ if message[0] & 0x3f == OPEN_ACK => {
+                self.handle = 1;
+                // The lease is of one byte, and the first number is the one after `taken`.
+                self.taken = [message[2].wrapping_sub(1) & 0x7f; 2];
+                self.confirms_made(now, 1, 1);
+                return match self.fault {
+                    Fault::KeepsNothing => {}
+                    Fault::KeepsReserved => self.puts(now, &[0x24]),
+                    _ => self.puts(now, &[0x04]),
+                };
             }
-            FRAME => {
-                self.taken = message[1];
-                return self.takes(&message[2..], now);
-            }
-            FRAGMENT => {
-                self.taken = message[1];
-                let ends = message[0] & MORE == 0;
-                if !ends || self.fault != Fault::CutsFragments {
-                    self.fragments.extend_from_slice(&message[2..]);
-                }
-                if ends {
-                    let whole = std::mem::take(&mut self.fragments);
-                    if self.fault != Fault::DropsFragments {
-                        self.takes(&whole, now);
-                    }
+            of @ (FRAME | FRAGMENT) => {
+                let channel = match message[0] & RELIABLE {
+                    _ if self.fault == Fault::SharesNumbers => 0,
+                    0 => 0,
+                    _ => 1,
+                };
+                let last = std::mem::replace(&mut self.taken[channel], message[1]);
+                if !self.comes_after(message[1], last) {
+                    self.taken[channel] = last;
+                } else if of == FRAGMENT {
+                    let follows = message[1] == (last + 1) & 0x7f;
+                    self.takes_fragment(message, channel, follows, now);
+                } else if self.first_write.is_some() {
+                    self.takes_two(&message[2..], now);
+                } else {
+                    self.takes(&message[2..], now);
                 }
                 return;
             }
@@ -788,7 +1056,10 @@ impl SystemAdapter for Implementation {
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
         let mut due = Vec::new();
         self.sent.retain(|(at, port, octets)| {
-            if *at <= now {
+            if *at <= now && *port == "ac" {
+                let ended = (control::control("ac".to_string()).link_closed)(Closed::Eof);
+                due.push((port.to_string(), Crossing::Value(ended)));
+            } else if *at <= now {
                 let type_name = if *port == "ut" {
                     "tmp_upper"
                 } else {
@@ -830,19 +1101,22 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         sent: Vec::new(),
         handle: 0,
         listens: false,
-        subscribed: String::new(),
+        subscribers: Vec::new(),
         before: Vec::new(),
         numbered: 0,
         peer_takes: 0,
         declared: None,
         queries: Vec::new(),
-        taken: 0,
-        fragments: Vec::new(),
+        taken: [0; 2],
+        fragments: [Vec::new(), Vec::new()],
+        staged: None,
         first_write: None,
+        closed: false,
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
         "CF-ROUTER-TWO" => Box::new(Router::above(implementation)),
+        "CF-MC-GROUP" => Box::new(Member::above(implementation)),
         _ => Box::new(implementation),
     };
     let recorder = RecordingAdapter::wrapping(adapter, codecs);
@@ -963,10 +1237,88 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
         ],
     ),
     (
+        "TP-KA-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::KeepsNothing, Verdict::Fail),
+            (Fault::KeepsReserved, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-KA-3",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::CountsKeepAlive, Verdict::Fail),
+            (Fault::RefusesOptional, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-CLOSE-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::ClosesUnsaid, Verdict::Fail),
+            (Fault::ClosesOtherReason, Verdict::Fail),
+            (Fault::SpeaksClosed, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-CLOSE-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::ClosesFirst, Verdict::Fail),
+            (Fault::LosesLastPut, Verdict::Fail),
+            (Fault::ClosesUnsaid, Verdict::Pass),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::SendsOther, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-CLOSE-3",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::EndsUnsaid, Verdict::Pass),
+            (Fault::KeepsSession, Verdict::Fail),
+            (Fault::LeavesLink, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
         "TP-SN-1",
         &[
             (Fault::None, Verdict::Pass),
             (Fault::TakesRepeated, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-SN-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NeverBeginsAgain, Verdict::Fail),
+            (Fault::CountsEveryBit, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Fail),
             (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
@@ -981,6 +1333,77 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::CutsFragments, Verdict::Fail),
             (Fault::DropsFragments, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-FRAG-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::JoinsOverGap, Verdict::Fail),
+            (Fault::EndsOverUnread, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-FRAG-3",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::IgnoresMarkers, Verdict::Fail),
+            (Fault::TakesGivenUp, Verdict::Fail),
+            (Fault::DropsFragments, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-FRAG-4",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::SharesNumbers, Verdict::Fail),
+            (Fault::SharesFragments, Verdict::Fail),
+            (Fault::GivesTwice, Verdict::Fail),
+            (Fault::DropsFragments, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-JOIN-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::LeaseInSeconds, Verdict::Pass),
+            (Fault::StatesPriorities, Verdict::Pass),
+            (Fault::KeepsFirst, Verdict::Pass),
+            (Fault::OtherSizes, Verdict::Fail),
+            (Fault::StatesNoSizes, Verdict::Fail),
+            (Fault::OtherLease, Verdict::Fail),
+            (Fault::PassesResolution, Verdict::Fail),
+            (Fault::PriorityPassesResolution, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-JOIN-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::TakesAnyMember, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Inconclusive),
             (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
@@ -1041,6 +1464,39 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::LosesDeclared, Verdict::Fail),
             (Fault::GivesTwice, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-DECL-3",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::UndeclaresById, Verdict::Pass),
+            (Fault::UndeclaresEmptyKey, Verdict::Pass),
+            (Fault::UndeclaresOther, Verdict::Fail),
+            (Fault::UndeclaresOtherKey, Verdict::Fail),
+            (Fault::UndeclaresUnsaid, Verdict::Fail),
+            (Fault::UndeclaresAll, Verdict::Fail),
+            (Fault::RepeatsId, Verdict::Fail),
+            (Fault::NamesOther, Verdict::Inconclusive),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::SendsNothing, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-DECL-4",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::KeepsUndeclared, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::UndeclaresUnsaid, Verdict::Pass),
             (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
@@ -1153,6 +1609,21 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],
     ),
+    (
+        "TP-ROUTE-3",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::KeepsUndeclared, Verdict::Fail),
+            (Fault::NeedsUndeclaredKey, Verdict::Fail),
+            (Fault::RoutesUnmatched, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::SendsOther, Verdict::Fail),
+            (Fault::AnswersNoInterest, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
 ];
 
 #[test]
@@ -1254,6 +1725,24 @@ fn a_control_port_that_does_not_say_its_link_is_refused() {
         assert!(refused.contains("not one link"), "{of}: {refused}");
     }
     assert!(beside("TmpPort").unwrap().is_some());
+}
+
+/// The sizes a Join states by leaving them out are 32 bits, 32 bits and 8192.
+#[test]
+fn a_join_without_sizes_states_the_default_ones() {
+    let mut pics = pics("pico");
+    let mut verdict = |item: &str, value: &str| {
+        pics.insert(item.to_string(), PicsAnswer::Value(value.to_string()));
+        let prepared = prepare("TP-JOIN-1", &pics, &environment()).unwrap();
+        recorded_of(&prepared, Fault::StatesNoSizes).0
+    };
+    for (item, value, expected) in [
+        ("T-BATCH-MCAST", "8192", Verdict::Pass),
+        ("T-RID-RES", "16", Verdict::Fail),
+    ] {
+        let result = verdict(item, value);
+        assert_eq!(result.verdict, expected, "{item}: {:#?}", result.log);
+    }
 }
 
 #[test]

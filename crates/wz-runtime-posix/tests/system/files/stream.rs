@@ -39,7 +39,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 
 use wz_runtime_posix::host;
 
-use super::{codes, option, raw, sys, waits, Socket, LONG_US};
+use super::named::{codes, option, raw, sys, waits, Socket, LONG_US};
 
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 

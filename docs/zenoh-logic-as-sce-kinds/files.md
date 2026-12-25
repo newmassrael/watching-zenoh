@@ -428,6 +428,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/arena_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_supply.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/closure_drops.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/close_beside.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_tells.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_drain.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_ports.rs` | excluded: test | Test-only file by its name. |
@@ -957,6 +958,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/node_role.rs` | S7 | |
 | `crates/wz-open-plan/src/open_facilities.rs` | S7 | |
 | `crates/wz-open-plan/src/open_plan.rs` | S7 | |
+| `crates/wz-open-plan/src/open_plan/document_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-open-plan/src/plugin_search_dirs.rs` | S5 | |
 | `crates/wz-open-plan/src/policy_statement.rs` | S4 | |
 | `crates/wz-open-plan/src/pubkey_identity.rs` | S5 | |
@@ -1138,6 +1140,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/quic_link/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/raweth_group.rs` | S5 | |
 | `crates/wz-runtime-coop/src/read_right.rs` | S5 | |
+| `crates/wz-runtime-coop/src/reading_out.rs` | S5 | |
 | `crates/wz-runtime-coop/src/reassembly_rx.rs` | S5 | |
 | `crates/wz-runtime-coop/src/runtime_impl.rs` | S5 | |
 | `crates/wz-runtime-coop/src/serial_link.rs` | S5 | |
@@ -1763,6 +1766,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/sn.rs` | S1 | |
 | `crates/wz-session-core/src/sorted_chunks.rs` | S2 | |
 | `crates/wz-session-core/src/sorted_vec.rs` | S3 | |
+| `crates/wz-session-core/src/source_info.rs` | S2 | |
 | `crates/wz-session-core/src/source_info_ext.rs` | S2 | |
 | `crates/wz-session-core/src/static_key_ids.rs` | S12 | |
 | `crates/wz-session-core/src/static_key_ids/fixture_generated.rs` | excluded: generated | The table of the crate's test fixture `static_key_ids/fixture.json`, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` in the crate's tests. |

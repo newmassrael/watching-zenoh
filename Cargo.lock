@@ -5063,7 +5063,6 @@ dependencies = [
 name = "wz-e2e-silent-peer"
 version = "0.1.0"
 dependencies = [
- "log",
  "wz",
  "wz-e2e-harness",
 ]

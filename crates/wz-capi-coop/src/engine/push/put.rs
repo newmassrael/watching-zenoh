@@ -1741,7 +1741,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if error == FanoutError::RetrySpent {
             return true;
         }
-        crate::engine::room_wait::of_a_link(&Err(error)) && !self.refuses_unlinked.contains(&true)
+        crate::engine::room_wait::of_a_link(&Err(error)) && self.accepts_unlinked()
+    }
+
+    /// Whether the session's own subscribers are handed a put no link took
+    /// (`send-without-link = accept`): never in a build whose domain leaves `accept` out.
+    #[cfg(feature = "local-subscriber")]
+    #[inline(always)]
+    fn accepts_unlinked(&self) -> bool {
+        wz_session_core::policy::SendWithoutLink::MAY_ACCEPT_UNLINKED
+            && !self.refuses_unlinked.contains(&true)
     }
 
     /// The answer to a publish to a set of nodes one of which its take found no face to reach, or
@@ -1767,12 +1776,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// on that key, as a take answers it; one its write filter names is answered dropped and handed
     /// to none of the session's own subscribers, as zenoh-pico delivers locally only a put its
     /// transport took (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`). Where the
+    /// session hands them a put no link took (`Self::accepts_unlinked`), a take of its own reads the
+    /// key they are handed it on, as their delivery takes the session after; a plain put asks none,
+    /// being plain only where none of them wants it.
     #[cfg(not(wz_one_link))]
-    pub(in crate::engine) fn dropped_answer<'p>(put: &PutOn<'p>) -> Answer<'p> {
-        match put.named {
-            PutNamed::Given { keyexpr, .. } => Answer::Through(keyexpr),
-            PutNamed::Row(_) => Answer::Dropped,
+    pub(in crate::engine) fn dropped_answer<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
+        match (put.named, put.by) {
+            (PutNamed::Given { keyexpr, .. }, _) => Answer::Through(keyexpr),
+            #[cfg(feature = "local-subscriber")]
+            (PutNamed::Row(_), PutBy::Options(_)) if self.accepts_unlinked() => {
+                self.decide_alone(put, false)
+            }
+            (PutNamed::Row(_), _) => Answer::Dropped,
         }
     }
 
@@ -1803,7 +1819,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// thread sends on the dial role's one face, the put's one leg decides every put
     /// (`Self::put_legs`).
     // Out of line: a put whose take decided it takes none of this.
-    #[cfg(not(any(wz_one_link, wz_send_lock)))]
+    #[cfg(all(not(wz_one_link), any(not(wz_send_lock), feature = "local-subscriber")))]
     #[inline(never)]
     pub(in crate::engine) fn decide_alone<'p>(
         &self,
@@ -2153,7 +2169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
         let kept = false;
         self.count_unsent_drop();
-        asked.answer_first(Self::dropped_answer(put));
+        asked.answer_first(self.dropped_answer(put));
         if told && !kept {
             Err(FanoutError::HeldConduit)
         } else {
@@ -2887,7 +2903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ToPublish::Closed => return (None, Ok(0)),
             ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
-                let answer = Some(Self::dropped_answer(put));
+                let answer = Some(self.dropped_answer(put));
                 return if told {
                     (answer, Err(FanoutError::HeldConduit))
                 } else {
@@ -3142,7 +3158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ToPublish::Closed => return (None, Ok(0)),
                 ToPublish::DroppedOn { told, .. } => {
                     self.count_unsent_drop();
-                    let answer = Some(Self::dropped_answer(put));
+                    let answer = Some(self.dropped_answer(put));
                     return if told {
                         (answer, Err(FanoutError::HeldConduit))
                     } else {
@@ -6025,11 +6041,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether this session refuses an admission retry: a build that cannot carry one out
-    /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, and a session opened with its
-    /// `publisher-admission-retry` off. A closed session refuses none here, as
-    /// `Self::refuses_links` says.
+    /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, a session its router speaks for
+    /// (`Self::routes_its_own`), and a session opened with its `publisher-admission-retry` off. A
+    /// closed session refuses none here, as `Self::refuses_links` says.
     fn refuses_retry(&self) -> bool {
         !crate::CARRIES_ADMISSION_RETRY
+            || self.routes_its_own()
             || self
                 .live()
                 .is_some_and(|core| !core.0.engine.policy.publisher_admission_retry())
@@ -6037,14 +6054,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether this session refuses the all-or-none form of a publish: a build that cannot carry it
     /// out ([`crate::CARRIES_ATOMIC_TX`]) always, a session that joins a group, whose rows the form
-    /// does not promise room on, and a session opened with its `multi-route-atomic-tx` off. A
-    /// closed session refuses none here, as `Self::refuses_links` says.
+    /// does not promise room on, a session its router speaks for (`Self::routes_its_own`), and a
+    /// session opened with its `multi-route-atomic-tx` off. A closed session refuses none here, as
+    /// `Self::refuses_links` says.
     fn refuses_atomic(&self) -> bool {
         #[cfg(feature = "group")]
         if self.joins_groups {
             return true;
         }
         !crate::CARRIES_ATOMIC_TX
+            || self.routes_its_own()
             || self
                 .live()
                 .is_some_and(|core| !core.0.engine.policy.multi_route_atomic_tx())

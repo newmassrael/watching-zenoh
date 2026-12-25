@@ -17,15 +17,27 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ac/ac_split_next_write.scxml",
     "ats/cases/tp_batch_1.scxml",
     "ats/cases/tp_batch_2.scxml",
+    "ats/cases/tp_close_1.scxml",
+    "ats/cases/tp_close_2.scxml",
+    "ats/cases/tp_close_3.scxml",
     "ats/cases/tp_decl_1.scxml",
     "ats/cases/tp_decl_2.scxml",
+    "ats/cases/tp_decl_3.scxml",
+    "ats/cases/tp_decl_4.scxml",
     "ats/cases/tp_ext_1.scxml",
     "ats/cases/tp_ext_2.scxml",
     "ats/cases/tp_frag_1.scxml",
+    "ats/cases/tp_frag_2.scxml",
+    "ats/cases/tp_frag_3.scxml",
+    "ats/cases/tp_frag_4.scxml",
     "ats/cases/tp_init_1.scxml",
     "ats/cases/tp_init_2.scxml",
     "ats/cases/tp_init_3.scxml",
     "ats/cases/tp_int_1.scxml",
+    "ats/cases/tp_join_1.scxml",
+    "ats/cases/tp_join_2.scxml",
+    "ats/cases/tp_ka_2.scxml",
+    "ats/cases/tp_ka_3.scxml",
     "ats/cases/tp_ke_1.scxml",
     "ats/cases/tp_open_1.scxml",
     "ats/cases/tp_open_2.scxml",
@@ -35,18 +47,32 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/cases/tp_req_2.scxml",
     "ats/cases/tp_route_1.scxml",
     "ats/cases/tp_route_2.scxml",
+    "ats/cases/tp_route_3.scxml",
     "ats/cases/tp_sn_1.scxml",
+    "ats/cases/tp_sn_2.scxml",
     "ats/components/tp_batch_1_lt.scxml",
     "ats/components/tp_batch_2_lt.scxml",
+    "ats/components/tp_close_1_lt.scxml",
+    "ats/components/tp_close_2_lt.scxml",
+    "ats/components/tp_close_3_lt.scxml",
     "ats/components/tp_decl_1_lt.scxml",
     "ats/components/tp_decl_2_lt.scxml",
+    "ats/components/tp_decl_3_lt.scxml",
+    "ats/components/tp_decl_4_lt.scxml",
     "ats/components/tp_ext_1_lt.scxml",
     "ats/components/tp_ext_2_lt.scxml",
     "ats/components/tp_frag_1_lt.scxml",
+    "ats/components/tp_frag_2_lt.scxml",
+    "ats/components/tp_frag_3_lt.scxml",
+    "ats/components/tp_frag_4_lt.scxml",
     "ats/components/tp_init_1_lt.scxml",
     "ats/components/tp_init_2_lt.scxml",
     "ats/components/tp_init_3_lt.scxml",
     "ats/components/tp_int_1_lt.scxml",
+    "ats/components/tp_join_1_lt.scxml",
+    "ats/components/tp_join_2_lt.scxml",
+    "ats/components/tp_ka_2_lt.scxml",
+    "ats/components/tp_ka_3_lt.scxml",
     "ats/components/tp_ke_1_lt.scxml",
     "ats/components/tp_open_1_lt.scxml",
     "ats/components/tp_open_2_lt.scxml",
@@ -56,18 +82,32 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/components/tp_req_2_lt.scxml",
     "ats/components/tp_route_1_lt.scxml",
     "ats/components/tp_route_2_lt.scxml",
+    "ats/components/tp_route_3_lt.scxml",
     "ats/components/tp_sn_1_lt.scxml",
+    "ats/components/tp_sn_2_lt.scxml",
     "ats/configurations/tp_batch_1_configuration.scxml",
     "ats/configurations/tp_batch_2_configuration.scxml",
+    "ats/configurations/tp_close_1_configuration.scxml",
+    "ats/configurations/tp_close_2_configuration.scxml",
+    "ats/configurations/tp_close_3_configuration.scxml",
     "ats/configurations/tp_decl_1_configuration.scxml",
     "ats/configurations/tp_decl_2_configuration.scxml",
+    "ats/configurations/tp_decl_3_configuration.scxml",
+    "ats/configurations/tp_decl_4_configuration.scxml",
     "ats/configurations/tp_ext_1_configuration.scxml",
     "ats/configurations/tp_ext_2_configuration.scxml",
     "ats/configurations/tp_frag_1_configuration.scxml",
+    "ats/configurations/tp_frag_2_configuration.scxml",
+    "ats/configurations/tp_frag_3_configuration.scxml",
+    "ats/configurations/tp_frag_4_configuration.scxml",
     "ats/configurations/tp_init_1_configuration.scxml",
     "ats/configurations/tp_init_2_configuration.scxml",
     "ats/configurations/tp_init_3_configuration.scxml",
     "ats/configurations/tp_int_1_configuration.scxml",
+    "ats/configurations/tp_join_1_configuration.scxml",
+    "ats/configurations/tp_join_2_configuration.scxml",
+    "ats/configurations/tp_ka_2_configuration.scxml",
+    "ats/configurations/tp_ka_3_configuration.scxml",
     "ats/configurations/tp_ke_1_configuration.scxml",
     "ats/configurations/tp_open_1_configuration.scxml",
     "ats/configurations/tp_open_2_configuration.scxml",
@@ -77,10 +117,13 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/configurations/tp_req_2_configuration.scxml",
     "ats/configurations/tp_route_1_configuration.scxml",
     "ats/configurations/tp_route_2_configuration.scxml",
+    "ats/configurations/tp_route_3_configuration.scxml",
     "ats/configurations/tp_sn_1_configuration.scxml",
+    "ats/configurations/tp_sn_2_configuration.scxml",
     "ats/pics_features.scxml",
     "ats/ports/ac_port.scxml",
     "ats/ports/coord_port.scxml",
+    "ats/ports/group_port.scxml",
     "ats/ports/tmp_port.scxml",
     "ats/ports/wire_port.scxml",
     "ats/templates/batch_any.scxml",
@@ -90,6 +133,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/confirm_not_ok_of.scxml",
     "ats/templates/confirm_of.scxml",
     "ats/templates/confirm_ok_of.scxml",
+    "ats/templates/group_batch_any.scxml",
     "ats/templates/hello_accepted.scxml",
     "ats/templates/init_ack_any.scxml",
     "ats/templates/init_syn.scxml",
@@ -110,13 +154,22 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_declare_keyexpr.scxml",
     "ats/templates/send_declare_queryable.scxml",
     "ats/templates/send_declare_subscriber.scxml",
+    "ats/templates/send_declare_subscriber_of.scxml",
+    "ats/templates/send_fragment.scxml",
+    "ats/templates/send_fragment_drop.scxml",
     "ats/templates/send_get.scxml",
+    "ats/templates/send_group_push.scxml",
     "ats/templates/send_hello.scxml",
     "ats/templates/send_init_ack.scxml",
+    "ats/templates/send_init_ack_patch.scxml",
     "ats/templates/send_init_ack_unknown_ext.scxml",
     "ats/templates/send_init_syn.scxml",
     "ats/templates/send_interest_subscribers.scxml",
+    "ats/templates/send_join.scxml",
+    "ats/templates/send_keep_alive.scxml",
+    "ats/templates/send_keep_alive_unknown_ext.scxml",
     "ats/templates/send_open_ack.scxml",
+    "ats/templates/send_open_ack_at.scxml",
     "ats/templates/send_open_client.scxml",
     "ats/templates/send_open_peer.scxml",
     "ats/templates/send_open_router.scxml",
@@ -127,6 +180,8 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_push_3000_1.scxml",
     "ats/templates/send_push_3000_2.scxml",
     "ats/templates/send_push_3000_3.scxml",
+    "ats/templates/send_push_cut.scxml",
+    "ats/templates/send_push_cut_first.scxml",
     "ats/templates/send_push_scoped.scxml",
     "ats/templates/send_query_end.scxml",
     "ats/templates/send_query_reply.scxml",
@@ -136,11 +191,15 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_reset.scxml",
     "ats/templates/send_response.scxml",
     "ats/templates/send_response_final.scxml",
-    "ats/templates/send_session_put.scxml",
+    "ats/templates/send_session_close.scxml",
     "ats/templates/send_session_put_2000.scxml",
+    "ats/templates/send_session_put_block.scxml",
     "ats/templates/send_split.scxml",
     "ats/templates/send_subscriber_declare.scxml",
+    "ats/templates/send_subscriber_undeclare.scxml",
     "ats/templates/send_two_pushes.scxml",
+    "ats/templates/send_undeclare_subscriber.scxml",
+    "ats/templates/send_undeclare_subscriber_keyed.scxml",
     "ats/types/coord_sync.scxml",
     "ats/zenoh_conformance.scxml",
     "codecs/wire/batch.scxml",
@@ -284,7 +343,7 @@ pub fn imported(from: &str, src: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use super::*;
@@ -295,18 +354,25 @@ mod tests {
             let path = format!("{at}{}", entry.file_name().to_str().unwrap());
             if entry.file_type().unwrap().is_dir() {
                 below(&entry.path(), &format!("{path}/"), found);
-            } else if path.ends_with(".scxml") {
+            } else {
                 found.push(path);
             }
         }
     }
 
+    /// Every file committed under `conformance/suite/`, by its path there, in their order.
+    pub(crate) fn committed() -> Vec<String> {
+        let mut found = Vec::new();
+        let dir = wz_codegen_build::data_dir("conformance/suite");
+        below(&dir, "", &mut found);
+        found.sort_unstable();
+        found
+    }
+
     #[test]
     fn every_document_of_the_suite_is_carried_in_the_order_of_the_paths() {
-        let dir = wz_codegen_build::data_dir("conformance/suite");
-        let mut committed = Vec::new();
-        below(&dir, "", &mut committed);
-        committed.sort_unstable();
+        let mut committed = committed();
+        committed.retain(|path| path.ends_with(".scxml"));
         let carried: Vec<&str> = DOCUMENTS.iter().map(|(path, _)| *path).collect();
         assert_eq!(carried, committed);
         for (path, text) in DOCUMENTS {

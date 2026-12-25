@@ -388,8 +388,6 @@ use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
 // The parts of a session's image, printed by a measurement.
 #[cfg(all(test, feature = "std"))]
 pub(crate) mod image_layout;
-#[cfg(all(test, feature = "std", wz_push_runs))]
-pub(crate) use push::repeats::compared_here;
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
@@ -3433,6 +3431,10 @@ pub struct Session<
     /// as one on a closed session, while the close may still wait for the read task to stop
     /// before it marks the session closed (`closed`), which ends what the session reads.
     closing: AtomicBool,
+    /// Where the session stands once closed, while the peers of its links are read to their ends by
+    /// the reads of the program's other sessions (`wz_runtime_coop::reading_out`).
+    #[cfg(wz_reads_out_beside)]
+    reading_out: wz_runtime_coop::reading_out::ReadingOut,
     /// Whether the dial role's face came to what the open waits for: its link brought up past its
     /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
@@ -3872,14 +3874,12 @@ pub(crate) struct Takes {
     /// Of the samples handed one row at a time, those read where their frame lies.
     #[cfg(feature = "push")]
     pub(crate) pinned_lent: core::sync::atomic::AtomicUsize,
-    /// The lent Pushes handed with nothing of the session held (`pinned`'s `hand_push_apart`),
-    /// each to the subscribers' plane alone with no lookup of its face.
-    #[cfg(wz_pushes_apart)]
-    pub(crate) pushes_apart: core::sync::atomic::AtomicUsize,
-    /// The Pushes handed as repeats of one their link's read kept (`repeats`), each to its one
-    /// subscriber.
+    /// The Pushes handed as repeats of one their link's read kept (`repeats`).
     #[cfg(wz_push_runs)]
     pub(crate) repeats: core::sync::atomic::AtomicUsize,
+    /// How often the key of such a Push was read with the session held (`Session::name_repeat`).
+    #[cfg(wz_push_runs)]
+    pub(crate) keys_named: core::sync::atomic::AtomicUsize,
     /// The deliveries those repeats were handed in, one for each stretch of them handed with the
     /// thread's delivery entered once (`repeats`).
     #[cfg(wz_push_runs)]
@@ -4517,33 +4517,6 @@ impl Takes {
                     left.checked_sub(1)
                 })
                 .is_ok()
-    }
-
-    /// The lent Pushes handed with nothing of the session read: those a read team read over what
-    /// it kept of the face, and those a link's read knew by their bytes. Built where a test of two
-    /// links that churn, or of two links of one face, counts them.
-    #[cfg(all(
-        test,
-        feature = "std",
-        any(
-            all(wz_pushes_apart, feature = "query", feature = "queryable"),
-            all(
-                wz_face_joins,
-                feature = "connectivity",
-                any(wz_pushes_apart, wz_push_runs)
-            )
-        )
-    ))]
-    pub(crate) fn pushes_without_the_session(&self) -> usize {
-        #[cfg(wz_pushes_apart)]
-        let read_apart = self.pushes_apart.load(Ordering::SeqCst);
-        #[cfg(not(wz_pushes_apart))]
-        let read_apart = 0;
-        #[cfg(wz_push_runs)]
-        let repeated = self.repeats.load(Ordering::SeqCst);
-        #[cfg(not(wz_push_runs))]
-        let repeated = 0;
-        read_apart + repeated
     }
 
     /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
@@ -6655,7 +6628,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // rows a run stands on moved (`repeats`).
     #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
     type Published<Row> = push::rows_moved::MovedTo;
-    #[cfg(not(any(wz_pushes_apart, wz_push_runs)))]
+    #[cfg(not(wz_push_runs))]
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
@@ -9546,12 +9519,7 @@ const _: () = assert!(
 /// the entity's record, its kind the variant, beside the latch its calls are counted on. Named
 /// where a call is begun on one row the caller names (a column's walk, a queryable's call, a Push
 /// handed apart or in a run); the pins of a record begin theirs through the tables.
-#[cfg(any(
-    feature = "advanced",
-    feature = "queryable",
-    wz_pushes_apart,
-    wz_push_runs
-))]
+#[cfg(any(feature = "advanced", feature = "queryable", wz_push_runs))]
 pub(crate) type EntityLatched<Abi> =
     wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>;
 
@@ -15473,7 +15441,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let hold = Self::assemble_by(links, clock, entropy, input, policy, key_ids, storage)?;
-        #[cfg(any(wz_pushes_apart, wz_push_runs))]
+        #[cfg(wz_push_runs)]
         hold.publish_rows();
         Ok(hold)
     }
@@ -16807,6 +16775,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
+            #[cfg(wz_reads_out_beside)]
+            wz_runtime_coop::reading_out::ReadingOut::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).reading_out)),
+                this,
+            );
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
@@ -17010,6 +16983,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 longest_key: _,
                 closed: _,
                 closing: _,
+                #[cfg(wz_reads_out_beside)]
+                    reading_out: _,
                 dial_opened: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
@@ -17054,13 +17029,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // SAFETY: every field of the engine is written: its state by the open, the rest above.
         let engine = unsafe { claim.written() };
+        #[cfg(wz_reads_out_beside)]
+        engine.reading_out.set_open(true);
         EngineHold::of(engine)
     }
 
     /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a
-    /// Push's read hands it with nothing of the session held (`pinned`'s `hand_push_apart`), or
+    /// Push's read hands it with nothing of the session held (`Session::pin_told`), or
     /// that they moved to the engine's count, which a run of Pushes stands on (`repeats`).
-    #[cfg(any(wz_pushes_apart, wz_push_runs))]
+    #[cfg(wz_push_runs)]
     fn publish_rows(&self) {
         let mut held = self.lock();
         #[cfg(wz_pushes_apart)]
@@ -18308,8 +18285,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "push", all(test, feature = "std")))]
     pub(crate) fn push_dispatches(&self) -> (usize, usize, usize) {
         let (alone, lookups, fanned) = self.lock().0.delivery.counts.push_dispatches();
-        #[cfg(wz_pushes_apart)]
-        let alone = alone + self.takes.pushes_apart.load(Ordering::Relaxed);
         #[cfg(wz_push_runs)]
         let alone = alone + self.takes.repeats.load(Ordering::Relaxed);
         (alone, lookups, fanned)
@@ -19385,7 +19360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_hand(held, pinned::Walk::Verdict(false), false);
+        self.pin_and_call(held, pinned::Walk::Verdict(false), false);
     }
 
     /// Tell the faces' watchers the changes a hold of this thread made (a link a look brought up
@@ -19491,14 +19466,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.answer(generation, query.rid, query::Release::Hold, false);
     }
 
+    /// Whether the session's router speaks for it on its faces, sending its publishes and asking its
+    /// gets by its own tables on every face they name: it limits none to a set of links, offers
+    /// none again to a face with no room, and promises room on all of them for none. A session that
+    /// took such a statement would keep it by nothing, so it refuses each by name.
+    #[cfg(any(feature = "link-sets", feature = "push"))]
+    fn routes_its_own(&self) -> bool {
+        #[cfg(feature = "router")]
+        {
+            self.router().is_some()
+        }
+        #[cfg(not(feature = "router"))]
+        {
+            false
+        }
+    }
+
     /// Whether this session refuses a set of links by name: a build without `link-sets` always,
-    /// and a session opened with its `entity-link-restriction` off. A closed session refuses none
-    /// here, the call that states one being answered as every call on a closed session is.
+    /// a session its router speaks for (`Self::routes_its_own`), and a session opened with its
+    /// `entity-link-restriction` off. A closed session refuses none here, the call that states one
+    /// being answered as every call on a closed session is.
     fn refuses_links(&self) -> bool {
         #[cfg(feature = "link-sets")]
         {
-            self.live()
-                .is_some_and(|core| !core.0.engine.policy.entity_link_restriction())
+            self.routes_its_own()
+                || self
+                    .live()
+                    .is_some_and(|core| !core.0.engine.policy.entity_link_restriction())
         }
         #[cfg(not(feature = "link-sets"))]
         {
@@ -20357,9 +20351,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
         let closing = self.is_closing();
-        // A rule this build reads not is refused by name before anything is taken, as a set the
-        // session does not honour is.
-        if !closing && link_sets::refuses_rule(links) {
+        // A set the session does not honour is refused by name before anything of the declaration
+        // is taken, and so is a rule this build reads not. Judged here, where every kind's
+        // declaration passes.
+        if !closing
+            && ((links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links))
+        {
             return Err(not_taken(Unnamed::SetNotHonoured));
         }
         // What the tables refused or a declaration that failed whole once made took back, the
@@ -23929,11 +23926,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retraction: Option<RetractionKey>,
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
         self.declare_row(
@@ -24225,11 +24217,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: wz_capi_port::FilterOrder<'_>,
         links: EntityLinks,
     ) -> Result<Declared<FilterId>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
         let wz_capi_port::FilterOrder {
             plane,
             keyexpr,
@@ -25580,6 +25567,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
+        #[cfg(wz_reads_out_beside)]
+        self.reading_out.set_open(false);
         // No handle reaches the session from here on: a key, a query or a token kept past the
         // close finds it closed whatever still holds the engine.
         #[cfg(any(feature = "engine-rows", test))]

@@ -19,8 +19,8 @@ use std::time::Duration;
 use socket2::SockRef;
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_conformance_run::{
-    cases, prepare, run, Cancel, Direction, Outcome, Over, Pics, Pixit, Selected, Tap, TappedLink,
-    WallClock,
+    cases, prepare, run, Cancel, Carrier, Direction, Outcome, Over, Pics, Pixit, Selected, Tap,
+    TappedLink, WallClock,
 };
 use wz_conformance_suite::upper::{pics_of, UpperTester, UpperTesterFile};
 use wz_conformance_suite::{CitedAnswers, Suite};
@@ -70,7 +70,8 @@ impl Tap for Holdings {
         let table = std::fs::read_to_string(TABLE)?;
         let mut kept = self.0.lock().expect("the lines kept");
         let (links, lines) = &mut *kept;
-        if !links.contains(link) {
+        // The kernel holds nothing of a datagram for its writer.
+        if link.carrier == Carrier::Tcp && !links.contains(link) {
             links.push(link.clone());
         }
         let (at, count) = (at.as_micros(), octets.len());
@@ -121,6 +122,8 @@ fn environment() -> Pixit {
     let locators = [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
         ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
+        ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
+        ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
     ]
     .map(|(item, locator)| (item.to_owned(), locator.to_owned()));
     let batch = (
@@ -154,7 +157,10 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
             &prepared,
             Over::Live { upper, tap },
             Arc::new(WallClock::starting_now()),
-            &mut |record| log.push(record.json.to_owned()),
+            &mut |record| {
+                let unsent = record.unsent.map(|why| format!(" NOT SENT: {why}"));
+                log.push(format!("{}{}", record.json, unsent.unwrap_or_default()));
+            },
             &Cancel::default(),
         );
         drop(upper_tester);
@@ -204,12 +210,23 @@ fn hold(ids: &[&str], table: &[&str]) {
 
 /// zenoh-pico as its own CMake configures it, and wz's library of its API.
 ///
-/// TP-INIT-3 fails on both. zenoh ends a refused establishment with a Close of reason invalid
+/// TP-INIT-3 fails on zenoh-pico. zenoh ends a refused establishment with a Close of reason invalid
 /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `if i_fsn_res > m_fsn_res {`), the
-/// source of B-INIT-8. zenoh-pico's open returns without one
+/// source of B-INIT-8, and wz's library does so too, by the `close-with-reason` of the policy
+/// `establishment-failure`. zenoh-pico's open returns without one
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), and wz's library does as it does under the
-/// `fin` of the policy `establishment-failure`.
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
+///
+/// TP-CLOSE-1 fails on both. zenoh-pico's `z_close` ends the link with no Close: the function that
+/// would send it has no caller (`vendor/zenoh-pico/src/transport/transport.c` @
+/// `z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }`),
+/// and wz's library does as it does.
+///
+/// TP-FRAG-2 fails on zenoh-pico. zenoh drops what it rejoined of a message with a Fragment missing
+/// and goes on, the source of B-FRAG-5, and wz's library does so too. zenoh-pico reads the
+/// Fragments after the gap as a message and ends the session when they are none
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+/// `ret = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;`).
 ///
 /// TP-OPEN-2 and TP-INT-1 fail on both. A listening zenoh-pico states an empty cookie and reads none
 /// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
@@ -231,25 +248,39 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
         &[
             "TP-INIT-1 pass pass",
             "TP-INIT-2 pass pass",
-            "TP-INIT-3 fail fail",
+            "TP-INIT-3 fail pass",
             "TP-OPEN-1 pass pass",
             "TP-OPEN-2 fail fail",
             "TP-EXT-1 pass pass",
             "TP-EXT-2 pass pass",
             "TP-BATCH-1 pass pass",
             "TP-BATCH-2 pass pass",
+            "TP-KA-2 pass pass",
+            "TP-KA-3 pass pass",
+            "TP-CLOSE-1 fail fail",
+            "TP-CLOSE-2 pass pass",
+            "TP-CLOSE-3 pass pass",
             "TP-SN-1 pass pass",
+            "TP-SN-2 pass pass",
             "TP-FRAG-1 pass pass",
+            "TP-FRAG-2 fail pass",
+            "TP-FRAG-3 pass pass",
+            "TP-FRAG-4 pass pass",
+            "TP-JOIN-1 pass pass",
+            "TP-JOIN-2 pass pass",
             "TP-PUSH-1 pass pass",
             "TP-PUSH-2 pass pass",
             "TP-DECL-1 pass pass",
             "TP-DECL-2 pass pass",
+            "TP-DECL-3 pass pass",
+            "TP-DECL-4 pass pass",
             "TP-REQ-1 pass pass",
             "TP-REQ-2 pass pass",
             "TP-INT-1 fail fail",
             "TP-KE-1 pass pass",
             "TP-ROUTE-1 excluded excluded",
             "TP-ROUTE-2 excluded excluded",
+            "TP-ROUTE-3 excluded excluded",
         ],
     );
 }
@@ -281,18 +312,32 @@ fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
             "TP-EXT-2 pass pass pass pass",
             "TP-BATCH-1 pass pass pass pass",
             "TP-BATCH-2 pass pass pass pass",
+            "TP-KA-2 pass pass pass pass",
+            "TP-KA-3 pass pass pass pass",
+            "TP-CLOSE-1 pass pass pass pass",
+            "TP-CLOSE-2 pass pass pass pass",
+            "TP-CLOSE-3 pass pass pass pass",
             "TP-SN-1 pass pass pass pass",
+            "TP-SN-2 pass pass pass pass",
             "TP-FRAG-1 pass pass pass pass",
+            "TP-FRAG-2 pass pass pass pass",
+            "TP-FRAG-3 pass pass pass pass",
+            "TP-FRAG-4 pass pass pass pass",
+            "TP-JOIN-1 pass pass pass pass",
+            "TP-JOIN-2 pass pass pass pass",
             "TP-PUSH-1 pass pass pass pass",
             "TP-PUSH-2 pass pass pass pass",
             "TP-DECL-1 pass pass pass pass",
             "TP-DECL-2 pass pass pass pass",
+            "TP-DECL-3 pass pass pass pass",
+            "TP-DECL-4 pass pass pass pass",
             "TP-REQ-1 pass pass pass pass",
             "TP-REQ-2 pass pass pass pass",
             "TP-INT-1 pass pass pass pass",
             "TP-KE-1 pass pass pass pass",
             "TP-ROUTE-1 pass pass pass pass",
             "TP-ROUTE-2 pass pass pass pass",
+            "TP-ROUTE-3 pass pass pass pass",
         ],
     );
 }

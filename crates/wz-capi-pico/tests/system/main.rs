@@ -52,7 +52,7 @@ mod programs;
     feature = "session-step",
     feature = "config-drive"
 )))]
-mod programs {
+mod unshared {
     /// What a test holds while it runs.
     #[must_use = "a program runs while it holds its permit"]
     pub(crate) struct Permit;
@@ -62,6 +62,18 @@ mod programs {
         Permit
     }
 }
+#[cfg(not(all(
+    target_os = "linux",
+    feature = "object-pool",
+    feature = "link-tcp",
+    feature = "link-settings",
+    feature = "config-policy",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+)))]
+use unshared as programs;
 #[cfg(all(
     target_os = "linux",
     feature = "object-pool",

@@ -183,7 +183,7 @@ pub fn ms_until_unix(at_unix: u64, wall: WallClock) -> u64 {
 }
 
 /// Whether the build links a stream that may hold its input in places of its own
-/// (`StreamSocket::HOLDS_INPUT`): a constant the compiler drops what such a stream alone needs by, so
+/// (`StreamSocket::holds_its_input`): a constant the compiler drops what such a stream alone needs by, so
 /// a build without one keeps none of it.
 const PLACED_READS: bool = cfg!(feature = "placed-reads");
 
@@ -477,14 +477,17 @@ pub trait StreamSocket: Sized {
 
     /// Whether the stream holds its input in places of its own, where the link reads it
     /// ([`Self::hold_input`]) rather than in its buffer: that takes only a batch that lies whole in
-    /// no place, read there by [`Self::try_read_by`]. The provided answer is no.
+    /// no place, read there by [`Self::try_read_by`]. Asked once, where the link is made. The
+    /// provided answer is no.
     #[cfg(feature = "placed-reads")]
-    const HOLDS_INPUT: bool = false;
+    fn holds_its_input(&self) -> bool {
+        false
+    }
 
     /// The oldest input that lies in one piece, for the link to read where it lies until it lets
     /// go of it ([`Self::let_go_input`]), by the stream's one right to be read; an empty run and
     /// `None` as [`Self::try_read_by`] answers `0` and `None`. Asked only of a stream that holds
-    /// its input ([`Self::HOLDS_INPUT`]).
+    /// its input ([`Self::holds_its_input`]).
     #[cfg(feature = "placed-reads")]
     fn hold_input(&self, right: ReadRight<'_>) -> Result<Option<HeldInput>, Self::Error> {
         let _ = right;
@@ -2839,10 +2842,15 @@ struct RxHalf<C: CellFlag> {
     switches: Cell<usize>,
     /// What the receive under way lends next, as the session answers the batch it is lent.
     asked: Cell<Asked>,
-    /// How far the place of the stream's own the last receive read is spent, where the batch it
-    /// lent there was left (`Asked::Left`): what is let go of with it. 0 where none is.
+    /// Whether the last receive left the batch it lent in a place of the stream's own
+    /// (`Asked::Left`). The place is spent as far as `spent` and `held` say then, as the buffer
+    /// holds nothing where a place is read.
     #[cfg(feature = "placed-reads")]
-    left: Cell<usize>,
+    left: Cell<bool>,
+    /// Whether the stream holds its input in places of its own, read there
+    /// (`StreamSocket::holds_its_input`, asked where the link is made).
+    #[cfg(feature = "placed-reads")]
+    in_place: bool,
     /// Whether the link's owner waits on its socket for input ([`StreamFlow::wait_by_owner`]), so
     /// its loop does not.
     owner_waits: bool,
@@ -3509,6 +3517,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // SAFETY: a link of a stream's kind is made over a stream or a serial line; a datagram
         // socket's is made over one alone (`Self::with_peer_in`), and is not read as a stream.
         let stream = framing.map(|_| unsafe { socket.as_side::<StreamSide>() });
+        #[cfg(feature = "placed-reads")]
+        let in_place = stream.is_some_and(|stream| stream.holds_its_input());
         #[cfg(feature = "link-interfaces")]
         let subject = match kind {
             FlowKind::Stream(_) => stream.zip(framing).and_then(|(socket, framing)| {
@@ -3573,7 +3583,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 switches: Cell::new(0),
                 asked: Cell::new(Asked::Lend),
                 #[cfg(feature = "placed-reads")]
-                left: Cell::new(0),
+                left: Cell::new(false),
+                #[cfg(feature = "placed-reads")]
+                in_place,
                 owner_waits: false,
             });
             core::ptr::addr_of_mut!((*at).tx).write(TxHalf::new(tx));
@@ -3750,10 +3762,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Whether the link's stream holds its input in places of its own, where the receive reads it
-    /// (`StreamSocket::HOLDS_INPUT`).
+    /// (`RxHalf::in_place`).
     #[inline(always)]
     fn reads_in_place(&self) -> bool {
-        PLACED_READS && self.datagram().is_none() && self.stream_socket().holds_its_input()
+        #[cfg(feature = "placed-reads")]
+        {
+            self.rx.in_place
+        }
+        #[cfg(not(feature = "placed-reads"))]
+        {
+            false
+        }
     }
 
     /// Whether the link's last read found its pool dry and it is dry still: it reads nothing its
@@ -4241,7 +4260,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // the next receive, so a stream whose link keeps up finds the place free. What a batch left
         // lies in is let go of once its session is done with it (`Self::let_go_lent`).
         if self.rx.asked.get() == Asked::Left {
-            self.rx.left.set(start);
+            self.rx.spent.set(start);
+            self.rx.held.set(start);
+            self.rx.left.set(true);
         } else {
             self.stream_socket().let_go_input(start);
         }
@@ -5751,9 +5772,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(feature = "placed-reads")]
     #[inline(always)]
     fn let_go_left(&self) {
-        let left = self.rx.left.take();
-        if left > 0 {
-            self.stream_socket().let_go_input(left);
+        if self.rx.left.take() {
+            self.rx.held.set(0);
+            self.stream_socket().let_go_input(self.rx.spent.take());
         }
     }
 
@@ -8552,7 +8573,9 @@ mod tests {
         type Error = Broken;
         type Carried = crate::erased_socket::Present;
 
-        const HOLDS_INPUT: bool = true;
+        fn holds_its_input(&self) -> bool {
+            true
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {

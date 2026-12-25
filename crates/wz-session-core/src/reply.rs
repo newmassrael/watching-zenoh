@@ -3613,9 +3613,9 @@ mod tests {
             .record()
             .source_info
             .expect("recovered reply surfaces source_info in its record");
-        assert_eq!(got.zid, &[0xAA; 4]);
-        assert_eq!(got.eid, 11);
-        assert_eq!(got.sn, 17);
+        assert_eq!(got.zid(), &[0xAA; 4]);
+        assert_eq!(got.eid(), 11);
+        assert_eq!(got.sn(), 17);
     }
 
     /// R311y78 — the loopback receive twin: a `QueryReply` staged with
@@ -3648,8 +3648,8 @@ mod tests {
             .record()
             .source_info
             .expect("loopback reply surfaces source_info");
-        assert_eq!(got.zid, &[0x09][..]);
-        assert_eq!((got.eid, got.sn), (3, 5));
+        assert_eq!(got.zid(), &[0x09][..]);
+        assert_eq!((got.eid(), got.sn()), (3, 5));
     }
 
     /// R311y81 — the Del-arm mirror of `dispatch_response_surfaces_put_source_info`:
@@ -3699,8 +3699,8 @@ mod tests {
             .record()
             .source_info
             .expect("Del recovery reply surfaces source_info");
-        assert_eq!(got.zid, &[0xBB; 2]);
-        assert_eq!((got.eid, got.sn), (7, 9));
+        assert_eq!(got.zid(), &[0xBB; 2]);
+        assert_eq!((got.eid(), got.sn()), (7, 9));
     }
 
     /// R311y81 — the loopback twin: a Del-body `QueryReply` staged with
@@ -3732,8 +3732,8 @@ mod tests {
             .record()
             .source_info
             .expect("loopback Del reply surfaces source_info");
-        assert_eq!(got.zid, &[0x0C][..]);
-        assert_eq!((got.eid, got.sn), (2, 4));
+        assert_eq!(got.zid(), &[0x0C][..]);
+        assert_eq!((got.eid(), got.sn()), (2, 4));
     }
 
     /// A8c session-review — the aligner's HEADLINE reply shape: an
