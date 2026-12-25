@@ -482,6 +482,14 @@ def selftest() -> int:
         ("an empty prose field is refused", good.replace("'''why'''", "'''  '''"), "`decision` must be"),
         ("a non-TOML file is refused", "this is = = not toml", "not a TOML document"),
     ]
+    opened: list[str] = []
+    ours = f"{STORE.parent}{os.sep}"
+
+    def opens(event: str, args: tuple) -> None:
+        if event == "open" and isinstance(args[0], (str, Path)) and os.path.abspath(args[0]).startswith(ours):
+            opened.append(os.path.basename(args[0]))
+
+    sys.addaudithook(opens)
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -511,7 +519,10 @@ def selftest() -> int:
         append_failed, append_total = _selftest_append(root / "append")
         filing_failed, filing_total = _selftest_filing(root / "filing")
         failed += write_failed + append_failed + filing_failed
-    total = len(arms) + 2 + write_total + append_total + filing_total
+    # Red when an arm files into the repository's own store, or holds a copy of it to put back.
+    print(f"  {'FAIL' if opened else 'ok  '} no arm opens the repository's store" + (f": {sorted(set(opened))[:3]}" if opened else ""))
+    failed += 1 if opened else 0
+    total = len(arms) + 3 + write_total + append_total + filing_total
     print(f"round_descriptor selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
