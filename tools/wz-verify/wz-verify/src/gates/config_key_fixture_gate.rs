@@ -16,8 +16,8 @@
 //! `#[ignore]`, so the sites that must move with it are read here, statically: the drop-in fixture
 //! names every honoured key, the defaults leg classes every honoured key, the census fixture fills
 //! no denominator-shifting subtree, a wire claim is made on a lane whose build keeps the key's
-//! sink, and every honoured key has a row in the effect witness table, the unproven count held to
-//! its budget.
+//! sink, and every honoured key has a row in the effect witness table. How many keys no upstream run
+//! adjudicated is a count of [`Gate::counts`]: a landing that raises main's is refused.
 //!
 //! The script has no selftest: its fixtures are the named tests below.
 //!
@@ -42,7 +42,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::rust_comments::strip_comments;
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report, Tallies, Tally, NO_BASE};
 use crate::pylib::{deepenable_audit, feature_closure, retarget_test_refs, test_sources};
 use crate::text::py_str;
 
@@ -107,7 +107,7 @@ const PROVEN_VERDICT: &str = "differential";
 const WITNESSED_VERDICTS: [&str; 3] = ["differential", "foreign", "wz-effect"];
 /// Verdicts whose witness is an upstream implementation, which the row names.
 const UPSTREAM_VERDICTS: [&str; 2] = ["differential", "foreign"];
-/// A wz extension the pinned upstream discards: neither proven nor counted against the budget.
+/// A wz extension the pinned upstream discards: neither proven nor counted as unproven.
 const EXTENSION_VERDICT: &str = "no-upstream-effect";
 const VERDICTS: [&str; 6] = [
     "differential",
@@ -125,9 +125,6 @@ const UPSTREAM_TOKENS: [(&str, &[&str]); 3] = [
     ("zenoh-c", &["zenoh_c_oracle", "libzenohc"]),
     ("zenoh-pico", &["pico"]),
 ];
-/// The number of honoured keys whose row is not `differential` (extensions aside); both
-/// directions fail.
-const UNPROVEN_BUDGET: usize = 61;
 /// How far above a fn declaration its attribute block may reach.
 const ATTRIBUTE_WINDOW: usize = 40;
 
@@ -452,6 +449,32 @@ fn tree_path(path_text: &str) -> String {
         .join("/")
 }
 
+/// The honoured keys of `corpus` whose row says no upstream run adjudicated their effect
+/// (extensions aside), as the count a landing does not raise.
+fn unproven(corpus: &Corpus) -> Result<Tally, String> {
+    if corpus.file(EFFECT_TABLE).is_none() {
+        return Err(format!("{EFFECT_TABLE} is missing"));
+    }
+    let (rows, problems) = effect_rows(&read_text(corpus, EFFECT_TABLE)?);
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+    if rows.is_empty() {
+        return Err(format!("{EFFECT_TABLE} read as EMPTY"));
+    }
+    Ok(Tally {
+        held: rows
+            .into_iter()
+            .filter(|row| row.verdict != PROVEN_VERDICT && row.verdict != EXTENSION_VERDICT)
+            .map(|row| (row.key, 1))
+            .collect(),
+        repair: format!(
+            "give the key's row in {EFFECT_TABLE} a `{PROVEN_VERDICT}` witness, a run beside the \
+             upstream that shows its effect"
+        ),
+    })
+}
+
 /// Grade the effect witness table against the honoured surface.
 fn effect_witness_site(
     corpus: &Corpus,
@@ -640,23 +663,6 @@ fn effect_witness_site(
             "{} is in CONFIG_KEYS_PROVEN_ON_THE_WIRE and its row in {EFFECT_TABLE} names no \
              witness; a wire leg reads its effect, so the row names that leg at least",
             join(unwitnessed_wire)
-        ));
-    }
-    let unproven = rows
-        .iter()
-        .filter(|row| row.verdict != PROVEN_VERDICT && row.verdict != EXTENSION_VERDICT)
-        .count();
-    if unproven > UNPROVEN_BUDGET {
-        failures.push(format!(
-            "{unproven} honoured key(s) have no differential witness, above the budget of \
-             {UNPROVEN_BUDGET}: a key was honoured or downgraded without an upstream run \
-             adjudicating its effect. Witness it; do not raise the budget"
-        ));
-    } else if unproven < UNPROVEN_BUDGET {
-        failures.push(format!(
-            "{unproven} honoured key(s) have no differential witness, below the budget of \
-             {UNPROVEN_BUDGET}: lower UNPROVEN_BUDGET to {unproven} in this commit, so the number \
-             keeps counting what it says"
         ));
     }
     Ok((failures, by_verdict, by_observation))
@@ -1194,18 +1200,14 @@ fn run(corpus: &Corpus, verbose: bool) -> Result<Report, String> {
             control_dropped.len()
         ));
     }
-    let unproven_count: usize = by_verdict
-        .iter()
-        .filter(|(verdict, _)| *verdict != PROVEN_VERDICT && *verdict != EXTENSION_VERDICT)
-        .map(|(_, keys)| keys.len())
-        .sum();
+    let unproven = unproven(corpus).map_or_else(|why| why, |tally| tally.total().to_string());
     let verdicts: Vec<String> = by_verdict
         .iter()
         .map(|(verdict, keys)| format!("{verdict}={}", keys.len()))
         .collect();
     out.out(format!(
         "  effect witnesses: {} honoured key(s) in {EFFECT_TABLE} -- {}; unproven \
-         {unproven_count} against a budget of {UNPROVEN_BUDGET}",
+         {unproven} ({NO_BASE})",
         surface.len() + extensions.len(),
         verdicts.join(", ")
     ));
@@ -1275,6 +1277,13 @@ impl Gate for ConfigKeyFixtureGate {
 
     fn check(&self, cx: &Context) -> Report {
         self.tree(cx, false)
+    }
+
+    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+        Some(
+            unproven(tree)
+                .map(|tally| Tallies::from([("unproven honoured keys".to_string(), tally)])),
+        )
     }
 
     /// The script has no selftest: its argparse refuses `--selftest` as it refuses any word it
@@ -1507,6 +1516,29 @@ mod tests {
             problems,
             strings(&["docs/config-key-effect-witnesses.tsv has no header row"])
         );
+    }
+
+    #[test]
+    fn config_key_fixture_gate_counts_each_key_no_upstream_run_adjudicated() {
+        let header = EFFECT_HEADER.join("\t");
+        let row = |key: &str, verdict: &str| format!("{key}\t{verdict}\t-\t-\t-\t-\t-\n");
+        let counted = |rows: &str| {
+            let corpus = Corpus::in_memory([(EFFECT_TABLE, format!("{header}\n{rows}"))]);
+            GATE.counts(&corpus)
+                .expect("the gate holds a count")
+                .map(|tallies| {
+                    let held = &tallies["unproven honoured keys"].held;
+                    held.keys().cloned().collect::<Vec<_>>()
+                })
+        };
+        let rows = row("a", PROVEN_VERDICT) + &row("b", EXTENSION_VERDICT) + &row("c", "foreign");
+        // Red when a key that is proven, or one the upstream discards, is counted.
+        assert_eq!(counted(&rows), Ok(strings(&["c"])));
+        // Red when a row that does not read, or a table of none, is counted as nothing.
+        assert!(counted(&(rows + "d\tunsurveyed\n")).is_err());
+        assert!(counted("").is_err());
+        let none = Corpus::in_memory([("docs/a.md", "prose\n")]);
+        assert!(matches!(GATE.counts(&none), Some(Err(_))));
     }
 
     #[test]

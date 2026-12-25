@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- the modules of the workspace's libraries whose own code is
 unsafe, as the interpreter's lane (Layer Vmiri) takes them: the tests of each one the interpreter
-can run are a unit of the lane made here, and the modules it reads none of are a count that only
-falls.
+can run are a unit of the lane made here, and the modules it reads none of are a count no landing
+raises.
 
 ## Why the modules are read and not listed
 
@@ -66,14 +66,14 @@ features make the test's `cfg` hold) is left to that unit.
 ## The count
 
 A module of unsafe code that is not left out by rule and whose tests the lane runs none of (it has
-none, or none has a form) is unread. The number of them is held to `UNREAD_CEILING`: a check
-fails when it rises, and when it falls, so that the ceiling is lowered in the change that lowers
-the count and cannot rise back unseen. The way down is a test of the module the lane can form, or
+none, or none has a form) is unread. Which they are is counted (`counted`), and a landing that adds
+one is refused (`held_counts.py`); the check of one tree says the number and holds it to nothing. The
+way down is a test of the module the lane can form, or
 the unsafe code moved into a kernel crate whose tests the lane runs, or deleted.
 
 ## Modes
 
-    --check      the count against the ceiling, and every member and module read
+    --check      every member and module read, and the count said
     --table      the unread modules, one row each: crate, module, file, why
     --units      the units made, one a line: `<unit>|<crate>|<cargo arguments>|<filters>`
     --selftest   every reading and refusal driven through a tree of fixtures
@@ -91,12 +91,10 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from held_counts import NO_BASE, Counts, tallied  # noqa: E402
 from lane_graph import TomlError, read_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-
-#: The unread modules of unsafe code this tree holds; see "The count".
-UNREAD_CEILING = 113
 
 #: The unit of a crate's tests that need no feature past its default ones, and the prefix of one
 #: that needs more.
@@ -1007,7 +1005,26 @@ def made_units(root: Path = ROOT) -> list[Made]:
     return assess(inventory(disk(root)), written_units())[0]
 
 
-def check(root: Path, ceiling: int = UNREAD_CEILING, written: list[Written] | None = None,
+def module_name(module: Module) -> str:
+    return "::".join((module.crate, *module.path))
+
+
+def counted(tree) -> Counts:
+    """What a landing of `tree` (`git_tree.py`) is held to: each unread module, and each source of a
+    member that was not read, whose modules are in no count."""
+    inv = inventory(tree.text)
+    # No written unit is asked for: a module is unread for want of a test with a form, whoever runs it.
+    unread = assess(inv, [])[1]
+    return {
+        "unread modules of unsafe code": (
+            tallied(module_name(module) for module, _ in unread),
+            "give the module a test the lane can form, move its unsafe code where a tested kernel holds it, or "
+            "delete it (`python3 scripts/lib/miri_inventory.py --table` lists them)"),
+        "sources not read": (tallied(inv.unread), "write what the reader reads, or teach it the form"),
+    }
+
+
+def check(root: Path, written: list[Written] | None = None,
           read: Reader | None = None) -> tuple[int, list[str]]:
     """(exit code, lines said) of the check of the tree at `root`."""
     inv = inventory(read if read is not None else disk(root))
@@ -1017,21 +1034,10 @@ def check(root: Path, ceiling: int = UNREAD_CEILING, written: list[Written] | No
     model = [m for m in unsafe if m.ffi is None and m.model is not None]
     said = [f"miri-inventory: {len(inv.members)} librar(ies), {len(inv.modules)} module(s), {len(unsafe)} of "
             f"unsafe code, {len(ffi)} left out by rule (ffi), {len(model)} (model); {len(made)} unit(s) made, "
-            f"{sum(len(u.filters) for u in made)} filter(s); {len(unread)} unread"]
+            f"{sum(len(u.filters) for u in made)} filter(s); {len(unread)} unread ({NO_BASE})"]
     if inv.unread:
         said.append(f"miri-inventory FAIL: {len(inv.unread)} source(s) not read, so no module of them is judged:")
         said += [f"  {line}" for line in inv.unread]
-        return 1, said
-    if len(unread) > ceiling:
-        said.append(f"miri-inventory FAIL: {len(unread)} module(s) of unsafe code the interpreter reads none of, "
-                    f"past the ceiling of {ceiling} (UNREAD_CEILING). Give the new one a test the lane can "
-                    "form, move its unsafe code where a tested kernel holds it, or delete it "
-                    "(`python3 scripts/lib/miri_inventory.py --table` lists them).")
-        return 1, said
-    if len(unread) < ceiling:
-        said.append(f"miri-inventory FAIL: {len(unread)} module(s) unread, under the ceiling of {ceiling}: lower "
-                    f"UNREAD_CEILING in scripts/lib/miri_inventory.py to {len(unread)} in this change, so the "
-                    "count cannot rise back unseen.")
         return 1, said
     said.append("miri-inventory: OK")
     return 0, said
@@ -1087,6 +1093,8 @@ _FIXTURE = {
 
 
 def selftest() -> int:
+    import git_tree
+
     cases = 0
 
     def read(tree: dict[str, str]) -> Reader:
@@ -1175,14 +1183,19 @@ def selftest() -> int:
     assert not any("gated::tests::" in u.filters for u in made), made
     cases += 1
 
-    # Red if the ceiling is not held in both directions, or a source not read passes.
-    for ceiling, code, needle in ((5, 0, "OK"), (4, 1, "past the ceiling"), (6, 1, "lower UNREAD_CEILING")):
-        got, said = check(Path("."), ceiling, written, read(_FIXTURE))
-        assert got == code and needle in said[-1], (ceiling, got, said)
-        cases += 1
+    # Red if an unread module fails the tree that holds it, which has nothing to count it against, or is
+    # counted under another's name; or if a source not read passes.
+    got, said = check(Path("."), written, read(_FIXTURE))
+    assert got == 0 and "5 unread" in said[0] and said[-1].endswith("OK"), (got, said)
+    held = {name: sorted(of) for name, (of, _) in counted(git_tree.MemoryTree(_FIXTURE)).items()}
+    assert held == {"unread modules of unsafe code": [
+        "wz-a::custom", "wz-a::elsewhere", "wz-a::nostd", "wz-a::support", "wz-a::untested"],
+        "sources not read": []}, held
+    cases += 1
     broken = dict(_FIXTURE)
     broken["crates/a/src/lib.rs"] += "mod missing;\n#[cfg(accessible(x))]\nmod odd;\n"
-    got, said = check(Path("."), 5, written, read(broken))
+    assert len(counted(git_tree.MemoryTree(broken))["sources not read"][0]) == 2
+    got, said = check(Path("."), written, read(broken))
     assert got == 1 and "not read" in said[1] and any("missing" in s for s in said) \
         and any("lib.rs" in s and "predicate" in s for s in said), said
     cases += 1

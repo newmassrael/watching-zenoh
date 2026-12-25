@@ -1237,6 +1237,12 @@
 "wz-capi-coop:engine::get::tests:::1696d3ac -default" = ""
 "wz-capi-coop:engine::get::tests:::1696d3ac query" = ""
 
+# The session's half of a node's gossip on a node that routes, whose router and not its own table
+# holds the locators a dial that ended goes on to (`engine::gossip::tests::`).
+"wz-capi-coop:engine::gossip:::00bb9cbb" = "wz-capi-coop|hook|engine::gossip::|"
+"wz-capi-coop:engine::gossip:::00bb9cbb gossip" = ""
+"wz-capi-coop:engine::gossip:::00bb9cbb router" = ""
+
 # The tests of a group in the form whose read steps each face's link session itself
 # (`direct`), compiled in every build of the tests, the one-lock form's among them: the
 # engine's own module of a group (`engine::group::`: the receive half split out of a group's transport and the read
