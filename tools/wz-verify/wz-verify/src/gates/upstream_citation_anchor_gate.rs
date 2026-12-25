@@ -22,7 +22,9 @@
 //! then claims something else. A claim is written as an anchor, a backticked upstream path, `@`
 //! and a backticked needle, which holds when the path exists at the pin and the needle occurs in
 //! that file; a needle that no longer occurs is red. The form is declared, not inferred: a guess at
-//! which backtick is load-bearing would grade text nobody wrote as a citation.
+//! which backtick is load-bearing would grade text nobody wrote as a citation. Where a claim stands
+//! on an order, `THEN` and another backticked needle follow the anchor, as often as the order has
+//! steps: in the block the anchor's needle opens, each must come after the one before it.
 //!
 //! Every occurrence of an upstream path lands in exactly one bucket, and the scan refuses what it
 //! cannot place rather than skipping it: anchored (resolved on both halves, or red), line-form
@@ -416,6 +418,55 @@ pub static ANCHOR_CITE: LazyLock<Form> = LazyLock::new(|| {
         RS,
     )
 });
+
+/// What may follow an anchor, once or more: `` THEN \`needle\` ``, which says that in the block the
+/// anchor's needle opens, this one comes after the one before it.
+static THEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(r"^{LEADER}THEN{LEADER}`([^`\n]{{1,200}})`"))
+        .expect("a pattern of this file")
+});
+
+/// The needles the THENs at the head of `text` name, in order.
+fn then_needles(mut text: &str) -> Vec<&str> {
+    let mut needles = Vec::new();
+    while let Some(found) = THEN.captures(text) {
+        let (Some(whole), Some(needle)) = (found.get(0), found.get(1)) else {
+            break;
+        };
+        needles.push(needle.as_str());
+        text = &text[whole.end()..];
+    }
+    needles
+}
+
+/// The first of `needles` that is out of its order in the block `opener` opens in `source`: the
+/// lines from the one that holds it to the brace that closes at that line's indentation. Each is
+/// looked for where it first occurs in the block, so a second occurrence further down cannot stand
+/// in for the order of the first.
+fn out_of_order<'a>(source: &str, opener: &str, needles: &[&'a str]) -> Option<&'a str> {
+    let first = *needles.first()?;
+    let Some(at) = source.find(opener) else {
+        return Some(first);
+    };
+    let line = source[..at].rfind('\n').map_or(0, |i| i + 1);
+    let indent: String = source[line..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let body = &source[at + opener.len()..];
+    let block = body
+        .find(&format!("\n{indent}}}"))
+        .map_or(body, |end| &body[..end]);
+    let mut last = None;
+    for needle in needles {
+        let found = block.find(needle);
+        if found.is_none() || found <= last {
+            return Some(needle);
+        }
+        last = found;
+    }
+    None
+}
 
 /// `BARE_CITE`: a path, neither anchored nor with a line.
 pub static BARE_CITE: LazyLock<Form> = LazyLock::new(|| {
@@ -1233,6 +1284,17 @@ fn scan_file(
                 rel,
                 line(),
                 format!("anchor `{needle}` does not occur in `{path}` at the pin"),
+            ));
+        } else if let Some(late) =
+            out_of_order(&pin.text(path), needle, &then_needles(&text[m.end..]))
+        {
+            findings.push(Finding::new(
+                rel,
+                format!(
+                    "`{late}` does not come in the order the sentence says in the block \
+                     `{needle}` opens in `{path}` at the pin: upstream moved it, so what stands on \
+                     the order is to be read again"
+                ),
             ));
         }
     }
@@ -5741,6 +5803,56 @@ mod tests {
             assert!(!whole.is_empty());
             assert_eq!(tokens, whole);
         }
+    }
+
+    #[test]
+    fn an_order_holds_in_the_block_its_anchor_opens() {
+        let source =
+            "    fn a() {\n        x();\n    }\n    fn b() {\n        if t {\n            \
+                      y();\n        }\n        x();\n        y();\n    }\n";
+        assert_eq!(out_of_order(source, "fn b()", &[]), None);
+        assert_eq!(out_of_order(source, "fn b()", &["y();", "x();"]), None);
+        // The second y after x is not the first.
+        assert_eq!(
+            out_of_order(source, "fn b()", &["x();", "y();"]),
+            Some("y();")
+        );
+        // What the next function holds is not in the block.
+        assert_eq!(
+            out_of_order(source, "fn a()", &["x();", "y();"]),
+            Some("y();")
+        );
+        assert_eq!(out_of_order(source, "fn c()", &["x();"]), Some("x();"));
+        assert_eq!(
+            out_of_order(source, "fn b()", &["x();", "x();"]),
+            Some("x();")
+        );
+    }
+
+    #[test]
+    fn a_scan_reads_the_order_that_follows_an_anchor() {
+        let dir = wz_corpus::scratch::TempDir::new("wz-upstream-citation-order-").unwrap();
+        let path = p(&["zenoh", "src", "order.rs"]);
+        let file = dir.path.join(&path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "fn start() {\n    bind();\n    dial();\n}\n").unwrap();
+        let pin = Pin::at(&dir.path.to_string_lossy(), &Tracer::default(), FIXTURES);
+        let found = |text: String| {
+            let (counts, findings) = scan(&[Cited::new("a.rs", &text)], Some(&pin), None);
+            assert_eq!((counts.anchored, counts.bare, counts.line), (1, 0, 0));
+            findings.len()
+        };
+        let anchor = format!("/// `{path}` @ `fn start() {{`");
+        assert_eq!(
+            found(format!("{anchor} THEN `bind();`\n/// THEN `dial();`\n")),
+            0
+        );
+        assert_eq!(
+            found(format!("{anchor} THEN `dial();`\n/// THEN `bind();`\n")),
+            1
+        );
+        // A THEN that follows something else is prose.
+        assert_eq!(found(format!("{anchor}, and THEN `gone();`\n")), 0);
     }
 
     #[test]

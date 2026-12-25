@@ -3136,6 +3136,11 @@ pub struct Session<
     /// task that steps them under the face's locks.
     #[cfg(wz_send_lock)]
     send_lock: wz_host_sync::in_place::Mutex<()>,
+    /// How long a read that may not wait for a send stands in the send lock's line
+    /// (`PICO_SOCKET_TIMEOUT_MS`), the session's value: beside its lock, as the read asks for it
+    /// with the session let go of.
+    #[cfg(all(wz_send_lock, wz_in_place))]
+    send_lock_wait: wz_session_core::limits::PicoSocketTimeoutMsHeld,
     /// The droppable publishes that found the session held and were dropped on the faces its
     /// holder waits on, owed to the session's other faces ([`HandedTable`]), in the order they
     /// were handed. A build of the dial face alone owes a dropped publish to no face, and keeps
@@ -15112,10 +15117,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lays it out, so a row that passes them fails the build. A build whose limits admit no such
     /// session opens none.
     #[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
-    #[allow(
-        clippy::indexing_slicing,
-        reason = "read by the compiler alone, whose refusal of the index states the bytes"
-    )]
     pub(crate) const OPEN_ROWS_HELD: () = {
         let shape = crate::arena::PlanShape::dial_only(
             1,
@@ -15132,8 +15133,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let rows = plan
                 .bytes_before_faces()
                 .saturating_sub(Self::RUNTIME_BYTES);
-            // An index, not an assertion: the build that fails it states the bytes the rows come to.
-            [(); OPEN_ROWS_MOST + 1][rows]
+            // A difference, not an assertion: the build whose rows pass the bound fails on it, and
+            // the compiler states both numbers.
+            let _left = OPEN_ROWS_MOST - rows;
         }
     };
 
@@ -16632,6 +16634,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let joins_groups = core.engine.config.groups > 0;
         #[cfg(wz_window_waits)]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
+        #[cfg(all(wz_send_lock, wz_in_place))]
+        let send_lock_wait = core.engine.limits.pico_socket_timeout_ms_held();
         #[cfg(wz_window_waits)]
         let fails_unwritten = core
             .engine
@@ -16718,6 +16722,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
             #[cfg(wz_send_lock)]
             addr_of_mut!((*at).send_lock).write(wz_host_sync::in_place::Mutex::new(()));
+            #[cfg(all(wz_send_lock, wz_in_place))]
+            addr_of_mut!((*at).send_lock_wait).write(send_lock_wait);
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).program_drive).write(ProgramDrive::new());
@@ -16918,6 +16924,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     declares_run: _,
                 #[cfg(wz_send_lock)]
                     send_lock: _,
+                #[cfg(all(wz_send_lock, wz_in_place))]
+                    send_lock_wait: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                     handed: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -18505,18 +18513,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The session's send lock within `wait_ns` of waiting for it, in its line beside the sends
-    /// that wait for it (`RawLock::try_lock_for`): `None` once that time ran out with another
-    /// send holding it. The read's KeepAlive takes it so, as a read that waited for it to the end
-    /// would wait for a send that waits for this session's own read.
+    /// How long, in nanoseconds, [`Self::send_held_in_turn`] waits for the send lock.
+    #[cfg(all(wz_send_lock, wz_in_place))]
+    pub(crate) fn send_lock_wait_ns(&self) -> u64 {
+        (self.send_lock_wait.get() as u64).saturating_mul(1_000_000)
+    }
+
+    /// The session's send lock within [`Self::send_lock_wait_ns`] of waiting for it, in its line
+    /// beside the sends that wait for it (`RawLock::try_lock_for`): `None` once that time ran out
+    /// with another send holding it. The read's KeepAlive takes it so, as a read that waited for
+    /// it to the end would wait for a send that waits for this session's own read.
     #[cfg(all(wz_send_lock, wz_in_place))]
     #[cfg_attr(all(debug_assertions, feature = "std"), track_caller)]
-    fn send_held_within(&self, wait_ns: u64) -> Option<SendHeld<'_>> {
+    fn send_held_in_turn(&self) -> Option<SendHeld<'_>> {
         #[cfg(all(debug_assertions, feature = "std"))]
         let here = SendHere::enter(&self.send_lock);
         let rank = crate::form::rank_waited(HoldRank::SendLock).naming(&self.send_lock);
         Some(SendHeld {
-            _guard: self.send_lock.try_lock_for(wait_ns)?,
+            _guard: self.send_lock.try_lock_for(self.send_lock_wait_ns())?,
             _rank: rank,
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: here,

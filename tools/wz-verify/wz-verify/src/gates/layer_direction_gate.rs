@@ -151,7 +151,7 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 9] = [
     ("sized_in", &["SizedIn", "read_in", "the_size_rule_holds"]),
     (
         "option_defaults",
-        &["Defaults", "image", "preset", "write_defaults"],
+        &["Defaults", "defaults", "preset", "write_defaults"],
     ),
     (
         "sized_options",
