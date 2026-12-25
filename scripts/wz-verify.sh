@@ -208,9 +208,9 @@ take_sources() {
         rm -f -- "$scratch"
     fi
     # The blobs `add -A` writes name files no commit holds: they land in a scope of the listing
-    # (git_tree.py --scratch), never in the repository's objects.
+    # (git_scratch.py), never in the repository's objects.
     # shellcheck disable=SC2016  # the script is the inner shell's
-    GIT_INDEX_FILE="$scratch" python3 -I "$root/scripts/lib/git_tree.py" --scratch "$tree" -- bash -c '
+    GIT_INDEX_FILE="$scratch" python3 -I "$root/scripts/lib/git_scratch.py" "$tree" -- bash -c '
         set -euo pipefail
         tree="$1"
         into="$2"
