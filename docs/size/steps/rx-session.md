@@ -1501,8 +1501,8 @@ the engine asked again without end (`hand_repeats`).
 
 **Left in api and ship**: `QueryMarshal::write_at`, `SampleParts::write_kept`, `send_on_advanced`,
 `lend_view` of a Request and `Record::write`, 85 to 153 bytes each, where the parts of a source are written one by one;
-and the receive buffer's own bodies of `rxs-B4-1` (`shared_head`, `try_clone`, `share_of_cell`). No instruction of a
-receive was counted on this step.
+and the receive buffer's own bodies of `rxs-B4-1` (`shared_head`, `try_clone`, `share_of_cell`). `rxs-S4` is to repay
+them. No instruction of a receive was counted on this step.
 
 ## 3. Axis 1: the read of the link
 
