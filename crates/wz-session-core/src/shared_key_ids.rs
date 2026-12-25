@@ -1317,6 +1317,18 @@ pub fn read_member_in(
 static LIVE: wz_platform::sync::Lock<alloc::sync::Weak<KeyIds>> =
     wz_platform::sync::Lock::new(alloc::sync::Weak::new());
 
+/// The last holder of the live dictionary lets go of the reference the process keeps too, whose
+/// count would hold the dictionary's block on: a program that has closed every session and dropped
+/// every config holds none of its memory.
+#[cfg(all(feature = "shared-key-ids", feature = "process-runtime"))]
+impl Drop for KeyIds {
+    fn drop(&mut self) {
+        // A dictionary remembered since is held by its own holders. What is taken out is let go of
+        // past the lock.
+        let _ = LIVE.with(|live| (live.strong_count() == 0).then(|| core::mem::take(live)));
+    }
+}
+
 /// `zext/key-ids/dictionary` at `lex`, shared with the live dictionary where it is the same.
 #[cfg(feature = "shared-key-ids")]
 fn dictionary_at(lex: &mut Lexer<'_>, depth: usize) -> Result<Option<SharedKeyIds>, Refused> {
@@ -3568,6 +3580,29 @@ mod document_tests {
                 .is_some_and(|(first, second)| Arc::ptr_eq(&first, &second))
         });
         assert!(shared);
+    }
+
+    /// The last holder of a dictionary read of a document gives back all it takes, its block with
+    /// the counts of its holders too. Turned red by a reference of the process's left holding it.
+    #[cfg(all(feature = "process-runtime", not(feature = "heap-tables-refused")))]
+    #[test]
+    fn the_last_holder_of_a_dictionary_gives_back_its_block() {
+        // Of three entries: the list, their rows, and the block with its two counts.
+        let whole = LIST.len()
+            + 3 * (size_of::<Entry>() + size_of::<u16>())
+            + size_of::<(usize, usize, KeyIds)>();
+        let member = format!("{{ dictionary: {LIST} }}");
+        // Another test's reader may hold the dictionary for a moment, and lets go of it then.
+        let given_back = (0..1024).any(|_| {
+            let read = lexed(&member, 16).and_then(|read| read.ids);
+            read.is_some()
+                && crate::test_heap::weighed(|| drop(read)).1
+                    == crate::test_heap::Weight {
+                        given_back: whole,
+                        ..Default::default()
+                    }
+        });
+        assert!(given_back);
     }
 
     /// The member nests no deeper than the reader is let go: an entry is its third level, so a
