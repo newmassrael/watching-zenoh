@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-RX3-1: the read hands its seat to the body that turns the rows by its last call, so read_direct keeps no frame under the turn and the callbacks. ST-RX3-2: whether a link ended and whether it was asked to end are two bits of the row's word of debts; the two flags beside it are deleted. The walk of a face reads that word once before its input and once after it, and serves what a row owes out of the quiet path behind one test. ST-RX3-3: a step with nothing owed asks one word a row, and the session is read only where a mark says so. ST-RX3-6: the session answers a link about the unit it was lent by the return of the call, passed, read on or keep, and the three asks a link of one peer had for it are deleted. ST-RX3-9: the arms no received message takes lie behind the bodies of the turn, and a unit's call asks for the open state of its link before any other. These are steps of the structural replacement ST-RX3, which stays open: ST-RX3-4, -5, -7, -8 and -10 are to be made.
+'''
+changes = '''
+- wz-capi-coop engine/direct.rs: read_direct, read_unmarked and turn_marked each end in one stand-up; walk serves debts through serve_debts and debts_left; row_step looks unwaited only at a row it did not walk
+- wz-capi-coop engine/owed.rs: the bits ENDED and ASKED of a row's debts; EndFlags is deleted
+- wz-session-core: a request from outside rearms the due word, which holds while the request stands; LinkStep::of answers the open state before its table
+- wz-runtime-coop: OnUnit::call returns an AfterUnit; keep, read_on and keeps_input of SessionDatagramLink are deleted; a datagram lent where its socket queued it is never said to be left
+- the cold arms of wz-runtime-coop stream_link.rs and faces.rs, wz-capi-coop engine/direct.rs, wz-session-core drive.rs and app_transport.rs, wz-capi-pico app_transport.rs
+- docs/size/steps/turn-work.md, deploy/size-steps rows ST-RX3, ST-RX3-1, -2, -3, -6 and -9
+- wz-runtime-coop stream_link.rs: a link says in its own words where its buffer stands while it lends a batch, so the frame under the callbacks holds neither place
+- main e898d61c586 merged in: a batch is left by leave_lent and kept by the call's answer; then the two landings that give a link one right to read and wait for a closed link's peer, whose read_out_turn and let_go_lent stand beside leave_lent
+'''
+verification = '''
+- at cef7f9f5385, passed: 246 tests of wz-runtime-coop with --all-features, 54 of wz-capi-coop in a one-thread form and 320 in the wide form with interest-answer, 66 of wz-session-core with --all-features, 14 of wz-capi-pico; each a run filtered to the modules touched
+- at cef7f9f5385, clippy exit 0: wz-runtime-coop with --all-features and with fragment-pacing,session-slot alone; wz-capi-coop default, with --all-features and with app-transport,group,std alone; wz-session-core with --all-features
+- at 815f977671a, which adds documents alone, the static gates exit 0
+- images at cef7f9f5385 against main e898d61c586: nostd +160, api -372, pdef -420, RAM +0 in the three
+- images at 1b8fb0a3319 against the same main: nostd +80, pdef -388, RAM +0; read off them, no stack painted, the frame of StreamFlow::receive is main's, 552 B in nostd and 504 in pdef
+- at 2a23b8cea88, both landings and main 4eaeb3c1b3b merged in, passed: 249 tests of wz-runtime-coop with --all-features and 92 of wz-capi-coop in the wide form; clippy exit 0 of wz-runtime-coop with --all-features and of wz-capi-coop, default and --all-features; the static gates exit 0
+- not measured after that merge: any image
+- not run: clippy of wz-capi-pico at this tip, the full suites, the cross builds, the ship image
+- not measured: the instructions, the cache misses and the stack of a received message at this tip
+'''
+carry = '''
+- nostd owes 80 B to ST-RX3-5, measured before the last three merges. A unit's call is to run at most 212 instructions for one received put with threads. ST-RX3-10 joins the marked turn to the pump.
+'''
