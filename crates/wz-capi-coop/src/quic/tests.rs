@@ -117,6 +117,53 @@ fn a_configs_material_makes_the_quic_dial_and_listener_that_meet() {
     assert!(reaches(&stranger, &both).is_err());
 }
 
+/// A `quic/` dial's socket and a listener's are placed as their endpoints state, read back from the
+/// kernel: the listener's on the device it names, the dial's at the address it binds by, each with
+/// its mark. A dial and a listener whose endpoint names a device and an address both open nothing.
+/// Turned red by a host that binds a QUIC socket without its endpoint's place.
+#[cfg(all(feature = "link-socket-place", target_os = "linux"))]
+#[test]
+fn a_quic_links_sockets_are_placed_as_their_endpoints_state() {
+    use wz_host_test_support::socket_place::{of, Place};
+    use wz_runtime_coop::session_drive::WaitOn;
+
+    let held = |on: Option<WaitOn>| -> Place {
+        let Some(WaitOn::Socket(fd)) = on else {
+            panic!("a socket names itself, not {on:?}");
+        };
+        of(fd.try_into().expect("a descriptor's number"))
+    };
+    let ours = pem();
+    let host = host(&config(Some(&ours), Some(&ours)));
+    let carriage = QuicStreams::DEFAULT;
+    let listening = host
+        .listen(
+            LOOPBACK,
+            carriage.into(),
+            "quic/127.0.0.1:0#iface=lo;dscp=0x28",
+        )
+        .expect("a placed listener");
+    let to = listening.local();
+    let placed = held(listening.input_wait());
+    assert_eq!((placed.device.as_str(), placed.class), ("lo", 0x28));
+    let dial = |config: &str| {
+        let endpoint = std::format!("quic/{to}#{config}");
+        host.dial(to, carriage.into(), DialPeer::of(&endpoint))
+    };
+    let near = dial("bind=127.0.0.2:0;dscp=0x50").expect("a dial from an address of its own");
+    let placed = held(near.input_wait());
+    assert_eq!((placed.device.as_str(), placed.class), ("", 0x50));
+    assert_eq!(*placed.local.ip(), Ipv4Addr::new(127, 0, 0, 2));
+
+    let both = "iface=lo;bind=127.0.0.2:0";
+    assert!(matches!(dial(both), Err(LinkOpenError::Unsupported)));
+    let endpoint = std::format!("quic/127.0.0.1:0#{both}");
+    assert!(matches!(
+        host.listen(LOOPBACK, carriage.into(), &endpoint),
+        Err(LinkOpenError::Unsupported)
+    ));
+}
+
 /// A dial's roots that hold no certificate are the public authorities alone, unless the config
 /// refuses such roots (`refuse_empty_roots`, the `tls-empty-roots-refused` policy): the TLS is
 /// made, and its dial does not reach a listener whose chain no public authority vouches for, where

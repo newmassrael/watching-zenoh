@@ -179,6 +179,70 @@ fn a_device_dial_binds_its_socket_to_the_device_by_name() {
     );
 }
 
+/// The socket of a datagram link is placed as its endpoint states, read back from the kernel: a
+/// dial's bound to the address it binds by and a port's to the one listened on, each marked, and
+/// a connection protocol's socket on the device it names besides, with the mark of its family's own
+/// option. An endpoint that states none (the CONTROL) is marked with nothing. What no socket can be
+/// placed at is refused. Turned red by a dial that binds where one that names none does, a mark left
+/// out (`mark_socket`), or `placed_socket` binding no device.
+#[cfg(all(feature = "link-socket-place", target_os = "linux"))]
+#[test]
+fn a_datagram_socket_is_placed_as_its_endpoint_states() {
+    use wz_host_test_support::socket_place::of;
+    use wz_runtime_coop::socket_place::SocketPlace;
+    use wz_runtime_coop::udp_link::{listen_socket, placed_socket};
+
+    let by = UdpInterfaceBind::Address;
+    let port = listen_socket::<host::UdpSocket>(&(), LOOPBACK, "udp/127.0.0.1:0#dscp=0x28", by)
+        .expect("a marked port");
+    let held = of(raw(port.input_wait()));
+    assert_eq!(
+        (held.class, SocketAddr::V4(held.local)),
+        (0x28, port.local())
+    );
+    let peer = port.local();
+    let node = IpAddr::from([127, 0, 0, 1]);
+    let dial = |config: &str| {
+        dial_socket::<host::UdpSocket>(&(), node, peer, &format!("udp/{peer}{config}"), by)
+    };
+    let near = dial("#bind=127.0.0.2:0;dscp=0x50").expect("a dial from an address of its own");
+    let held = of(raw(near.input_wait()));
+    assert_eq!(
+        (held.class, *held.local.ip()),
+        (0x50, Ipv4Addr::new(127, 0, 0, 2))
+    );
+    let plain = of(raw(dial("").expect("CONTROL").input_wait()));
+    assert_eq!(
+        (plain.class, *plain.local.ip()),
+        (0, Ipv4Addr::LOCALHOST),
+        "CONTROL"
+    );
+    for refused in ["#iface=lo;bind=127.0.0.2:0", "#bind=[::1]:0"] {
+        assert_eq!(
+            dial(refused).err(),
+            Some(LinkOpenError::Unsupported),
+            "{refused}"
+        );
+    }
+
+    // A connection protocol's socket, on either family.
+    let listened = |at, endpoint: &'static str| {
+        let place = SocketPlace::listened(endpoint, <host::UdpSocket as DatagramSocket>::resolve);
+        placed_socket::<host::UdpSocket>(&(), at, &place.expect("a place"))
+    };
+    let socket = listened(LOOPBACK, "quic/127.0.0.1:0#iface=lo;dscp=0x28").expect("placed");
+    let held = of(raw(socket.input_wait()));
+    assert_eq!((held.device.as_str(), held.class), ("lo", 0x28));
+    let socket = listened(LOOPBACK_V6, "quic/[::1]:0#dscp=0x28").expect("placed");
+    let class = option(
+        raw(socket.input_wait()),
+        sys::IPPROTO_IPV6,
+        sys::IPV6_TCLASS,
+    );
+    assert_eq!(class, 0x28, "the IPv6 option");
+    assert!(listened(LOOPBACK, "quic/127.0.0.1:0#iface=wz-no-such-if0").is_err());
+}
+
 /// A dialled socket is connected to its peer: it is handed the peer's datagram and not a
 /// stranger's, which the kernel drops. A port unreachable the peer's host answers once the
 /// peer takes no more is no failure: the receive that meets it reads nothing, and the send that

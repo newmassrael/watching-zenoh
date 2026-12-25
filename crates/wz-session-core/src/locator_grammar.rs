@@ -1766,6 +1766,25 @@ mod tests {
     };
     use crate::text_out::FixedText;
 
+    /// The keys of a socket's place are read where the build's links place their sockets
+    /// (`link-socket-place`), or where it has a group's link, whose keys two of them are; any other
+    /// build reads them as keys no link knows, which ends zenoh-pico's reading. Turned red by a row
+    /// left out of a build that places sockets, or read by one that has no use for it.
+    #[test]
+    fn a_sockets_place_is_read_where_the_build_places_sockets() {
+        use super::{read_link_config, LinkKey, PairRule, GROUP_KEYS, SOCKET_PLACE_KEYS};
+        let built = cfg!(feature = "link-socket-place") || GROUP_KEYS;
+        for (key, text) in [
+            (LinkKey::Bind, "bind=10.0.0.9:0;tout=5"),
+            (LinkKey::Dscp, "dscp=0x28;tout=5"),
+        ] {
+            let keys = SOCKET_PLACE_KEYS.with(LinkKey::Tout);
+            let read = read_link_config(text, keys, PairRule::PICO);
+            assert_eq!(read.words.get(key).is_some(), built, "{text}");
+            assert_eq!(read.words.get(LinkKey::Tout), built.then_some("5"));
+        }
+    }
+
     /// A link of a pre-shared key reads `psk`, `psk_identity` and `transport` beside its material
     /// where the build has one (`carries-tls-psk-at-link`), so zenoh-pico's rule reads past them to
     /// the key after; a build without one reads `psk` as a key no link knows, which ends that
