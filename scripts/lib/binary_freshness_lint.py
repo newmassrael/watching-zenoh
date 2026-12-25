@@ -108,6 +108,7 @@ else. An empty population is a hard FAIL here, not a green run.
 """
 from __future__ import annotations
 
+import functools
 import re
 import sys
 import tempfile
@@ -117,7 +118,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crossimpl_corpus as corpus  # noqa: E402
 import test_sources  # noqa: E402
-from held_counts import NO_BASE, Counts, tallied  # noqa: E402
+from tree_counts import NO_BASE, Counts, Keep, anew, merged, tallied  # noqa: E402
 
 # The binary whose staleness has actually cost a wrong diagnosis. The other wz
 # e2e binaries (`wz-e2e-*`) have the same hole and are deliberately NOT counted
@@ -296,24 +297,35 @@ def classify(idents: frozenset[str], demo_routes: frozenset[str],
     return "subject"
 
 
-def triage(tests_dir: Path | None = None, harness: str | None = None) -> Triage:
-    """The fixtures under `tests_dir`, over the harness whose text is `harness`: the checkout's by default."""
-    lib = corpus.strip_code(corpus.LIB_RS.read_text() if harness is None else harness)
-    by_helper, pkgs_by_helper = corpus.helper_classes(lib)
-    helper_reach = corpus.helper_idents(lib)
-    resolvers = demo_resolvers(corpus._helper_chunks(lib), helper_reach, lib)
-    demo_routes = frozenset(
-        resolvers
-        | {h for h, p in pkgs_by_helper.items() if WATCHED_BINARY in p}
-    )
-    spawning_helpers = frozenset(
-        h for h, idents in helper_reach.items() if SPAWN_CALL in idents
-    )
+class Routes:
+    """What the fixtures reach the demo through: the helpers of the harness whose text is `harness`."""
 
+    def __init__(self, harness: str) -> None:
+        lib = corpus.strip_code(harness)
+        self.by_helper, self.pkgs_by_helper = corpus.helper_classes(lib)
+        helper_reach = corpus.helper_idents(lib)
+        self.resolvers = demo_resolvers(corpus._helper_chunks(lib), helper_reach, lib)
+        self.demo_routes = frozenset(
+            self.resolvers
+            | {h for h, p in self.pkgs_by_helper.items() if WATCHED_BINARY in p}
+        )
+        self.spawning_helpers = frozenset(
+            h for h, idents in helper_reach.items() if SPAWN_CALL in idents
+        )
+
+
+def triage(tests_dir: Path | None = None) -> Triage:
+    """The fixtures under `tests_dir`, the checkout's by default, over the checkout's harness."""
+    return triaged(test_sources.files(tests_dir if tests_dir is not None else corpus.TESTS_DIR),
+                   Routes(corpus.LIB_RS.read_text()))
+
+
+def triaged(paths: list[Path], routes: Routes) -> Triage:
+    """The fixtures of the test sources `paths`, each read from its own file and `routes` alone."""
+    resolvers, demo_routes, spawning_helpers = routes.resolvers, routes.demo_routes, routes.spawning_helpers
     out = Triage()
-    root = tests_dir if tests_dir is not None else corpus.TESTS_DIR
-    for path in test_sources.files(root):
-        cf = corpus.scan_file(path, by_helper, pkgs_by_helper)
+    for path in paths:
+        cf = corpus.scan_file(path, routes.by_helper, routes.pkgs_by_helper)
         code = corpus.strip_code(path.read_text())
         if WATCHED_BINARY not in cf.binaries and not (
             set(re.findall(r"[A-Za-z0-9_]+", code)) & resolvers
@@ -376,8 +388,9 @@ def retired_file_count(tests_dir: Path | None = None) -> tuple[int, int]:
     return len(files), len(missing)
 
 
-def counted(tree) -> Counts:
-    """What a landing of `tree` (`git_tree.py`) is held to: the fixtures of each count, by name."""
+def counted(tree, keep: Keep = anew) -> Counts:
+    """What a landing of `tree` (`git_tree.py`) is held to: the fixtures of each count, by name. A test
+    source is a part of its own (`tree_counts.py`)."""
     harness = tree.text(HARNESS)
     if harness is None:
         raise ValueError(f"{HARNESS} is not in the tree")
@@ -387,10 +400,19 @@ def counted(tree) -> Counts:
                 into = Path(tmp, path)
                 into.parent.mkdir(parents=True, exist_ok=True)
                 into.write_bytes(tree.read(path) or b"")
-        found = triage(Path(tmp, TESTS), harness)
-    if found.total == 0:
+        routes = functools.cache(lambda: Routes(harness))
+
+        def of(rel: str) -> Counts:
+            # Asked of the tree, so what this part reads is said where it is kept.
+            source = Path(tmp, rel)
+            source.write_text(tree.text(rel) or "", encoding="utf-8")
+            return triaged([source], routes()).counts()
+
+        sources = [path.relative_to(tmp).as_posix() for path in test_sources.files(Path(tmp, TESTS))]
+        counts = merged(keep(tree, rel, (HARNESS, rel), functools.partial(of, rel)) for rel in sources)
+    if not any(counts[name][0] for name in (SUBJECT_CARRIED, PROBE_ROUTE, REFUSAL_ONLY) if name in counts):
         raise ValueError(f"no fixture reaches {WATCHED_BINARY}")
-    return found.counts()
+    return counts
 
 
 def check() -> int:

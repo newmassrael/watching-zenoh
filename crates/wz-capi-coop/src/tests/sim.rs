@@ -93,7 +93,6 @@ use wz_capi_port::WireKey;
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
 pub(super) use wz_host_test_support::seeds::each_seed;
 use wz_host_test_support::seeds::{run_seeds, splitmix};
-#[cfg(feature = "group")]
 use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
@@ -462,6 +461,16 @@ struct NetState {
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
+    /// The hosts whose sockets refuse their next datagram, each with what the refusal says of it
+    /// (`Sim::refuse_next_datagram_of`).
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen"
+    ))]
+    refused: BTreeMap<IpAddr, DatagramLoss>,
     /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
     /// its first byte, the header of the transport message it begins with.
     #[cfg(feature = "fragment-pacing")]
@@ -2569,9 +2578,18 @@ pub(super) struct AddressHeld;
 pub(super) enum SocketRefused {
     /// The address it was to bind is not to be had.
     Address(AddressHeld),
-    /// It has no room for the datagram now, of which nothing was sent.
-    #[cfg(feature = "group")]
-    NoRoom,
+    /// It sent nothing of the datagram and sends the next.
+    #[cfg(any(
+        feature = "group",
+        all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "udp-listen"
+        )
+    ))]
+    Datagram(DatagramLoss),
 }
 
 impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
@@ -2653,7 +2671,17 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), SocketRefused> {
         #[cfg(feature = "group")]
         if !self.takes_for_group() {
-            return Err(SocketRefused::NoRoom);
+            return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
+        }
+        #[cfg(all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "udp-listen"
+        ))]
+        if let Some(loss) = self.net.state().refused.remove(&self.local.ip()) {
+            return Err(SocketRefused::Datagram(loss));
         }
         self.net.deliver(self.local, to, bytes);
         Ok(())
@@ -2666,9 +2694,33 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         false
     }
 
-    #[cfg(feature = "group")]
+    fn lost_cause_of(_: &SocketRefused) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
     fn lost_datagram(error: &SocketRefused) -> Option<DatagramLoss> {
-        (*error == SocketRefused::NoRoom).then_some(DatagramLoss::NoRoom)
+        match error {
+            SocketRefused::Address(AddressHeld) => None,
+            #[cfg(any(
+                feature = "group",
+                all(
+                    feature = "push",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "threads",
+                    feature = "udp-listen"
+                )
+            ))]
+            SocketRefused::Datagram(loss) => Some(*loss),
+        }
+    }
+
+    fn local_toward(&self, _: SocketAddr) -> SocketAddr {
+        self.local
+    }
+
+    fn interfaces_of(&self, _: IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 
     // Room its group has not is a wait that spends its whole bound and finds none, after what the
@@ -4781,6 +4833,32 @@ impl Sim {
     #[cfg(wz_owes_answers)]
     pub(super) fn give_datagram_room(&self, peer: SocketAddr) {
         self.net.state().withheld_datagrams.remove(&peer);
+    }
+
+    /// The next datagram a socket of `host` sends is refused as `loss` says, as a host's stack
+    /// refuses one it has no buffer for (`EAGAIN`, `ENOBUFS`) or one too long (`EMSGSIZE`).
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen"
+    ))]
+    pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, loss: DatagramLoss) {
+        self.net.state().refused.insert(host, loss);
+    }
+
+    /// Whether a refusal [`Self::refuse_next_datagram_of`] set for `host` still waits for its
+    /// datagram.
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen"
+    ))]
+    pub(super) fn owes_a_refusal(&self, host: IpAddr) -> bool {
+        self.net.state().refused.contains_key(&host)
     }
 
     /// For `us` of the world's clock from now no socket that sends to `group` has room for a

@@ -59,8 +59,6 @@
 "wz-capi-coop tests::group::a_group_its_close_could_not_leave_goes_with_the_engine" = "listed: asks app-transport, connectivity, group, listen, std, threads"
 "wz-capi-coop tests::group::a_lend_only_build_refuses_a_member_of_a_compressing_group" = "listed: asks app-transport, group, std, threads, transport-compression, tx-lend-only"
 "wz-capi-coop tests::group::asked::a_get_cancelled_between_its_links_and_its_groups_asks_no_group" = "listed: asks app-transport, group, local-queryable, query, queryable, std, threads"
-"wz-capi-coop tests::history_gate::a_put_to_a_node_behind_a_closed_gate_reaches_none_until_it_opens" = "listed: asks link-history-gate, listen, publish-target, std"
-"wz-capi-coop tests::history_gate::a_set_with_a_node_behind_a_closed_gate_is_sent_to_none_until_it_opens" = "listed: asks link-history-gate, listen, publish-targets, std"
 "wz-capi-coop tests::host_group::a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member" = "listed: asks group-host, query, queryable, std, threads"
 "wz-capi-coop tests::host_group::a_peer_counts_the_group_it_joined_in_its_registry" = "listed: asks admin-space, group-host, listen, std, transport-stats"
 "wz-capi-coop tests::host_group::a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given" = "listed: asks group-host, host-locators, std"
