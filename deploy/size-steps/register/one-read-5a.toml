@@ -1,0 +1,18 @@
+title = "one read, step 5a: the rows of a read are turned in the pump's one loop, and a session of one face has one read"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-turn2-1225"
+change = "Ibfcfcd6e6c4246ade64bf5c9e4d83cff7ee7921e"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+after = ["one-read-4a"]
+# A step of the replacement one-read, judged where that is complete (note 6.1).
+# Images MEASURED at f6e806d062c over main bcbaf7bc17c: nostd -16, pdef +112, api +160, ship -132, RAM 0 in each.
+# What grew, and what it stands for: Session::row_step +98 in pdef and api (ship -7), which says itself when it looked
+# and at what, where Looked told it to its two callers, both deleted; it is the one body left for a row and goes on into
+# the pump's loop at 5c. Session::look +30 in pdef, +78 in api, +54 in ship: the ends of a look its callers mapped, and
+# they stay. settle_groups +10 and group_turn +1: whether the session stands, which FaceStep said. The pump -25 there and
+# -213 in ship. No body this step replaces is left beside its replacement.
+deletes = ["Session::turn_rows", "Session::walk_rows", "Session::wait_due", "FaceStep", "RowStepped", "Looked", "RowsWalked", "wz_one_face_read and the second pump, wait and gather of a session of one face"]

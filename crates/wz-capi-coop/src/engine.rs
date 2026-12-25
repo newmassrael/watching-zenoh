@@ -3664,7 +3664,7 @@ pub(crate) struct Takes {
     /// The next reads that count a reach of the faces as they gather their wait, which changes
     /// nothing: a test stands it for a change of the links a read's own hold makes between the
     /// look the read is bounded by and its wait (`direct`).
-    #[cfg(not(wz_one_face_read))]
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) moves_at_waits: core::sync::atomic::AtomicUsize,
     /// The reads whose wait was a wait on the input of the session's links and ports, which
     /// the step's read follows.
@@ -4130,7 +4130,7 @@ pub(crate) struct Takes {
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
     /// The passes of the read task whose wait found nothing, ended at its time, which end the
-    /// read (`direct`, `Session::turn_rows`, `Session::lead`), as zenoh-pico's read returns at
+    /// read (`direct`, `Session::pump`, `Session::lead`), as zenoh-pico's read returns at
     /// its socket's timeout.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) bound_ends: core::sync::atomic::AtomicUsize,
@@ -4143,8 +4143,8 @@ pub(crate) struct Takes {
     /// The steps of a face's pump that read its link's session for what the row tells of it
     /// (`direct`, `DirectFace::tell_facts`): those after which a mark says it may have moved.
     pub(crate) sessions_read: core::sync::atomic::AtomicUsize,
-    /// The rows a pass of the pump walked to turn (`direct`, `Session::turn_rows`).
-    #[cfg(any(not(wz_one_face_read), feature = "listen", feature = "group"))]
+    /// The rows a pass of the pump walked to turn (`direct`, `Session::pump`).
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) face_passes: core::sync::atomic::AtomicUsize,
     /// The waits on input a read gathered for longer than a look (`direct`, `Session::seat_wait`):
     /// a read that waits for its input rather than looking again at a tick.
@@ -13579,7 +13579,7 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     fn left_us(&mut self, faces_due_us: u64) -> u64;
 
     /// Put the session's own entries of a read's wait in `rows`, after the faces'
-    /// (`Session::seat_wait`, `Session::one_face_wait`): the ports' (held first by the caller
+    /// (`Session::seat_wait`, `Session::one_face_rows`): the ports' (held first by the caller
     /// where the handshakes under way ask it, `FacesAdded::hold_ports_while_handshaking`), each
     /// dial's answer where the stack names it and each group's input but those of a row `lent` to
     /// another read's step, and the scouting socket the session answers on. Answered: the most the
@@ -22271,6 +22271,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .with_holds(|holds| holds.end_turn(generation, rid, kept, keep))
     }
 
+    /// Whether the calling thread is inside a call the session's own stack makes into the program, a
+    /// send over the program's transport among them. What made that call holds the session's lock (a
+    /// put), a face's place (the write of what a link is owed) or the link's transmit half alone (a
+    /// KeepAlive), and an answer's write that takes any of them there waits on itself for good.
+    #[cfg(all(feature = "app-transport", feature = "queryable"))]
+    fn is_in_program_call(&self) -> bool {
+        use wz_runtime_coop::session_drive::LinkWaits;
+        let alone = !cfg!(feature = "threads");
+        self.rooms.waits().calls_program_here(alone)
+    }
+
     /// The end of one turn of an answer on the place its query came by (`Self::answer`): the turn's
     /// hold is let go of (`Self::end_hold`), and a Final this leaves due stays in its row until the
     /// link took it.
@@ -22283,6 +22294,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         replies: bool,
     ) {
         let due = |keep: bool| self.end_hold(generation, rid, release, keep);
+        // A Final this leaves due stays in its query's row, its face marked as owed it. Such a turn
+        // holds no replies, each made there being refused.
+        #[cfg(feature = "app-transport")]
+        if self.is_in_program_call() {
+            debug_assert!(
+                !replies,
+                "a turn made inside the program's own call held its link's replies"
+            );
+            if let (Some(at), Some(_)) = due(true) {
+                self.mark_row_at(at);
+                // No room of the link's says when it is sent, as its link was asked for none: the
+                // next look at the face sends it, so that look is due at once.
+                if let Some(face) = self.direct.get(at) {
+                    self.arm_life(face, 0);
+                }
+            }
+            return;
+        }
         // The Final joins the frame the turn's replies were held in, and the hold the turn raised is
         // let go of after it, so the replies and the Final leave in one send: the operation's own
         // message, written to the query's face. Whether the Final is owed, and the place it goes

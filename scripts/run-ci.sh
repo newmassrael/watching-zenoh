@@ -5870,6 +5870,9 @@ layer_c0_test_discipline() {
     # section 9): its generic identity, its listing reader, its copies and its cells on synthetic
     # input, with the areas of the ledger above.
     _runci_leg size_form_share.selftest -- python3 scripts/lib/size_form_share.py --selftest
+    # The one listing of a library's defined symbols, which the gates below and the footprint lane read:
+    # a v0 name reads the same with a toolchain's suffix as without, on whatever binutils the machine has.
+    _runci_leg symbol_listing.selftest -- python3 scripts/lib/symbol_listing.py --selftest
     # The text of a built library by crate, which a bisection of a profile's library reads at each
     # commit it builds: its crate attribution, its difference and its plan on synthetic input.
     _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
@@ -6635,9 +6638,8 @@ layer_c0_test_discipline() {
 #   * leg_filter_gate -- a leg's test filter (a row of the non-default table, a
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
-#     and only the leg's judge said so, when the leg ran, at night. And the other way: each
-#     test, whatever build has it and ignored or not, is run by a leg, or is a row of
-#     docs/test-legs/owed.toml, which the landing writes. A text read.
+#     and only the leg's judge said so, when the leg ran, at night. How many tests no leg
+#     runs is printed; the night's census lists them. A text read.
 #   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
 #     each form its locks take: each face's send place, the session's send lock, one thread.
 #     Every leg of shared memory named the first form, and three tests that failed under the
@@ -12214,7 +12216,7 @@ layer_c1x_cargo_test_routing_routes() {
 #      stages and refuses its answer is the session core's
 #      (`files::handshake::auth_methods`, Layer C1bnl), and the wz-runtime-tokio
 #      all-targets clippy gate covers the now-active AP-layer wiring
-#      (nonce_from_os_entropy + OpenError::AuthRejected + the drive-loop reject
+#      (OpenError::AuthRejected + the drive-loop reject
 #      arm) that the R3b feature-graph fix made compile (access-extauth-usrpwd
 #      now implies the LOCAL session-extauth).
 #   8. §5.16 pubkey (R4b): the PubKeyMethod (mutual RSA challenge-response, the

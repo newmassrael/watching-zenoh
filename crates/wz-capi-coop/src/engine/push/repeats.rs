@@ -417,11 +417,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut run = PushRun::none(self);
         let mut left = rest;
         // A stretch that ends at the frame's end leaves nothing to ask another of.
-        while !left.is_empty()
-            && self
+        while !left.is_empty() {
+            let before = left.len();
+            if self
                 .hand_stretch(repeats, &mut run, &mut left, (reliable, priority), &stops)
-                .is_some()
-        {}
+                .is_none()
+            {
+                break;
+            }
+            // One that handed and left the read where it was would hand the same Pushes for ever.
+            debug_assert!(left.len() < before, "a stretch handed and moved nothing");
+        }
         rest.len().saturating_sub(left.len())
     }
 

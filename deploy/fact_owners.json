@@ -805,9 +805,7 @@
       "fact": "endpoints",
       "to": "docs/c-abi-engine-and-memory.md P5",
       "sites": [
-        "FaceEntry.groups",
         "Inner.group_locators",
-        "Inner.groups",
         "Inner.listen_locators"
       ]
     },
@@ -1094,6 +1092,8 @@
     "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
     "wz-capi-coop::engine::router_role::RouterRole.advertised",
     "wz-capi-coop::region::StateRegion.keys",
+    "wz-capi-core::faces::FaceEntry.groups",
+    "wz-capi-core::faces::Inner.groups",
     "wz-capi-core::faces::NamedRows.rows",
     "wz-capi-pico::connectivity::Connectivity.kept",
     "wz-capi-pico::connectivity::Table.rows",

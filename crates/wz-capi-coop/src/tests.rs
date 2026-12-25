@@ -2767,7 +2767,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             };
             store.retain(
                 body,
-                numbered.then_some(&source),
+                numbered.then_some(source.view()),
                 &TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
             );
         }

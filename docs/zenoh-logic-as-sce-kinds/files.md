@@ -576,8 +576,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/faces/tx_expiry_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/fan_undo.rs` | S7 | |
 | `crates/wz-capi-core/src/gossip.rs` | S7 | |
-| `crates/wz-capi-core/src/group.rs` | S7 | |
-| `crates/wz-capi-core/src/group/node.rs` | S7 | |
 | `crates/wz-capi-core/src/handoff.rs` | S7 | |
 | `crates/wz-capi-core/src/held_job.rs` | S7 | |
 | `crates/wz-capi-core/src/lib.rs` | S7 | |
@@ -587,7 +585,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/node_policy.rs` | S7 | |
 | `crates/wz-capi-core/src/open_plan.rs` | S7 | |
 | `crates/wz-capi-core/src/pending_gets.rs` | S7 | |
-| `crates/wz-capi-core/src/scouting.rs` | S7 | |
 | `crates/wz-capi-core/src/scouting_node.rs` | S7 | |
 | `crates/wz-capi-core/src/scouting_responder.rs` | S7 | |
 | `crates/wz-capi-core/src/session_defaults.rs` | S7 | |
@@ -1306,7 +1303,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/session/liveliness.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/matching_listener.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/mod.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/session/offload.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/probe_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/session/publish_common.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/publisher.rs` | S4 | |
