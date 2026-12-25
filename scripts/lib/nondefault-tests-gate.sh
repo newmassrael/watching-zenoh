@@ -227,8 +227,8 @@ a test that starts the TLS library's memory once for its process, run by lane C1
     # `--ignored` (`pico-session-groups`).
     "wz-capi-pico|files::session_groups_sockets::a_session_in_two_groups_hears_each_and_the_groups_stay_apart|\
 a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
-    # The C ABI's node beside a REAL zenohd (`tests/it/files/router_node_zenohd_interop.rs`, a
-    # module of the merged target `it`, named by its path there; needs `router-node`; the last
+    # The C ABI's node beside a REAL zenohd (`tests/system/files/router_node_zenohd_interop.rs`, a
+    # module of the target `wz_capi_c_system`, named by its path there; needs `router-node`; the last
     # three also need `advanced` and `group`): `#[ignore]` because it
     # spawns `target/zenohd/zenohd`, which only Layer Z provisions, so a leg of this table, which
     # never passes `--ignored`, would run none of them. Layer Z runs the six with `--ignored`,

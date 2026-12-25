@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of a C ABI session beside a stock zenohd run in the crate's system layer and wait for events alone: none judges by a time, picks a port read as free or repeats an act until it shows. A stock program is read once it has ended, or by what reaches a session, never by a line it prints while it runs.
+
+The unit tests of the drive and of the pico scout no longer read the host's clock or race the host's threads. A dial runs against a scripted far end on a paused clock, the gate between a stop and the tasks it waits for is searched over every order of the threads, and a scout runs in a group of the test's own.
+
+That search needed the gate itself to wait on its condvar alone. A stop looked again every 50 ms, which hid whether a wake could be lost; every start and close now wakes the stops, and the look is gone.
+'''
+changes = '''
+- wz-capi-c tests/system: redial_zenohd_interop, router_node_zenohd_interop and router_node_zenoh_ext_group_interop moved from tests/it, over shared place, node, group and stock helpers
+- wz-capi-core src/drive.rs: the read gate takes its lock, condvar and words from wz-host-sync; a stop no longer looks again on a timer; a start and a close wake the stops that wait
+- wz-capi-core src/drive.rs: the thread of a face that steps itself waits on a wz-host-sync parker its waker holds, no longer on the std thread's token
+- wz-capi-core src/drive.rs tests: a stop against a face its own thread steps is searched in every order; no test takes a std lock or channel; dials against a scripted far end, the gate's orders searched by a model, two new tests of a start or a close as a task parks and as a stop waits; no port read as free
+- wz-capi-pico src/scout.rs: three tests over the host's sockets gone, their facts held in src/scout_world.rs and by a_scout_lent_a_byte_less_than_the_answered_size_is_refused
+- scripts/run-ci.sh, scripts/lib/nondefault-tests-gate.sh, scripts/lib/nondefault_test_legs.toml, deploy/test-sets/removed.toml, docs/config-key-effect-witnesses.tsv: the places and words that follow the moves
+'''
+verification = '''
+- wz-capi-core --lib drive:: with router-node,node-scouting,local-queryable: 74 passed; the same tests with declarations-synced-event,link-facts,raweth-transport,serial-drive-own-thread: exit 0
+- wz-capi-c wz_capi_c_system router_node_zenoh with router-node,advanced,group against the pinned zenohd: 11 passed; wz-capi-pico --lib scout with scout-storage,time-base: 37 passed
+- mutations, each seen red: a start that wakes no stop, a stop that returns at the first task parked, an open that wakes no nested task, a park without its second look, a nested task given a slot, a stop asked on the drive's own thread not refused, each handshake answer told as another, a zid not expected, a get's end not run by a close, groups told apart inverted; a scout refused beside another, a size door that answers too much, a scout that keeps its closure
+- clippy, all targets and warnings denied, exit 0: wz-capi-c by default and with router-node,advanced,group; wz-capi-pico by default and with scout-storage,time-base; wz-capi-core by default, with router-node,node-scouting,local-queryable,resource-snapshot, and with only local-queryable,local-subscriber
+- the host test rule over the repository: 1 passed; the static gates and the ported gates a lane may run: exit 0
+- after main was merged: wz-capi-core --lib drive:: with router-node,node-scouting,local-queryable: 74 passed; zenoh --lib api::session::tests::, whose sessions give each face a thread: 159 passed; clippy of wz-capi-core by default and with router-node,node-scouting,local-queryable: exit 0; the host test rule: 1 passed
+- mutations of the stepping face's hold, each seen red: no second look at the gate, a hold that returns while the task is stopped, a park the stop is not told of
+- not run: the other forms the change reaches, the whole suites; no size, since neither crate is in a judged image
+'''
+carry = '''
+- the census of the three C ABI crates still names 76 test modules that touch the host's clock, sockets, threads or processes; they are to be split into those that only name such a thing, those to move into the simulated world and those whose subject is the host.
+'''
