@@ -392,7 +392,7 @@ fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace()
                             .reply_query(
                                 row,
                                 key,
-                                &AnswerParts::keyed(key, b"one").into(),
+                                &(&AnswerParts::keyed(key, b"one")).into(),
                                 wz_session_core::query_sink::ReplyFrom::default(),
                             )
                             .expect("a reply on the query's own key");

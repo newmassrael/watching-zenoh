@@ -6625,6 +6625,105 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7592": {
+      "decision_summary": "- The three steps that made a message's source one thing for the receive had left the api image 816 bytes and the ship image 452 bytes larger, because each place that held, copied or wrote a source still took it apart and put it together again. A source is now the bytes the wire says it by, everywhere: a holder copies one run and a writer lays it, and its two numbers are read by one walk when somebody asks. The step gives back 784 of the 816 and more than the 452, and the nostd and pdef images end smaller than before the first step.",
+      "changes_bullets": [
+        "wz-session-core: SourceInfo and SourceRef are a wire body; one body writes it (laid) and one walk reads it (said); a query's answer is lent to the engine",
+        "wz-ext-pubsub, wz-capi-pico: a record of a cache, a kept sample and a kept query copy the run behind one length",
+        "gone: sample::read_source_info, the sequence number Layout::identity wrote, a source's three words in a record, the copies of its parts in QueryMarshal::write_at and SampleParts::write_kept, the filters for an empty zid",
+        "wz-capi-pico: one test more, a_reply_states_the_source_of_its_options"
+      ],
+      "verification_bullets": [
+        "images on the landed merge against main, RAM 0 in each: nostd -208, pdef -1064, api -784, ship -644; added to what the three steps before cost, each read on its own base: nostd -320, pdef -1064, api +32, ship -192",
+        "the same on the branch before it took that main: nostd -208, pdef -984, api -848, ship -668",
+        "by name, ran and passed: wz-session-core source 104 and repeated_push 24, wz-ext-pubsub advanced 280, wz-capi-pico query 28 and pubsub 78, wz-capi-coop advanced 15",
+        "six mutants turned red: a zid's length laid as it is, a source of the whole run, a zid that ends in a zero taken, a number past a u32 cut, a record's number read as its entity, an answer without its source",
+        "clippy with warnings denied: the nine crates touched, core, ext-pubsub, coop and pico in two forms each",
+        "the static gates and the landing preflight pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Of the 57 and 62 instructions the second step added to read_body, 32 are two tests where one was; the other 25 and 30 are not explained, and a receive's instructions were not counted on this step.",
+        "A source's two numbers are read by vle::read_vle_u64, which cost the api image 64 to 80 bytes over a cursor of their own; to be won back when that function is next changed."
+      ]
+    },
+    "Round 7593": {
+      "decision_summary": "The conformance suite judges a member of a multicast group. The lower tester has a multicast group link beside its stream link: a batch is a datagram without a length, its own datagrams are not heard, and a directive that splits a write is refused, because a datagram has no second part. Two PIXIT items place the group, X-GROUP-LOCATOR for both ends and X-LT-GROUP-INTERFACE for the lower tester's own interface. TP-JOIN-1 reads the Join a member sends when it opens: its resolutions, batch size, lease and next sequence numbers. TP-JOIN-2 sends a Join of another batch size with a Push, then a Join of the member's own parameters with another Push, and the first sample must be the second one's, so no time has to pass to see that the first gave none. All six libraries pass both cases.",
+      "changes_bullets": [
+        "crates/wz-conformance-lt: group_link.rs joins the group and carries one batch per datagram; the adapter, the tap, the PIXIT and the faults know its end",
+        "crates/wz-conformance-run: a case of CF-MC-GROUP is prepared and run, where it was refused as a link the lower tester does not make",
+        "conformance/suite: two PIXIT items, the port type group_port, three templates, the cases TP-JOIN-1 and TP-JOIN-2 and four records",
+        "conformance/suite/purposes/transport.toml: TP-JOIN-2 states the second Join and Push that end the wait for the first",
+        "docs/conformance-suite.md and docs/design/conformance-adapter-control.md: the two items and the group link"
+      ],
+      "verification_bullets": [
+        "wz-conformance-lt: 43 unit tests by name and 16 system tests (groups, links, cancel) pass",
+        "wz-conformance-run: 63 unit tests (interpreted, catalog) and the 4 record tests pass; wz-conformance-suite: 94 unit tests pass",
+        "conformance_cases_netns above zenoh, zenoh-c, zenoh-pico, wz-zenoh, wz-zenoh-c and wz-pico: each verdict is the stated one, TP-JOIN-1 and TP-JOIN-2 pass on all six",
+        "clippy of wz-conformance-lt, wz-conformance-run, wz-conformance-suite and wz-integration-tests with all targets and -D warnings is clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-KA-1 and TP-LEASE-1 wait for the runtime of the next SCE pin",
+        "TP-JOIN-2 has no verdict when the network loses the second Push, because a group may lose a datagram"
+      ]
+    },
+    "Round 7594": {
+      "decision_summary": "The tokio engine's own tests are paired up to its resource snapshot, and a refused plugin write leaves the section as it was",
+      "changes_bullets": [
+        "The tests of wz-runtime-tokio are read for their twins before the crate is deleted (docs/design/tokio-engine-exit.md, runtime-twins), second part of the first half: 122 tests of the 16 modules from link_tx_pool to resource_snapshot_host. 48 have a twin that holds the same promise, 23 are answered by the seventeen tests written here, 35 read a mechanism of the engine that goes with it, 1 waits for the demo's peer modes, 15 wait for the owner's word.",
+        "Defect fixed in zenoh-config: a write below a plugin the plugins section lacked, refused by the validator or by the merge, left that plugin in the section as null, as upstream's insert does. The plugin is entered once the write is accepted.",
+        "Seventeen tests are new. Thirteen hold what the links of one session settle: which link a send leaves by, the band and the class the handshake settled, a batch's frames each on its own link, a frame open in a lent slot when its link changes or leaves, and a deleted transport told once to each other link. Two hold the writes and removals of a plugin's document. One holds that an endpoint a peer lists twice is dialled twice, one that a client that looks its node up passes over a locator it cannot dial.",
+        "No shipped library reads zenoh-config's plugins section: its dependents are wz, zenoh and wz-runtime-tokio, so no size was measured."
+      ],
+      "verification_bullets": [
+        "Each new test passes on the tip, and fails under a defect of its own on two branches that are not to land; five of the thirteen of the joined links were seen red under a second defect as well.",
+        "wz-session-core, the leg of files::handshake, joined_links: 13 passed. wz-capi-coop all features, the new two and the three beside them: 5 passed. zenoh-config plugin: 3 passed.",
+        "clippy -D warnings, all targets: wz-session-core in its default form and in that leg's, wz-capi-coop default, all features and lookup-walk with scout-datagram, zenoh-config default and all features.",
+        "The 48 twins that stood already were paired by reading their bodies and their texts; no defect was put under them in this item."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "15 more tests of the engine hold what the cooperative engine does not do and wait for the owner: the connect list and the plugins section replaced whole at run time (2), the report of a loop that stopped turning (8), and the lifecycle queries' status, grants and open of a node (5).",
+        "The rest of the first half: the modules from router_forward to session/subscriber.rs with the two multicast ones, and tests/it."
+      ]
+    },
+    "Round 7595": {
+      "decision_summary": "Fourteen refusals of the Layer C0 gates on main are repaid. Four were the gates' own readers: an attribute was lost where its item opens its brace on a later line, a move closure of one expression was not seen to hold the socket it names, a querier that asks the router first was read as a lost race, and the witnesses of the scouting axes were looked for in one runtime only. The rest were the tree's: a renamed module, a path that was no literal, a stale row, a leg without --no-fail-fast.",
+      "changes_bullets": [
+        "mcast_egress_callers_gate: an attribute holds until its item's brace opens or the item ends",
+        "released_port_gate: a move closure whose body is one expression holds what it names",
+        "foreign_query_readiness_gate: a querier may ask once where until_queryable was asked earlier in the same function, or by each caller of the function that spawns it",
+        "scouting_socket_axis_census: reads wz-runtime-posix too, and names the witnesses that stand there for bind, dscp and link_requires_iface",
+        "discard_site_lint: two rows name the removals as they are written now; five removals of wz-capture are registered with their reasons",
+        "the build script of the gates says its directory before any way out of it",
+        "the recorded sessions and chains name each capture by a literal where it is declared",
+        "the module of a build that shares no program, and of one that places no socket, has a name of its own, and the leg of the latter asks for it",
+        "wz-e2e-silent-peer drops a log line no test read, and its log dependency",
+        "the error reply's z_get states why it asks once; both upper tester legs of Layer E19 carry --no-fail-fast"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings ended 0: wz-verify, wz-e2e-silent-peer, wz-conformance-suite, wz-integration-tests, wz-runtime-coop (default, and link-socket-place with alloc), wz-capi-pico (default, and the features its shared programs ask)",
+        "tests by name passed: 37 of the five changed gates, 7 of the recorded captures, 5 of the suite's programs, 1 of the placeless socket",
+        "the multicast cases turned red with the carried attribute thrown away",
+        "the static gates and land_preflight --tip end 0",
+        "not run: the --check of the fourteen gates over the tree, the pico error reply test, Layer E19"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "completeness_gate asks for a test record of Layer Z, which a night that passes Z writes; the last night (tree 404df62b5f2) failed nine legs of Z by one build error that 84e42a0962d removed after it",
+        "layer_direction, limit_read, policy_read, script_exercise and totality_debt still refuse main",
+        "an attribute of an item is not ended by a match arm's or a block's end without ; or , on the line"
+      ]
     }
   },
   "inventory_entries": {

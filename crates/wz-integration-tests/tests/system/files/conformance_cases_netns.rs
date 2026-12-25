@@ -19,8 +19,8 @@ use std::time::Duration;
 use socket2::SockRef;
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_conformance_run::{
-    cases, prepare, run, Cancel, Direction, Outcome, Over, Pics, Pixit, Selected, Tap, TappedLink,
-    WallClock,
+    cases, prepare, run, Cancel, Carrier, Direction, Outcome, Over, Pics, Pixit, Selected, Tap,
+    TappedLink, WallClock,
 };
 use wz_conformance_suite::upper::{pics_of, UpperTester, UpperTesterFile};
 use wz_conformance_suite::{CitedAnswers, Suite};
@@ -70,7 +70,8 @@ impl Tap for Holdings {
         let table = std::fs::read_to_string(TABLE)?;
         let mut kept = self.0.lock().expect("the lines kept");
         let (links, lines) = &mut *kept;
-        if !links.contains(link) {
+        // The kernel holds nothing of a datagram for its writer.
+        if link.carrier == Carrier::Tcp && !links.contains(link) {
             links.push(link.clone());
         }
         let (at, count) = (at.as_micros(), octets.len());
@@ -121,6 +122,8 @@ fn environment() -> Pixit {
     let locators = [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
         ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
+        ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
+        ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
     ]
     .map(|(item, locator)| (item.to_owned(), locator.to_owned()));
     let batch = (
@@ -263,6 +266,8 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-FRAG-2 fail pass",
             "TP-FRAG-3 pass pass",
             "TP-FRAG-4 pass pass",
+            "TP-JOIN-1 pass pass",
+            "TP-JOIN-2 pass pass",
             "TP-PUSH-1 pass pass",
             "TP-PUSH-2 pass pass",
             "TP-DECL-1 pass pass",
@@ -318,6 +323,8 @@ fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
             "TP-FRAG-2 pass pass pass pass",
             "TP-FRAG-3 pass pass pass pass",
             "TP-FRAG-4 pass pass pass pass",
+            "TP-JOIN-1 pass pass pass pass",
+            "TP-JOIN-2 pass pass pass pass",
             "TP-PUSH-1 pass pass pass pass",
             "TP-PUSH-2 pass pass pass pass",
             "TP-DECL-1 pass pass pass pass",
