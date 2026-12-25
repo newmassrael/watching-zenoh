@@ -223,6 +223,11 @@ impl Lockset {
     /// The set of a value its caller borrows alone, which no other thread reaches: it starts over as
     /// that of a value no thread has taken yet, since the borrow is what keeps every take of before
     /// apart from those after it.
+    // A link's send half is the one such value, where it keeps no hold of its own.
+    #[cfg(any(
+        all(feature = "session-unicast", not(feature = "keeps-rest")),
+        all(test, feature = "model")
+    ))]
     pub(crate) fn start_over(&mut self) {
         *self = Self::new();
     }
