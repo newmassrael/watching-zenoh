@@ -1272,9 +1272,9 @@ impl DatagramReader {
     }
 
     /// Whether the dispatch of the datagram last lent, `len` bytes long, stopped at its end, where
-    /// its last record is a Query left for the host
+    /// its last record is one left for the host
     /// ([`EventSink::ask_place`](crate::driver_loop::EventSink::ask_place)): the stop is then let
-    /// go of, for a link whose datagram lies unwritten until that Query is handed and need not lend
+    /// go of, for a link whose datagram lies unwritten until that record is handed and need not lend
     /// it again. Never of a batch inflated into a buffer of the reader's own, which the reader keeps
     /// for as long as the stop stands, nor with no allocator.
     #[inline]

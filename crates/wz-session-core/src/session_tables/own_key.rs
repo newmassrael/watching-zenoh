@@ -653,7 +653,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "publish-statements")]
                     node,
                     #[cfg(feature = "alloc")]
-                    plain: (plain && node.is_none() && own.id != 0).then_some(own),
+                    plain: plain && node.is_none() && own.id != 0,
                 };
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.

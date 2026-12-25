@@ -33,7 +33,9 @@ The static gates (Layer C0) are judged whole at every turn of a set of their own
 `gate_turn.py`, so that a gate a landing broke is named within minutes of it. That plan reads no digest and asks no unit what moved.
 
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
-landing runs it: zenoh on the cooperative engine (E19), C0s, and the tests of the static gates with what each reads (C0wv).
+landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the static gates with what each reads (C0wv), the
+programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), and the suite's upper
+testers above every library, zenoh-c among them (C1ut).
 The forms' set (`--plan`) compiles and runs no test, so whether main compiles waits for no leg; the legs' (`--plan-legs`) are
 those of the lanes of `LEG_LANES` and the parts of those of `WAITING_LANES`. Each of the two judges:
 
@@ -139,7 +141,7 @@ SETS = (GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates"}
 #: The lanes a set of their own judges.
-LANES = ("E19", "C0s", "C0wv")
+LANES = ("E19", "C0s", "C0wv", "E", "C1ut")
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
