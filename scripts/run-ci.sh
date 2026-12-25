@@ -14782,9 +14782,6 @@ layer_c1nh_no_heap_after_open() {
     mapfile -t all_st <<<"$all_st_resolved"
     all_mt_resolved="$(_c1nh_arm_build "$all_profile" multi-threaded)" || return 1
     mapfile -t all_mt <<<"$all_mt_resolved"
-    # The Rust test takes the features and the limits of the C program's library of that profile,
-    # on the engine that list leaves to the script that builds it.
-    local -a args=(--no-default-features --features "os-host,${all_mt[0]}")
     local -a test_env=("${all_mt[@]:1}")
     local all_features
     for all_features in "${all_st[0]}" "${all_mt[0]}"; do
@@ -14809,11 +14806,16 @@ layer_c1nh_no_heap_after_open() {
     mkdir -p "${reading%/*}" || return 1
     rm -f "$reading"
     local -x WZ_NO_HEAP_READING="$reading"
+    # The Rust test takes the features and the limits of the C program's library of that profile,
+    # on the engine that list leaves to the script that builds it. The features stand on each call,
+    # not in an array: what reads this script for the tests a call selects cannot tell an array of
+    # cargo's arguments from one of filters.
     wz_test_args wz-capi-pico no_heap_after_open
     _runci_legs_open C1nh || return 1
     _runci_leg no_heap_ratchet_gate.selftest -- bash scripts/wz-verify.sh no_heap_ratchet_gate --selftest
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" \
-        env "${test_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
+        env "${test_env[@]}" cargo test -p wz-capi-pico --no-default-features \
+        --features "os-host,${all_mt[0]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
     # The profile's batches are wider than zenoh-pico's own, so this is the build whose program
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
@@ -14822,7 +14824,8 @@ layer_c1nh_no_heap_after_open() {
     wz_test_args wz-capi-pico no_heap_after_open \
         frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" \
-        env "${test_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
+        env "${test_env[@]}" cargo test -p wz-capi-pico --no-default-features \
+        --features "os-host,${all_mt[0]}" "${WZ_TEST_ARGS[@]}" \
         -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" \
         env "${coop_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
