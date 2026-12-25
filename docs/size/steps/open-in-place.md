@@ -742,3 +742,26 @@ at its tip. Tests: those of `stack-paths.md` sections 4.1 and 4.2, and for ST-8i
 in a callback reaches the peer after the receive returns, in order with the Final; a reply that
 fills the batch under the callback is handed over there and the next one is written into a new
 batch; a callback that writes no reply hands no batch.
+
+## 9. An endpoint's pairs walked once
+
+The open reads the `tout` of an endpoint it dials and refuses text that is no number, which cost
+665 / 644 / 592 / 692 B (nostd / pdef / api / ship) **M** at 4147645c05 against d930f3885d. The bodies
+of it: `stated_timeout` 292 in pdef, api and ship, inlined in `checked_view` in nostd (+206 there),
+and `stated_number` 105 to 117.
+
+- **`stated_number` has no reader to fold with.** The lease and the batch are numbers of the build
+  (`SessionLimits::pico_lease_ms`, `pico_unicast_batch_bytes`): no body of the four images reads
+  either from text. The scout's two keys and `tout` are the numbers read from text, and
+  `stated_number` is already the one body of the three. Folding it with the lease and the batch
+  gives back 0 B.
+- **`stated_timeout` walks the pairs a second time.** `endpoint_extent` has walked every pair of the
+  same span by the same rule when the text is judged (`config_extent`, a `walk_pairs` that keeps no
+  value). `last_config_value`, inlined in `stated_timeout`, its one caller, walks it again for the
+  last `tout`. The first walk takes the value as it passes (`walk_pairs` with one row, the rule's
+  repeated key the last) and the text's reading hands it on, so what is left of `stated_timeout` is
+  the look of the scheme and the call of `stated_number`.
+
+| step | change | deletes | estimate |
+|---|---|---|---|
+| OP-tout | the walk that judges an endpoint's text keeps its `tout` | `last_config_value` and its walk in `stated_timeout` | -230 to -120 in each of pdef, api and ship, -160 to -60 in nostd **E** |

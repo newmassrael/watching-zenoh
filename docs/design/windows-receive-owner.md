@@ -64,6 +64,12 @@ is not waited for. What each stack answers, and so where the linger (`LINK_CLOSE
 | a TLS session | the stream below it | as below | as below |
 | a QUIC connection, a vsock socket, the program's own transport | nothing past the delivery the link itself runs | the linger | the linger |
 
+On a Linux host a program's `z_drop` of a session whose peer holds its end open took 10.6 to 11.3 s
+where the close waited for that end, and takes 3 to 5 ms so; zenoh-pico's takes 3 to 41 ms. A peer
+whose stack has every byte may still be reset by its next send. What its stack then keeps for its
+program is that stack's own: Linux's keeps it all
+(`a_reset_takes_nothing_from_a_peer_whose_stack_had_it_all`, which a Windows host runs as well).
+
 | Who sits in the reader's seat | Who reads the peers to their ends | What the close waits for |
 |---|---|---|
 | nobody | the close, which sat down, before it closes a row | the peers read out, or the due |

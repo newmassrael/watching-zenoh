@@ -718,7 +718,7 @@ fn session_link(near: host::TcpSocket) -> LinkBody<OneStream<host::TcpSocket>> {
 /// and what it had sent, unread at the close, resets nothing: it reads every byte and then the end of
 /// the stream. The peer stands to the test's end and is read out at one reading of the clock, so no
 /// linger ends the close. Turned red, as a run that says it waits and never ends, by a close that
-/// waits for its peer's end (`wz_runtime_coop::stream_link::StreamFlow::reads_peer_out`), and as a
+/// waits for its peer's end (`wz_runtime_coop::stream_link::StreamFlow::read_to_peer_end`), and as a
 /// reset by one that lets go of the socket with the peer's bytes unread.
 #[cfg(target_os = "linux")]
 #[test]

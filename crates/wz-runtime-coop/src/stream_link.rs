@@ -2296,11 +2296,11 @@ const DELIVERS_IN_LINK: bool = cfg!(any(
 ));
 
 /// The most reads of what its peer still sends one turn of a link's close makes
-/// (`StreamFlow::reads_peer_out`): 4 KiB of the scratch's reads.
+/// (`StreamFlow::read_to_peer_end`): 4 KiB of the scratch's reads.
 const CLOSE_READS_PER_TURN: usize = 256;
 
 /// The scratch of the stack what its peer still sends is read into at a link's close, and let go
-/// of (`StreamFlow::reads_peer_out`). Small, as each turn clears it and keeps it on its frame;
+/// of (`StreamFlow::read_to_peer_end`). Small, as each turn clears it and keeps it on its frame;
 /// the turn's bound is in its reads (`CLOSE_READS_PER_TURN`).
 const CLOSE_SCRATCH_BYTES: usize = 16;
 
@@ -5079,7 +5079,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             // a stream let go of with input unread is reset at once.
             if let (CLOSE_ENDED, Some(right)) = (due_us, right) {
                 if self.stream_socket().close_with_unread_resets() {
-                    self.reads_peer_out(right);
+                    self.read_to_peer_end(right);
                 }
             }
             return CloseTurn::Ended;
@@ -5113,7 +5113,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let owes = !wrote.done || !self.stream_socket().delivered();
         let waits = owes
             || (self.stream_socket().close_with_unread_resets()
-                && !right.is_some_and(|right| self.reads_peer_out(right)));
+                && !right.is_some_and(|right| self.read_to_peer_end(right)));
         if now_us < due_us && waits {
             // Never one of the two marks: a due at the end of the clock waits as long.
             state.set_close_due_us(&tx, due_us.min(CLOSE_ENDED - 1));
@@ -5175,7 +5175,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // close its clock.
     // Out of line where a reader's turns read a peer out beside the link's drop: one body for both.
     #[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
-    fn reads_peer_out(&self, mut right: ReadRight<'_>) -> bool {
+    fn read_to_peer_end(&self, mut right: ReadRight<'_>) -> bool {
         let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
         for _ in 0..CLOSE_READS_PER_TURN {
             match self.stream_socket().try_read_by(right.lend(), &mut scratch) {
@@ -7516,7 +7516,7 @@ mod tests {
     /// in as many reads as that takes, and leaves its receive's buffer as it stands: the part of a
     /// batch it holds stays held. A peer that has not ended leaves it reading. Turned red by a
     /// read that takes its peer's quiet for its end, or one that reads into the receive's buffer
-    /// (`StreamFlow::reads_peer_out`).
+    /// (`StreamFlow::read_to_peer_end`).
     #[test]
     fn a_closing_link_reads_its_peer_to_its_end_apart_from_its_buffer() {
         let link = link();
@@ -7529,14 +7529,14 @@ mod tests {
         let held = link.rx.held.get();
         queue(&link, &[1; 150]);
         link.pipe().shut.set(true);
-        assert!(!link.reads_peer_out(own()), "the peer has not ended");
+        assert!(!link.read_to_peer_end(own()), "the peer has not ended");
         assert!(
             link.pipe().pieces.borrow().is_empty(),
             "all the peer sent was read"
         );
         queue(&link, &[2; 10]);
         link.pipe().ends.set(true);
-        assert!(link.reads_peer_out(own()), "read to the peer's end");
+        assert!(link.read_to_peer_end(own()), "read to the peer's end");
         assert!(link.pipe().pieces.borrow().is_empty());
         assert_eq!(link.rx.held.get(), held, "the part held stays as it was");
     }
@@ -7551,15 +7551,18 @@ mod tests {
             queue(&link, &[4]);
         }
         link.pipe().ends.set(true);
-        assert!(!link.reads_peer_out(own()), "the turn's reads ran out");
+        assert!(!link.read_to_peer_end(own()), "the turn's reads ran out");
         assert_eq!(link.pipe().pieces.borrow().len(), 1, "one piece left");
-        assert!(link.reads_peer_out(own()), "the next turn reads to the end");
+        assert!(
+            link.read_to_peer_end(own()),
+            "the next turn reads to the end"
+        );
     }
 
     /// A closing link whose reads are posted into its buffer reads its peer in the call, as it
     /// reads such a stream into a pool's buffer, and the read posted into its buffer stands as it
     /// was. Turned red by a close that takes or posts a read into the buffer
-    /// (`StreamFlow::reads_peer_out`).
+    /// (`StreamFlow::read_to_peer_end`).
     #[cfg(feature = "posted-reads")]
     #[test]
     fn a_closing_link_whose_reads_are_posted_reads_its_peer_in_the_call() {
@@ -7570,7 +7573,7 @@ mod tests {
             .arriving
             .borrow_mut()
             .extend([batch(b"one"), batch(b"two")].concat());
-        assert!(!link.reads_peer_out(own()), "the peer has not ended");
+        assert!(!link.read_to_peer_end(own()), "the peer has not ended");
         assert!(
             link.held::<Posting>().arriving.borrow().is_empty(),
             "all the peer sent was read"
@@ -12969,7 +12972,7 @@ mod tests {
         /// link's own for it: once it has them all, the reader's turn reads what has arrived and lets
         /// go, the link ended in order. The CONTROL is the turn before, which waits. Turned red by a
         /// close that waits for its peer's end with nothing left to lose
-        /// (`StreamFlow::reads_peer_out`), or one that lets go with the peer's bytes unread.
+        /// (`StreamFlow::read_to_peer_end`), or one that lets go with the peer's bytes unread.
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_close_lets_go_of_a_silent_peer_once_it_has_every_byte() {
