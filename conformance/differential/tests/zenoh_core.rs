@@ -9,19 +9,14 @@
 
 use std::{
     future::{Future, IntoFuture},
-    sync::{Arc, Mutex, RwLock},
-    task::{Context, Poll, Wake, Waker},
+    sync::{Mutex, RwLock},
+    task::{Context, Poll, Waker},
 };
 
 /// Poll an already-ready future once, so what `into_future` of a closure gives can be seen without
 /// a runtime of either crate.
 fn ready<F: Future>(f: F) -> F::Output {
-    struct Noop;
-    impl Wake for Noop {
-        fn wake(self: Arc<Self>) {}
-    }
-    let waker = Waker::from(Arc::new(Noop));
-    let mut cx = Context::from_waker(&waker);
+    let mut cx = Context::from_waker(Waker::noop());
     match Box::pin(f).as_mut().poll(&mut cx) {
         Poll::Ready(v) => v,
         Poll::Pending => panic!("a ready future was pending"),

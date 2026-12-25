@@ -191,11 +191,11 @@ fn include_files(dir: &Path) -> Vec<(String, String)> {
         ("inc_b.yaml".into(), "x: 1\nlist:\n  - a\n  - b\n".into()),
         (
             "inc_chain.json5".into(),
-            format!(r#"{{ child: {{ __config__: "inc_a.json5" }}, k: 1 }}"#),
+            r#"{ child: { __config__: "inc_a.json5" }, k: 1 }"#.into(),
         ),
         (
             "inc_self.json5".into(),
-            format!(r#"{{ more: {{ __config__: "inc_self.json5" }} }}"#),
+            r#"{ more: { __config__: "inc_self.json5" } }"#.into(),
         ),
         (
             "inc_top.json5".into(),
