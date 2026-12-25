@@ -32,10 +32,11 @@ The router left on tokio is the Rust API's, and the demo's (T9).
   `wz-capi-core` (`crates/wz-capi-core/Cargo.toml:1125`), `wz-runtime-tokio-test-support`
   (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`) and `wz-runtime-tokio-multicast-tests`
   (`crates/wz-runtime-tokio-multicast-tests/Cargo.toml:46`).
-- Outside the manifests, `wz_config.py` reads the capability model from `wz-capi-core`'s
-  (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves. Until it does, a
-  build that picks `wz-capi-coop`'s features directly is held by no implication of
-  `deploy/wz-config.toml`. Step 8 closes that hole.
+- Outside the manifests, no tool reads the capability model from `wz-capi-core` any more: the model is
+  `deploy/wz-config.toml`. It holds the two ABI crates' manifests edge by edge, and what the Rust API
+  turns on of `wz-capi-coop` directly to the declared implications (`straight_engine_findings` in
+  `scripts/lib/wz_config.py`). `wz-capi-coop` gets no copy of the graph: about half the capabilities
+  are doors of an ABI alone, with no code in the engine, and would be empty features of it.
 
 **Acceptance.**
 
@@ -84,7 +85,7 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 | 4 | the seven liveliness and five regions tests on the cooperative engine: a client behind a peer hears no token beyond it (`docs/z8-expected-coop.tsv:22`); the regions' cause is not known | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
 | 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:297`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
 | 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | about 50 files, 16,000 lines out | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
-| 8 | the capability model moved from `wz-capi-core` to `wz-capi-coop` | about 10 files | `wz_config.py --check` |
+| 8 | done: the capability model is `deploy/wz-config.toml` alone, and the Rust API's use of `wz-capi-coop` is held to it | six files | `wz_config.py --check` |
 | 9 | `wz-capi-core` deleted | about 90 files, 42,000 lines out | A1 |
 | 10 | the Windows C ABI tests that fail, whichever step they belong to | the tests' causes, not read | A7 |
 | 11 | T9's rows, then `wz-runtime-tokio` | 3.11 | A2 |
