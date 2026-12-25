@@ -158,7 +158,7 @@ requirements = ["B-NET-3", "B-NET-2"]
 configuration = "CF-UC-LT-DIALS"
 selection = "N-QUERYABLE"
 primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "QUERY"]
-with = "The UT has opened a peer session that listens, declared the key expression a/b and a queryable on it, and the LT has established a session with it, sent an Interest in the queryables on a/**, and read the id the implementation declared a/b, or a, under."
+with = "The UT has opened a peer session that listens, declared the key expression a/b and a queryable on it, and the LT has established a session with it, sent an Interest in the key expressions and the queryables on a/**, and read the id the implementation declared a/b, or a, under."
 when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
 then = "The UT indicates one query on a/b."
 

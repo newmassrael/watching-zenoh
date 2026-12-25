@@ -1050,7 +1050,8 @@ impl Implementation {
     fn answers_interest(&mut self, message: &[u8], now: Instant) {
         const CURRENT_AND_FUTURE: u8 = 0x79;
         const SUBSCRIBERS_ON_A_KEY: u8 = 0x32;
-        const QUERYABLES_ON_A_KEY: u8 = 0x34;
+        // With the key expressions, whose declarations `names` makes as it needs them.
+        const QUERYABLES_ON_A_KEY: u8 = 0x35;
         assert_eq!(message[0], CURRENT_AND_FUTURE);
         assert_eq!(message[3..], [0, 4, b'a', b'/', b'*', b'*']);
         let asked = match message[2] {

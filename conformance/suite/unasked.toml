@@ -409,26 +409,26 @@ requirement = "B-INT-1"
 text = "0b00 final, 0b01 current, 0b10 future"
 because = "unwritten"
 why = '''
-The one Interest the cases send is current and future, and none reads one of the implementation.
+The Interests the cases send are current and future, and none reads one of the implementation.
 '''
 
 [[unasked]]
 requirement = "B-INT-1"
 text = "bit 0 K (key expressions)"
 because = "unwritten"
-why = "The one Interest the cases send asks for subscribers."
+why = "The one case whose Interest sets it judges no answer by it."
 
 [[unasked]]
 requirement = "B-INT-1"
 text = "bit 2 Q (queryables), bit 3 T (tokens)"
 because = "unwritten"
-why = "The one Interest the cases send asks for subscribers."
+why = "The one case whose Interest asks for queryables judges no answer by it, and none asks for tokens."
 
 [[unasked]]
 requirement = "B-INT-1"
 text = "bit 7 A (aggregate the replies)"
 because = "unwritten"
-why = "The one Interest the cases send leaves it clear."
+why = "The Interests the cases send leave it clear."
 
 [[unasked]]
 requirement = "B-INT-3"

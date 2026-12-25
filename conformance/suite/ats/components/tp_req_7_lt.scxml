@@ -6,12 +6,12 @@
 <!--
   The lower tester of TP-REQ-7, in CF-UC-LT-DIALS: the upper tester opens a session that listens and
   declares the key expression a/b and a queryable on it. It dials that session, establishes it as a
-  client, and sends the Interest 9 in the queryables that match a/**. It reads under which id the
-  implementation declared a/b, or the a that begins it, whether for that Interest or unasked, and
-  sends the Request 5 with that id for its scope and the flag M clear, so that the id is one of the
-  implementation's own. The upper tester must be indicated a query on a/b. An implementation that
-  writes the key expression whole gives no such id, and there is
-  nothing to ask of it.
+  client, and sends the Interest 9 in the key expressions and the queryables that match a/**. It
+  reads under which id the implementation declared a/b, or the a that begins it, whether for that
+  Interest or unasked, and sends the Request 5 with that id for its scope and the flag M clear, so
+  that the id is one of the implementation's own. The upper tester must be indicated a query on a/b.
+  An implementation that writes the key expression whole gives no such id, and there is nothing to
+  ask of it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

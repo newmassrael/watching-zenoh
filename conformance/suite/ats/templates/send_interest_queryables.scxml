@@ -5,7 +5,8 @@
 -->
 <!--
   A batch of one Frame of the reliable channel, of the sequence number `sn`, that holds the Interest
-  `interest_id` of mode current and future in the queryables that match `key` (B-INT-1).
+  `interest_id` of mode current and future in the key expressions and the queryables that match `key`
+  (B-INT-1): of the first, so that the implementation may declare the key expressions it names.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -35,7 +36,7 @@
                       <sce:specific field="header_future" value="true"/>
                       <sce:specific field="interest_id" param="interest_id"/>
                       <sce:record-match field="spec">
-                        <sce:specific field="options_k" value="false"/>
+                        <sce:specific field="options_k" value="true"/>
                         <sce:specific field="options_s" value="false"/>
                         <sce:specific field="options_q" value="true"/>
                         <sce:specific field="options_t" value="false"/>
