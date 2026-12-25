@@ -2790,3 +2790,27 @@ change = "Ic06435c21d08bf0845c19c4c839ee38a762e75c3"
 [[landed]]
 step = "OD-3"
 change = "I062d35d085c51e0a227a4bd638c4e6c1bbf83093"
+
+[[landed]]
+step = "OC-1"
+change = "If885d7413b5c33a6fa161bdf9fab92213c502b4a"
+
+[[landed]]
+step = "ST-RX3-17a"
+change = "I1226e84f5d675ed181921ecbf9732637d6dd0746"
+
+[[landed]]
+step = "AO-told-row"
+change = "I4bdc78681feca23799c20c97893c5b56a4ec5754"
+
+[[landed]]
+step = "ALLOC-two-steps"
+change = "Icb4e56a96014b057668bfea027c4227bc46f6a13"
+
+[[landed]]
+step = "one-read-5d"
+change = "I8850b3dd2dbe1f81077ede22c8737cdc9f1c0d50"
+
+[[landed]]
+step = "SD-12"
+change = "Ida04da8fbd625c3b72263bd55bce5a6c512f5541"

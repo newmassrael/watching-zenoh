@@ -41,9 +41,10 @@
 //! otherwise, and at the frame's end, so it is never held while a callback but its own row's runs,
 //! and an undeclaration waits for one callback at most, as it does for a Push read otherwise.
 //!
-//! The Pushes of one publisher that follow each other are handed in one delivery of the thread's
-//! (`Session::hand_stretch`), which ends before the next Push where a let-go is deferred, so one
-//! a callback defers runs as soon as that callback returned, as it does for a Push read otherwise.
+//! The Pushes of one publisher that follow each other and begin alike up to their body's header are
+//! handed in one delivery of the thread's (`Session::hand_stretch`), another header beginning the next
+//! on the same call. It ends before the next Push where a let-go is deferred, so one a callback
+//! defers runs as soon as that callback returned, as it does for a Push read otherwise.
 
 use core::hint::cold_path;
 use core::sync::atomic::Ordering;

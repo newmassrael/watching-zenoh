@@ -1261,6 +1261,29 @@ impl PolicyEntry {
     }
 }
 
+impl SessionPolicy {
+    /// The id of a policy whose value keeps the session from becoming a node, the first of them:
+    /// one the node's router does otherwise than the value says, which a session that became one
+    /// would state and not run. `None` for a session whose every value the router does, or leaves
+    /// to the session (`on_node` of the policy's declaration, `deploy/wz-config.toml`).
+    pub fn kept_from_node(&self) -> Option<&'static str> {
+        if let Some(uncarried) = crate::policy::OFF_NODE_UNCARRIED.first() {
+            return Some(uncarried);
+        }
+        crate::policy::POLICIES
+            .iter()
+            .zip(crate::policy::RUNS_ON_NODE.iter())
+            .find(|(entry, runs)| {
+                // Under the count of values, which a byte holds.
+                match 1u32.checked_shl(entry.field.held(self) as u32) {
+                    Some(value) => *runs & value == 0,
+                    None => true,
+                }
+            })
+            .map(|(entry, _)| entry.id())
+    }
+}
+
 /// The row ([`HeldAt`]) of the policy `$policy`, whose field of the snapshot is `$field`, made when
 /// the build is compiled: what the generated `SnapshotField::held_at` answers for each field.
 macro_rules! field_held {
@@ -1295,6 +1318,45 @@ pub(crate) fn held_at<P: PolicyField>(policy: &SessionPolicy) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session becomes a node only with the values its router does: each value of each policy,
+    /// selected alone over one that does become a node, keeps it from it exactly where the
+    /// declaration leaves the value out, and is named. A build that leaves out the answer to a
+    /// peer's Interest has no session that becomes one. Turned red by
+    /// `SessionPolicy::kept_from_node` that reads another policy's value, or passes over a
+    /// policy the build has no row of.
+    #[test]
+    fn a_value_the_router_does_not_do_keeps_a_session_from_a_node() {
+        use crate::policy::{InterestAnswer, OFF_NODE_UNCARRIED, POLICIES, RUNS_ON_NODE};
+        let mut node = SessionPolicy::defaults();
+        if node.select_interest_answer(InterestAnswer::On).is_err() {
+            assert_eq!(node.kept_from_node(), Some("interest-answer"));
+            return;
+        }
+        assert_eq!(OFF_NODE_UNCARRIED, [""; 0]);
+        assert_eq!(
+            node.kept_from_node(),
+            None,
+            "CONTROL: zenoh-pico's own else"
+        );
+        let mut kept = 0usize;
+        for (entry, runs) in POLICIES.iter().zip(RUNS_ON_NODE) {
+            for place in (0..entry.value_count()).filter(|&place| entry.allows(place)) {
+                let mut policy = node;
+                assert!(entry.select_place(&mut policy, place));
+                let runs_here = runs & (1 << place) != 0;
+                assert_eq!(
+                    policy.kept_from_node(),
+                    (!runs_here).then(|| entry.id()),
+                    "{} at {}",
+                    entry.id(),
+                    entry.value_in(&policy)
+                );
+                kept += usize::from(!runs_here);
+            }
+        }
+        assert_ne!(kept, 0, "a value keeps one");
+    }
 
     /// A three-value policy whose build leaves the middle value out.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
