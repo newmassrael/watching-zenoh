@@ -40,7 +40,8 @@ builds it moves and the cells it is read on.
                           "router": <bool>,
                           "builds": [{"case": "<size case>"} | {"package": "<name>"}
                                      | {"case": "<size case>", "beside": "<size case>"}
-                                     | {"case": "<size case>", "moved": "<the ruling>"}, ...],
+                                     | {"case": "<size case>", "moved": "<the ruling>"}
+                                     | {"package": "<name>", "moved": "<the ruling>"}, ...],
                           "cells": {"<cell>": {"unit": ..., "better": "higher" | "lower",
                                                "source": "<where the cell is defined>",
                                                "row": {"family": "<parity family>",
@@ -114,8 +115,8 @@ none is (marked `unread` or `unmeasured`); a cell half filled is malformed. A me
 places a row rounds it to), its interval two positive figures, the low one first, and each engine
 was booted at least twice, the fewest an interval is drawn from (`kit_compare.cells`).
 
-A build marked `moved` is a size case on the cooperative engine whose package reaches the tokio
-engine by none of its features. The mark names the ruling that lets a debt stand for a cell it is
+A build marked `moved` is a size case, or a package with its defaults, on the cooperative engine
+whose package reaches the tokio engine by none of its features (a package: owner, 2026-12-26). The mark names the ruling that lets a debt stand for a cell it is
 read on; it is written by hand, so no build is excused by the deletion of its tokio arm alone.
 
 ## Which engine a build is on
@@ -199,7 +200,7 @@ SWAP_KEYS = {"step", "router", "builds", "cells"}
 # A build of a swap: a size case, a package with its defaults, a size case beside its partner, or one
 # moved with no engine to go back to.
 MOVED = "moved"
-BUILD_FORMS = ({"case"}, {"package"}, {"case", "beside"}, {"case", MOVED})
+BUILD_FORMS = ({"case"}, {"package"}, {"case", "beside"}, {"case", MOVED}, {"package", MOVED})
 CELL_KEYS = {"unit", "better", "source", "row", "tokio", "coop", "ratio", "interval", "boots",
              "run"}
 # Where a parity run holds a cell: its family and the metric of its row.
@@ -270,8 +271,9 @@ def parse_table(text: str) -> dict:
             if not (isinstance(build, dict) and set(build) in BUILD_FORMS
                     and all(isinstance(v, str) and v for v in build.values())):
                 raise Malformed(f"swap {name}: a build is one of {{\"case\": ...}}, "
-                                "{\"package\": ...}, {\"case\": ..., \"beside\": ...} and "
-                                "{\"case\": ..., \"moved\": ...}")
+                                "{\"package\": ...}, {\"case\": ..., \"beside\": ...}, "
+                                "{\"case\": ..., \"moved\": ...} and "
+                                "{\"package\": ..., \"moved\": ...}")
         cells = swap["cells"]
         if not isinstance(cells, dict) or not cells:
             raise Malformed(f"swap {name}: `cells` is not a non-empty object: a swap read on no "
@@ -988,6 +990,30 @@ def selftest() -> int:
     expect("a build naming no case or no package fails",
            any("capic-gone is no size case" in f for f in fails)
            and any("wz-gone is no workspace package" in f for f in fails))
+
+    # A package moved: the same rules, asked of its default build and of every feature it has.
+    def package_run(cells: dict, coop: set[str] = frozenset({"zenoh"}),
+                    tokio_left: set[str] = frozenset()) -> tuple[list[str], list[str]]:
+        table = _table({"thr": _cell()}, {"fan-out": _cell()})
+        table["swaps"]["rust"].update(builds=[{"package": "zenoh", "moved": "a ruling"}], cells=cells)
+        fails, notes = run(table, coop=coop, tokio_left=tokio_left)
+        return [f for f in fails if "swap rust" in f], [n for n in notes if "swap rust" in n]
+
+    fails, notes = package_run({"fan-in": even, "wide": owing()})
+    expect("a moved package is held by no cell it ties and by none that names its debt, both named",
+           fails == [] and any("TIED fan-in" in n and "open debt debt-behind" in n
+                               and "WINNING" not in n for n in notes))
+    fails, _ = package_run({"fan-in": _cell("higher", 100.0, 50.0, (0.45, 0.55)), "wide": owing()})
+    expect("a moved package fails on a cell it loses",
+           fails == ["FAIL swap rust: zenoh on the cooperative engine with cell fan-in not won "
+                     "from the tokio engine"])
+    fails, _ = package_run({"wide": owing()}, coop=frozenset())
+    expect("a package marked moved whose default is the tokio engine fails",
+           any("zenoh is marked moved and is on the tokio engine" in f for f in fails))
+    fails, _ = package_run({"wide": owing()}, tokio_left={"zenoh"})
+    expect("a package marked moved that reaches the tokio engine by a feature fails",
+           any("zenoh is marked moved and zenoh still reaches the tokio engine by a feature" in f
+               for f in fails))
 
     def refused(table: dict) -> bool:
         try:

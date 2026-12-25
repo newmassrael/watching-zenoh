@@ -1782,8 +1782,11 @@ to it.
      fails on a cell it loses alone, one whose whole interval is on the tokio engine's side of 1. A
      cell it ties is named, counted as no win and no failure. A cell not measured is a named open
      debt, neither won nor `unread`, and one that names no debt still fails.
+   - Amended (owner, 2026-12-26): a package whose default moves in the commit that deletes its tokio
+     engine is such a build, asked by its default features and by every feature it has. The Rust API
+     is one, in the router's swap and in its own.
    - A build that has not moved keeps the rule as it was: a tied cell and an unmeasured one hold it.
-     Today these are the Rust API and the demo.
+     Today this is the demo.
    - What a debt asks is whether the cooperative router beats upstream's, as the tokio engine is
      going: each names its row of `deploy/ap_superiority.json`, the debt that row is owed to, and
      the physical cores its reading needs. They are fan-out to 16, throughput and CPU per message (5

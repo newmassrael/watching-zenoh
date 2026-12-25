@@ -126,7 +126,8 @@
           "moved": "decision 5 of docs/design/tokio-engine-exit.md, as the owner amended it on 2026-12-25"
         },
         {
-          "package": "zenoh"
+          "package": "zenoh",
+          "moved": "decision 5 of docs/design/tokio-engine-exit.md, as the owner amended it for a package on 2026-12-26"
         }
       ],
       "cells": {
@@ -317,7 +318,8 @@
       "router": false,
       "builds": [
         {
-          "package": "zenoh"
+          "package": "zenoh",
+          "moved": "decision 5 of docs/design/tokio-engine-exit.md, as the owner amended it for a package on 2026-12-26"
         }
       ],
       "cells": {
