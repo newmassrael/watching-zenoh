@@ -862,7 +862,7 @@ fn answers(
     engine.reply_query(
         row,
         KEY,
-        &AnswerParts::keyed(KEY, payload).into(),
+        &(&AnswerParts::keyed(KEY, payload)).into(),
         ReplyFrom::default(),
     )
 }

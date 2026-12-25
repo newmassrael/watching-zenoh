@@ -444,7 +444,7 @@ impl<'m> BodyParts<'m> {
                 put,
                 meta.timestamp,
                 meta.encoding,
-                meta.source_info.as_ref(),
+                meta.source_info,
                 meta.attachment,
             )
         }
@@ -1034,7 +1034,7 @@ mod tests {
             kind,
             timestamp: meta.timestamp.cloned(),
             encoding: meta.encoding,
-            source_info: meta.source_info.clone(),
+            source_info: meta.source_info.cloned(),
             attachment: meta.attachment,
         }
     }

@@ -2873,7 +2873,7 @@ fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_pla
             let answer = engine.reply_query(
                 held,
                 "demo/out/a",
-                &AnswerParts::keyed("demo/out/a", &[0x5a_u8; 512][..]).into(),
+                &(&AnswerParts::keyed("demo/out/a", &[0x5a_u8; 512][..])).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             let refused = answer.is_err();
