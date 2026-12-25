@@ -15,7 +15,7 @@
 //! `ext.recv_open_ack(open_ack.ext_shm)`, then
 //! `.map_err(|e| (e, Some(close::reason::GENERIC)))?`). wz takes the
 //! `establishment.ext_rejected` arm for it. The reason value is asserted here,
-//! as the auth arm's is in `usrpwd_handshake_e2e`: an arm that set the wrong
+//! as the auth arm's is in `auth_methods`: an arm that set the wrong
 //! reason would otherwise still tear the session down and pass every test that
 //! only looks at the state.
 

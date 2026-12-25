@@ -40,6 +40,8 @@
 
 mod world;
 
+mod auth_methods;
+mod close_scope;
 mod handshake_cookie_fixed;
 mod handshake_stray_message;
 mod init_ack_patch_level;

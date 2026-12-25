@@ -599,6 +599,42 @@ mod tests {
         );
     }
 
+    /// A table of one user, there only while the program says so.
+    struct WhileAdmitted(alloc::sync::Arc<core::sync::atomic::AtomicBool>);
+
+    impl CredentialSource for WhileAdmitted {
+        fn with_password_for(&self, user: &[u8], f: &mut dyn FnMut(&[u8]) -> bool) -> Option<bool> {
+            let admitted = self.0.load(core::sync::atomic::Ordering::Relaxed);
+            (admitted && user == b"alice").then(|| f(b"s3cret"))
+        }
+    }
+
+    /// A method reads its table at the OpenSyn it judges and not when it was made: a user added
+    /// after that authenticates, and one removed after it is unknown. Turned red by a method that
+    /// takes a copy of its source.
+    #[test]
+    fn a_table_changed_after_the_method_was_made_is_the_one_read() {
+        for admitted_at_first in [false, true] {
+            let admitted =
+                alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(admitted_at_first));
+            let responder = UsrPwdMethod::responder_with_source(
+                Box::new(WhileAdmitted(admitted.clone())),
+                0x1234_5678,
+            );
+            admitted.store(!admitted_at_first, core::sync::atomic::Ordering::Relaxed);
+            let who = run_handshake(
+                UsrPwdMethod::initiator(b"alice".to_vec(), b"s3cret".to_vec()),
+                responder,
+            );
+            let expected = if admitted_at_first {
+                Err(AuthError::Rejected("usrpwd: unknown user"))
+            } else {
+                Ok(Some(AuthIdentity(b"alice".to_vec())))
+            };
+            assert_eq!(who, expected, "admitted at first: {admitted_at_first}");
+        }
+    }
+
     #[test]
     fn a_wrong_password_is_rejected() {
         let r = run_handshake(
