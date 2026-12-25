@@ -2,10 +2,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What the tests of `it` whose subject is the order of threads share: the search their scenarios
-//! run under (`wz_host_sync::model`), a wait on its clock, and a handle one thread of a run lends
-//! another.
+//! run under (`wz_host_sync::model`), a wait for what another thread does, and a handle one thread
+//! of a run lends another.
+
+use std::time::Duration;
 
 use wz_host_sync::model::{Sampled, Search, RUNS, STUCK};
+use wz_host_sync::{Condvar, Mutex};
 
 /// Every schedule that switches away from a thread that could go on at most once, then runs drawn
 /// by PCT's priorities for the faults that need more orderings than one, from one seed, so each run
@@ -22,25 +25,33 @@ pub(crate) const SEARCH: Search = Search {
     }),
 };
 
-/// The most of the model's time a thread of a run waits for what another brings about, in
-/// milliseconds: a run that never brings it about ends at the same point in every schedule.
-pub(crate) const WAIT_MS: u64 = 10_000;
+/// The most of the model's time a thread of a run waits for what another brings about: a run that
+/// never brings it about ends at the same point in every schedule.
+const LONGEST: Duration = Duration::from_secs(10);
 
-/// Wait on the model's clock until `done`, a millisecond of it at a time, at most [`WAIT_MS`]:
-/// whether it came.
-pub(crate) fn came(mut done: impl FnMut() -> bool) -> bool {
-    for _ in 0..WAIT_MS {
-        if done() {
-            return true;
-        }
-        wz_host_sync::sleep_ms(1);
-    }
-    done()
+/// What one thread of a run says once and others wait for. A wait sleeps until it is said: one that
+/// looked again and again would offer the search a choice at each look.
+#[derive(Default)]
+pub(crate) struct Said {
+    said: Mutex<bool>,
+    changed: Condvar,
 }
 
-/// Wait until `done` ([`came`]), which fails the run where it does not come.
-pub(crate) fn until(what: &str, done: impl FnMut() -> bool) {
-    assert!(came(done), "{what}, {WAIT_MS} ms of the model's clock on");
+impl Said {
+    /// Say it, to each thread that waits now or later.
+    pub(crate) fn say(&self) {
+        *self.said.lock() = true;
+        self.changed.notify_all();
+    }
+
+    /// Wait until it is said, at most [`LONGEST`]: whether it was.
+    pub(crate) fn heard(&self) -> bool {
+        let said = self.said.lock();
+        let (_said, late) = self
+            .changed
+            .wait_timeout_while(said, LONGEST, |said| !*said);
+        !late
+    }
 }
 
 /// An object of the library's that one thread of a run lends another, as a C program hands its

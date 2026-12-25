@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use super::threads::open_alone;
 use super::{get, key, payload, Seen};
-use crate::model_runs::{came, until, Lent, SEARCH};
+use crate::model_runs::{Lent, Said, SEARCH};
 use crate::streams::Streams;
 use wz_capi_pico::get::{z_closure_reply, z_closure_reply_move, z_get, z_owned_closure_reply_t};
 use wz_capi_pico::open_declared::{
@@ -43,12 +43,13 @@ struct Call {
     /// The session, whose close the call asks where `closes`.
     session: AtomicUsize,
     closes: AtomicBool,
-    /// Whether the call waits to be let go, for no longer than a wait of the model's clock is given
-    /// (`model_runs::WAIT_MS`), so a run whose program's thread waits for this call ends.
+    /// Whether the call waits to be let go ([`Self::let_go`]), for no longer than a wait of the model
+    /// is given (`Said::heard`), so a run whose program's thread waits for this call ends.
     waits: AtomicBool,
     /// Whether it keeps its query, as it returns.
     keeps: AtomicBool,
-    entered: AtomicUsize,
+    entered: Said,
+    let_go: Said,
     drops: AtomicUsize,
     /// What the close and the keep it asked answered.
     closed: AtomicI8,
@@ -64,7 +65,8 @@ impl Call {
             closes: AtomicBool::new(false),
             waits: AtomicBool::new(false),
             keeps: AtomicBool::new(false),
-            entered: AtomicUsize::new(0),
+            entered: Said::default(),
+            let_go: Said::default(),
             drops: AtomicUsize::new(0),
             closed: AtomicI8::new(UNASKED),
             kept: AtomicI8::new(UNASKED),
@@ -82,14 +84,16 @@ impl Call {
 
 unsafe extern "C" fn answer(query: *const z_loaned_query_t, ctx: *mut c_void) {
     let call = &*(ctx as *const Call);
-    call.entered.fetch_add(1, Ordering::SeqCst);
+    call.entered.say();
     if call.closes.load(Ordering::SeqCst) {
         let session = &mut *(call.session.load(Ordering::SeqCst) as *mut z_owned_session_t);
         // The shortest wait: a close that went on here would wait for this call.
         let code = close(session, ZEXT_CLOSE_PENDING_END, 1);
         call.closed.store(code, Ordering::SeqCst);
     }
-    came(|| !call.waits.load(Ordering::SeqCst));
+    if call.waits.load(Ordering::SeqCst) {
+        call.let_go.heard();
+    }
     if call.keeps.load(Ordering::SeqCst) {
         let mut kept: Box<z_owned_query_t> = Box::new(std::mem::zeroed());
         let code = z_query_clone(&mut *kept, query);
@@ -187,9 +191,7 @@ fn held_in_its_call<'scope>(
         // SAFETY: the test keeps the session until the scope of this thread ended.
         unsafe { get(session.get(), keyexpr, replied) };
     });
-    until("the get reaches the queryable", || {
-        call.entered.load(Ordering::SeqCst) > 0
-    });
+    assert!(call.entered.heard(), "the get reaches the queryable");
     from
 }
 
@@ -318,7 +320,7 @@ fn a_close_past_its_deadline_keeps_the_session_closing_until_a_later_one_ends_it
                 assert_eq!(call.drops.load(Ordering::SeqCst), 1, "the queryable held");
 
                 call.keeps.store(true, Ordering::SeqCst);
-                call.waits.store(false, Ordering::SeqCst);
+                call.let_go.say();
                 from.join();
                 assert_eq!(call.kept.load(Ordering::SeqCst), Z_ERR_SESSION_CLOSED);
                 assert_eq!(close(session, ZEXT_CLOSE_PENDING_END, 1), Z_OK);
@@ -352,11 +354,11 @@ fn a_close_asked_again_while_one_waits_is_refused_at_once() {
                 let first = threads.spawn(move || {
                     close(lent.get(), ZEXT_CLOSE_PENDING_END, ZEXT_CLOSE_WAIT_FOREVER)
                 });
-                until("the first close leaves the session closing", || {
-                    put(lent.get(), keyexpr) == Z_ERR_SESSION_CLOSED
-                });
+                // The clock moves once every thread waits: the first close for the callback.
+                wz_host_sync::sleep_ms(1);
+                assert_eq!(put(lent.get(), keyexpr), Z_ERR_SESSION_CLOSED);
                 assert_eq!(close_at_once(lent.get()), ZEXT_ERR_BUSY);
-                call.waits.store(false, Ordering::SeqCst);
+                call.let_go.say();
                 assert_eq!(first.join(), Z_OK);
                 from.join();
                 assert!(z_session_is_closed(z_session_loan(lent.get())));

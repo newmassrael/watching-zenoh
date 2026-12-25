@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::{get, key, listening_config, Seen};
-use crate::model_runs::{until, Lent, SEARCH};
+use crate::model_runs::{Lent, Said, SEARCH};
 use crate::streams::Streams;
 use wz_capi_pico::query::{
     z_closure_query, z_closure_query_move, z_declare_background_queryable, z_declare_queryable,
@@ -43,14 +43,14 @@ const PAUSE_MS: u64 = 300;
 /// What a slow queryable's call did: started, then finished after a pause.
 #[derive(Default)]
 struct Slow {
-    started: AtomicUsize,
+    started: Said,
     finished: AtomicUsize,
     drops: AtomicUsize,
 }
 
 unsafe extern "C" fn answer_slowly(_query: *const z_loaned_query_t, ctx: *mut c_void) {
     let slow = &*(ctx as *const Slow);
-    slow.started.fetch_add(1, Ordering::SeqCst);
+    slow.started.say();
     wz_host_sync::sleep_ms(PAUSE_MS);
     slow.finished.fetch_add(1, Ordering::SeqCst);
 }
@@ -113,9 +113,7 @@ unsafe fn ends_under_a_local_call(
             let replied: &'static Seen = Box::leak(Box::default());
             get(lent.get(), keyexpr, replied);
         });
-        until("the get reaches the session's own queryable", || {
-            slow.started.load(Ordering::SeqCst) > 0
-        });
+        assert!(slow.started.heard(), "the get reaches the queryable");
         ends(lent.get());
         assert_eq!(
             slow.finished.load(Ordering::SeqCst),
