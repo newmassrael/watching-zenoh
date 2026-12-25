@@ -40,17 +40,14 @@
 //   feature combination — rots the same way.
 //
 //   So the peer is now `wz-e2e-silent-peer --listen <port>`: a test double
-//   whose ONLY job is to never answer. Its silence lives in code IT owns — the
-//   harness's `run_silent_acceptor_e2e` drive loop hands inbound events to
-//   nobody — so nothing in the build graph can talk it into answering. (Its
-//   manifest also omits the whole response plane, but that is defence in depth,
-//   NOT the guarantee: cargo unifies features across packages built in one
-//   invocation, so a combined `cargo build -p wz-ap-demo -p wz-e2e-silent-peer`
-//   hands the double a response plane. Measured — it is how this re-fixture
-//   first failed, in the same 50 ms shape as the defect it replaced.) The peer
-//   stays transport-alive (the FSM is driven, so keepalive and lease behave as a
-//   live peer's), which is exactly the shape a query timeout defends against: a
-//   peer that is UP and never answers.
+//   whose ONLY job is to never answer. Its silence lives in code IT owns — a
+//   queryable on every key that keeps each query it is handed, and a query kept
+//   is one its engine ends no turn for — so nothing in the build graph can talk
+//   it into answering: a feature another package turns on in the same cargo
+//   command adds planes, not an answer. The peer stays transport-alive (its
+//   engine is driven, so keepalive and lease behave as a live peer's), which is
+//   exactly the shape a query timeout defends against: a peer that is UP and
+//   never answers.
 //
 //   (The Q_B / Q_E value-ext codec slot landed R311y248 via
 //   RequestQueryBuilder::query_value — unrelated to any of this.)
