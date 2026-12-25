@@ -15185,6 +15185,69 @@
         "the harness's own waits and the clock loops of wz_declared_token_zenohd_interop are the next step",
         "wz_declared_node_zenohd_interop and wz_declared_token_zenohd_interop were compiled and not run"
       ]
+    },
+    "Round 7457": {
+      "decision_summary": "A publisher's write asks nothing of its session that a word of the publisher answers. It is the sixth tip of LC-9's step after O-0, and it is to win back the cells its one body of the publisher's writes had given back. A write that names nodes held the session's lock and found its row again to ask whether its publisher was declared for one node; a publisher so declared is now declared taking no set, so the word every write reads answers, and only which refusal it is reads the row. What a write brings is made where it is read, not moved on or laid out twice. The four images shrink and no RAM moves.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/pubsub.rs: a publisher declared for one node keeps ADMITS_TARGETS clear; the moved values and the body of a write are made in place, take_moved and brought are deleted, and the kept send is laid in its callers; a write that states no levels decodes none",
+        "crates/wz-capi-pico/src/publication.rs: the node of a publisher is asked of a refusal alone",
+        "crates/wz-session-core/src/lent_push.rs: a kept write's fields are read where they lie, with no metadata made of them",
+        "deploy/size-steps/register/LC-9P1f.toml: the step, its images, the bodies that went and those still to go"
+      ],
+      "verification_bullets": [
+        "On 8cfdb99791d, named tests, all passed: wz-capi-pico 143 of its publications, publishers and link reports, in a form that names nodes; wz-session-core 140 of the head, the kept put and the bundles",
+        "On 181205ab03d, an earlier merge of the same change: wz-capi-coop 42 with a place per face and 26 in the C library's form",
+        "Clippy, all targets, warnings denied, exit 0: wz-capi-pico in the form that names nodes on 8cfdb99791d; wz-capi-pico by default and wz-session-core on 181205ab03d",
+        "Mutation: a publisher for one node declared taking a set, red in the two tests of writes to a set and to a list of nodes",
+        "Size of 181205ab03d against main 68d81867135, flash: -400, -304, -352, and the DLL -544; RAM +0 in each",
+        "The door's own judgement of the tip (land_preflight.py --tip) exit 0 on 8cfdb99791d; the static gates exit 0 on 181205ab03d",
+        "Not run: the whole suites; the cells of the differential against the real library; instruction counts of this commit"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lost cells of one thread (to, to-report, delete-report) are to be read on this commit; the counts given with it are worked out from the functions' table, not measured",
+        "TxRoute::push goes into the dispatch next, then send_kept_on and send_kept, then the doors into put_prepared, compiled twice today"
+      ]
+    },
+    "Round 7458": {
+      "decision_summary": "The demo's router joins a multicast group only where --multicast-locator names one",
+      "changes_bullets": [
+        "wz-ap-demo: a router given no --multicast-locator joins no group; it used to join 224.0.0.225:7452, so two demo routers of one network routed each other's puts",
+        "--govern-multicast without --multicast-locator is refused by name; --multicast-qos and --multicast-max-sessions without it are told to reach nothing",
+        "four legs that leaned on the default state a group and port of their own",
+        "docs/z8-expected-coop.tsv: regions fail 125, liveliness fail 40, authentication pass 7, session pass 9, as the nightly on d930f3885dd read them; docs/design/tokio-engine-exit.md says the same"
+      ],
+      "verification_bullets": [
+        "asked_mcast_group_tests with router-multicast-faces: 2 passed; a default group turns the first red",
+        "the six legs wz_router_hat_multicast_ with --ignored, four at once: 6 passed",
+        "clippy of wz-ap-demo (default, router-multicast-faces, --all-features) and of wz-integration-tests, --all-targets: clean",
+        "eighteen static gates and land_preflight --tip exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "regions: scenario7 order2 pubsub hears one sample twice at a peer; its cause is the next step",
+        "the demo's tokio router run goes with the row demo-router-modes"
+      ]
+    },
+    "Round 7459": {
+      "decision_summary": "Refresh the lock of the conformance upper tester built on upstream zenoh, which main no longer resolved: two items that landed together moved the crates it builds, and neither carried the lock.",
+      "changes_bullets": [
+        "conformance/ut-zenoh/Cargo.lock drops seven packages no dependency names any more, among them wz-capi-core, wz-storage and the second websocket crate, and moves no version"
+      ],
+      "verification_bullets": [
+        "cargo metadata --offline --locked in conformance/ut-zenoh ended 101 on main 0db17f6ad93 and ends 0 on this commit",
+        "the same command over the other tracked locks ends 0, but for examples/pinned-library, whose layout is made by its own script"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a landing of several items is not asked whether the locks of the workspaces outside the root still resolve, so two items that are right apart can leave one stale"
+      ]
     }
   },
   "inventory_entries": {
