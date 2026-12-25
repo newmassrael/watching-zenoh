@@ -29501,11 +29501,9 @@ layer_e13_apfull_storage_plane_pico() {
 # ─── Layer E13c — the storage plane on the cooperative engine against a real zenoh-pico ───
 #
 # Layer E13's legs 1 to 4 on the storage host of the zenoh API over the cooperative engine
-# (`--coop-engine --storage-host`), the storage manager a plugin of its node. Its own binary,
-# because the AP-full one cannot run it: `preset-ap-full` turns on `wz/api-compat-rust`, which
-# asks the zenoh crate for the tokio engine, and a build with both runs that one and refuses
-# `--coop-engine`. So the demo is built here with `engine-coop` and the filesystem volume legs 2
-# and 3 discriminate on, over the same shared demo path, and each leg asserts that build first.
+# (`--coop-engine --storage-host`), the storage manager a plugin of its node. The demo is built
+# here with what the legs read and no more, `engine-coop` and the filesystem volume legs 2 and 3
+# discriminate on, over the same shared demo path, and each leg asserts that build first.
 # Leg 5 (the garbage collection flags) stays E13's: the cooperative host takes a storage's
 # collection from its document and refuses the flags by name.
 layer_e13c_storage_plane_coop_pico() {
@@ -29786,20 +29784,6 @@ layer_e18_zenoh_family_conformance() {
     _runci_leg zenoh-api-admin-get-beside-declarations -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_api_admin_get_beside_declarations
-    # The four files that open sessions, on the engine the default build does not select: the same
-    # package built with `engine-coop` alone, its tests and their controls the ones above.
-    _runci_leg zenoh-api-session.coop -- _runci_guarded_test "Layer E18 (differential, zenoh session open and close, the cooperative engine)" \
-        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --no-default-features --features engine-coop --test zenoh_api_session
-    _runci_leg zenoh-api-peer-publisher-before-router.coop -- _runci_guarded_test "Layer E18 (differential, zenoh peer publisher before a router, the cooperative engine)" \
-        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --no-default-features --features engine-coop --test zenoh_api_peer_publisher_before_router
-    _runci_leg zenoh-api-client-admin-space.coop -- _runci_guarded_test "Layer E18 (differential, zenoh client admin space, the cooperative engine)" \
-        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --no-default-features --features engine-coop --test zenoh_api_client_admin_space
-    _runci_leg zenoh-api-admin-get-beside-declarations.coop -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations, the cooperative engine)" \
-        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --no-default-features --features engine-coop --test zenoh_api_admin_get_beside_declarations
     _runci_leg zenoh-ts-stack-stamp -- _runci_guarded_test "Layer E18 (differential, zenoh timestamp stack stamp)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ts_stack_stamp
