@@ -2460,3 +2460,103 @@ fn a_place_the_profile_does_not_have_reads_as_nothing_and_is_refused_as_a_value(
     let found = expect(&p, &asked, &own).expect("the own frame is compared");
     assert_eq!((found.checked, found.differences.len()), (1, 0));
 }
+
+/// Every rule a sender, a splitter or a receiver refuses by has a sentence of its own, and one
+/// that wraps another's refusal tells that one's. Turned red by two rules told alike.
+#[test]
+fn each_rule_that_refuses_has_a_sentence_of_its_own() {
+    use crate::message_catalog::HandleError;
+    use crate::segment_sender::Refusal;
+    use crate::transfer_sender::SendRefused;
+
+    let doc = || DocError::Invalid {
+        path: String::new(),
+        reason: String::new(),
+    };
+    let (name, part) = (String::new, "kind");
+    let sent = [
+        SendError::Build(BuildError::Values(doc())),
+        SendError::Build(BuildError::PayloadTooLong {
+            payload_bytes: 2,
+            length: 2,
+            field: name(),
+            field_bytes: 1,
+            max: 1,
+        }),
+        SendError::Build(BuildError::PayloadShorterThanOffset {
+            payload_bytes: 1,
+            header_offset: 2,
+        }),
+        SendError::Build(BuildError::FrameSize {
+            frame_bytes: 1,
+            min_bytes: None,
+            max_bytes: None,
+        }),
+        SendError::CounterStated { field: name() },
+        SendError::CounterDoesNotFit { value: 2, max: 1 },
+        SendError::NoStreams,
+        SendError::NoSuchStream {
+            stream: 1,
+            streams: 1,
+        },
+        SendError::Capacity { need: 2, have: 1 },
+        SendError::Spent { stream: 0, max: 1 },
+        SendError::NoCellPart { part },
+        SendError::CellPartDerived { part },
+        SendError::CellValueDoesNotFit {
+            part,
+            value: 2,
+            max: 1,
+        },
+    ]
+    .map(|why| why.sentence());
+    let split = [
+        SendRefused::Segment(Refusal::Profile(doc())),
+        SendRefused::Segment(Refusal::Values(doc())),
+        SendRefused::Segment(Refusal::EmptyMessage),
+        SendRefused::Segment(Refusal::PastTotalMax { len: 2, max: 1 }),
+        SendRefused::Segment(Refusal::ZeroChunk),
+        SendRefused::Segment(Refusal::ChunkNotSegment {
+            chunk: 2,
+            segment: 1,
+        }),
+        SendRefused::Segment(Refusal::AreaShort { need: 2, have: 1 }),
+        SendRefused::Segment(Refusal::DoesNotFit {
+            field: name(),
+            value: 2,
+            max: 1,
+        }),
+        SendRefused::Segment(Refusal::Spent {
+            field: name(),
+            max: 1,
+        }),
+        SendRefused::CountersShort { need: 2, left: 1 },
+        SendRefused::AreaShort { need: 2, have: 1 },
+    ]
+    .map(|why| why.sentence());
+    let made = [
+        HandleError::NoSuchMessage,
+        HandleError::NoSuchNode,
+        HandleError::NotPublisher,
+        HandleError::NotSubscriber,
+        HandleError::Unprotected,
+        HandleError::NotSupervised,
+        HandleError::Document(doc()),
+        HandleError::Sender(SendError::NoStreams),
+        HandleError::Receiver(NewError::Expected(BuildError::Values(doc()))),
+        HandleError::Receiver(NewError::NoStreams),
+        HandleError::Receiver(NewError::MaxGap { given: 2, limit: 1 }),
+        HandleError::Receiver(NewError::NoSenderInCell),
+        HandleError::Receiver(NewError::TooManySlots { slots: 2, limit: 1 }),
+        HandleError::Receiver(NewError::BadBoundList),
+        HandleError::Receiver(NewError::GapOfUnjudgedCounter { given: 1 }),
+    ]
+    .map(|why| why.sentence());
+    for told in [&sent[..], &split[..], &made[..]] {
+        for (at, one) in told.iter().enumerate() {
+            assert!(!one.is_empty(), "rule {at}");
+            assert!(!told[..at].contains(one), "told twice: {one:?}");
+        }
+    }
+    assert_eq!(made[7], sent[6], "a wrapped refusal is told as itself");
+}

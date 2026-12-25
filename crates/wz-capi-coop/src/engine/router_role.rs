@@ -228,7 +228,7 @@ fn heard_before<Abi: EngineCallbacks>(
     known: registry::KnownTokens<'_>,
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
-    let mut cursor = registry::HistoryCursor::new(registry::FaceId::MAX);
+    let mut cursor = registry::HistoryCursor::START;
     while let Some(key) = registry::next_known_token(app, faces, known, &mut cursor) {
         heard.hear(key, cursor.token_id());
     }
@@ -732,11 +732,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of the session held, never from a callback a read makes, and not beside the read task of a
     /// session with one reader, which sits for its run.
     pub fn route_faces(&self) -> usize {
-        if self.router.get().is_none() && self.make_router() {
-            self.host_session_entities();
-            #[cfg(feature = "group")]
-            self.route_groups();
-        }
+        self.routes_from_here();
         let routed = {
             let _seat = self.seat.sit_when_free(self);
             self.turned().filter(|face| self.route_face(face)).count()
@@ -744,6 +740,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         self.hand_over_close();
         routed
+    }
+
+    /// Make the engine's router, once, with the session's own entities and the groups it joined its
+    /// faces: what a node's opening makes before its first face comes up (`Self::begin_links`),
+    /// which is all [`Self::route_faces`] does while no face is up.
+    pub(super) fn routes_from_here(&self) {
+        if self.router.get().is_none() && self.make_router() {
+            self.host_session_entities();
+            #[cfg(feature = "group")]
+            self.route_groups();
+        }
     }
 
     /// How many of the session's links the engine's router holds, read off the faces' rows with no

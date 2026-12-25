@@ -10,8 +10,8 @@
 //! connection observes the SAME Declare replayed from the declaration cache
 //! (pico `_z_client_reopen_task_fn` cache-walk parity).
 //!
-//! Engines are driven on the current task (the `tokio::join!` pattern of
-//! `accept_and_open_session.rs`); iteration caps bound every loop, and
+//! Engines are driven on the current task (`tokio::join!`);
+//! iteration caps bound every loop, and
 //! `drive_against_peer` bounds the one wait a cap cannot reach — a peer
 //! accepting a re-dial that never comes — so a regression fails fast instead
 //! of hanging.

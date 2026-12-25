@@ -59,7 +59,7 @@
 #                                             opprofile's counts on a machine shared with other work: the same runs,
 #                                             with a run whose count ended past its time tried again and never
 #                                             taken (THE COUNT ON ANY MACHINE, opprofile below); the run's record,
-#                                             per-op.tsv, waits.tsv and report also left under
+#                                             per-op.tsv, waits.tsv, functions.tsv and report also left under
 #                                             target/pico-compare/opcount-last/<host>/, which
 #                                             scripts/host-bench/opcount_agree.py reads two of
 #   scripts/pico-compare.sh opcount-pair <commit> [ops] [size]
@@ -252,6 +252,8 @@
 # PICO_CMP_OPPROF_INCLUSIVE=N (`opprofile`, `opcount`): beside the top functions by their own instructions, the
 # top N by the instructions of their calls too (callgrind_annotate --inclusive=yes), which names the body a cost
 # is spent under; unset or 0, none.
+# PICO_CMP_OPPROF_TRIALS=N (`opcount`, `opcount-pair`): how many of its trials run at once (THE COUNT ON ANY MACHINE,
+# below); unset, one.
 # PICO_CMP_STEPS and PICO_CMP_FAN_IN (`parity`): the steps a boot runs and its fan-in steps (parity.py --steps, and
 # one --fan-in N:W[:S] per comma-separated item); unset, every step and, for `parity c`, the fan-ins 1:0,4:0,4:1.
 #
@@ -355,17 +357,25 @@ why="$(wz_limits_refusal "${1:-}" "${2:-}")"
 client_cpus=""
 server_cpus=""
 layout_json=""
+# share_cpus <why>: both sides on every CPU this may run on. A count is of instructions, so two sides on the same CPUs read
+# what two on their own do; what they lose is time, which opcount judges by itself (THE COUNT ON ANY MACHINE).
+share_cpus() {
+    client_cpus="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+    server_cpus="$client_cpus"
+    layout_json="none, both sides on every CPU: $1"
+    echo "pico-compare: $1; opcount runs both sides on $client_cpus"
+}
 pin_sides() {
-    local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness
+    local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness own=0
+    [ "$OPPROF_ANY_MACHINE" = 1 ] && [ -z "${!client_var:-}${!server_var:-}" ] || own=1
+    if [ "$own" = 0 ] && [ "$opprof_trials" -gt 1 ]; then
+        share_cpus "$opprof_trials trials at once"
+        return 0
+    fi
     if ! out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
         "$server_role:$server_var=${!server_var:-}")"; then
-        if [ "$OPPROF_ANY_MACHINE" = 1 ] && [ -z "${!client_var:-}${!server_var:-}" ]; then
-            # A count is of instructions, so two sides on the same CPUs read what two on their own do; what they lose is
-            # time, which opcount judges by itself (THE COUNT ON ANY MACHINE). A hosted runner has two cores.
-            client_cpus="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
-            server_cpus="$client_cpus"
-            layout_json="none, both sides on every CPU of a host with no core for each"
-            echo "pico-compare: no core for each side on this host; opcount runs both on $client_cpus"
+        if [ "$own" = 0 ]; then
+            share_cpus "no core for each side on this host"
             return 0
         fi
         echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"
@@ -406,6 +416,12 @@ ping_cpus=""
 pong_cpus=""
 pub_cpus=""
 sub_cpus=""
+# The trials of a count run at once: a run on a machine held alone reads one after another.
+opprof_trials="${PICO_CMP_OPPROF_TRIALS:-1}"
+if ! [[ "$opprof_trials" =~ ^[1-9][0-9]*$ ]] || { [ "$OPPROF_ANY_MACHINE" = 0 ] && [ "$opprof_trials" != 1 ]; }; then
+    echo "pico-compare: NOT-MEASURED, PICO_CMP_OPPROF_TRIALS=$opprof_trials is no number of trials of opcount or opcount-pair"
+    exit 2
+fi
 case "${1:-}" in
     rtt)
         pin_sides ping PICO_CMP_PING_CPUS pong PICO_CMP_PONG_CPUS
@@ -426,6 +442,9 @@ esac
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$root" || exit 2
+# shellcheck source=scripts/lib/zext-include.sh
+source "$root/scripts/lib/zext-include.sh"
+zext_include="$(zext_include_of "$root")" || exit 2
 
 examples="$root/vendor/zenoh-pico/examples/unix/c11"
 pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
@@ -2679,7 +2698,8 @@ subprofile_c() {
 # holds some 260 waits that found nothing, and how many is the life of the process and the host's scheduling. For a
 # wz arm whose run is one file, scripts/lib/opcount_waits.py reads each cell's two files again with every wait taken
 # out: what an operation executes outside them, the waits of an operation and what one wait executes, left as
-# waits.tsv, which scripts/lib/opcount_ratchet.py judges. It moves no line above. The turn the read task makes after
+# waits.tsv, which scripts/lib/opcount_ratchet.py judges, and the first by function as functions.tsv.
+# It moves no line above. The turn the read task makes after
 # a wait that found nothing stays in both figures, so the runs of a cell are paced to have as many of them: a get
 # every 100 ms raced the wait's own end, and 200 gets in 20 s waited 274 times in one run and 300 in another of the
 # same library. The smaller count of the get is 400 for that, a get every 50 ms, so that no wait of its span ends by
@@ -2695,13 +2715,14 @@ subprofile_c() {
 # comes on either library alike, valgrind's slowdown being the same on both. What breaks the cancelling is a count
 # that ends past those seconds (op_probe's overrun_us=): opprofile, on a machine held alone where that is rare,
 # says so and keeps the figure; opcount runs that trial again, up to PICO_CMP_OPPROF_TRIES, and a run that ended
-# past its time in every try is NOT-MEASURED. The
+# past its time in every try is NOT-MEASURED. So its trials may run side by side (PICO_CMP_OPPROF_TRIALS, both sides of
+# each on every CPU): a trial is some 25 seconds of which the program works for little, and those of an open 185. The
 # windows, the relay and the declarations are judged as above, by events. What is left to the clock is the time
 # before each run's instant, which a busy host lengthens and the session's clock work fills; its share of a cell is
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
 # machines, against each other cell by cell. record.txt names the instrument a count depends on besides the tree:
 # the C library, valgrind, the CPUID class, the compilers and each counted binary's SHA-256. opcount leaves the
-# run's record.txt, per-op.tsv, waits.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well,
+# run's record.txt, per-op.tsv, waits.tsv, functions.tsv and report.txt under target/pico-compare/opcount-last/<host>/,
 # emptied at its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
 #
 # THE PAIR OF COUNTS (opcount-pair). A count says what a change cost only beside one read with the same instrument, and
@@ -3040,6 +3061,28 @@ opprofile_trial() {
     return 3
 }
 
+# opprofile_trials <jobs> <size> <guard> <run> <trial>...: each trial, "<op> <variant> <count>", in the order given, <jobs>
+# of them at once at most. One that did not run says so in its own files, which opprofile_arm reads.
+opprofile_trials() {
+    local jobs="$1" size="$2" guard="$3" run="$4" trial op variant n running=0 words=()
+    shift 4
+    for trial in "$@"; do
+        read -r op variant n <<<"$trial"
+        words=("$op" "$variant" "$n" "$size" "$(opprofile_seconds "$op")" "$guard" "$run/$op-$variant-$n")
+        if [ "$jobs" = 1 ]; then
+            opprofile_trial "${words[@]}"
+            continue
+        fi
+        if [ "$running" -ge "$jobs" ]; then
+            wait -n
+            running=$((running - 1))
+        fi
+        opprofile_trial "${words[@]}" &
+        running=$((running + 1))
+    done
+    wait
+}
+
 # opprofile_relay <queryable port> <life seconds> <stem>: get_relay between the querier and the queryable on
 # <queryable port>, listening on a port the system gives it, its output in <stem>.relay; its pid and port in
 # OPPROF_RELAY_PID and OPPROF_RELAY_PORT, the port read off its "get_relay listening port=" line once that line is
@@ -3111,14 +3154,15 @@ opprofile_role() {
 }
 
 # opprofile_waits <op> <variant> <role> <ops> <lo file> <hi file> <run>: the cell of a wz arm with its waits taken out
-# (THE WAITS above), appended to <run>/waits.tsv; nothing for zenoh-pico's, whose executor waits in functions of its
+# (THE WAITS above), appended to <run>/waits.tsv, and by function to <run>/functions.tsv;
+# nothing for zenoh-pico's, whose executor waits in functions of its
 # own. A read the reader refuses is said and changes no exit status: the line stands, and the ratchet, which judges
 # this figure, has none of the cell to judge.
 opprofile_waits() {
     local op="$1" variant="$2" role="$3" ops="$4" lo="$5" hi="$6" run="$7"
     [ "$variant" != P ] || return 0
     python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
-        --role "$role" --tsv "$run/waits.tsv" 2>&1 \
+        --role "$role" --tsv "$run/waits.tsv" --functions "$run/functions.tsv" 2>&1 \
         || echo "  op=$op arm=$variant role=$role: its waits were not read, so it has no row in waits.tsv"
 }
 
@@ -3405,7 +3449,7 @@ PY
 opprofile() {
     local ops size="${2:-8}" seconds open_seconds
     local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}" window="${PICO_CMP_OPPROF_WINDOW:-16}"
-    local run op variant n base count status=0 list=() counts=() bin last
+    local run op variant n base count status=0 list=() trials=() bin last
     seconds="$(opprofile_seconds put)"
     open_seconds="$(opprofile_seconds open)"
     for n in "$size" "$seconds" "$open_seconds" "$guard" "$window" "${PICO_CMP_OPPROF_TRIES:-3}" \
@@ -3445,6 +3489,7 @@ opprofile() {
     mkdir -p "$run"
     : >"$run/per-op.tsv"
     : >"$run/waits.tsv"
+    : >"$run/functions.tsv"
     last="$WZ_ARTIFACTS/target/pico-compare/opcount-last/$(hostname)"
     if opprofile_count_only; then
         rm -rf "$last"
@@ -3462,6 +3507,7 @@ opprofile() {
         echo "rustc=$(rustc -V 2>/dev/null)"
         if opprofile_count_only; then
             echo "machine=any (opcount: a run whose count ended past its time tried again)"
+            echo "trials_at_once=$opprof_trials"
         else
             echo "machine=held alone (opprofile)"
         fi
@@ -3493,15 +3539,25 @@ opprofile() {
     } >"$run/record.txt"
     echo "instructions per operation over $bench_transport, $size B, ops $ops over $seconds s a run, an open's over $open_seconds; operation on $pub_cpus, peer on $sub_cpus; wz env: ${wz_env:-none}; wz arm: $wz_engine" \
         | tee -a "$run/report.txt"
+    # An open's span is the longest, so its trials go first: last, they would run on alone.
     for op in "${list[@]}"; do
         read -r base count <<<"$(opprofile_counts "$op")"
-        counts=("$base" "$count")
-        # The queryable's idle run: the same window with no query in it.
-        [ "$op" = get ] && counts=(0 "$base" "$count")
         for variant in "${OPPROF_ARMS[@]}"; do
-            for n in "${counts[@]}"; do
-                opprofile_trial "$op" "$variant" "$n" "$size" "$(opprofile_seconds "$op")" "$guard" "$run/$op-$variant-$n"
+            # The queryable's idle run: the same window with no query in it.
+            [ "$op" != get ] || trials+=("$op $variant 0")
+            for n in "$base" "$count"; do
+                if [ "$op" = open ]; then
+                    trials=("$op $variant $n" ${trials[@]+"${trials[@]}"})
+                else
+                    trials+=("$op $variant $n")
+                fi
             done
+        done
+    done
+    opprofile_trials "$opprof_trials" "$size" "$guard" "$run" "${trials[@]}"
+    for op in "${list[@]}"; do
+        read -r base count <<<"$(opprofile_counts "$op")"
+        for variant in "${OPPROF_ARMS[@]}"; do
             opprofile_arm "$op" "$variant" "$base" "$count" "$guard" "$run" >"$run/arm.txt" || status=2
             tee -a "$run/report.txt" <"$run/arm.txt"
             rm -f "$run/arm.txt"
@@ -3513,10 +3569,10 @@ opprofile() {
         fi
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
-    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, each run's files)"
+    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, functions.tsv, each run's files)"
     if opprofile_count_only; then
-        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/report.txt" "$last/"
-        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv and report.txt also in $last"
+        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/functions.tsv" "$run/report.txt" "$last/"
+        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv, functions.tsv and report.txt also in $last"
     fi
     return "$status"
 }
@@ -3991,7 +4047,7 @@ perf_external_arm() {
             # A package of wz's built from this tree, with the program's transport: its probe over that transport,
             # against the tree's zext headers, as arm W's (Wapp).
             cc -std=gnu11 -O2 "$root/scripts/host-bench/perf_probe.c" -DZENOH_LINUX -DPERF_WZ_ARM \
-                -DPERF_PROGRAM_TRANSPORT -I"$inc" -I"$root/crates/wz-capi-core/include" \
+                -DPERF_PROGRAM_TRANSPORT -I"$inc" -I"$zext_include" \
                 -o "$dir/bin/perf_probe_Xapp" "$lib" "-Wl,-rpath,$lib_dir" \
                 -lpthread ${cc_args[@]+"${cc_args[@]}"} 2>"$dir/build-probe-Xapp.log" \
                 || perf_fail "arm X's probe over the program's transport did not build (see $dir/build-probe-Xapp.log)"
@@ -4139,7 +4195,7 @@ perf_build() {
         perf_matrix_wz_arm "$dir" Wapp "$(perf_arm_features Wapp)" --first-link ${kept[@]+"${kept[@]}"}
         perf_matrix_wz_arm "$dir" Wudp "$(perf_arm_features Wudp)" --first-link ${kept[@]+"${kept[@]}"}
         perf_probe_build "$dir" P zenohpico
-        perf_wz_probes "$dir" W "$root/crates/wz-capi-core/include"
+        perf_wz_probes "$dir" W "$zext_include"
         perf_external_arm "$dir"
         stamp_tree "$dir/tree-digest"
     else
@@ -4159,7 +4215,7 @@ perf_build() {
 # arm W's three builds named B, Bapp and Budp, and base.json, the reference.json of that build with its commit
 # ($BX_SOURCE_BASE_COMMIT, else the tree's HEAD).
 perf_src_arms() {
-    local src="${1:-}" as="${3:-}" dir work stage commit pair from to features
+    local src="${1:-}" as="${3:-}" dir work stage commit pair from to features tree_include
     [ -d "$src/crates" ] && [ -f "$src/scripts/host-bench/perf_matrix.py" ] \
         || perf_fail "perf-arms: $src holds no tree of this repository"
     case "$as" in
@@ -4205,7 +4261,8 @@ perf_src_arms() {
         { mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to"; } \
             || perf_fail "arm $to did not move into $dir"
     done
-    perf_wz_probes "$dir" "$as" "$work/tree/crates/wz-capi-core/include"
+    tree_include="$(zext_include_of "$work/tree")" || perf_fail "the tree of $commit has no one zext.h"
+    perf_wz_probes "$dir" "$as" "$tree_include"
     # Before arm P's headers leave the stage: a wz-arm build there copies them.
     perf_src_own "$work/tree" "$stage" "$dir" "$as"
     if [ "$as" = W ]; then
@@ -4233,7 +4290,7 @@ json.dump(record, open(sys.argv[3], "w", encoding="utf-8"), indent=1, sort_keys=
 # what laid them out to <dir>/run-text.json. A tree whose wz-arm links no first link, or a host without the tracer,
 # has no plan of its own build, which <dir>/run-text.json says, and why: perf_pair then refuses the pair with it.
 perf_src_own() {
-    local tree="$1" stage="$2" dir="$3" as="$4" pair from to features
+    local tree="$1" stage="$2" dir="$3" as="$4" pair from to features tree_include
     rm -rf "${dir:?}/own" "$dir/run-text.json"
     if ! grep -q -e '"--first-link"' "$tree/scripts/host-bench/perf_matrix.py" \
         || ! grep -q -e '"--run-text"' "$tree/scripts/host-bench/perf_matrix.py"; then
@@ -4252,7 +4309,8 @@ perf_src_own() {
             >"$dir/build-first-$from.log" 2>&1 \
             || perf_fail_log "$dir/build-first-$from.log" "the first link of arm $from did not build (see $dir/build-first-$from.log)"
     done
-    perf_wz_probes "$stage" W "$tree/crates/wz-capi-core/include"
+    tree_include="$(zext_include_of "$tree")" || perf_fail "the tree of the first links has no one zext.h"
+    perf_wz_probes "$stage" W "$tree_include"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$stage" \
         --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
         --server-cpus "$server_cpus" \
@@ -4807,7 +4865,7 @@ batch_build_arms() {
     for size in "${list[@]}"; do
         batch_probe_build "$dir" "P$size" zenohpico
     done
-    batch_probe_build "$dir" W wz_capi_pico -DBATCH_PROBE_DOCUMENT -I"$root/crates/wz-capi-core/include"
+    batch_probe_build "$dir" W wz_capi_pico -DBATCH_PROBE_DOCUMENT -I"$zext_include"
     stamp_tree "$dir/tree-digest"
 }
 
@@ -4930,7 +4988,7 @@ selftest_abi_lay() {
     cp -R "$root/scripts/lib" "$1/scripts/lib" || return 1
     for path in deploy/wz-config.toml docs/abi/capi-pico/register.toml docs/abi/capi-c/register.toml \
         crates/wz-capi-c/include/wz_capi_c.h crates/wz-capi-c/include/wz_capi_c_revision.h \
-        crates/wz-capi-c/src/revision_generated.rs crates/wz-capi-core/include/zext/revision.h \
+        crates/wz-capi-c/src/revision_generated.rs "${zext_include#"$root"/}/zext/revision.h" \
         crates/wz-capi-pico/src/revision_generated.rs crates/wz-capi-pico/src/capabilities_generated.rs; do
         mkdir -p "$1/${path%/*}" && cp "$root/$path" "$1/$path" || return 1
     done
@@ -5098,6 +5156,8 @@ selftest() {
     held="$(opprofile_waits get W op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
     selftest_check "opprofile_waits: an operation outside its waits, its waits and one of them" \
         "$(tr '\t' ' ' <"$dir/waits.tsv")" "get W op 180.0 1.000 22.86"
+    selftest_check "opprofile_waits: the functions the operation is made of outside them" \
+        "$(tr '\t' ' ' <"$dir/functions.tsv")" "get W op 180.000 pump"
     held="$(opprofile_waits get P op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
     selftest_check "opprofile_waits: zenoh-pico's arm has none" "$held/$(wc -l <"$dir/waits.tsv")" "/1"
     held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
@@ -5405,6 +5465,26 @@ rc=2"
     selftest_check "opprofile_cpuid: sse4.2 with cx16 and no avx" "$(opprofile_cpuid "$dir/cpuinfo")" sse42
     printf 'flags\t\t: fpu sse2 pni\n' >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: sse3 without cx16 is the baseline" "$(opprofile_cpuid "$dir/cpuinfo")" baseline
+    # A trial counted 1 or 2 waits until two have begun, 5 s at most: one at a time never sees two, and more than the
+    # number asked for see three.
+    selftest_check "opprofile_trials: every trial runs with its own files, as many at once as asked for" \
+        "$(
+            opprofile_trial() {
+                echo "+ $1 $5 $7" >>"$dir/trials"
+                [ "$3" = 3 ] || for _ in $(seq 1 100); do
+                    [ "$(grep -c '^+' "$dir/trials")" -lt 2 ] || break
+                    sleep 0.05
+                done
+                echo "-" >>"$dir/trials"
+            }
+            : >"$dir/trials"
+            opprofile_trials 2 8 1000 /r "open B 1" "put W 2" "put W 3"
+            awk '/^\+/ { now++; if (now > most) most = now } /^-/ { now-- } END { printf "%d", most }' "$dir/trials"
+            grep '^+' "$dir/trials" | sort | tr '\n' ' '
+            : >"$dir/trials"
+            opprofile_trials 1 8 1000 /s "put B 3" "put W 3"
+            tr '\n' ' ' <"$dir/trials"
+        )" "2+ open 180 /r/open-B-1 + put 20 /r/put-W-2 + put 20 /r/put-W-3 + put 20 /s/put-B-3 - + put 20 /s/put-W-3 - "
     printf '%s\n' 'fn=(1) loop' 'cfn=(2) turn' 'calls=2 0' '0 5' 'cfn=(4) gone' 'calls=3 0' '0 3' >"$dir/idle.callgrind"
     printf '%s\n' 'fn=(1) loop' 'cfn=(2) turn' 'calls=12 0' '0 50' 'cfn=(3) look' 'calls=20 0' '0 9' 'fn=(2)' \
         'cfn=(3)' 'calls=10 0' '0 1' >"$dir/hi.callgrind"

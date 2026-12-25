@@ -143,9 +143,6 @@ once named the run each came from, and keeps the copy that says less.
     python3 scripts/lib/row_table.py --merge O A B [P] [--marker-size=N]
                                                    merge three copies into A (above), a text
                                                    merge left with markers of N characters (7)
-    python3 scripts/lib/row_table.py --legs PATH   the legs of a table, one a line: the name, a
-                                                   tab, and `package|scope|tokens|filter|handoff`
-                                                   with the tokens joined by commas
     python3 scripts/lib/row_table.py --forms PATH... SET [BASE]
                                                    the forms of SET (`forms`) in the tables
                                                    PATH (each ends in `.toml`), one a line: the
@@ -174,6 +171,13 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from typing import Callable, Sequence
+
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {
+    "--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv", "deploy/**", "docs/**",
+                "tools/wz-verify/retired-scripts.tsv", "scripts/host-bench/op_stages.tsv", "bx.toml",
+                ".gitattributes", "crates/*/Cargo.toml", "crates/*/tests/**"),
+}
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -620,7 +624,7 @@ def repeated_runs(listed: list[Leg]) -> list[str]:
     is one test run whatever the legs are named (the scope says only where it runs), and a second
     leg of it is what two branches that each name a leg their own way leave behind when both land.
     A property of the whole table, so the merge, which also reads the replay's partial legs, leaves
-    it to `--check` and `--legs` on the merged tree."""
+    it to `--check` and `leg_table.py` on the merged tree."""
     seen: dict[tuple, str] = {}
     out: list[str] = []
     for leg in listed:
@@ -1389,7 +1393,6 @@ def main(argv: list[str]) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
-    mode.add_argument("--legs", type=pathlib.Path, metavar="PATH")
     mode.add_argument("--forms", nargs="+", metavar="ARG", help="PATH... SET [BASE]")
     mode.add_argument("--form", nargs="+", metavar="ARG", help="PATH... SET MEMBER")
     mode.add_argument("--hold", nargs="+", metavar="ARG", help="PATH... SET MEMBER ACTUAL WHAT")
@@ -1436,15 +1439,6 @@ def main(argv: list[str]) -> int:
         except (OSError, ValueError) as err:
             print(f"row_table: FAIL {' '.join(paths)}: {err}", file=sys.stderr)
             return 1
-        return 0
-    if args.legs:
-        try:
-            listed = legs(parse(args.legs.read_text(encoding="utf-8")))
-        except (OSError, ValueError) as err:
-            print(f"row_table: FAIL {args.legs}: {err}", file=sys.stderr)
-            return 1
-        for leg in listed:
-            print(f"{leg.name}\t{leg.row}")
         return 0
     base = base_leg_names(ROOT)
     if base[0] is None:

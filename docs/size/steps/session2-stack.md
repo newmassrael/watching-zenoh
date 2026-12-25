@@ -1171,3 +1171,68 @@ V1 is first: where every caller of `dispatch_record` can take the pinned form, i
 dispatch of a lent Request (`dispatch_lent`, `fire_lent_query`), which reads the pinned one's rules. The size of `PinnedQuery` on
 the target is to be read before its saving is stated. The answer's send below the queryable is
 another lane's.
+
+### 9.12 S2R-1: a turn of the declarations holds one whole change
+
+The open of session 2 with one thread peaks where the declarations already standing are told to the link that came up.
+At `04cb09da9b4` it is 4,168 B **M**, 16 over the limit of 4,152, and on main `0db17f6ad93` 4,200 **M**. Two frames of
+that chain, as the measuring lane read them **M**, and what lay in them **R**:
+
+| frame | bytes | what lay in it past its own work |
+| --- | ---: | --- |
+| `Replays::tell_owing` | 416 | the end of the transfer, held as a whole `Change` for the one id it says |
+| `write_owed` | 496 | two whole `Change`s: the one it hands, and the key expression's message beside it |
+
+A `Change` is 104 B with the parts of a group, of liveliness and of a link's key forms **M**. A key expression's message is
+an id and a text, 24 B **M** by the test that holds it, and the end of a transfer says nothing the send does not know.
+
+So the message beside a change is a `KeyMessage`, in a walk and where a made row is told straight to a face. The end of a
+transfer is what `send_change` sends when it is given no change, and `Change::Final` is gone. About 80 B leave `write_owed`
+and 70 to 110 `tell_owing` **E**: the frames of this step are not read, for the form of one thread is the measuring lane's to
+build. `Replays::tell_made` still reads the key's change and the entity's whole, one beside the other.
+
+**The images** over main `50cb40bbcc9` **M**: nostd -4, pdef -32, api -48, RAM 0. None of the three has the chain: each
+tells a change as it is made and keeps no account of what a peer was told, so the bytes are the kind that left `Change`.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2R-1, product | 110 | 95 |
+| S2R-1, tests | 37 | 26 |
+
+No body stands beside the ones it replaces, and nothing is held at run time that was not.
+
+### 9.13 S2R-2: a declared entity's row lies in one place
+
+Below every declaration stand the send and what it tells, so what `declare_row` holds is under the peak of session 1's
+declarations. At `30eff23f9d0` that chain is 3,544 B in the scene that watches declarations **M**, `declare_row` 544 of it
+and `tell_made` 608 **M**, against the 2,840 session 1 is to stay under. What lay there more than once, as the api image's
+instructions and the measuring lane's table of an earlier tip place it **M**:
+
+| value | bytes | how often it lay in `declare_row` |
+| --- | ---: | --- |
+| the row a refused declaration takes back | 88, 80 with one thread | four times: the answer of `undo`, two on its way, the place it is let go from |
+| what the tables' step answers | 40 | twice |
+| what the declaration asks (`RowAsk`) | 48 | twice, once with the step's closure |
+
+So `undo` writes the row to its caller's place, the tables' `declare` is lent the ask, and the step's answer is read where
+it lies. `undeclare_row_as` and the end of a set of rows are handed the row the same way. `tell_made` holds one whole
+`Change` (104 B): a key waits as its `KeyMessage` (24 B) while the change of the entity it is for is read, and a key whose
+entity is told nothing or goes apart is read again and told alone.
+
+| frame, the api image | before | after |
+| --- | ---: | ---: |
+| `declare_row` | 584 | 328 **M** |
+| `undeclare_row_as` | 536 | 264 **M** |
+
+The frames in the one-thread library, `tell_made`'s among them, and the peak of the scene are the measuring lane's to read.
+None of the three images has `tell_made`.
+
+**The images** over main `6f0bd337c4b` **M**: nostd -496, pdef -412, api -928, RAM 0.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2R-2, product | 102 | 75 |
+| S2R-2, tests | 23 | 7 |
+
+Nothing stands beside what it replaces. What the chain has yet to give is in the next steps: the admission's frame is still
+under the send (S2R-3), an Interest is made twice on its way (S2R-4) and the options read stay under the declaration (S2R-5).

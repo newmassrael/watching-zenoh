@@ -555,7 +555,19 @@ impl PublisherState {
     /// its own goes where it is plain on its session: what its declaration decided.
     /// Read off the options every write of it starts from, as its row's facts keep them, which
     /// are the declaration's.
-    #[cfg(all(test, feature = "peer"))]
+    // The tests that call it are those of a lone peer and those of the simulated world.
+    #[cfg(all(
+        test,
+        feature = "peer",
+        any(
+            feature = "listen-in-background",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     pub(crate) fn keeps_plain(&self) -> bool {
         self.row().is_some_and(|(_, facts)| {
             goes_plain(
@@ -1601,8 +1613,8 @@ mod congestion_tests {
 /// delete is published with what they give its key, and a publisher is declared with it. Each
 /// case is one the Rust API preset is held to as well
 /// (`wz_open_plan::session_defaults::PUBLICATION_QOS_CASES`), on a peer and on a router.
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod publication_qos_tests {
     use std::ffi::CString;
 
@@ -1738,8 +1750,8 @@ mod publication_qos_tests {
 
 /// A publisher of the registry is declared through the session's engine, and what it took there
 /// is let go of there.
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod engine_tests {
     use std::ffi::CString;
 
@@ -2118,6 +2130,47 @@ mod engine_tests {
     )]
     fn a_router_publisher_is_matched_only_where_it_sends() {
         matched_only_where_it_sends("router");
+    }
+
+    /// A publisher of a closed session is matched by nothing, wherever it sent. Turned red by a
+    /// closed session's filter read as one that a subscriber matches.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_closed_sessions_publisher_is_matched_by_nothing() {
+        use crate::matching::{z_matching_status_t, z_publisher_get_matching_status};
+        use crate::session::{z_close, z_session_loan_mut};
+
+        for destination in [
+            ZC_LOCALITY_ANY,
+            ZC_LOCALITY_SESSION_LOCAL,
+            ZC_LOCALITY_REMOTE,
+        ] {
+            // SAFETY: a session and a publisher this test declares, loaned for each call and let
+            // go of once.
+            unsafe {
+                let mut session = open_as("peer");
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                assert_eq!(declare(&session, &mut publisher, destination), Z_OK);
+                assert_eq!(
+                    z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut status = z_matching_status_t { matching: true };
+                assert_eq!(
+                    z_publisher_get_matching_status(z_publisher_loan(&publisher), &mut status),
+                    Z_OK
+                );
+                assert!(!status.matching, "destination {destination}");
+                let _ = z_undeclare_publisher(
+                    (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>(),
+                );
+                close(session);
+            }
+        }
     }
 
     fn matched_only_where_it_sends(mode: &str) {

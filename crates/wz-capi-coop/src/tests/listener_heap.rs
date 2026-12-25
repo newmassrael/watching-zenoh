@@ -39,17 +39,16 @@ const PHASES: [&str; 5] = [
 ];
 
 /// Whether a face that comes up after the open lies in the memory the open reserved: where a
-/// session's storage is fixed at its open and its tables are placed there (not `tables-on-use`). Its
-/// link's batches are then all it may take of the heap ([`link_blocks`]).
-const FACES_LIE_IN_THE_OPENS_MEMORY: bool = SESSION_FIXED_STORAGE && cfg!(not(wz_on_use));
+/// session's storage is fixed at its open. Its link's batches are then all it may take of the heap ([`link_blocks`]).
+pub(super) const FACES_LIE_IN_THE_OPENS_MEMORY: bool = SESSION_FIXED_STORAGE;
 
-/// The blocks the link of an accepted face takes of the heap: none, but where a link's batches are
+/// The blocks the link of a face takes of the heap as it comes up: none, but where a link's batches are
 /// its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md section 4). Such a link takes
 /// the book of its records and its list (2), the buffer its handshake is read into and its list (2),
 /// the batch of each message it sends until it is up (3) and the two lists its queue is shaped by
 /// (2); a `stream` link then takes its receive pool, a list and as many buffers as its receive
 /// buffer size holds batches.
-fn link_blocks(stream: bool) -> u64 {
+pub(super) fn link_blocks(stream: bool) -> u64 {
     if !cfg!(feature = "link-pipeline") {
         return 0;
     }
@@ -191,9 +190,7 @@ fn named(counts: [u64; 5]) -> String {
 /// reserved. A face's own coming up is compared here, and held to none where the build fixes a
 /// session's storage at its open (`a_face_accepted_after_the_open_takes_nothing_of_the_heap`).
 /// CONTROL: each face comes up, each put is heard and the client's
-/// face goes, within the counted reads, and the second client's face takes what the first's did,
-/// or, where the tables take their memory on use, less: the first face also made the row its place
-/// lies in, which the rows keep for the faces after it (`direct::FaceSlots`).
+/// face goes, within the counted reads, and the second client's face takes what the first's did.
 /// Turned red by a put or a close that allocates, or by a peer's face that takes more than a
 /// client's, which the message names by phase.
 #[test]
@@ -206,17 +203,10 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
             named(clients),
             named(peer)
         );
-        if cfg!(wz_on_use) {
-            assert!(
-                clients[3] < clients[0],
-                "CONTROL: the second client's face reuses the row the first's made ({read})"
-            );
-        } else {
-            assert_eq!(
-                clients[3], clients[0],
-                "CONTROL: the second client's face takes what the first's did ({read})"
-            );
-        }
+        assert_eq!(
+            clients[3], clients[0],
+            "CONTROL: the second client's face takes what the first's did ({read})"
+        );
         for counts in [clients, peer] {
             assert_eq!(
                 [counts[1], counts[2], counts[4]],
@@ -237,8 +227,7 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
 /// over, its buffers and the face lie in the memory the open reserved. A build whose links hold
 /// their batches as zenoh's pipeline does (`link-pipeline`) takes those of the allocator at each
 /// link, and nothing beside them ([`link_blocks`]). A build whose sessions keep their growable
-/// storage holds a handshake's bytes on the heap by design, and one whose tables take their memory
-/// on use (`tables-on-use`) makes the face's row as the face comes up: both are held to the CONTROL
+/// storage holds a handshake's bytes on the heap by design, and is held to the CONTROL
 /// alone, [`faces_in_turn_counted`]'s, each face comes up within its counted reads.
 /// Turned red by an accept, a link or a face made of the heap, which the message names by phase.
 #[test]

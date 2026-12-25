@@ -72,7 +72,8 @@ the program runs, and a reopen blocks its executor.
 
 ## 3. What opens today, and what is deleted
 
-**R**, bytes **M** from the single-threaded package library at `d2cae01c119`.
+**R**, bytes **M** from the single-threaded package library at `d2cae01c119`. What the switch's step
+(OE-4) already did to a body is said under the table.
 
 | body | B | what becomes of it |
 |---|---:|---|
@@ -86,6 +87,15 @@ the program runs, and a reopen blocks its executor.
 | `Session::dial_opened`, `links_held`, `ProgramDrive::drives` | 3 of RAM | one byte, the chart's state, and the drive's bit of it |
 | `StartWindow::hold` (`start_window.rs`) | - | deleted: a sleep of 10 ms in a loop, for which the wait of 4.3 steps |
 | `open_ports` | 732 | kept, called by the step |
+
+**With the switch (OE-4).** The ports, the groups and the first dial are one body, `begin_links`, made
+by the open that waits in its own call and by the first step of a session whose open returned
+(`open_first`): `open_links_seated` and `CoopDrive::open_held_links`, `Session::open_held_links` and
+`open_held_links_to_start` are gone, and `read_until_open` and `open_besides` are the waiting open's
+alone, as the steps end their opening where a read looks at a face (`settle_opening`). Still two
+bodies until OE-3: that end and the waiting open's `open_besides` read the same two conditions.
+**Left to OE-2**: a port told to be tried again until its time is over is waited for inside
+`open_ports`, so in the first step too, as in the open of a session its program drives.
 
 Not touched: the link's chart `sources/session/unicast_link.scxml` and its duties (dial,
 handshake, back-off). **The redial is that chart already**, so opening again after a loss is no
@@ -181,12 +191,14 @@ other link of the session for as long as one peer is silent, which is what the r
 ### 4.5 The switch
 
 No new policy: `link-activation` has the value. `at-open` (default, upstream's) is `Opened`;
-`at-first-run` is `Started`. Today its second value holds links back only where the read task does
-not start with the open. **It is widened to every session**: the links open at the engine's first
-step, whoever makes it (the library's task, a task the program runs, or the program's step). A build
-or profile that states `at-first-run` with a read task the open starts then sees its open return
-sooner and a refusal arrive later; none in this repository does **R** (`deploy/wz-config.toml` states
-`at-open` in both profiles that name it). A package's profile states it where its reference does so.
+`at-first-run` is `Started`, for every session, built (OE-4): the links open at the first step made
+of it, whoever makes it (the library's task, a task the program runs, or the program's step). Before,
+its second value held links back only where the read task did not start with the open. A build or
+profile that states `at-first-run` with a read task the open starts now sees its open return sooner
+and a refusal arrive later, and `zp_start_read_task` no longer waits for the links nor answers their
+refusal; no profile in this repository states it **R** (`deploy/wz-config.toml` states `at-open` in
+both that name it). A package's profile states it where its reference does so. A build whose domain
+of the policy is its default alone holds no body of the steps' opening.
 
 ## 5. What a program sees of the returning open
 
@@ -196,7 +208,8 @@ malformed config, a refused policy, no memory, no endpoint at all. After that:
 1. `z_session_is_closed` answers true: a failed opening closes its session, as a failed open does.
 2. The step that found it answers `ZEXT_ERR_SESSION_CLOSED`, as today.
 3. **Why** is new: `zext_session_get_state` (`session-state`) answers the code `z_open` would have
-   answered, in one of the six reserved bytes of `zext_session_state_t`, 0 while none failed. No new
+   answered, `open_failure`, in one of the six reserved bytes of `zext_session_state_t`, 0 while none
+   failed. No new
    function and no new size; the revision is recorded in the ABI register.
 
 Under `Opened` the answer of the call is the whole of it, as now. No callback is added: it would be a
@@ -255,7 +268,7 @@ peer in it and nothing is waited for. Its handshake and its first declarations a
 | promise | ours **M** | the reference **M** | |
 |---|---:|---:|---|
 | the open that waits, the default: from the call until the link stands (`open/up`) | 83,668 | 150,576 | won |
-| the open that returns: its call alone (`open/call`) | not built; 42,825 **E** | 27,042 | read once the switch stands |
+| the open that returns: its call alone (`open/call`) | built, not run; 42,825 **E** | 27,042 | to be read with the switch on |
 
 The cell `open/call` as it is read today sets the default's 76,219 against 27,042, one promise
 against another. **It is counted as lost until the switch stands**, and the steps of this note do
@@ -338,18 +351,42 @@ The cells read **M** at f3acc11be025; the switch's column is a count over them a
 | cell | is **M** | the reference **M** | over | ST-8j4, ST-8j5 | the switch (OE-4) **E** | then |
 |---|---:|---:|---:|---:|---:|---|
 | `open/call` s2, single-threaded | 63,926 | 27,044 | 36,882 | 0 | 30,532 | lost by 3,488 |
-| `open/start` s2, single-threaded | 38,140 | 19,402 | 18,738 | 0 | 4,746 | won, if all of what moves lies in this phase |
-| `open/start` s1, single-threaded | 70,677 | 12,927 | 57,750 | 0 | no count: its stages are not read | open |
+| `open/start` s2, single-threaded | 38,140 | 19,402 | 18,738 | 0 | 4,746 | lost, a different promise; to be judged with the switch on |
+| `open/start` s1, single-threaded | 70,677 | 12,927 | 57,750 | 0 | below | lost, a different promise; to be judged with the switch on |
 | `open/prepare` s2, single-threaded | 28,040 | 10,716 | 17,324 | 0 | 28,040 | lost by 17,324 |
 | `open/prepare` s2, multi-threaded | 28,492 | 14,556 | 13,936 | 0 | 28,492 | lost by 13,936 |
 
 - The switch's column takes off the 33,394 of section 7.1, read at 673a74dc849: 21,381 of the
   handshake and 12,013 of the declarations sent. Steps landed since may have made it smaller, and
   the cell is then higher by as much.
+- **`open/start` compares two promises.** The reference starts its own task in the call and returns;
+  its dial, its handshake and its declarations are that task's, later. Ours returns with the session
+  up. No step is taken to win it by doing less: the returning open answers it, and the two are
+  compared with that switch on. Waiting opens are compared with waiting opens, up to the session
+  being up **M** (ea55cee4d65):
+
+  | cell, up to the session being up | ours | the reference |
+  |---|---:|---:|
+  | `open/start-up` s1 | 68,346 | 919,383 |
+  | `open/start-up` s2 | 44,261 | 143,101 |
+  | `open/up` s1 | 85,118 | 2,246,280 |
+  | `open/up` s2 | 70,299 | 150,506 |
+
+- What the call may still do under the switch, read by stage at 711fe75e13b **M**: s1 opens its port,
+  2,609, and begins its dial, 996; s2 begins its dial, 3,123, and takes the dial's answer, 499. With
+  the shell of the call both stay under the reference's 12,927 and 19,402 **E**. Everything else of
+  the 68,117 and 37,783 is the engine's step's: for s1 the session's turns 13,842, the program's steps
+  10,986, the declarations received 8,690, the read turns 7,904, the handshake 7,520, the wait 6,187
+  and the declarations sent 4,942.
 - The start's win is not the open's. `open/prepare` and `open/start` of s2 are 32,786 together under
   the switch against the reference's 30,118, still over: what is left lies in the prepare.
 - **No step of this replacement moves `open/prepare`**; the pools, the config and the tables of
   section 7.2 do.
+- **What `open/start` has to hold with the switch on**, the start of a prepared session being what is
+  timed: the session's state read and its hold handed on to the first step (one byte written), and
+  the read task started where the open asked for it. No port, no group, no dial, no handshake, no
+  declaration: those are the first step's and the steps' after it. The dial is added back to the call
+  when the two are compared (7.1), as the reference makes its own there. Not run yet.
 - ST-8j4 and ST-8j5 move none of these cells: ST-8j4 is of the frames, and no scene looks a node
   up, which is what ST-8j5 writes in place.
 

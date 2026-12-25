@@ -4,7 +4,9 @@
 """R<landing> (no register item) -- the performance of main read after each landing, on every board,
 and what a landing made worse written under its name.
 
-    perf_landings.py [--board NAME]... [--since COMMIT] [--land | [--at COMMIT] [--write]]
+    perf_landings.py [--board NAME]... [--since COMMIT] [--at COMMIT] [--write]
+    perf_landings.py --count-plan
+    perf_landings.py --count-unit UNIT --since COMMIT
     perf_landings.py --boards
     perf_landings.py --pair-units SET
     perf_landings.py --check
@@ -31,7 +33,8 @@ kinds:
   arms and out of the ratio. Two ratios differ only when their intervals do not meet: worse when the
   later interval lies wholly above the earlier one. Anything else is no difference, never a retry.
 
-A board whose run cannot yet be made by bx says why (its gap) and is not read.
+A board whose run cannot yet be made by bx says why (its gap) and is not read. The board of the counts, pico-ir, is
+judged after each landing ("The counts") and is not read here.
 
 The Windows widths are boards of one commit each (pico-windows-x64, pico-windows-x86): their commands
 (bx.toml `[commands.pico-perf-windows-<width>]`) build the commit's package of zenoh-pico's preset on a Windows
@@ -68,6 +71,24 @@ measured by the scripts of the commit main is read at, so no landing begins the 
 the two trees and that instrument. A row a pair owes runs from the figure before, as the run read it, to that
 times the lower end of the step's interval.
 
+## The counts
+
+What an operation of the pico C library executes is judged after each landing, by a check set bx runs then
+(bx.toml [checks.postsubmit-counts], `[land] after`), so no landing waits for it. `--count-plan` is the set's
+plan: a unit for each form of the library (COUNT_UNITS), or none where the landing changed nothing the library is
+made from (`library_reads`). A unit reads one pair, the library of a commit before and the landing's, both built
+and counted in one run (`scripts/pico-compare.sh opcount-pair`), and compares the cells of the counts' ratchet
+(scripts/lib/opcount_ratchet.py) by its tolerance. A pair needs no row and no instrument of an earlier run.
+
+The commit before is the last one the unit passed at, so a unit that is red stays red until the figure is back or
+its rise is explained, and landings that came while a pair ran are read as one pair after it. A rise is explained
+where the ratchet's rows are: a row `raised`, with its reason and owner, at a commit after the one before
+(`opcount_ratchet.py --write --raise`); the cell is then held to what that commit reads. Any other rise ends the
+unit red with the landing it came in by, found by halving the landings between, each reading a pair with the same
+tip; what that cell's functions moved by stands above the last line, the largest first (functions.tsv of the
+run). The unit says too how many lines the library is written in at both ends, tests and comments left out
+(`code_lines`), and its last line is the whole of it in one sentence.
+
 ## Goals
 
 Every figure a measurement read is on a board, with its baseline, its target and, while it falls short, its
@@ -89,11 +110,10 @@ top, whichever landing it is. A row a person accepted (`accepted`, the reason) k
 is owed. A repetition wz lost (a defect, not noise) is a row with `lost`, gone when a reading measures
 the cell again.
 
-## The sheriff
+## A reading
 
-`--land` commits the register alone and lands it as an item (scripts/land.sh) when a row changes, and
-waits for the item's end. What was read last is `landings.jsonl` beside the readings
-(`$WZ_PERF_RECEIPTS`). `--write` writes the register in the checkout for a session to commit; with neither,
+What was read last is `landings.jsonl` beside the readings
+(`$WZ_PERF_RECEIPTS`). `--write` writes the register in the checkout for a session to commit; without it
 a run says what it would write and keeps nothing. `--at` reads main at COMMIT. The first run reads the
 newest landing against main before it; `--since` reads from the landing that brought COMMIT. A commit is
 measured in `$WZ_PERF_BASE_WT` (made once: `bx-wt new perf-base`), moved to it under a lock, with
@@ -101,8 +121,8 @@ measured in `$WZ_PERF_BASE_WT` (made once: `bx-wt new perf-base`), moved to it u
 platform its command runs on; `$WZ_PERF_HOST` chooses among the Linux ones and `$WZ_PERF_WINDOWS_HOST` among the
 Windows ones (HOST_VARIABLES, with its reason in `$BX_HOST_REASON`), and with neither bx places the run on any.
 
-Exit status: 0 read, or nothing to read; 1 the queue returned the item; 2 the checkout or the register
-cannot be used; 3 a board's newest landing could not be measured.
+Exit status: 0 read, or nothing to read; 1 (--count-unit) a cell rose and no row says why; 2 the checkout or the
+register cannot be used; 3 a board's newest landing, or a cell of the counts, could not be measured.
 """
 
 from __future__ import annotations
@@ -112,6 +132,7 @@ import datetime as dt
 import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
@@ -121,6 +142,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -130,16 +152,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host-bench"))
 
 import kit_compare  # noqa: E402
+import lane_graph  # noqa: E402
 import opcount_agree  # noqa: E402
+import opcount_ratchet  # noqa: E402
+import opcount_waits  # noqa: E402
 import perf_matrix as pm  # noqa: E402
-import red_life  # noqa: E402
-from git_tree import FIXTURE_COMMIT_ENV  # noqa: E402
+import postsubmit_forms as turns  # noqa: E402
+import rust_comments  # noqa: E402
+from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree  # noqa: E402
+from red_life import git  # noqa: E402
+from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
-#: The branch a reading's change of the register is committed on, before the commit it is read at
-#: (red_life.land_change): deploy/perf-sheriff/run.sh deletes those that landed.
-SHERIFF_BRANCH = "perf-sheriff"
 #: Each figure's baseline, target and the recorded item that pays its gap (module doc, Goals).
 GOALS = "deploy/perf_goals.json"
 GOALS_SCHEMA = "wz-perf-goals/1"
@@ -169,8 +194,22 @@ DEPTH = 400
 COUNT, RATIO = "count", "ratio"
 LOST = "wz-lost"
 WORSE, BETTER, SAME, UNKNOWN = "worse", "better", "same", "unknown"
-EXIT_OK, EXIT_RETURNED, EXIT_USAGE, EXIT_UNREAD = 0, 1, 2, 3
-LAND_SUBJECT = "chore(perf): Write what main's landings owe in time and Ir"
+EXIT_OK, EXIT_ROSE, EXIT_USAGE, EXIT_UNREAD = 0, 1, 2, 3
+#: The check set of bx.toml the counts are judged by after each landing (module doc, The counts), and its units: the
+#: form of the library each reads. `mt` is the package's.
+COUNTS_SET = turns.COUNTS_SET
+COUNT_UNITS = ("counts-mt",)
+#: The library the counts are of, and what its build reads that is none of its packages.
+COUNTS_LIBRARY = "wz-capi-pico-lib"
+COUNTS_RECIPE = tuple(path for path in BUILT_FROM if path not in ("crates/", "out/", "vendor/", "third-party/"))
+#: Where a run of the counts leaves what it read (pico-compare.sh, by the host's name).
+COUNTS_LAST = "target/pico-compare/opcount-last"
+#: The tools a run of the counts needs, as `[commands.pico-opcount]` of bx.toml names them.
+COUNTS_NEEDS = ("valgrind", "callgrind_annotate", "cmake", "cc")
+#: The most bytes of a unit's last line, which bx keeps with a verdict and the queue's table shows.
+SAID_MOST = 300
+#: How many functions of a cell that rose a unit names.
+FUNCTIONS_NAMED = 20
 OWED_KEYS = {"board": str, "row": str, "landing": str, "subject": str, "date": str}
 OWED_OPTIONAL = {"before": (int, float), "after": (int, float), "lost": str, "since": str, "instrument": str,
                  "accepted": str, "owner": str}
@@ -278,7 +317,8 @@ class Board:
     `built_from` the files beyond BUILT_FROM the measured build is made from. `goals` is the committed file that holds each row's baseline
     and target (deploy/perf_goals.json, or the table a board's own gate judges by). A paired board reads its runs with `pair` and has no `read`:
     `command` is then the check set whose one unit measures a commit beside the one before it (module doc, The
-    paired boards), and that unit's plan line says what comes back."""
+    paired boards), and that unit's plan line says what comes back. A board `judged_after` is its check set's, which bx
+    runs after each landing, and is not read here (module doc, The counts)."""
 
     name: str
     kind: str
@@ -293,6 +333,7 @@ class Board:
     goals: str = GOALS
     platform: str = "linux"
     built_from: tuple[str, ...] = ()
+    judged_after: bool = False
 
 
 def digest(fields: dict[str, object]) -> str:
@@ -300,40 +341,6 @@ def digest(fields: dict[str, object]) -> str:
 
 
 # -- the readers ---------------------------------------------------------------------------------------------
-
-
-def read_opcount(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
-    """pico-opcount: the run's record.txt and per-op.tsv, which bx brings back under
-    target/pico-compare/opcount-last/<host>/ with the rest of the run's files; the one of `commit`. A row is arm W's instructions per
-    operation of an operation and a role (`<op>/<role>`), and arm P's beside it as `ref/<op>/<role>`, so a
-    move of the reference is seen apart. The instrument is what opcount_agree.py names a count's
-    instrument and its settings, less the tree and wz's engine, which the tree decides."""
-    runs = []
-    for record in sorted((files / "target/pico-compare/opcount-last").glob("*/record.txt")):
-        run = opcount_agree.read_run(record.parent)
-        if run.record.get("tree") == commit:
-            runs.append(run)
-    if len(runs) != 1:
-        raise Unread(f"{len(runs)} opcount run(s) of {commit[:12]} under target/pico-compare/opcount-last")
-    run = runs[0]
-    said = {key: value for key, value in run.record.items()
-            if (key in opcount_agree.INSTRUMENT or key in opcount_agree.SETTINGS
-                or key.startswith(opcount_agree.SETTING_PREFIXES)) and key not in ("tree", "wz", "rustc")}
-    rows: dict[str, Row] = {}
-    for (op, role, arm, figure), value in run.cells.items():
-        key = f"{op}/{role}" if arm == "W" else f"ref/{op}/{role}"
-        if figure == "net":
-            rows[f"{key}/net"] = Row(COUNT, value, value, value)
-            continue
-        rows[key] = Row(COUNT, value, value, value)
-        # The op role's net is the summary's: its line less the paced loop's (`none`), which every paced
-        # operation carries; declare-recv runs no loop, so its net is its line.
-        loop = run.cells.get(("none", role, arm, "per"))
-        if role == "op" and op == "declare-recv":
-            rows[f"{key}/net"] = Row(COUNT, value, value, value)
-        elif role == "op" and op != "none" and loop is not None:
-            rows[f"{key}/net"] = Row(COUNT, value - loop, value - loop, value - loop)
-    return digest(said), rows
 
 
 #: The figures of a fan-in round the stock board reads, by whether each is better lower or higher (fanin.py
@@ -656,10 +663,7 @@ WINDOWS_BUILT_FROM = ("scripts/lib/pico_windows_package.py",)
 #: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
 ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"
 BOARDS: dict[str, Board] = {board.name: board for board in (
-    Board("pico-ir", COUNT, "pico-opcount", read_opcount,
-          ("scripts/host-bench/op_probe.c", "scripts/host-bench/get_relay.c", "scripts/host-bench/op_stages.py",
-           "scripts/host-bench/op_stages.tsv", "scripts/host-bench/opcount_agree.py", "scripts/pico-compare.sh"),
-          sampled=False, artifacts=("target/pico-compare/opcount-last", "target/pico-compare/last/opprofile")),
+    Board("pico-ir", COUNT, COUNTS_SET, None, opcount_ratchet.FILES, sampled=False, judged_after=True),
     Board("pico-linux", RATIO, "perf-pair", None, PERF_MATRIX_INSTRUMENT, sampled=True, timeout="8h",
           pair=read_perf_pair("linux"), goals="deploy/pico_perf_ceiling.json"),
     Board("pico-windows-x64", RATIO, "pico-perf-windows-x64",
@@ -1120,9 +1124,6 @@ def owed_line(got: dict) -> str:
 # -- the landings --------------------------------------------------------------------------------------------
 
 
-git = red_life.git
-
-
 def touches(path: str, prefixes: tuple[str, ...]) -> bool:
     return any(path.startswith(p) if p.endswith("/") else path == p for p in prefixes)
 
@@ -1207,7 +1208,7 @@ def kept_run(store: Path, board: Board, commit: str, tree: str, log: Path) -> Re
     """A board's run of `commit` (tree `tree`), whose bx log is `log`, kept under the store: its log and files
     under `<tree>/<board>.files` (`kept_files`), and its reading."""
     if board.read is None:
-        raise Unread(f"{board.name} is a paired board, whose runs are of two commits")
+        raise Unread(f"{board.name} reads no run of one commit")
     files = kept_files(store / tree, board, log, f"{board.name} at {commit[:12]}")
     instrument, rows = board.read(log.read_text(encoding="utf-8", errors="replace"), files, commit)
     if not rows:
@@ -1305,7 +1306,7 @@ def kept_pair(at: Path, board: Board, start: str, end: str, log: Path) -> Pair:
 def measure_pair(root: Path, store: Path, driver: str) -> MeasurePair:
     """A paired board's reading of a commit beside one before it: the one kept under `pairs/<pair_key>`, or the run
     of its check set in the base worktree moved to `driver` (the commit main is read at, so every pair of one
-    sheriff's run is measured with one instrument), kept (`kept_pair`)."""
+    pair of a run is measured with one instrument), kept (`kept_pair`)."""
 
     def read(board: Board, start: str, end: str) -> Pair:
         if board.gap:
@@ -1321,7 +1322,296 @@ def measure_pair(root: Path, store: Path, driver: str) -> MeasurePair:
     return read
 
 
-# -- the sheriff ---------------------------------------------------------------------------------------------
+# -- the counts, judged after each landing (module doc, The counts) --------------------------------------------
+
+
+def library_reads(tree: GitTree) -> dict[str, str]:
+    """What the counted library is made from at `tree`: each tracked file its packages compile in the package's default
+    form, without a dependency's tests, what those files name outside their packages, the submodules they lie in and
+    the build's recipe (COUNTS_RECIPE), each with what it holds."""
+    spaces = lane_graph.workspaces(tree)
+    space = spaces.get("")
+    found = space.find(COUNTS_LIBRARY) if space is not None else []
+    if len(found) != 1:
+        raise ValueError(f"the workspace of {tree.commit[:12]} holds {len(found)} package(s) {COUNTS_LIBRARY}")
+    key = found[0]
+    asks = {key: lane_graph.Ask(frozenset(), True, frozenset({"lib"}), False)}
+    paths, links, _ = lane_graph.inputs(tree, space, {key}, asks)
+    # A manifest names its dependencies' directories and its own test targets, so one read here would keep their tests.
+    sources = {path for path in paths if Path(path).name != "Cargo.toml"}
+    dropped, views = lane_graph.test_free(tree, spaces, {"": {key}}, sources, {"": asks})
+    kept = paths - dropped
+    # Nor is what one names read: it lies in the package it is of, but for a target's own path, a test's too.
+    named, named_links = lane_graph.named_reach(tree, spaces, {path for path in kept if Path(path).name != "Cargo.toml"}, views)
+    kept |= named | {path for path in tree.entries if touches(path, COUNTS_RECIPE)}
+    return {**{path: views.get(path) or tree.entries[path].oid for path in kept}, **links, **named_links}
+
+
+def code_lines(tree: GitTree, reads: dict[str, str], known: dict[str, int]) -> tuple[int, int]:
+    """The lines of Rust the library of `tree` is written in, and those generated: neither tests nor comments nor
+    blank lines. `known` holds the lines of a source by what it holds, for the next tree."""
+    written = generated = 0
+    # A test's own file is read where a kept source names the directory it lies in, and no build of the library compiles it.
+    tests = {place for path in reads if path.endswith(".rs") for name, at in lane_graph._scan_of(tree, path).test_mods
+             for place in lane_graph._mod_places(path, name, at)}
+    for path, held in reads.items():
+        if not path.endswith(".rs") or lane_graph._held(path, tests):
+            continue
+        if held not in known:
+            text = tree.text(path) or ""
+            text = rust_comments.strip_comments(lane_graph.without_test_items(text) or text)
+            known[held] = sum(1 for line in text.splitlines() if line.strip())
+        if path.startswith("out/") or path.endswith("_generated.rs"):
+            generated += known[held]
+        else:
+            written += known[held]
+    return written, generated
+
+
+def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
+               reads: Callable[[GitTree], dict[str, str]] = library_reads, sought: str = "") -> list[dict]:
+    """The units of a turn at the landing `tip`, as the lines of a bx plan. A unit's pair begins at the last commit it
+    passed at; one that never passed, at the commit its last question began at (its stamp), or at `landed`, up to which
+    the turns before read. A unit whose turn runs still is left to the next landing, whose pair begins where this one's
+    would, and one that would read what its last verdict read is not asked again. The unit `sought`, which bx asks for by
+    name at a landing it looks for a red's beginning at, is planned whatever that landing changed: a plan without it
+    ends the search with no answer."""
+    now = reads(GitTree(root, tip))
+    table = git(root, "rev-parse", f"{tip}:{opcount_ratchet.TABLE}").strip()
+    held = digest({"reads": now, "table": table})
+    out = []
+    for unit in [sought] if sought in COUNT_UNITS else COUNT_UNITS:
+        was = known.get(unit)
+        if was is not None and was.asked == "running" and unit != sought:
+            continue
+        base = landed
+        if was is not None:
+            begun = next((stamp.partition("/")[0] for stamp in (was.stamp, was.asked_stamp) if stamp), "")
+            base = was.green or begun or landed
+        stamp = f"{base}/{held}"
+        red = was is not None and was.red
+        if not base:
+            continue
+        if unit != sought and (was.stamp == stamp if red else reads(GitTree(root, base)) == now):
+            continue
+        out.append({"name": unit, "stamp": stamp, "commit": True, "cache": False, "needs": list(COUNTS_NEEDS),
+                    "argv": ["python3", "scripts/lib/perf_landings.py", "--count-unit", unit, "--since", base],
+                    "parallelism": 8, "mem_gb": 8, "secs": 900, "unmeasured_status": [EXIT_USAGE, EXIT_UNREAD],
+                    "broke": "an operation of the pico C library executes more instructions, and no row says why"})
+    return out
+
+
+def print_count_plan(root: Path, env: dict[str, str], reads: Callable[[GitTree], dict[str, str]] = library_reads) -> int:
+    """The plan as bx reads it: no line and exit 0 is the answer that nothing is to be judged."""
+    def every(tip: str) -> list[dict]:
+        """Each unit, beside the landing before, whatever this one changed: a question by hand is asked for its answer."""
+        before = git(root, "rev-parse", f"{tip}^1").strip()
+        return [line for unit in COUNT_UNITS for line in count_plan(root, tip, before, {}, reads, unit)]
+
+    return turns.print_units(COUNTS_SET, env,
+                             lambda tip, known, _: count_plan(root, tip, env.get(turns.BASE_ENV, ""), known, reads,
+                                                          env.get(turns.UNIT_ENV, "")),
+                             hand=lambda: turns.by_hand(root, (), lambda _tip, _unit: [], every))
+
+
+class PairRead(NamedTuple):
+    """What the run of a pair left: the cells, and by cell the instructions of an operation in each function, the
+    commit's and the tip's."""
+
+    cells: dict[str, opcount_ratchet.Cell]
+    functions: dict[str, dict[str, tuple[float, float]]] = {}
+
+
+#: Reads the counts of a commit beside the tip's, of the operations named (all when none is).
+CountPair = Callable[[str, "tuple[str, ...]"], PairRead]
+
+
+def count_pair(root: Path, tip: str) -> CountPair:
+    """The pair of a commit and the checkout at `root`, which is `tip`: the run's own output is the unit's log."""
+    def read(commit: str, ops: tuple[str, ...]) -> PairRead:
+        shutil.rmtree(root / COUNTS_LAST, ignore_errors=True)
+        cores = os.environ.get("BX_GRANT_CORES", "")
+        trials = str(2 * int(cores)) if cores.isdigit() and int(cores) > 0 else "8"
+        began = time.monotonic()
+        done = subprocess.run(["bash", "scripts/pico-compare.sh", "opcount-pair", commit, *([",".join(ops)] if ops else [])],
+                              cwd=root, check=False, env={**os.environ, "PICO_CMP_OPPROF_TRIALS": trials})
+        print(f"perf-landings: the pair of {commit[:12]} and {tip[:12]} took {time.monotonic() - began:.0f} s, up to "
+              f"{trials} trial(s) at once, and ended {done.returncode}", flush=True)
+        return count_cells(root, commit, tip)
+
+    return read
+
+
+def read_functions(text: str) -> dict[str, dict[str, tuple[float, float]]]:
+    """The functions.tsv of a pair (opcount_waits.py) by cell; a function of one arm alone took none in the other."""
+    out: dict[str, dict[str, tuple[float, float]]] = {}
+    for line in text.splitlines():
+        op, arm, role, ir, name = line.split("\t", 4)
+        was, now = out.setdefault(f"{op}/{role}", {}).get(name, (0.0, 0.0))
+        out[f"{op}/{role}"][name] = (float(ir), now) if arm == "B" else (was, float(ir))
+    return out
+
+
+def count_cells(root: Path, commit: str, tip: str) -> PairRead:
+    """What the one run of the pair `commit` and `tip` left under COUNTS_LAST."""
+    found = sorted((root / COUNTS_LAST).glob("*/record.txt"))
+    if len(found) != 1:
+        raise Unread(f"the pair of {commit[:12]} and {tip[:12]} left {len(found)} run(s)")
+    try:
+        run = opcount_agree.read_run(found[0].parent)
+        if (run.record.get("base"), run.record.get("tree")) != (commit, tip):
+            raise Unread(f"the run is of {run.record.get('base')} and {run.record.get('tree')}, not of {commit} and {tip}")
+        # The programs of a run are the ones of its own tree, which both libraries are read by.
+        cells = opcount_ratchet.cells_of(run, opcount_ratchet.instrument_of(run, dict.fromkeys(opcount_ratchet.FILES, "")))
+        by_function = found[0].parent / "functions.tsv"
+        return PairRead(cells, read_functions(by_function.read_text(encoding="utf-8")) if by_function.is_file() else {})
+    except opcount_agree.Refused as why:
+        raise Unread(str(why)) from None
+
+
+def holds(root: Path, commit: str, ancestor: str) -> bool:
+    return subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", ancestor, commit],
+                          check=False, capture_output=True).returncode == 0
+
+
+def explained_from(root: Path, row: dict, base: str, tip: str) -> str:
+    """The commit a cell's rise is explained up to: its row's, where it says why it is `raised` and is of a commit
+    after `base`; none else."""
+    at = str(row.get("commit", ""))
+    return at if "raised" in row and holds(root, tip, at) and not holds(root, base, at) else ""
+
+
+def by_function(key: str, moves: dict[str, tuple[float, float]]) -> list[str]:
+    """What the functions of a cell moved by, the largest first, and the rest of them in one line."""
+    if not moves:
+        return [f"{key}: the run left no count by function"]
+    order = sorted(moves, key=lambda name: (-abs(moves[name][1] - moves[name][0]), name))
+    order = [name for name in order if abs(moves[name][1] - moves[name][0]) >= opcount_waits.LEAST_OWN]
+    out = [f"{key} by function, instructions an operation, the largest moves of {len(order)}:"]
+    out += [f"{key} {moves[name][1] - moves[name][0]:+10.1f}  {moves[name][0]:.1f} -> {moves[name][1]:.1f}  {name}"
+            for name in order[:FUNCTIONS_NAMED]]
+    rest = sum(moves[name][1] - moves[name][0] for name in order[FUNCTIONS_NAMED:])
+    return out + ([f"{key} {rest:+10.1f}  in the {len(order) - FUNCTIONS_NAMED} others"] if len(order) > FUNCTIONS_NAMED else [])
+
+
+def landing_said(root: Path, landing: str, paths: tuple[str, ...]) -> str:
+    """A landing as whoever owes for it knows it: the commit submitted, and the first sentence of the round it carried;
+    of one that carried none, what its own commits say. Its branch is no name of main's history."""
+    parents = git(root, "rev-list", "--parents", "-1", landing).split()[1:]
+    item = f" (item {parents[1][:12]})" if len(parents) > 1 else ""
+    for path in git(root, "diff", "--name-only", "--diff-filter=A", parents[0], landing, "--",
+                    turns.preflight.ROUNDS_PENDING).splitlines():
+        try:
+            said = read_decl_toml(GitTree(root, landing).text(path) or "").get("decision")
+        except ValueError:
+            continue
+        if isinstance(said, str) and said.strip():
+            return f'{landing[:12]}{item} "{re.split(r"[.:](?:\s|$)", said.strip(), maxsplit=1)[0]}"'
+    return f'{landing[:12]}{item} "{subject_of(root, landing, paths)}"'
+
+
+class Counted(NamedTuple):
+    """What a pair said: the unit's exit status, a line for each cell that moved or was not read, what the functions of
+    the worse cells moved by, and the sentence of the cells."""
+
+    rc: int
+    lines: list[str]
+    said: str
+    functions: list[str] = []
+
+
+def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[str, dict], paths: set[str]) -> Counted:
+    """The cells of `tip` beside `base` (module doc, The counts): `rows` are the ratchet's, by cell, and `paths` what
+    the library is made from at either end."""
+    def row(figure: float) -> Row:
+        return Row(COUNT, figure, figure, figure)
+
+    cells, moves = read(base, ())
+    lines = [f"{key}: not measured: {cell.why}" for key, cell in cells.items() if cell.ir is None]
+    states = {key: moved(row(cell.base_ir), row(cell.ir)) for key, cell in cells.items()
+              if cell.ir is not None and cell.base_ir is not None}
+    better = [key for key, state in states.items() if state == BETTER]
+    lines += [f"{key}: {cells[key].base_ir:g} -> {cells[key].ir:g}, less" for key in better]
+    worse = [key for key, state in states.items() if state == WORSE]
+    ops = tuple(dict.fromkeys(key.partition("/")[0] for key in worse))
+    taken: dict[str, dict[str, opcount_ratchet.Cell] | Unread] = {}
+
+    def figure(key: str, commit: str) -> Row:
+        if commit not in taken:
+            try:
+                taken[commit] = read(commit, ops).cells
+            except Unread as why:
+                taken[commit] = why
+        got = taken[commit]
+        if isinstance(got, Unread):
+            raise got
+        if key not in got or got[key].base_ir is None:
+            raise Unread(f"the pair of {commit[:12]} and {tip[:12]} did not measure {key}")
+        return row(got[key].base_ir)
+
+    unread, rose, why_rose, functions = len(cells) - len(states), 0, [], []
+    for key in worse:
+        start, before, after = base, row(cells[key].base_ir), row(cells[key].ir)
+        at = explained_from(root, rows.get(key, {}), base, tip)
+        said = f"{key} {before.point:g} -> {after.point:g}"
+        if at:
+            try:
+                start, before = at, figure(key, at)
+            except Unread as why:
+                unread += 1
+                lines.append(f"{said}: what it was at {at[:12]}, where its row says why, was not measured: {why}")
+                continue
+            if moved(before, after) != WORSE:
+                lines.append(f"{said}: {rows[key]['raised']['reason']} ({rows[key]['raised']['owner']})")
+                continue
+        rose += 1
+        landings = [c for c in git(root, "rev-list", "--first-parent", "--reverse", f"{start}..{tip}").split()
+                    if any(path in paths for path in changed(root, c))]
+        steps = [step for step in stretches([start, *landings], before, after, lambda c, key=key: figure(key, c))
+                 if step.worse] if landings else []
+        by = [(landing_said(root, step.end, tuple(sorted(paths))) if step.whole
+               else f"a landing after {step.start[:12]}, up to {step.end[:12]}") for step in steps]
+        why_rose.append((f"{key} {after.point - before.point:+.1f}", by or [f"no landing after {start[:12]}"]))
+        lines.append(f"{said}: more, by {', '.join(why_rose[-1][1])}")
+        functions += by_function(key, moves.get(key, {}))
+    said = "; ".join(f"{cell} by {', '.join(by)}" for cell, by in why_rose)
+    said = f"{rose} cell(s) worse, {len(better)} better, {unread} not measured" + (f": {said}" if said else "")
+    return Counted(EXIT_ROSE if rose else EXIT_UNREAD if unread else EXIT_OK, lines, said, functions)
+
+
+def cut(text: str, most: int) -> str:
+    """`text` in at most `most` bytes, with dots where it was longer."""
+    raw = text.encode()
+    return text if len(raw) <= most else raw[:most - 3].decode("utf-8", "ignore") + "..."
+
+
+def cmd_count_unit(root: Path, unit: str, since: str, read_pair: Callable[[Path, str], CountPair]) -> int:
+    """One unit of a turn at the checkout's commit, beside `since`."""
+    base, tip = (git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").strip() for commit in (since, "HEAD"))
+    trees = [GitTree(root, commit) for commit in (base, tip)]
+    reads = [library_reads(tree) for tree in trees]
+    if reads[0] == reads[1]:
+        print(f"{unit} since {base[:12]}: the library is made from the same files, so no operation executes more")
+        return EXIT_OK
+    known: dict[str, int] = {}
+    lines = [code_lines(tree, held, known) for tree, held in zip(trees, reads)]
+    try:
+        got = judge_counts(root, base, tip, read_pair(root, tip), opcount_ratchet.committed()[0]["cells"],
+                           set(reads[0]) | set(reads[1]))
+    except (Unread, opcount_agree.Refused) as why:
+        print(f"{unit}: not measured beside {base[:12]}: {why}")
+        return EXIT_UNREAD
+    for line in got.lines:
+        print(f"{unit}: {line}")
+    print(f"{unit}: code lines {lines[0][0]} -> {lines[1][0]}, generated {lines[0][1]} -> {lines[1][1]}")
+    # Last but the sentence: of a red unit the queue keeps the end of what it printed.
+    for line in got.functions:
+        print(f"  {line}")
+    print(cut(f"{unit} since {base[:12]}: {got.said}", SAID_MOST))
+    return got.rc
+
+
+# -- a reading of main ---------------------------------------------------------------------------------------------
 
 
 def last_read(journal: Path, board: str, chain: list[str]) -> tuple[str | None, set[str]]:
@@ -1463,28 +1753,11 @@ def read_pair_board(root: Path, board: Board, base: str, landings: list[str], re
     return Read(owed, {"board": board.name, "commit": tip, "instrument": whole.instrument}, EXIT_OK)
 
 
-def land_message(before: list[dict], after: list[dict]) -> str:
-    """The message of the sheriff's item: the rows it adds and the rows that went, a function of the change."""
-    def marks(rows: list[dict]) -> set[tuple[str, str, str]]:
-        return {(r["board"], r["row"], r["landing"]) for r in rows}
-
-    added, gone = marks(after) - marks(before), marks(before) - marks(after)
-    bullets = []
-    if added:
-        landings = sorted({landing[:10] for _, _, landing in added})
-        more = f" and {len(landings) - 3} more" if len(landings) > 3 else ""
-        bullets.append(f"- {len(added)} row(s) worse at {', '.join(landings[:3])}{more}")
-    if gone:
-        bullets.append(f"- {len(gone)} row(s) read better again")
-    return LAND_SUBJECT + "\n\n" + "\n".join(bullets or ["- the rows as read again"]) + "\n"
-
-
-def sheriff(root: Path, journal: Path, read: Measure, today: dt.date, boards: list[str] | None = None,
+def read_main(root: Path, journal: Path, read: Measure, today: dt.date, boards: list[str] | None = None,
             since: str | None = None, at: str = "HEAD", write: bool = False,
-            submit: Callable[[Path, str], int] | None = None, table: dict[str, Board] | None = None,
-            read_pair: MeasurePair | None = None) -> int:
+            table: dict[str, Board] | None = None, read_pair: MeasurePair | None = None) -> int:
     """One run (module doc) on the checkout `root`, of main at `at`, over `boards` (all when None), the paired ones
-    by `read_pair`: the rows landed by `submit`, or written in the checkout (`write`), or said."""
+    by `read_pair`: the rows written in the checkout (`write`), or said."""
     path = root / REGISTER
     text = path.read_text(encoding="utf-8")
     was, found = parse_register(text, BOARDS if table is None else table)
@@ -1496,8 +1769,9 @@ def sheriff(root: Path, journal: Path, read: Measure, today: dt.date, boards: li
     table = BOARDS if table is None else table
     for name in boards or list(table):
         board = table[name]
-        if board.gap:
-            print(f"perf-landings: {name}: not read: {board.gap}")
+        if board.gap or board.judged_after:
+            print(f"perf-landings: {name}: not read: "
+                  f"{board.gap or f'judged after each landing, by the check set {board.command}'}")
             continue
         got = read_board(root, board, chain, journal, read, owed, today, since, read_pair)
         owed = got.owed
@@ -1507,18 +1781,13 @@ def sheriff(root: Path, journal: Path, read: Measure, today: dt.date, boards: li
     for row in owed:
         if row not in was and "accepted" not in row:
             print(f"perf-landings: OWED {owed_line(row)}")
-    if submit is None and not write:
-        print("perf-landings: read alone (--land lands the rows, --write writes them)")
+    if not write:
+        print("perf-landings: read alone (--write writes the rows)")
         return rc
     after = render(owed)
-    if after != text and submit is None:
+    if after != text:
         path.write_text(after, encoding="utf-8")
         print(f"perf-landings: {REGISTER} written")
-    elif after != text:
-        landed, why = red_life.land_change(root, REGISTER, SHERIFF_BRANCH, after, land_message(was, owed), submit)
-        print(f"perf-landings: {why}")
-        if landed != 0:
-            return landed if landed == EXIT_USAGE else EXIT_RETURNED
     for entry in entries:
         keep(journal, entry)
     return rc
@@ -1532,11 +1801,17 @@ def bx_checks(text: str) -> set[str]:
     return set(re.findall(r"^\[checks\.([A-Za-z0-9_-]+)\]\s*$", text, re.M))
 
 
+def sets_after(text: str) -> list[str]:
+    """The check sets bx.toml has bx run after each landing (`[land] after`)."""
+    said = re.search(r"^\[land\]\n(?:(?!\[).*\n)*?after\s*=\s*\[([^\]]*)\]", text, re.M)
+    return re.findall(r'"([^"]+)"', said.group(1)) if said else []
+
+
 def command_findings(board: Board, declared: set[str]) -> list[str]:
     """What is wrong with a board of one commit's run beside the commands bx.toml `declared`: it is read when its
     command is declared, and one whose command is not is a finding unless it names its gap, why bx cannot run it yet;
     one that names its gap while its command is declared is a finding too, since the gap would keep it unread."""
-    if board.pair is not None:
+    if board.pair is not None or board.judged_after:
         return []
     if not board.gap and board.command not in declared:
         return [f"{board.name}: bx.toml declares no command {board.command}"]
@@ -1563,11 +1838,19 @@ def check(root: Path) -> list[str]:
     for name in sorted({board.goals for board in BOARDS.values()} - {GOALS}):
         if (root / name).is_file():
             found += owner_findings(name, (root / name).read_text(encoding="utf-8"), owners)
+    try:
+        made = library_reads(GitTree(root, "HEAD"))
+        if not any(path.startswith("crates/") and path.endswith(".rs") for path in made):
+            found.append(f"the counts: {COUNTS_LIBRARY} is made from no source of crates/, so no landing would be counted")
+    except (GitError, ValueError) as why:
+        found.append(f"the counts: what {COUNTS_LIBRARY} is made from is not read: {why}")
     for board in BOARDS.values():
         if not (root / board.goals).is_file():
             found.append(f"{board.name}: its goals {board.goals} are not in the tree")
-        if (board.read is None) == (board.pair is None):
-            found.append(f"{board.name}: a board reads one commit's run or a pair's, not both or neither")
+        if [board.read is not None, board.pair is not None, board.judged_after].count(True) != 1:
+            found.append(f"{board.name}: a board reads one commit's run or a pair's, or is judged after each landing")
+        if board.judged_after and (board.command not in sets or board.command not in sets_after(text)):
+            found.append(f"{board.name}: bx.toml runs no check set {board.command} after each landing")
         if board.pair is not None:
             if board.command not in sets or board.command not in PAIR_UNITS:
                 found.append(f"{board.name}: bx.toml declares no check set {board.command} whose units "
@@ -1584,8 +1867,7 @@ def check(root: Path) -> list[str]:
 
 @contextlib.contextmanager
 def fixture_commits() -> Iterator[None]:
-    """Inside it every commit, a fixture's and the one `red_life.land_change` makes for it, carries
-    FIXTURE_COMMIT_ENV's identity and date: a commit id hashes both, and the selftest prints the ids it
+    """Inside it every commit of a fixture carries FIXTURE_COMMIT_ENV's identity and date: a commit id hashes both, and the selftest prints the ids it
     reads, so they are a function of this script only where no clock or host names them."""
     kept = {key: os.environ.get(key) for key in FIXTURE_COMMIT_ENV}
     os.environ.update(FIXTURE_COMMIT_ENV)
@@ -1597,6 +1879,194 @@ def fixture_commits() -> Iterator[None]:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+
+
+def counts_selftest(expect: Callable[..., None]) -> None:
+    """The arms of the counts judged after each landing: a library of two packages whose source says what its operations
+    cost, over a history of its own, and what a pair's run leaves."""
+    def sources(put: str, idle: str = "100.0") -> dict[str, str]:
+        return {"crates/lib/src/lib.rs": f"mod made_generated;\npub const PUT: f64 = {put};\npub const NONE: f64 = {idle};\n"}
+
+    package = '[package]\nname = "{}"\nversion = "0.1.0"\n'
+    dep = "//! Words.\npub fn rows() -> u32 {{\n    {} // one\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn {}() {{}}\n}}\n"
+    with Fixture() as fx, tempfile.TemporaryDirectory() as tmp:
+        root = fx.root
+        first = fx.commit({
+            "Cargo.toml": '[workspace]\nmembers = ["crates/lib", "crates/dep"]\n',
+            "Cargo.lock": ('version = 3\n\n[[package]]\nname = "dep"\nversion = "0.1.0"\n\n[[package]]\n'
+                           f'name = "{COUNTS_LIBRARY}"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'),
+            "crates/lib/Cargo.toml": package.format(COUNTS_LIBRARY) + '\n[dependencies]\ndep = { path = "../dep" }\n',
+            "crates/lib/src/made_generated.rs": "pub fn made() {}\n", **sources("1000.0"),
+            "crates/dep/Cargo.toml": package.format("dep"), "crates/dep/src/lib.rs": dep.format(1, "holds"),
+            "crates/dep/tests/t.rs": "#[test]\nfn t() {}\n", "rust-toolchain.toml": "one\n",
+            opcount_ratchet.TABLE: "{}\n"})
+        reads = library_reads(GitTree(root, first))
+        named = fx.commit({"crates/dep/src/lib.rs": dep.format(1, "holds") + "\n#[cfg(test)]\nmod apart;\n", "crates/dep/src/apart.rs": "fn t() {}\n",
+                           "crates/dep/tests/t.rs": "#[test]\nfn t() {}\n", "crates/dep/build.rs": 'fn main() {\n    walk("src");\n}\n'})
+        whole = library_reads(GitTree(root, named))
+        expect("the library is written in the lines of its packages that are neither tests nor comments, the generated apart",
+               code_lines(GitTree(root, first), reads, {}) == (6, 1) and "crates/dep/src/apart.rs" in whole
+               and code_lines(GitTree(root, named), whole, {}) == (9, 1), (code_lines(GitTree(root, named), whole, {}), whole))
+        fx.commit({"crates/dep/src/apart.rs": None, "crates/dep/build.rs": None})
+        beside = fx.commit({"crates/dep/src/lib.rs": dep.format(1, "holds_still"), "crates/dep/tests/t.rs": "#[test]\nfn u() {}\n",
+                            "docs/x.md": "words\n"})
+        # Red when a landing that builds the same library is counted, or one that builds another is not.
+        expect("a test, a page and a comment's neighbour leave what the library is made from as it was",
+               library_reads(GitTree(root, beside)) == reads)
+        for files in ({"crates/dep/src/lib.rs": dep.format(2, "holds")}, {"rust-toolchain.toml": "two\n"}):
+            expect(f"{next(iter(files))} is part of it", library_reads(GitTree(root, fx.commit(files))) != reads)
+        began = fx.commit({"crates/dep/src/lib.rs": dep.format(1, "holds"), "rust-toolchain.toml": "one\n"})
+        slow = fx.commit(sources("1100.0"))
+        page = fx.commit({"docs/x.md": "more words\n"})
+
+        def units(tip: str, landed: str = "", sought: str = "", **known: turns.Last) -> list[dict]:
+            return count_plan(root, tip, landed, {name.replace("_", "-"): last for name, last in known.items()}, sought=sought)
+
+        asked = units(slow, began)
+        expect("a landing that changed the library asks for its pair with the commit up to which main was read",
+               [u["argv"][-2:] for u in asked] == [["--since", began]] and asked[0]["commit"] is True, asked)
+        expect("one that did not asks for nothing", units(page, slow) == [] and units(beside, first) == [])
+        expect("a unit that passed is read from there, and not at all while the library is that one's",
+               [u["argv"][-1] for u in units(slow, page, counts_mt=turns.Last(green=first))] == [first]
+               and units(beside, page, counts_mt=turns.Last(green=first)) == [])
+        expect("one that runs is left to the next landing", units(slow, began, counts_mt=turns.Last(asked="running")) == [])
+        red = turns.Last(stamp=asked[0]["stamp"], red=True, green=began)
+        # Red when a red is asked for again though nothing moved, or lost once a landing that changes nothing is on it.
+        expect("a red one is not asked for again while neither the library nor the rows moved", units(page, slow, counts_mt=red) == [])
+        # Red when a search ends with no answer at a landing that changed nothing the library is made from (2026-12-25).
+        sought = units(page, slow, sought=COUNT_UNITS[0], counts_mt=turns.Last(green=slow, asked="unanswered"))
+        expect("a unit a search names is asked for though the library is the one it passed with",
+               [u["argv"][-1] for u in sought] == [slow] and [u["name"] for u in sought] == [COUNT_UNITS[0]], sought)
+        expect("nor does its red of the same reading, or its running, leave it out",
+               len(units(page, slow, sought=COUNT_UNITS[0], counts_mt=red)) == len(units(slow, began, sought=COUNT_UNITS[0], counts_mt=turns.Last(asked="running"))) == 1)
+        expect("a name that is no unit is passed over", units(page, slow, sought="gone") == [] and len(units(slow, began, sought="gone")) == 1)
+        ruled = fx.commit({opcount_ratchet.TABLE: "{ }\n"})
+        expect("a row written since asks for it again", [u["argv"][-1] for u in units(ruled, page, counts_mt=red)] == [began])
+        expect("one that never passed is read from where its last question began",
+               [u["argv"][-1] for last in (turns.Last(asked="unanswered", asked_stamp=f"{first}/x"), turns.Last(stamp=f"{first}/x", red=True))
+                for u in units(ruled, page, counts_mt=last)] == [first, first])
+        kept = Path(tmp) / "known"
+        kept.write_text(json.dumps({"unit": COUNT_UNITS[0], "last": {"commit": slow, "at": 1, "stamp": red.stamp}, "red_since": slow,
+                                    "green": began}) + "\n", encoding="utf-8")
+        for env, want in (({turns.TIP_ENV: ruled}, (EXIT_USAGE, 0)), ({}, (EXIT_OK, len(COUNT_UNITS))), ({turns.TIP_ENV: ruled, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 1)),
+                          ({turns.TIP_ENV: page, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 0)),
+                          ({turns.TIP_ENV: page, turns.KNOWN_ENV: str(kept), turns.UNIT_ENV: COUNT_UNITS[0]}, (EXIT_OK, 1)),
+                          ({turns.TIP_ENV: "0" * 40, turns.KNOWN_ENV: str(kept)}, (EXIT_USAGE, 0))):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                code = print_count_plan(root, env)
+            expect(f"the plan of a turn as bx takes it: {want}", (code, len(out.getvalue().splitlines())) == want, out.getvalue())
+
+        pairs: list[tuple[str, tuple[str, ...]]] = []
+
+        def pair_of_tip(there: Path, tip: str) -> CountPair:
+            def figures(commit: str) -> dict[str, float | None]:
+                said = re.findall(r"^pub const (\w+): f64 = (\S+);$", GitTree(there, commit).text("crates/lib/src/lib.rs") or "", re.M)
+                return {f"{name.lower()}/op": None if value == "lost" else float(value) for name, value in said}
+
+            def read(commit: str, ops: tuple[str, ...]) -> PairRead:
+                pairs.append((commit, ops))
+                was = figures(commit)
+                if commit != pairs[0][0] and None in was.values():
+                    raise Unread("does not build")
+                cells = {key: opcount_ratchet.Cell(ir, "1 2", {}, tip, "" if ir is not None else "lost", commit, was[key])
+                         for key, ir in figures(tip).items() if not ops or key.partition("/")[0] in ops}
+                return PairRead(cells, {key: {"send": (cell.base_ir, cell.ir), "still": (7.0, 7.0)} for key, cell in cells.items()
+                                       if cell.ir is not None and cell.base_ir is not None})
+            return read
+
+        def judged(base: str, tip: str, rows: dict[str, dict] | None = None) -> Counted:
+            pairs.clear()
+            return judge_counts(root, base, tip, pair_of_tip(root, tip), rows or {}, set(reads))
+
+        got = judged(began, slow)
+        expect("a cell that rose ends the unit red with the landing it came in by, read by one pair",
+               got.rc == EXIT_ROSE and pairs == [(began, ())] and got.said.startswith("1 cell(s) worse, 0 better, 0 not measured: put/op +100.0 by ")
+               and slow[:12] in got.said, (got, pairs))
+        expect("and with what the functions of that cell alone moved by, from the pair's first reading",
+               got.functions == ["put/op by function, instructions an operation, the largest moves of 1:",
+                                 "put/op     +100.0  1000.0 -> 1100.0  send"], got.functions)
+        slower = fx.commit(sources("1200.0"))
+        got = judged(began, slower)
+        # Red when the landings between are not told apart, or one that changed nothing the library is made from is read.
+        expect("the landings between are halved by pairs with the same tip, of the operations that rose alone",
+               got.rc == EXIT_ROSE and pairs == [(began, ()), (slow, ("put",))] and slow[:12] in got.said and slower[:12] in got.said
+               and page[:12] not in got.said and ruled[:12] not in got.said, (got, pairs))
+        why = {"put/op": {"commit": slow, "raised": {"from": 1000.0, "reason": "the reason", "owner": "an-owner"}}}
+        got = judged(began, slow, why)
+        expect("a rise whose row says why at the commit that made it is none", got.rc == EXIT_OK and got.said.startswith("0 cell(s) worse")
+               and any("the reason (an-owner)" in line for line in got.lines), got)
+        got = judged(began, slower, why)
+        expect("what rose past that commit is", got.rc == EXIT_ROSE and "put/op +100.0" in got.said and slower[:12] in got.said
+               and slow[:12] not in got.said, got)
+        expect("a row raised before the pair began explains nothing of it", judged(slow, slower, why).rc == EXIT_ROSE)
+        got = judged(slower, slow)
+        expect("a cell that fell is counted and passes", got.rc == EXIT_OK and got.said.startswith("0 cell(s) worse, 1 better"), got)
+        near = fx.commit(sources("1201.0", "100.4"))
+        expect("a move inside the tolerance is none", judged(slower, near) == Counted(EXIT_OK, [], "0 cell(s) worse, 0 better, 0 not measured"),
+               judged(slower, near))
+        gone = fx.commit(sources("lost"))
+        got = judged(near, gone)
+        expect("a cell with no figure is no pass", got.rc == EXIT_UNREAD and got.said.endswith("1 not measured"), got)
+        after = fx.commit(sources("1300.0"))
+        got = judged(near, after)
+        expect("a rise over a landing that could not be read is no one landing's",
+               got.rc == EXIT_ROSE and f"by a landing after {near[:12]}, up to {after[:12]}" in got.said, got)
+
+        def unit(read_pair: Callable[[Path, str], CountPair], since: str = first) -> tuple[int, list[str]]:
+            pairs.clear()
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = cmd_count_unit(root, COUNT_UNITS[0], since, read_pair)
+            return code, out.getvalue().splitlines()
+
+        code, said = unit(pair_of_tip)
+        expect("a unit ends with one line of the whole of it, that a verdict can hold", code == EXIT_ROSE and len(said) > 1
+               and said[-1].startswith(f"{COUNT_UNITS[0]} since {first[:12]}: 1 cell(s) worse") and len(said[-1].encode()) <= SAID_MOST
+               and f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1" in said and said[-2].endswith("  send"), said)
+        many = by_function("put/op", {**{f"f{n:02}": (0.0, float(n)) for n in range(1, 24)}, "gone": (99.0, 0.0), "near": (1.0, 1.01)})
+        expect("the largest moves are first, up or down, and what is past them is one line's sum",
+               (many[0].endswith("of 24:"), many[1].split()[1:3], many[2].split()[-1], len(many), many[-1])
+               == (True, ["-99.0", "99.0"], "f23", FUNCTIONS_NAMED + 2, "put/op      +10.0  in the 4 others"), many)
+        expect("a run that left no functions is said", by_function("put/op", {}) == ["put/op: the run left no count by function"])
+        git(root, "switch", "-q", "-c", "lane")
+        item = fx.commit({f"{turns.preflight.ROUNDS_PENDING}r.toml": "impact = [\"a\"]\ndecision = '''\nA put is slower. By much.\n'''\n"})
+        git(root, "switch", "-q", "-")
+        git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+            "merge", "-q", "--no-ff", "-m", "Merge commit", "lane")
+        merge = git(root, "rev-parse", "HEAD").strip()
+        expect("a landing is said by the commit submitted and its round, one with none by its own commit",
+               landing_said(root, merge, ()) == f'{merge[:12]} (item {item[:12]}) "A put is slower"'
+               and landing_said(root, slow, ()) == f'{slow[:12]} "{subject_of(root, slow, ())}"', landing_said(root, merge, ()))
+
+        def no_run(there: Path, tip: str) -> CountPair:
+            return lambda commit, ops: count_cells(there, commit, tip)
+
+        code, said = unit(no_run)
+        expect("one whose run left nothing gave no verdict", code == EXIT_UNREAD and "left 0 run(s)" in said[-1], said)
+        fx.commit({"docs/x.md": "words again\n"})
+        code, said = unit(pair_of_tip, after)
+        expect("a pair of one library passes and is not run", code == EXIT_OK and pairs == [] and len(said) == 1 and "the same files" in said[0], said)
+        expect("a line too long is cut at a whole character", cut("\uac00" * 40, 32) == "\uac00" * 9 + "..." and cut("ab", 2) == "ab")
+
+        run = Path(tmp) / COUNTS_LAST / "h"
+        run.mkdir(parents=True)
+        built = "wz_build=pico (the size gate's pico-default)"
+        (run / "record.txt").write_text(
+            f"tree={slow}\nbase={first}\nvalgrind=v\nvalgrind_cpuid=avx2\nglibc=g\ncc=c\nrustc=r\ntransport=tcp\n"
+            f"separate_threads=0\nget_link=relay\nops=put,none size=8\nwz={built}\nwz_base={built}\n", encoding="utf-8")
+        (run / "per-op.tsv").write_text("".join(f"{op}\t{arm}\top\t9.0\t-\n" for op in ("put", "none") for arm in "BW"), encoding="utf-8")
+        (run / "waits.tsv").write_text("put\tB\top\t8.0\t1.0\t5.0\nput\tW\top\t9.5\t1.0\t5.0\nnone\tB\top\t1.0\t1.0\t5.0\n", encoding="utf-8")
+        (run / "functions.tsv").write_text("put\tB\top\t8.000\ta b\nput\tW\top\t8.500\ta b\nput\tW\top\t1.000\tc\n", encoding="utf-8")
+        cells, functions = count_cells(Path(tmp), first, slow)
+        expect("its functions are each beside the commit's, one it had not at none",
+               functions == {"put/op": {"a b": (8.0, 8.5), "c": (0.0, 1.0)}}, functions)
+        expect("a pair's cells are the ratchet's, outside the waits, each beside the commit's",
+               (cells["put/op"].base_ir, cells["put/op"].ir) == (8.0, 9.5) and cells["none/op"].ir is None, cells)
+        for commit, tip in ((slow, slow), (first, first)):
+            try:
+                count_cells(Path(tmp), commit, tip)
+                expect("a run of another pair is not this one's", False)
+            except Unread as why_not:
+                expect("a run of another pair is not this one's", "the run is of" in str(why_not), why_not)
 
 
 def selftest() -> int:
@@ -1714,48 +2184,13 @@ def selftest() -> int:
     expect("a field no row has is refused", refused([{**first, "note": "x"}]) != [])
     expect("a register not as written is refused", refused([], good.replace("\n  ", "\n ")) != [])
 
-    message = land_message([first], [{**first, "landing": "f" * 40}, other])
-    expect("the item says what its rows add, in lines a commit may hold",
-           message.splitlines()[0] == LAND_SUBJECT and "2 row(s) worse at ffffffffff" in message
-           and "1 row(s) read better again" in message
-           and all(len(line.encode()) <= 72 for line in message.splitlines()), message)
-    many = land_message([], [{**first, "landing": f"{n}" * 40} for n in range(1, 9)])
-    expect("an item of many rows keeps to a commit's lines",
-           all(len(line.encode()) <= 72 for line in many.splitlines()) and "and 5 more" in many, many)
+    counts_selftest(expect)
 
     with tempfile.TemporaryDirectory() as tmp, fixture_commits():
         base = Path(tmp)
 
-        # pico-ir: the run of the commit, among the runs bx brought back.
         files = base / "files"
-        record = ("tree={tree}\nhost=h\nkernel=k\nvalgrind=valgrind-3.22.0\nvalgrind_cpuid=avx2\nglibc=glibc 2.39\n"
-                  "cc=cc 13\nrustc=rustc 1.90\nops=put size=8 seconds=20 guard_ms=1000\ntransport=tcp\n"
-                  "separate_threads=0\nget_link=relay\ncounts put=1000 3000\nwz=coop\nsha256 a=1\n")
-        for host, tree in (("h1", "a" * 40), ("h2", "b" * 40)):
-            run = files / "target/pico-compare/opcount-last" / host
-            run.mkdir(parents=True)
-            (run / "record.txt").write_text(record.format(tree=tree), encoding="utf-8")
-            (run / "per-op.tsv").write_text("put\tP\top\t2389.0\t-\nput\tW\top\t2506.0\t-\nget\tW\tpeer\t9.0\t4.0\n"
-                                            "none\tW\top\t100.0\t-\nnone\tP\top\t90.0\t-\n"
-                                            "declare-recv\tW\top\t50.0\t-\n", encoding="utf-8")
-        instrument, rows = read_opcount("", files, "a" * 40)
-        expect("an opcount run is read as W's count of each operation and role, P's apart, and each one's net: the "
-               "peer's own, the op role's less the paced loop, declare-recv's its line",
-               rows == {"put/op": count(2506.0), "ref/put/op": count(2389.0), "get/peer": count(9.0),
-                        "get/peer/net": count(4.0), "none/op": count(100.0), "ref/none/op": count(90.0),
-                        "put/op/net": count(2406.0), "ref/put/op/net": count(2299.0),
-                        "declare-recv/op": count(50.0), "declare-recv/op/net": count(50.0)}, rows)
-        other_instrument, _ = read_opcount("", files, "b" * 40)
-        expect("the tree is no part of the instrument", other_instrument == instrument)
-        (files / "target/pico-compare/opcount-last/h2/record.txt").write_text(
-            record.format(tree="b" * 40).replace("3.22.0", "3.23.0"), encoding="utf-8")
-        expect("valgrind is", read_opcount("", files, "b" * 40)[0] != instrument)
-        try:
-            read_opcount("", files, "c" * 40)
-            missing = False
-        except Unread:
-            missing = True
-        expect("a commit no run is of is unread", missing)
+        files.mkdir()
 
         def unread(call: Callable[[], object]) -> bool:
             try:
@@ -1976,32 +2411,37 @@ def selftest() -> int:
 
         # A run kept: its log and the files bx brought back, read on this machine.
         log = base / "logs/run.log"
-        brought = base / "logs/run.log.artifacts/target/pico-compare/opcount-last/h1"
+        brought = base / "logs/run.log.artifacts/target/counted/last"
         brought.mkdir(parents=True)
-        log.write_text("BX_REMOTE_ARTIFACTS files=3\n", encoding="utf-8")
-        for name in ("record.txt", "per-op.tsv"):
-            shutil.copy2(files / "target/pico-compare/opcount-last/h1" / name, brought / name)
+        log.write_text("BX_REMOTE_ARTIFACTS files=2\n", encoding="utf-8")
+        (brought / "figure").write_text("2506.0\n", encoding="utf-8")
         (brought / "put-W-3000.callgrind").write_text("events: Ir\n", encoding="utf-8")
+
+        def read_figure(_log: str, there: Path, _commit: str) -> tuple[str, dict[str, Row]]:
+            return "i", {"put/op": count(float((there / "target/counted/last/figure").read_text(encoding="utf-8")))}
+
+        counted = Board("counted", COUNT, "a-count", read_figure, ("scripts/probe.c",), sampled=False,
+                        artifacts=("target/counted/last", "target/counted/more"))
         store = base / "store"
-        got = kept_run(store, BOARDS["pico-ir"], "a" * 40, "t" * 40, log)
-        kept_files = store / ("t" * 40) / "pico-ir.files"
+        got = kept_run(store, counted, "a" * 40, "t" * 40, log)
+        kept_files = store / ("t" * 40) / "counted.files"
         expect("a kept run holds its log, every file bx brought back, and its reading",
                (kept_files / "run.log").is_file()
-               and (kept_files / "target/pico-compare/opcount-last/h1/put-W-3000.callgrind").is_file()
-               and reading_of(json.loads((store / ("t" * 40) / "pico-ir.json").read_text(encoding="utf-8"))) == got
+               and (kept_files / "target/counted/last/put-W-3000.callgrind").is_file()
+               and reading_of(json.loads((store / ("t" * 40) / "counted.json").read_text(encoding="utf-8"))) == got
                and got.rows["put/op"] == count(2506.0))
         expect("a log not on this machine is unread",
-               unread(lambda: kept_run(store, BOARDS["pico-ir"], "a" * 40, "t" * 40, base / "none.log")))
+               unread(lambda: kept_run(store, counted, "a" * 40, "t" * 40, base / "none.log")))
         expect("the log a bx run names is its last", log_of_run("x\nfull log: /a\nfull log: /b c\n") == Path("/b"))
         os.environ.pop("WZ_PERF_HOST", None)
-        argv = bx_argv(BOARDS["pico-ir"])
+        argv = bx_argv(counted)
         expect("a board's run asks bx for what it leaves, and its command by name",
-               argv[-2:] == ["--command", "pico-opcount"]
-               and argv.count("--artifact") == 2 and "target/pico-compare/last/opprofile" in argv
+               argv[-2:] == ["--command", "a-count"]
+               and argv.count("--artifact") == 2 and "target/counted/more" in argv
                and "--host" not in argv, argv)
         os.environ["WZ_PERF_HOST"] = "m"
         expect("a sampled board goes to the machine named, a count to any",
-               bx_argv(BOARDS["ap"])[3:5] == ["--host", "m"] and "--host" not in bx_argv(BOARDS["pico-ir"]))
+               bx_argv(BOARDS["ap"])[3:5] == ["--host", "m"] and "--host" not in bx_argv(counted))
         # Red when a Windows board is sent to the Linux measurement machine named, or to none of its own.
         stood_windows = os.environ.pop("WZ_PERF_WINDOWS_HOST", None)
         windows_argv = bx_argv(BOARDS["pico-windows-x86"])
@@ -2017,7 +2457,7 @@ def selftest() -> int:
             os.environ["WZ_PERF_WINDOWS_HOST"] = stood_windows
         os.environ.pop("WZ_PERF_HOST", None)
 
-        # The sheriff, on a repository whose landings move one count.
+        # A reading of a repository whose landings move one count.
         repo, journal = base / "repo", base / "receipts" / JOURNAL
         repo.mkdir()
 
@@ -2040,7 +2480,7 @@ def selftest() -> int:
             return g("rev-parse", "HEAD")
 
         def reader(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
-            raise AssertionError("the sheriff's test measures by its own reader")
+            raise AssertionError("this test measures by its own reader")
 
         test_board = Board("b", COUNT, "c", reader, ("scripts/probe.c",), sampled=False)
         gapped = Board("w", RATIO, "d", reader, ("scripts/probe.c",), sampled=True, gap="no such machine")
@@ -2059,20 +2499,9 @@ def selftest() -> int:
             memo[commit] = Reading(board.name, commit, probe, {"put/op": count(float(value))})
             return memo[commit]
 
-        answers: list[int] = []
-        submitted: list[str] = []
-
-        def submit(_root: Path, commit: str) -> int:
-            submitted.append(commit)
-            rc = answers.pop(0) if answers else 0
-            g("checkout", "-q", "main")
-            if rc == 0:
-                g("merge", "-q", "--no-ff", "-m", "Merge the item", commit)
-            return rc
-
         def run(**how) -> int:
             asked.clear()
-            return sheriff(repo, journal, measured, dt.date(2026, 12, 11), table=table, **how)
+            return read_main(repo, journal, measured, dt.date(2026, 12, 11), table=table, **how)
 
         def rows() -> list[tuple]:
             got_rows, _ = parse_register((repo / REGISTER).read_text(encoding="utf-8"), table)
@@ -2083,59 +2512,44 @@ def selftest() -> int:
         expect("a fixture's commit is dated and signed by FIXTURE_COMMIT_ENV, so its id is the same every run",
                g("log", "-1", "--format=%at %ct %an %cn", grew) == "0 0 fixture fixture",
                g("log", "-1", "--format=%at %ct %an %cn", grew))
-        expect("a run that lands nothing reads the newest landing against main before it, and keeps nothing",
-               run() == EXIT_OK and rows() == [] and not submitted and not journal.exists()
+        expect("a run that writes nothing reads the newest landing against main before it, and keeps nothing",
+               run() == EXIT_OK and rows() == [] and not journal.exists()
                and asked == [grew, g("rev-parse", grew + "^")], asked)
-        expect("the first run that lands lands its row, the register alone",
-               run(submit=submit) == EXIT_OK and rows() == [(grew, 1000.0, 1100.0, "feat: more")]
-               and len(submitted) == 1 and g("show", "--name-only", "--format=", submitted[0]).split() == [REGISTER],
-               rows())
-        expect("its own landing is not read, nor a board with a gap",
-               run(submit=submit) == EXIT_OK and asked == [] and len(submitted) == 1, asked)
+        expect("the first run that writes writes its row, in the register alone",
+               run(write=True) == EXIT_OK and rows() == [(grew, 1000.0, 1100.0, "feat: more")]
+               and g("status", "--porcelain") == f"M {REGISTER}", (g("status", "--porcelain"), rows()))
+        expect("nothing is read twice, nor a board with a gap", run(write=True) == EXIT_OK and asked == [], asked)
         landing("0", "docs: nothing read", path="deploy/other")
-        expect("nor a landing that changes nothing a board reads", run(submit=submit) == EXIT_OK and asked == [])
+        expect("nor a landing that changes nothing a board reads", run(write=True) == EXIT_OK and asked == [])
         landing("1101", "fix: within the tolerance")
         twice = landing("1200", "feat: twice")
         landing("1200", "docs: beside", path="deploy/other")
-        answers.append(1)
-        expect("an item the queue returned is no reading",
-               run(submit=submit) == EXIT_RETURNED and rows() == [(grew, 1000.0, 1100.0, "feat: more")], rows())
-        expect("and is made again, the worsening found among the landings between",
-               run(submit=submit) == EXIT_OK
+        expect("a worsening is found among the landings between",
+               run(write=True) == EXIT_OK
                and rows() == [(grew, 1000.0, 1100.0, "feat: more"), (twice, 1101.0, 1200.0, "feat: twice")], rows())
         landing("1050", "fix: most of it")
         expect("a better reading takes off the top",
-               run(submit=submit) == EXIT_OK
+               run(write=True) == EXIT_OK
                and rows() == [(grew, 1000.0, 1050.0, "feat: more")], rows())
         (repo / "scripts/probe.c").write_text("two\n", encoding="utf-8")
         anew = landing("5000", "build: another probe")
         expect("a landing that changes the instrument begins the board anew and owes nothing",
-               run(submit=submit) == EXIT_OK and asked == [anew] and rows() == [(grew, 1000.0, 1050.0, "feat: more")],
+               run(write=True) == EXIT_OK and asked == [anew] and rows() == [(grew, 1000.0, 1050.0, "feat: more")],
                (asked, rows()))
         later = landing("5100", "feat: on the new probe")
         expect("the next landing is read against the reading the instrument began with",
-               run(submit=submit) == EXIT_OK and asked == [later]
+               run(write=True) == EXIT_OK and asked == [later]
                and rows()[-1] == (later, 5000.0, 5100.0, "feat: on the new probe"), (asked, rows()))
         broken = landing("None", "feat: broken")
         expect("a landing that does not build is said once",
-               run(submit=submit) == EXIT_UNREAD and run(submit=submit) == EXIT_OK and asked == [], asked)
+               run(write=True) == EXIT_UNREAD and run(write=True) == EXIT_OK and asked == [], asked)
         fixed = landing("5300", "fix: builds, more")
         expect("the next one is read, and a span over one that could not be read is not named one landing's",
-               run(submit=submit) == EXIT_OK and broken in asked
+               run(write=True) == EXIT_OK and broken in asked
                and [r[:3] for r in rows()][-1] == (fixed, 5100.0, 5300.0), (asked, rows()))
         text = (repo / REGISTER).read_text(encoding="utf-8")
         expect("the register says the span", '"since"' in text, text)
-        kept, landed = journal.read_text(encoding="utf-8"), len(submitted)
-        expect("main is read at a commit, the register written in the checkout and not landed",
-               run(since=twice, at=twice, write=True) == EXIT_OK and g("status", "--porcelain") == f"M {REGISTER}"
-               and len(submitted) == landed and twice in [r[0] for r in rows()], (g("status", "--porcelain"), rows()))
-        g("checkout", "-q", "--", REGISTER)
-        journal.write_text(kept, encoding="utf-8")
-        (repo / "crates/dirty").write_text("x\n", encoding="utf-8")
-        g("add", "crates/dirty")
-        landing("6000", "feat: worse again")
-        (repo / "crates/stray").write_text("x\n", encoding="utf-8")
-        expect("a checkout that is not clean lands nothing", run(submit=submit) == EXIT_USAGE)
+        expect("main is read at a commit", run(since=twice, at=twice, write=True) == EXIT_OK and twice in [r[0] for r in rows()], rows())
 
         # A paired board: each row read as a pair, and a worse pair halved by pairs.
         expect("a pair is worse, better or the same by its step's interval alone",
@@ -2247,7 +2661,7 @@ def selftest() -> int:
                pair_of(json.loads((kept_pairs / "pico-linux.json").read_text(encoding="utf-8"))) == got_pair
                and (kept_pairs / "pico-linux.files/run.log").is_file() and rate_key in got_pair.step
                and got_pair.run == str(pair_log))
-        expect("a paired board is kept by the sheriff alone, and a board of one commit is no pair",
+        expect("a paired board's run is of no one commit, and a board of one commit is no pair",
                unread(lambda: kept_run(store, BOARDS["pico-linux"], "a" * 40, "t" * 40, pair_log))
                and unread(lambda: kept_pair(kept_pairs, BOARDS["ap"], "s" * 40, "e" * 40, pair_log)))
         expect("a paired board's run is its check set over the commit and the one before, each a source",
@@ -2325,7 +2739,7 @@ def selftest() -> int:
                and reading_of(json.loads((store / ("w" * 40) / "pico-windows-x64.json").read_text(encoding="utf-8")))
                == got_win, got_win.rows.keys())
 
-        # The sheriff over a paired board.
+        # A reading of a paired board.
         prepo, pjournal = base / "prepo", base / "preceipts" / JOURNAL
         git(base, "init", "-q", "-b", "main", str(prepo))
         for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false"),
@@ -2343,7 +2757,7 @@ def selftest() -> int:
             return git(prepo, "rev-parse", "HEAD").strip()
 
         def pair_reader(log: str, files: Path, start: str, end: str) -> tuple:
-            raise AssertionError("the sheriff's test measures pairs by its own reader")
+            raise AssertionError("this test measures pairs by its own reader")
 
         paired_board = Board("p", RATIO, "s", None, ("scripts/probe.c",), sampled=True, pair=pair_reader)
         pairs_asked: list[tuple[str, str]] = []
@@ -2358,7 +2772,7 @@ def selftest() -> int:
 
         def prun(**how: object) -> int:
             pairs_asked.clear()
-            return sheriff(prepo, pjournal, measured, dt.date(2026, 12, 11), table={"p": paired_board}, write=True,
+            return read_main(prepo, pjournal, measured, dt.date(2026, 12, 11), table={"p": paired_board}, write=True,
                            **how)  # type: ignore[arg-type]
 
         def prows() -> list[tuple]:
@@ -2418,6 +2832,9 @@ def selftest() -> int:
     expect("what a board asks bx to bring back is what its command declares, and pico-compare.sh leaves its runs there",
            all(f'"{path}"' in block(board.command) for board in BOARDS.values() for path in board.artifacts)
            and "bench_keep_last" in script and all(f"last/{mode}" in declared for mode in ("perf", "opprofile", "fanin")))
+    expect("a pair of counts leaves its run where its unit reads it, and needs the tools the counts' command names",
+           COUNTS_LAST.removeprefix("target/") in script and "PICO_CMP_OPPROF_TRIALS" in script
+           and f"needs = {json.dumps(COUNTS_NEEDS)}" in block("pico-opcount"), block("pico-opcount"))
 
     # Red when a Windows board's command runs on Linux, measures the other width, or leaves its runs elsewhere.
     expect("each Windows board's command runs on the Windows platform, measures the board's width and brings back "
@@ -2461,18 +2878,6 @@ def selftest() -> int:
                    for arm in ("tokio", "coop"))
            and all(board.command != "router-engines" for board in BOARDS.values())
            and (ROOT / "deploy/router-engines.json").is_file(), engine_set)
-    sheriff_files = ROOT / "deploy/perf-sheriff"
-    run_sh = (sheriff_files / "run.sh").read_text(encoding="utf-8")
-    service = (sheriff_files / "wz-perf-sheriff.service").read_text(encoding="utf-8")
-    install = (sheriff_files / "install.sh").read_text(encoding="utf-8")
-    expect("the sheriff's timer runs one reading of --land on main in a clone of its own, cleans the branches "
-           "its landings make, and is installed with both its units",
-           "exec python3 -I scripts/lib/perf_landings.py --land" in run_sh
-           and "git switch -q --detach origin/main" in run_sh and f"'refs/heads/{SHERIFF_BRANCH}-*'" in run_sh
-           and "Type=oneshot" in service
-           and "ExecStart=/usr/bin/env bash ${WZ_PERF_SHERIFF_CLONE}/deploy/perf-sheriff/run.sh" in service
-           and "EnvironmentFile=%E/wz-perf-sheriff/env" in service and 'envdir="$config/wz-perf-sheriff"' in install
-           and '"$here/wz-perf-sheriff.service" "$here/wz-perf-sheriff.timer"' in install)
 
     if failures:
         print(f"perf-landings selftest: {len(failures)} of {arms} arm(s) FAILED", file=sys.stderr)
@@ -2487,9 +2892,8 @@ def selftest() -> int:
 def cmd_keep(board: str, commit: str, log: Path) -> int:
     """A run of a board's command made by hand (`bx --command <command>`, which names its full log): kept with its
     files and read, so a later reading finds it by tree."""
-    if BOARDS[board].pair is not None:
-        print(f"perf-landings: --keep refused: {board} is a paired board, whose runs the sheriff keeps by their two "
-              "commits", file=sys.stderr)
+    if BOARDS[board].read is None:
+        print(f"perf-landings: --keep refused: {board} reads no run of one commit", file=sys.stderr)
         return EXIT_USAGE
     try:
         sha = git(ROOT, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
@@ -2508,7 +2912,10 @@ def cmd_boards() -> int:
         state = f"NOT READ: {board.gap}" if board.gap else "read"
         machine = (f"a {board.platform} measurement machine (${HOST_VARIABLES[board.platform]})" if board.sampled
                    else "any machine")
-        if board.pair is not None:
+        if board.judged_after:
+            print(f"{board.name}: {board.kind}, judged after each landing, beside main before it, by bx --checks "
+                  f"{board.command} on {machine}")
+        elif board.pair is not None:
             print(f"{board.name}: {board.kind}, a landing beside main before it, bx --checks {board.command} on a "
                   f"measurement machine; {state}")
         else:
@@ -2524,8 +2931,9 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--boards", action="store_true")
     mode.add_argument("--keep", nargs=3, metavar=("BOARD", "COMMIT", "LOG"))
-    mode.add_argument("--land", action="store_true")
     mode.add_argument("--pair-units", metavar="SET")
+    mode.add_argument("--count-plan", action="store_true")
+    mode.add_argument("--count-unit", choices=COUNT_UNITS)
     parser.add_argument("--board", action="append", choices=sorted(BOARDS))
     parser.add_argument("--since")
     parser.add_argument("--at", default="HEAD")
@@ -2554,15 +2962,16 @@ def main(argv: list[str]) -> int:
             print(f"perf-landings: no board {args.keep[0]} (--boards lists them)", file=sys.stderr)
             return EXIT_USAGE
         return cmd_keep(args.keep[0], args.keep[1], Path(args.keep[2]))
-    if args.land and (args.write or args.at != "HEAD"):
-        print("perf-landings: --land reads the checkout's main and lands; --write and --at are for a session",
-              file=sys.stderr)
-        return EXIT_USAGE
+    if args.count_plan:
+        return print_count_plan(ROOT, dict(os.environ))
+    if args.count_unit is not None:
+        if args.since is None:
+            parser.error("--count-unit goes with --since, the commit its pair begins at")
+        return cmd_count_unit(ROOT, args.count_unit, args.since, count_pair)
     store = receipts()
     driver = git(ROOT, "rev-parse", "--verify", f"{args.at}^{{commit}}").strip()
-    return sheriff(ROOT, store / JOURNAL, measure(ROOT, store), dt.date.today(), boards=args.board,
-                   since=args.since, at=args.at, write=args.write,
-                   submit=red_life.submit_item if args.land else None, read_pair=measure_pair(ROOT, store, driver))
+    return read_main(ROOT, store / JOURNAL, measure(ROOT, store), dt.date.today(), boards=args.board,
+                   since=args.since, at=args.at, write=args.write, read_pair=measure_pair(ROOT, store, driver))
 
 
 if __name__ == "__main__":

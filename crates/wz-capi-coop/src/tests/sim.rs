@@ -185,6 +185,14 @@ const DISORDER_STREAM: u64 = 0x4449_534f_5244_4552;
 /// The most waits in a row the schedule lets pass before one turns the world.
 const MOST_DEFERRED_WAITS: u64 = 2;
 
+/// One read of the clock in this many moves it, where the test has reads move it.
+#[cfg(all(feature = "push", feature = "listen"))]
+const CLOCK_MOVES_IN: u64 = 4;
+
+/// Below how many microseconds such a read moves the clock.
+#[cfg(all(feature = "push", feature = "listen"))]
+const CLOCK_MOVES_US: u64 = 30_000;
+
 /// The most datagrams queued at an end that one arriving on a network that disorders goes ahead of.
 const MOST_OVERTAKEN: u64 = 2;
 
@@ -273,10 +281,33 @@ impl SetClock {
     fn advance_us(&self, us: u64) {
         self.0.fetch_add(us, Ordering::SeqCst);
     }
+
+    /// Where the test has reads of the clock move it (`Sim::move_clock_as_read`): one read in
+    /// `CLOCK_MOVES_IN` that the session under test makes finds up to `CLOCK_MOVES_US` gone, in
+    /// which the rest of the world went on, as a thread of a loaded host finds its clock after
+    /// another took its processor.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    fn move_as_read(&self) {
+        let by = WORLD.with(|world| {
+            let moved = world.clock_moved.get().filter(|_| !world.turning.get())?;
+            if world.draw(CLOCK_MOVES_IN) > 0 {
+                return None;
+            }
+            let by = world.draw(CLOCK_MOVES_US);
+            world.clock_moved.set(Some(moved + by));
+            Some(by)
+        });
+        if let Some(by) = by {
+            self.advance_us(by);
+            answer_inside_the_write();
+        }
+    }
 }
 
 impl ClockSource for SetClock {
     fn now_us(&self) -> u64 {
+        #[cfg(all(feature = "push", feature = "listen"))]
+        self.move_as_read();
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -440,6 +471,12 @@ struct NetState {
     named: BTreeMap<String, (usize, Vec<IpAddr>)>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
+    /// The dialled stream ends whose connection is still being made (`Sim::answer_dials_late`): none
+    /// has room until the world next turns, as a host's stack answers a connect it has not made yet.
+    opening: BTreeSet<usize>,
+    /// Whether a dial's connection is still being made as the dial returns
+    /// (`Sim::answer_dials_late`).
+    answers_late: bool,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
     /// ended, bytes written or read. What a turn reads to tell whether an engine it stepped moved.
     moves: u64,
@@ -503,6 +540,9 @@ struct NetState {
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
+    /// Whether a stream ends as a host's TCP ends it (`Sim::close_as_tcp`).
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    closes_as_tcp: bool,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
@@ -532,9 +572,9 @@ struct NetState {
     /// (`Sim::fail_writes_of`), as a socket whose sending half the stack shut.
     failed_writes: BTreeSet<SocketAddr>,
     /// The host whose stream ends' writes are kept (`Sim::record_writes_from`), and what each of
-    /// its streams carried away from it, by the stream end's handle.
+    /// its streams carried away from it, by the stream end's handle, write by write.
     recorded_from: Option<IpAddr>,
-    recorded: BTreeMap<usize, Vec<u8>>,
+    recorded: Vec<(usize, Vec<u8>)>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -726,6 +766,9 @@ impl NetState {
         if let Some(sender) = self.senders.get(&id) {
             return !self.group_is_full(sender.group);
         }
+        if self.opening.contains(&id) {
+            return false;
+        }
         self.streams.get(&id).is_none_or(|end| {
             self.failed_writes.contains(&end.local)
                 || (!self.withheld(end.peer) && self.unread_room(end.other) > 0)
@@ -879,6 +922,9 @@ impl NetState {
         if self.ended_after_answer.contains(&(host, to)) {
             self.end_after_write.insert(accepted);
         }
+        if self.answers_late {
+            self.opening.insert(dialled);
+        }
         self.moves += 1;
         Ok((dialled, local))
     }
@@ -988,6 +1034,17 @@ impl NetState {
         Some((id, end.local, end.peer))
     }
 
+    /// What each stream of the recorded host carried away from it, in the order the streams were
+    /// made.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    fn recorded_streams(&self) -> Vec<Vec<u8>> {
+        let mut streams = BTreeMap::<usize, Vec<u8>>::new();
+        for (id, bytes) in &self.recorded {
+            streams.entry(*id).or_default().extend_from_slice(bytes);
+        }
+        streams.into_values().collect()
+    }
+
     /// Write `bytes` from the stream end `id` to the other end: how many the stream took, as
     /// many as the other end's window holds (all of them where no window is set), no more than a
     /// cut of its peer allows (after which the peer's room is withheld), or none while the room of
@@ -1037,10 +1094,7 @@ impl NetState {
         let bytes = &bytes[..went];
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
-                self.recorded
-                    .entry(id)
-                    .or_default()
-                    .extend_from_slice(bytes);
+                self.recorded.push((id, bytes.to_vec()));
             }
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
@@ -1112,6 +1166,15 @@ impl NetState {
         if let Some(end) = self.streams.get_mut(&id) {
             end.shut = true;
         }
+        #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+        if self.closes_as_tcp {
+            let other = self.streams.get(&id).map(|end| end.other);
+            if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
+                other.ended = true;
+                self.moves += 1;
+            }
+            return;
+        }
         self.end_stream(id);
     }
 
@@ -1127,12 +1190,33 @@ impl NetState {
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
+        #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+        if self.closes_as_tcp {
+            let unread = self
+                .streams
+                .get(&id)
+                .filter(|end| !end.inbox.is_empty())
+                .map(|end| end.other);
+            if let Some(end) = unread.and_then(|other| self.streams.get_mut(&other)) {
+                end.inbox.clear();
+            }
+            self.reset.extend(unread);
+        }
         self.end_stream(id);
         self.streams.remove(&id);
         self.stream_claims.remove(&id);
         self.silenced.remove(&id);
         self.reset.remove(&id);
         self.sends_lost.remove(&id);
+        self.opening.remove(&id);
+    }
+
+    /// Make the connections still being made (`Sim::answer_dials_late`): whether there was one.
+    fn answer_opening(&mut self) -> bool {
+        let answered = !self.opening.is_empty();
+        self.opening.clear();
+        self.moves += u64::from(answered);
+        answered
     }
 
     /// Let go of the listener `listener`: its address is free, and the connections it had not
@@ -1690,6 +1774,18 @@ pub(super) fn turn_beside() {
     WORLD.with(World::moved);
 }
 
+/// Turn the world until it answered what the session under test just wrote, inside that write
+/// (`Sim::beside_stream_writes`): the answer lies at the session's end before the write returns, as
+/// on a host whose one processor runs the peer first. Nothing beside a write of the world's own turn.
+#[cfg(all(feature = "push", feature = "listen"))]
+pub(super) fn answer_inside_the_write() {
+    if WORLD.with(|world| world.turning.get()) {
+        return;
+    }
+    while turn_world() {}
+    WORLD.with(World::moved);
+}
+
 /// The datagrams sent to `at` on this thread's world, as `Sim::addressed_to` counts them, where no
 /// borrow of the simulation reaches: inside a callback of the session.
 #[cfg(all(
@@ -1765,13 +1861,7 @@ pub(super) fn room_again(peer: SocketAddr) {
     )
 ))]
 pub(super) fn recorded_beside() -> Vec<Vec<u8>> {
-    WORLD
-        .with(World::net)
-        .state()
-        .recorded
-        .values()
-        .cloned()
-        .collect()
+    WORLD.with(World::net).state().recorded_streams()
 }
 
 /// Lift the bound [`Sim::bound_streams`] put on this thread's world's streams, where no borrow of
@@ -2819,6 +2909,8 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         found: &mut [SocketAddr],
     ) -> usize {
         uncounted(|| {
+            // A host written as an address is read and looked up nowhere, as a host's resolver does.
+            let written = name.host().parse().ok();
             let net = WORLD.with(World::net);
             let mut state = net.state();
             let said: &[IpAddr] = match state.named.get_mut(name.host()) {
@@ -2827,7 +2919,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     *unanswered -= 1;
                     &[]
                 }
-                None => &[],
+                None => written.as_slice(),
             };
             found
                 .iter_mut()
@@ -2991,6 +3083,10 @@ impl StreamSocket for SimStream {
         }
     }
 
+    fn connected(&mut self) -> Result<bool, StreamReset> {
+        Ok(!self.net.state().opening.contains(&self.id))
+    }
+
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
         let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
         if taken > 0 {
@@ -3055,6 +3151,13 @@ impl StreamSocket for SimStream {
         fn room_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(self.id))
         }
+
+        // The end of a connect is told as room, as a host's stack tells it.
+        fn opening_wait(&self) -> Option<LinkWait> {
+            self.room_wait().map(LinkWait::room)
+        }
+
+        const NAMES_OPENING: bool = true;
     }
 }
 
@@ -3183,6 +3286,10 @@ struct World {
     /// Whether a wait at rest (`SimWaits::at_rest`) spends its bound of the clock
     /// (`Sim::spend_idle_waits`).
     spends_idle: Cell<bool>,
+    /// How far the reads of the clock moved it, where the test has them move it
+    /// (`Sim::move_clock_as_read`).
+    #[cfg(all(feature = "push", feature = "listen"))]
+    clock_moved: Cell<Option<u64>>,
     /// Whether a wait the test's thread makes blocks as a host's does (`Sim::waits_block`).
     blocks: Cell<bool>,
     /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
@@ -3530,7 +3637,7 @@ fn turn_world() -> bool {
     let first = WORLD.with(|world| world.draw(turned.len() as u64));
     turned.rotate_left(usize::try_from(first).unwrap_or(0));
     let was_turning = WORLD.with(|world| world.turning.replace(true));
-    let mut moved = false;
+    let mut moved = net.as_ref().is_some_and(|net| net.state().answer_opening());
     for one in &turned {
         moved |= match one {
             Turned::StandIn(stand_in) => stand_in.turn(),
@@ -3640,6 +3747,8 @@ impl Sim {
             world.turning.set(false);
             world.hosts.borrow_mut().clear();
             world.spends_idle.set(false);
+            #[cfg(all(feature = "push", feature = "listen"))]
+            world.clock_moved.set(None);
             world.blocks.set(false);
             world.keeps_nothing.set(false);
             world.lends_again.set(false);
@@ -3796,9 +3905,39 @@ impl Sim {
     /// The session `config` makes on the simulated network with none of its links opened, as the
     /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
     pub(super) fn assembled(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.assembled_under(config, policy)
+    }
+
+    /// [`Self::assembled`] under `policy`, the snapshot of the session's policies a test selected.
+    pub(super) fn assembled_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        self.assembled_over(self.links(), config, policy)
+    }
+
+    /// [`Self::assembled`] over the IP links the engine's own stack makes on the world's sockets,
+    /// which lie where the session's memory gives them a place.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// The session `config` makes over `links` under `policy`, none of its links opened.
+    fn assembled_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         use crate::open_source::OpenSource;
-        let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -3806,7 +3945,7 @@ impl Sim {
         let engine = config
             .open_with(|input| {
                 Session::assemble(
-                    self.links(),
+                    links,
                     self.clock(),
                     self.entropy(),
                     input,
@@ -4097,23 +4236,6 @@ impl Sim {
             clock: self.clock(),
             dials: dials.clone(),
         }
-    }
-
-    /// [`Self::open`] in the memory and by the plan `storage` names (`Session::open_made_in`):
-    /// the open whose reservations a test counts.
-    #[cfg(wz_on_use)]
-    pub(super) fn open_made_in<S: crate::arena::RegionSet + ?Sized>(
-        &self,
-        config: crate::tests::Stated,
-        storage: crate::arena::OpenStorage<S>,
-    ) -> EngineHold<SimEngine> {
-        self.try_open_made_in(
-            self.entropy(),
-            config,
-            wz_session_core::policy::SessionPolicy::defaults(),
-            storage,
-        )
-        .expect("the session opens")
     }
 
     /// The open of `Session::open_made_in` on the simulated network and the simulation's
@@ -4757,6 +4879,20 @@ impl Sim {
         }
     }
 
+    /// From now on a shutdown of a stream's end ends what that end sends and leaves it to read its
+    /// peer to the peer's own end, and an end let go of with bytes unread resets the stream, its
+    /// peer losing what it had not read, as a host's TCP does (RFC 9293 3.6, RFC 1122 4.2.2.13).
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    pub(super) fn close_as_tcp(&self) {
+        self.net.state().closes_as_tcp = true;
+    }
+
+    /// How many ends of streams the world's hosts hold.
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    pub(super) fn stream_ends(&self) -> usize {
+        self.net.state().streams.len()
+    }
+
     /// From now on keep what each stream end of `host` writes, stream by stream
     /// ([`Self::recorded_writes`]).
     #[cfg(all(feature = "listen", feature = "push"))]
@@ -4768,7 +4904,28 @@ impl Sim {
     /// in the order the streams were made.
     #[cfg(all(feature = "listen", feature = "push"))]
     pub(super) fn recorded_writes(&self) -> Vec<Vec<u8>> {
-        self.net.state().recorded.values().cloned().collect()
+        self.net.state().recorded_streams()
+    }
+
+    /// Each write the streams of the host [`Self::record_writes_from`] names carried away since, in
+    /// the order they were made across all of them: the stream's place in [`Self::recorded_writes`],
+    /// and the bytes. What tells which of two peers was sent something first.
+    #[cfg(all(
+        feature = "gossip",
+        feature = "listen",
+        feature = "push",
+        feature = "threads",
+        feature = "model",
+        not(wz_told_at_once)
+    ))]
+    pub(super) fn recorded_in_order(&self) -> Vec<(usize, Vec<u8>)> {
+        let state = self.net.state();
+        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, _)| *id).collect();
+        state
+            .recorded
+            .iter()
+            .map(|(id, bytes)| (streams.range(..*id).count(), bytes.clone()))
+            .collect()
     }
 
     /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a
@@ -5192,7 +5349,8 @@ impl Sim {
             not(wz_dial_alone),
             wz_runtime_link_owes,
             feature = "push"
-        )
+        ),
+        all(feature = "push", feature = "listen")
     ))]
     pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
         WORLD.with(|world| *world.beside_writes.borrow_mut() = Some(Box::new(beside)));
@@ -5219,10 +5377,33 @@ impl Sim {
             not(wz_dial_alone),
             wz_runtime_link_owes,
             feature = "push"
-        )
+        ),
+        all(feature = "push", feature = "listen")
     ))]
     pub(super) fn stop_beside_stream_writes(&self) {
         WORLD.with(|world| world.beside_writes.borrow_mut().take());
+    }
+
+    /// From now on the reads the session under test makes of the clock move it at the schedule's
+    /// draw, the rest of the world going on meanwhile (`SetClock::move_as_read`).
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn move_clock_as_read(&self) {
+        WORLD.with(|world| world.clock_moved.set(Some(0)));
+    }
+
+    /// How far the reads of the clock have moved it (`Self::move_clock_as_read`), which move it no
+    /// more from here on.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn clock_moved_us(&self) -> u64 {
+        WORLD.with(|world| world.clock_moved.take()).unwrap_or(0)
+    }
+
+    /// From now on a dial of the world's streams returns with its connection still being made, which
+    /// the world's next turn makes: the dial's answer is found by the wait of a read, as a connect
+    /// on a host whose stack has not answered it yet.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn answer_dials_late(&self) {
+        self.net.state().answers_late = true;
     }
 
     /// From now on a wait at rest, one that found none of its inputs ready on a turn made while
@@ -5241,7 +5422,7 @@ impl Sim {
     /// rest (`Self::beside_idle_wait`) or spends its bound and finds nothing
     /// (`SimWaits::ready_when_blocked`). No wait ends early on a turn the schedule deferred, so
     /// each wait of a read on the test's thread is one a read task on a host makes.
-    fn waits_block(&self) {
+    pub(super) fn waits_block(&self) {
         WORLD.with(|world| world.blocks.set(true));
     }
 
@@ -5672,11 +5853,14 @@ impl Sim {
 
     /// How often a link of the world waited for its own peer's input: each such wait leaves every
     /// other link its thread reads unread.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+    #[cfg(any(
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        ),
+        all(feature = "listen", feature = "push", not(feature = "threads"))
     ))]
     pub(super) fn waits_on_one_stream(&self) -> usize {
         self.net.state().stream_waits

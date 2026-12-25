@@ -116,9 +116,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // way, is sent from the plan while it stands, and plans the way once it is sent otherwise.
         // A put whose filter sends it only to the faces whose peers declared a match
         // (`write-filter-scope = link`) is not planned and not sent from a plan: a match moves with
-        // what the peers declare. A row's plan sends to every face, so a publisher limited to a set
-        // plans only where a take keeps the put with the faces it reached (`HeldPuts::keep`), which
-        // are the set's.
+        // what the peers declare. Under `peer-told` it is kept with the faces it reached, a peer's
+        // declaration that moves them forgetting it (`FilterMatch::stands_kept`). A row's plan
+        // sends to every face, so a publisher limited to a set plans only where a take keeps the
+        // put with the faces it reached (`HeldPuts::keep`), which are the set's.
         // A plan names the key by its declaration: it is kept only from a put named so
         // (`Self::keep_plan`), which every face was told (`Self::leg_of`), and forgotten as the
         // links move (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
@@ -130,7 +131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let plans = match (put.by, row) {
                 (PutBy::Bare(..), Some(row))
                     if row.plane() == Plane::Subscribers
-                        && key.matching.is_none()
+                        && key.matching.is_none_or(FilterMatch::stands_kept)
                         && (cfg!(wz_prepared_puts) || link_sets::states_no_set(row.links()))
                         && key.ungated() =>
                 {
@@ -145,7 +146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if let Some(planned) = row.planned_put(key.keyexpr) {
                             let own = match put.by {
                                 PutBy::Bare(_, own) => {
-                                    own.levels.get().and_then(|levels| levels.plain_params())
+                                    own.levels.bits().and_then(QosLevels::plain_params_in)
                                 }
                                 _ => None,
                             };
@@ -160,12 +161,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 _ => false,
             };
-            // The way the row keeps, read once: what a bare put is sent from, read off the levels
-            // the row's facts word keeps.
-            let way = row.and_then(|row| row.plain_params());
-            let bodied = row
-                .and_then(|row| row.plain())
-                .is_some_and(|way| way.bodied);
+            // The way the row keeps, looked up once.
+            let kept = row.and_then(|row| row.plain());
             // A group is no one node's link, and reaches none. A node whose link's gate is closed is
             // not reached now.
             #[cfg(feature = "publish-targets")]
@@ -197,16 +194,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 PutBy::Bare(_, brings) => {
                     // One of a payload alone is not all that an entity whose writes carry more
                     // sends.
-                    let whole = brings.body.is_some() || !bodied;
-                    let Some(mut rides) = way.filter(|_| whole) else {
+                    let whole = brings.body.is_some() || !kept.is_some_and(|way| way.bodied);
+                    let way = row
+                        .filter(|_| whole)
+                        .and_then(|row| row.plain_params_by(brings.levels.bits()));
+                    let Some(rides) = way else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
-                    if let Some(levels) = brings.levels.get() {
-                        let Some(own) = levels.plain_params() else {
-                            return PutGoes::Unsent(Answer::NotPlain);
-                        };
-                        rides = own;
-                    }
                     #[cfg(wz_kept_lists)]
                     if let Some(nodes) = brings.asks.and_then(|asks| asks.nodes()) {
                         let list = wz_session_core::peer_target::Target::Nodes(nodes);

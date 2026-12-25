@@ -267,7 +267,7 @@ import drop_in_header_gate as dig  # noqa: E402  the one list of the extension h
 import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
-EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
+EXT_INCLUDE = dig.EXT.parent
 # The extension headers a package holds, each included by its own reader after zenoh-pico.h:
 # zext.h by a program, zext_spi.h by an extension library (rule H3 of
 # docs/design/zext-conventions.md), which zext.h does not include. The population holds both.
@@ -2406,12 +2406,15 @@ def macros_at(rev: str, repository: pathlib.Path = ROOT) -> tuple[int, list[str]
     if names.returncode != 0:
         return 2, [names.stderr.strip()]
     paths = [path for path in names.stdout.split("\0") if MACRO_TREE_RE.fullmatch(path)]
-    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-") as tmp:
-        packed = subprocess.run(["git", "archive", "--format=tar", rev, "--", *paths], cwd=repository,
-                                capture_output=True)
-        if packed.returncode != 0:
-            return 2, [packed.stderr.decode("utf-8", "replace").strip()]
-        subprocess.run(["tar", "-xf", "-", "-C", tmp], input=packed.stdout, check=True)
+    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-") as tmp, tempfile.TemporaryFile() as refused:
+        # From one program to the other: the records of the ABI grow with every landing.
+        with subprocess.Popen(["git", "archive", "--format=tar", rev, "--", *paths], cwd=repository,
+                              stdout=subprocess.PIPE, stderr=refused) as packing:
+            unpacked = subprocess.run(["tar", "-xf", "-", "-C", tmp], stdin=packing.stdout)
+        if packing.returncode != 0:
+            refused.seek(0)
+            return 2, [refused.read().decode("utf-8", "replace").strip()]
+        unpacked.check_returncode()
         # Cargo reads the features of a workspace whose targets are there, and not what they hold.
         for path in (path for path in names.stdout.split("\0") if path.endswith(".rs")):
             source = pathlib.Path(tmp, path)
@@ -3233,10 +3236,14 @@ def macro_process_arms(expect, decl: dict) -> None:
                                    "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
                                   cwd=root, env=env, capture_output=True, text=True, check=True).stdout.strip()
 
-        def commit(files: dict[str, str]) -> str:
+        def commit(files: dict[str, str | None]) -> str:
+            """The files committed, each with its text, or as this checkout holds it where that is None."""
             for name, text in files.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
-                (root / name).write_text(text, encoding="utf-8")
+                if text is None:
+                    shutil.copyfile(ROOT / name, root / name)
+                else:
+                    (root / name).write_text(text, encoding="utf-8")
             git("add", "-A")
             git("commit", "-q", "-m", "selftest")
             return git("rev-parse", "HEAD")
@@ -3250,7 +3257,7 @@ def macro_process_arms(expect, decl: dict) -> None:
         tracked = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                                  cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
         git("init", "-q")
-        start = commit({name: (ROOT / name).read_text(encoding="utf-8") if MACRO_TREE_RE.fullmatch(name) else ""
+        start = commit({name: None if MACRO_TREE_RE.fullmatch(name) else ""
                         for name in tracked.split("\0")
                         if (MACRO_TREE_RE.fullmatch(name) or name.endswith(".rs")) and (ROOT / name).is_file()})
         import wz_config
@@ -3262,7 +3269,20 @@ def macro_process_arms(expect, decl: dict) -> None:
         profile = (root / SELFTEST_TURNING_PROFILE).read_text(encoding="utf-8")
         line = f"CONFIG_{decl['caps'][SELFTEST_TURNED_ON]['kconfig']}=y\n"
         on = commit({SELFTEST_TURNING_PROFILE: profile + line})
-        status, said = asked(start, on)
+        beside = commit({SELFTEST_TURNING_PROFILE: profile + line + "# a later change\n"})
+        turned = (root / SELFTEST_TURNED_PROFILE).read_text(encoding="utf-8")
+        off = commit({SELFTEST_TURNED_PROFILE: turned.replace(line, "")})
+        git("checkout", "-q", beside)
+        recorded = commit({"docs/abi/pending/selftest-turned-on.toml":
+                           f'summary = "A door."\nchange = "addition"\nturns_on = ["{SELFTEST_TURNED_ON}"]\n'})
+        apart = commit({"README.md": "apart\n"})
+        bare = commit({"scripts/lib/wz_config.py": "raise SystemExit(1)\n"})
+        git("checkout", "-q", apart)
+        # At once: each reads commits, and the checkout they all run in moves no more.
+        said_of = side_by_side(asked, {"on": (start, on), "beside": (on, beside), "off": (beside, off),
+                                       "recorded": (start, recorded), "apart": (recorded, apart),
+                                       "bare": (apart, bare)}, wz_jobs.program_pool)
+        status, said = said_of["on"]
         macro = wz_config.wz_feature_macro(SELFTEST_TURNED_ON)
         brought = set(re.findall(r"FAIL macro (\w+)", said))
         # Red if a profile turns a public macro on and the change is let past with no pending record.
@@ -3272,33 +3292,24 @@ def macro_process_arms(expect, decl: dict) -> None:
                    decl["caps"], {SELFTEST_TURNED_ON})}
                and f"{FAIL_PREFIX}macro {macro}: = 0 -> = 1 in 4 baseline(s)" in said
                and f"the capability {SELFTEST_TURNED_ON}," in said and "docs/abi/pending/" in said)
-        beside = commit({SELFTEST_TURNING_PROFILE: profile + line + "# a later change\n"})
-        status, said = asked(on, beside)
+        status, said = said_of["beside"]
         # Red if a landing that left a macro undeclared is charged to the next one.
         expect(f"--macros: what the base left undeclared refuses no commit on it: {status} {said}",
                status == 0 and "adds no finding" in said)
-        turned = (root / SELFTEST_TURNED_PROFILE).read_text(encoding="utf-8")
-        off = commit({SELFTEST_TURNED_PROFILE: turned.replace(line, "")})
-        status, said = asked(beside, off)
+        status, said = said_of["off"]
         # Red if what the base owes is counted or named beside what the commit brings: whoever reads it
         # repairs another change's macro.
         expect(f"--macros: a commit that turns {macro} off is told of that alone, on a base that owes another: "
                f"{status} {said}",
                status == 1 and said.count(FAIL_PREFIX) == 1
                and f"{FAIL_PREFIX}macro {macro}: = 1 -> = 0 in 4 baseline(s)" in said)
-        git("checkout", "-q", beside)
-        recorded = commit({"docs/abi/pending/selftest-turned-on.toml":
-                           f'summary = "A door."\nchange = "addition"\nturns_on = ["{SELFTEST_TURNED_ON}"]\n'})
-        status, said = asked(start, recorded)
+        status, said = said_of["recorded"]
         expect(f"--macros: the same change with the record that names it passes: {status} {said}",
                status == 0 and FAIL_PREFIX not in said)
-        apart = commit({"README.md": "apart\n"})
-        status, said = asked(recorded, apart)
+        status, said = said_of["apart"]
         expect(f"--macros: a commit that moves nothing a macro is decided by is not read: {status} {said}",
                status == 0 and "nothing that decides a capability macro moved" in said)
-        bare = commit({"scripts/lib/wz_config.py": "raise SystemExit(1)\n"})
-        git("checkout", "-q", apart)
-        status, said = asked(apart, bare)
+        status, said = said_of["bare"]
         # Red if a gate that died before it judged reads as a pass or as a refusal.
         expect(f"--macros: a commit it could not read is not judged: {status} {said}", status == 2)
 

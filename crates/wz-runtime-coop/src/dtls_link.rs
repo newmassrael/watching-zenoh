@@ -194,7 +194,7 @@ where
         0 => 0,
         links => crate::link_cells::larger_cell(
             links,
-            CellRc::<UdpPort<O::Port, N::Shared, N::Ports>, N::Shared>::cell_bytes_of(),
+            CellRc::<UdpPort<O::Port, N::Shared>, N::Shared>::cell_bytes_of(),
         ),
     };
 
@@ -270,7 +270,7 @@ where
     }
 
     // A `dtls/` port reads into what the stack's ports are given, as a `udp/` port does.
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         self.links.lend_ports(ports)
     }
 
@@ -307,9 +307,9 @@ where
         }
     }
 
-    // The stack beside is handed the text its stream may be sized by; a `dtls/` endpoint's keys
+    // The stack beside is handed the text that states its socket's options; a `dtls/` endpoint's keys
     // are the host's, read where it binds the port.
-    #[cfg(feature = "stream-socket-buffers")]
+    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
     fn open_listener_for(
         &self,
         at: Locator,

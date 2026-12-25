@@ -19,6 +19,8 @@ use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
 use wz_conformance_lt::stream_link::WriteRefused;
 use wz_conformance_lt::tap::{Crossings, Tap};
 
+use crate::catalog::Prepared;
+use crate::interpreted::executable;
 use crate::log::{head, lines, LogRecord};
 use crate::record::Record;
 use crate::watch::{Seen, Watched};
@@ -85,6 +87,9 @@ pub enum Over<'a> {
 }
 
 /// How the run of a test case ended.
+///
+/// It is exhaustive on purpose: a caller matches every way a run ends, so a way added or two
+/// made one would fail its build and not fall to a wildcard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The test case ran to its verdict.
@@ -131,7 +136,8 @@ pub enum At {
 }
 
 /// Run `case` to its end `over` the implementation or a record, and hand its log to `log`, a
-/// record at a time, on the calling thread.
+/// record at a time. The components and `log` run on the calling thread, which this holds until
+/// the run ends; `cancel` is for another.
 ///
 /// The run's instant 0 is what `clock` reads when this is called: the instants of the log and of
 /// the tap count from it. A live run is timed by `clock` alone. `cancel` ends the run whatever
@@ -152,6 +158,7 @@ pub fn execute(
     log(LogRecord {
         json: &first,
         octets: None,
+        unsent: None,
     });
     let ran = match over {
         _ if cancel.is_cancelled() => Err(None),
@@ -173,7 +180,7 @@ pub fn execute(
             };
         }
     };
-    let ran = run(&case, adapter, &watch, cancel);
+    let ran = drive(&case, adapter, &watch, cancel);
 
     let crossed = watch
         .crossings
@@ -181,10 +188,11 @@ pub fn execute(
         .unwrap_or_else(PoisonError::into_inner);
     let until = ran.seen.stopped_at();
     let configuration = &case.test_case.configuration;
-    for (json, octets) in lines(&ran.result.records, until, configuration, &crossed) {
+    for (json, octets, unsent) in lines(&ran.result.records, until, configuration, &crossed) {
         log(LogRecord {
             json: &json,
             octets,
+            unsent,
         });
     }
 
@@ -211,6 +219,24 @@ pub fn execute(
             .map(|line| line.detail.clone())
             .next(),
         record,
+    }
+}
+
+/// Run the test case `prepared` is of to its end, as [`execute`] does.
+pub fn run(
+    prepared: &Prepared,
+    over: Over<'_>,
+    clock: Arc<dyn Clock>,
+    log: &mut dyn FnMut(LogRecord<'_>),
+    cancel: &Cancel,
+) -> Outcome {
+    match executable(prepared) {
+        Ok(case) => execute(case, over, clock, log, cancel),
+        Err(why) => Outcome::TestSystem {
+            at: At::Suite,
+            why,
+            record: Record::of("", &prepared.test_case(), &Recorded::default()),
+        },
     }
 }
 
@@ -267,6 +293,9 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
             Ended::Overlong { .. } => Some(At::Suite),
         },
         Fault::Unsent { port, why } => match why {
+            // A test case sends on a link the implementation dials once something has arrived on
+            // it, so it is the test system that had no link for the send.
+            Unsent::BeforeDial if !is_upper(port) => Some(At::Suite),
             Unsent::NotHeld
             | Unsent::Value(_)
             | Unsent::Octets(_)
@@ -374,7 +403,7 @@ struct Ran {
     cancelled: bool,
 }
 
-fn run(
+fn drive(
     case: &Executable,
     adapter: Box<dyn SystemAdapter>,
     watch: &Watch<'_>,
@@ -441,7 +470,8 @@ mod tests {
         let closed = Ended::Closed(Closed::Reset);
         for (fault, stopped, expected) in [
             (on("link", refused()), true, None),
-            (on("link", Unsent::BeforeDial), true, None),
+            (on("link", Unsent::BeforeDial), true, Some(At::Suite)),
+            (on("ut", Unsent::BeforeDial), false, Some(At::UpperTester)),
             (on("link", Unsent::AfterClose), true, None),
             (ended("link", closed), true, None),
             (on("ut", refused()), false, Some(At::UpperTester)),

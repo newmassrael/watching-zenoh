@@ -4005,11 +4005,10 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
         "transport/unicast/open_timeout",
         KIND_LEG_JUDGED,
         "expands to `--open-timeout-ms`. A local deadline on one open, the dial and \
-         the handshake together, read off the clock by \
-         `an_open_that_does_not_complete_ends_at_the_open_bound` in the runtime's \
-         tests/connect_and_open_session.rs: \
-         an open against a peer that never answers ends at the bound, before the \
-         handshake's own window.",
+         the handshake together, held on the cooperative engine by \
+         `an_open_its_peer_never_answers_fails_as_its_time_passes` in \
+         wz-capi-pico's tests/model_sessions.rs: an open against a peer that never \
+         answers ends when its clock passes the bound, and not before.",
     ),
     (
         "listen/retry",
@@ -13449,7 +13448,7 @@ mod opening_policy_tests {
     /// declared default rather than zenoh's, or by a table that lost zenoh's own value of one.
     #[test]
     fn a_node_opens_at_zenohs_own_values_not_the_declared_defaults() {
-        const MOVED: [(&str, &str); 29] = [
+        const MOVED: [(&str, &str); 28] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -13476,7 +13475,6 @@ mod opening_policy_tests {
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),
             ("link-refusal", "close-with-reason"),
-            ("establishment-failure", "close-with-reason"),
             ("lease-expiry", "after-last-receipt"),
             ("endpoint-pair-rule", "zenoh"),
         ];

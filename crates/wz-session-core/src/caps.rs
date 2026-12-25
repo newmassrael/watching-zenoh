@@ -497,7 +497,7 @@ pub const MAX_INBOUND_KEY_INTERESTS: usize = generated::MAX_INBOUND_KEY_INTEREST
 /// A fixed backing allocates this many rows of [`MAX_KEYEXPR_BYTES`] text per
 /// SESSION, which is why it is a number the deploy file states and not a hidden
 /// constant: `deploy/mcu_client_and_group.yaml` carries the same 16, and
-/// `tests/it/files/session_slot_pool_deploy.rs` holds the two equal.
+/// `tests/system/files/session_slot_pool_deploy.rs` holds the two equal.
 pub const MAX_PEER_KEYEXPR_ALIASES: usize = generated::MAX_PEER_KEYEXPR_ALIASES;
 
 /// Maximum number of entries of the key-id dictionary every node of a deployment shares

@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The rows of the engine's own tables that no open writes: the answers owed, the periodic jobs, the
-//! queries waited for, the lists published and the operations' plans. Each table's head lies in the engine, among
-//! the fields every open writes; its rows are written as they are first used.
+//! queries waited for, the lists published, the operations' plans and the marks of the faces'
+//! owners. Each table's head lies in the engine, among the fields every open writes; its rows are
+//! written as they are first used.
 //!
 //! Where the session's block is the system's pages (`wz_rows_apart`) the rows are one row of the
 //! session's arena (`ArenaPlan::lay_engine_rows`), in the part the open leaves as it was taken, so
@@ -117,6 +118,9 @@ pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
     /// The operations' plans.
     #[cfg(wz_plans)]
     pub(super) plans: super::plan::PlanRows,
+    /// The marks of the owners of the faces past the first.
+    #[cfg(wz_owners)]
+    pub(super) marks: super::owners::MarkRows,
     /// The ABI whose subscribers the lists name, which a build that publishes none names nowhere.
     #[cfg(not(wz_pushes_apart))]
     pub(super) of: core::marker::PhantomData<fn() -> Abi>,
@@ -149,6 +153,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
             #[cfg(wz_plans)]
             super::plan::PlanRows::SPAN,
+            #[cfg(wz_owners)]
+            super::owners::LaterMarks::SPAN,
         ];
         let (mut bytes, mut left) = (0, spans);
         while let Some((span, rest)) = left.split_first() {
@@ -159,9 +165,10 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     };
 
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
-    /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first and
-    /// the last two beside each other, as a subscriber's declaration writes a plan and the
-    /// lists.
+    /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.
+    /// The plans lie past the lists a subscriber's declaration writes: their slots are written by a
+    /// change told to a group alone. The owners' marks lie last: a session of a few faces writes none
+    /// of them.
     #[cfg(wz_rows_apart)]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
         let mut next = at;
@@ -179,6 +186,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             published: [next_rows(laid, &mut next), next_rows(laid, &mut next)],
             #[cfg(wz_plans)]
             plans: next_rows(laid, &mut next),
+            #[cfg(wz_owners)]
+            marks: super::owners::LaterMarks::laid(laid, &mut next),
             #[cfg(not(wz_pushes_apart))]
             of: core::marker::PhantomData,
         }
@@ -201,6 +210,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             published: [UnmadeRows::INLINE, UnmadeRows::INLINE],
             #[cfg(wz_plans)]
             plans: UnmadeRows::INLINE,
+            #[cfg(wz_owners)]
+            marks: super::owners::MarkRows,
             #[cfg(not(wz_pushes_apart))]
             of: core::marker::PhantomData,
         }
@@ -262,6 +273,11 @@ mod tests {
             span(second),
             #[cfg(wz_plans)]
             span(rows.plans),
+            #[cfg(all(wz_owners, wz_rows_apart))]
+            {
+                let marks = rows.marks.rows();
+                (marks.as_ptr() as usize, core::mem::size_of_val(marks))
+            },
         ];
         let mut end = base.as_ptr() as usize;
         for &(at, bytes) in spans {

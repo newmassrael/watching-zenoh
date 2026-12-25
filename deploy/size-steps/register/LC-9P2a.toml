@@ -1,0 +1,31 @@
+title = "a push's deadline is made where it first waits, and its write is in its sender"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p2a-push-in-dispatch-1225"
+change = "If00864b0ca05d87d257168302a3c9190713f2aa1"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The first tip of LC-9's step on the dispatch. A send made its message's deadline, the lease of the
+# link among it, before it knew whether it had anything to wait for, and laid it, the push's facts and
+# its answer in records between two bodies. The deadline is made by what first waits now (a frame that
+# opens, something kept in front, a wait behind a holder), and TxRoute::push is compiled into the one
+# sender an image holds. Its source stays one body: it goes into the dispatch once GroupTx::send_within
+# has no caller, which is the tokio group's (multicast_pipeline.rs), after T7.
+# INSTRUCTIONS OF ONE MESSAGE through the two bodies, counted along the way of a droppable message in
+# the code of pico-default, main 24aba89a32a with LC-9P1g -> 37cb214b7d8, calls not entered: one that joins an
+# open frame 191 -> 140, one that opens a frame 226 -> 191.
+# FRAMES of pico-default, bytes: dispatch 144 and push 336, one under the other, -> one of 400.
+# IMAGES of 8da4c0b93c6 over main 0db17f6ad93, flash: pico-client-coop-nostd +48, pico-default +192,
+# pico-api-coop-nostd +192, the DLL +180; RAM +0 in each. The growth is the deadline's making laid at the
+# places that may wait, and the conduit's fields read off the session with four-byte offsets.
+# LANDED in main 44e25571476.
+# CELLS IT MOVED, instructions of one message of a batch of sixteen, 0db17f6ad93 -> 4c7bf3c73aa: with
+# one thread -76.6 and express -37.0, with threads -74.0 and express -41.0. With one thread plain,
+# segments, segments with a time and delete-report are each under the reference. Left: express with
+# one thread, 2,887.8 against 2,711.4. The stack grew in no scene; one thread's watch 4,040 -> 3,992 on
+# the side that opens and 4,200 -> 4,168 on the one that listens.
+# STILL TO GO: LC-9P1f's list, unchanged but for the records between push and its senders.
+deletes = ["the deadline made ahead of a wait", "TxRoute::push as a frame of its own"]
+after = ["LC-9P1g"]

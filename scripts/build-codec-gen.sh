@@ -7,6 +7,11 @@
 #
 #   build-codec-gen.sh          build it unless it is built; print where it is
 #   build-codec-gen.sh --where  print where it is and build nothing; exit 1 when it is not built
+#   build-codec-gen.sh --product <dir>
+#                               make <dir>, a path from the checkout's root or an absolute one, a
+#                               store that holds it and nothing else: the run of bx.toml's action
+#                               `codec-gen` ("The products" in scripts/lib/sce-codegen-oracle.sh).
+#                               The machine's store is neither read nor written
 #
 # `codec-gen` is the xtask's `forge` module alone: the one part of the xtask that links SCE's
 # library (`sce-build`). That library's compile was most of what a regeneration took, and it moves
@@ -28,11 +33,13 @@
 set -euo pipefail
 
 WHERE=0
+PRODUCT=""
 case "$#:${1:-}" in
     0:) ;;
     1:--where) WHERE=1 ;;
+    2:--product) PRODUCT="$2" ;;
     *)
-        echo "usage: build-codec-gen.sh [--where]" >&2
+        echo "usage: build-codec-gen.sh [--where | --product <dir>]" >&2
         exit 2
         ;;
 esac
@@ -73,10 +80,18 @@ if ! CHANNEL="$(sce_codegen_toolchain "$ROOT")"; then
     exit 2
 fi
 KEY="$MADE_FROM-$CHANNEL"
+if [[ -n "$PRODUCT" ]]; then
+    [[ "$PRODUCT" == /* ]] || PRODUCT="$ROOT/$PRODUCT"
+    export WZ_ORACLE_STORE="$PRODUCT"
+fi
 
 ENTRY=""
 if sce_codegen_token_is_clean "$SCE" && STORE="$(sce_codegen_store_root)"; then
     ENTRY="${STORE%/}/codec-gen/$KEY"
+fi
+if [[ -n "$PRODUCT" && -z "$ENTRY" ]]; then
+    say "no store entry names this tree's build, so there is no product to make"
+    exit 1
 fi
 
 # The directory holds a build of KEY: the program, and the stamp written after it.
@@ -87,14 +102,15 @@ holds() {
     [[ "$have" == "$KEY" ]]
 }
 
-# Print the build of KEY, the store's before this checkout's; 1 when neither holds one.
+# Print the build of KEY, the store's before this checkout's; 1 when neither holds one. A product
+# is the store's alone, and a reader records no use in a laid one.
 built() {
     if [[ -n "$ENTRY" ]] && holds "$ENTRY"; then
-        touch -- "$ENTRY/.used" 2>/dev/null || true
+        [[ "$ENTRY" == "$ROOT"/products/* ]] || touch -- "$ENTRY/.used" 2>/dev/null || true
         printf '%s/codec-gen\n' "$ENTRY"
         return 0
     fi
-    if holds "$LOCAL"; then
+    if [[ -z "$PRODUCT" ]] && holds "$LOCAL"; then
         printf '%s/codec-gen\n' "$LOCAL"
         return 0
     fi
@@ -168,10 +184,15 @@ if [[ -n "$ENTRY" ]]; then
         touch -- "$ENTRY/.used" 2>/dev/null || true
         say "kept in the store for every checkout of this machine"
         prune
+        [[ -z "$PRODUCT" ]] || rm -f -- "$ENTRY.lock"
         printf '%s/codec-gen\n' "$ENTRY"
         exit 0
     fi
     rm -f -- "$part.bin" "$part.key" 2>/dev/null || true
+    if [[ -n "$PRODUCT" ]]; then
+        say "the build was not put in $PRODUCT"
+        exit 1
+    fi
     say "the store could not be written ($ENTRY); the build is this checkout's only"
 fi
 printf '%s/codec-gen\n' "$LOCAL"

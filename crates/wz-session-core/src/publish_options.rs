@@ -118,6 +118,13 @@ pub struct PublishOptions<'a> {
     /// Lent for the call: options kept past it hold none.
     #[cfg(feature = "link-report")]
     pub link_report: Option<crate::link_report::ReportRef<'a>>,
+    /// The publisher the publish is made through, named by its write filter's id
+    /// (`link-history-gate`): the publish is sent on no link that publisher's gate is closed on,
+    /// and nowhere once the publisher is gone. `None` (the default, and upstream's behaviour) for a
+    /// publish no gate holds. The key stays the caller's, lent for the call: one publisher's
+    /// publish may run while another thread closes its session, which lets go of the filter.
+    #[cfg(feature = "link-history-gate")]
+    pub publisher: Option<u32>,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -256,6 +263,8 @@ impl<'a> PublishOptions<'a> {
             node_fallback: self.node_fallback,
             #[cfg(feature = "link-report")]
             link_report: None,
+            #[cfg(feature = "link-history-gate")]
+            publisher: self.publisher,
             reliability: self.reliability,
             kind: self.kind,
             timestamp: self.timestamp.clone(),
@@ -298,6 +307,8 @@ impl<'a> PublishOptions<'a> {
             node_fallback,
             #[cfg(feature = "link-report")]
                 link_report: _,
+            #[cfg(feature = "link-history-gate")]
+            publisher,
             reliability,
             kind,
             timestamp,
@@ -328,6 +339,8 @@ impl<'a> PublishOptions<'a> {
                 node_fallback,
                 #[cfg(feature = "link-report")]
                 link_report: None,
+                #[cfg(feature = "link-history-gate")]
+                publisher,
                 reliability,
                 kind,
                 timestamp,
@@ -538,6 +551,29 @@ impl<'a> PublishOptions<'a> {
             return self.node_fallback;
         }
         crate::peer_target::NodeFallback::Nothing
+    }
+
+    /// Make the publish through the publisher that holds write filter `filter`, so it goes on each
+    /// link by that publisher's gate ([`Self::publisher`]).
+    #[cfg(feature = "link-history-gate")]
+    pub fn with_publisher(mut self, filter: u32) -> Self {
+        self.publisher = Some(filter);
+        self
+    }
+
+    /// Whether the publish names the publisher it is made through: never in a build without
+    /// `link-history-gate`, whose options hold none.
+    #[cfg(feature = "codec-push")]
+    #[inline]
+    fn names_publisher(&self) -> bool {
+        #[cfg(feature = "link-history-gate")]
+        {
+            self.publisher.is_some()
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            false
+        }
     }
 
     /// Have the engine note in `report` what became of each send of the publish, link by link.
@@ -948,10 +984,12 @@ impl<'a> PublishOptions<'a> {
             // The plain lane sends each frame with a wait for room and knows neither a retry nor
             // a reservation, and it writes to every face without reading which link a face is, so
             // a publish limited to some links would reach the others. It tells its caller nothing of
-            // a link apart, so a publish that asks for a report of its sends takes the general one.
+            // a link apart, so a publish that asks for a report of its sends takes the general one,
+            // and one whose publisher may be gated on a link.
             if self.kind != SampleKind::Put
                 || self.statement().is_some()
                 || self.states_link_report()
+                || self.names_publisher()
             {
                 return None;
             }
@@ -1159,7 +1197,7 @@ impl<Body> WriteOwn<'_, Body> {
     /// Whether the write is a put of its payload alone that rides by its entity's levels and asks
     /// nothing of the faces it goes to.
     pub fn is_none(&self) -> bool {
-        self.body.is_none() && self.levels.get().is_none() && self.asks.is_none()
+        self.body.is_none() && self.levels.bits().is_none() && self.asks.is_none()
     }
 }
 
@@ -1348,18 +1386,21 @@ impl QosLevels {
     /// The plain way a write of these levels that brings nothing of its own is sent: read off them
     /// as a put they are laid over ([`Self::apply`]) states it, with no put made to read it from.
     /// `None` in a build with no Push codec, as [`PlainPutParams::of_qos`] answers.
+    pub fn plain_params(self) -> Option<PlainPutParams> {
+        Self::plain_params_in(self.to_bits())
+    }
+
+    /// [`Self::plain_params`] of the levels the low bits of `bits` hold ([`Self::to_bits`]): what a
+    /// holder of the word asks, which then reads no level out of it.
     // Out of line: the declaration, a row's plain way and an engine's decision of a bare put read
     // it, and each copy inlined built the facts from the levels again.
     #[inline(never)]
-    pub fn plain_params(self) -> Option<PlainPutParams> {
+    pub fn plain_params_in(bits: u32) -> Option<PlainPutParams> {
         PlainPutParams::of_qos(
-            self.destination,
-            self.reliability == Reliability::Reliable,
-            Some(QosLevel::from_parts(
-                self.priority,
-                self.congestion_control,
-                self.is_express,
-            )),
+            Self::destination_in(bits),
+            bits & Self::RELIABLE != 0,
+            // The byte lies in the word as it is sent.
+            Some(QosLevel::from_raw((bits & Self::BYTE) as u8)),
         )
     }
 
@@ -1376,6 +1417,20 @@ impl QosLevels {
         }
         opts.reliability = self.reliability;
         opts.allowed_destination = self.destination;
+    }
+}
+
+impl crate::qos::StatedLevels {
+    /// Lay the stated levels over `opts`, where they lie, the others left as they are.
+    pub fn apply(self, opts: &mut PublishOptions<'_>) {
+        #[cfg(feature = "pubsub-qos")]
+        if self.says_qos() {
+            let word = self.over(u32::from(opts.qos_base().raw));
+            opts.qos = Some(QosLevel::from_raw((word & QosLevels::BYTE) as u8));
+        }
+        if let Some(reliable) = self.reliable() {
+            opts.reliability = Reliability::from_reliable_bool(reliable);
+        }
     }
 }
 
@@ -2227,6 +2282,27 @@ mod plain_put_tests {
             (true, true, true),
             "each is read where an earlier one is stated too"
         );
+    }
+
+    /// A publish that names its publisher leaves the plain lane, which reads no gate, and keeps the
+    /// publisher through the options kept past their call, by either way of keeping them, as one
+    /// handed to a session's holder is sent later. The CONTROL is the same publish naming none.
+    /// Turned red by a plain lane that takes it, or a kept copy that drops the publisher.
+    #[cfg(feature = "link-history-gate")]
+    #[test]
+    fn a_publish_that_names_its_publisher_is_not_plain_and_keeps_it() {
+        assert_eq!(PublishOptions::put().publisher, None);
+        assert_eq!(
+            PublishOptions::put().plain_put_params().is_some(),
+            SENDS_PLAIN_PUTS,
+            "CONTROL: a put that names none is plain where the build sends plain puts"
+        );
+        let named = PublishOptions::put().with_publisher(7);
+        assert!(named.plain_put_params().is_none());
+        let (kept, _, _) = named.lend_apart();
+        assert_eq!(kept.publisher, Some(7), "a kept copy keeps it");
+        let (owned, _, _) = named.into_kept_parts();
+        assert_eq!(owned.publisher, Some(7), "an owned copy keeps it");
     }
 
     /// A publish addressed to one node names it as its statement, leaves the plain lane, which

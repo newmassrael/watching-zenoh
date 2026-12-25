@@ -3124,15 +3124,15 @@ impl LinksShape {
     }
 }
 
-/// What a stack that hands no part of a dial's `endpoint` on but its locator refuses of it: a size
-/// of the stream it states (`stream-socket-buffers`), as the stack sizes no stream by one, and a
-/// NIC it names, as the stack binds no socket to one. Nothing of a dial no endpoint names.
+/// What a stack that hands no part of a dial's `endpoint` on but its locator refuses of it: an
+/// option of the link's socket it states (`crate::stream_link::refuse_stated_options`), as the stack
+/// applies none, and a NIC it names, as the stack binds no socket to one. Nothing of a dial no
+/// endpoint names.
 ///
 /// Absent under `session-slot`, with [`SessionLinks`], whose dials ask it.
 #[cfg(not(feature = "session-slot"))]
 pub(crate) fn refuse_unread_endpoint(endpoint: &str) -> Result<(), LinkOpenError> {
-    #[cfg(feature = "stream-socket-buffers")]
-    crate::stream_link::refuse_stated_buffers(endpoint)?;
+    crate::stream_link::refuse_stated_options(endpoint)?;
     if crate::udp_link::endpoint_interface(endpoint).is_some() {
         return Err(LinkOpenError::Unsupported);
     }
@@ -3366,9 +3366,9 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Ok(())
     }
 
-    /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of a
-    /// session whose tables take their memory on use. `Err` with the bytes the wake takes when
-    /// the heap has no room for it. The default makes none.
+    /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of
+    /// the second of two stacks over the one place a session lends them. `Err` with the bytes the
+    /// wake takes when the heap has no room for it. The default makes none.
     #[cfg(feature = "app-link")]
     fn lend_heap_wake(&mut self) -> Result<(), usize> {
         Ok(())
@@ -3473,15 +3473,13 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Where every udp port the stack opens from now on keeps its peers and the datagrams it
     /// sorted for them, and reads and holds those datagrams until the links of their peers take
-    /// them, for the session the ports serve
-    /// ([`CountKind::Ports`](crate::link_cells::CountKind::Ports)): the rows and the slots the
-    /// session lent, or the heap's memory counted to what it stated. A
-    /// peer or a datagram past the rows is dropped and counted, and a port that finds no memory to
-    /// read into is not opened; a stack whose session gave its ports nothing opens none. The bytes
+    /// them, for the session the ports serve: the rows and the slots the session lent. A peer or a
+    /// datagram past the rows is dropped and counted, and a port that finds no slot free to read
+    /// into is not opened; a stack whose session lent its ports nothing opens none. The bytes
     /// the heap refused when the stack cannot hold the ports' book, which refuses the session's
     /// open. The default ignores them, as a stack that opens no udp port does.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         let _ = ports;
         Ok(())
     }
@@ -3558,18 +3556,16 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// [`Self::open_listener`] on `at` for `endpoint`, the text the session listens on: what the
     /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. A stack that
     /// listens on a stream it sizes by the endpoint hands the text on
-    /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states a buffer
-    /// (`stream-socket-buffers`), as a stack that hands no text on sizes nothing by it.
+    /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states an
+    /// option of its socket (`crate::stream_link::refuse_stated_options`), as a stack that hands no
+    /// text on applies none.
     #[cfg(feature = "alloc")]
     fn open_listener_for(
         &self,
         at: Locator,
         endpoint: &str,
     ) -> Result<Self::Listener, LinkOpenError> {
-        #[cfg(feature = "stream-socket-buffers")]
-        crate::stream_link::refuse_stated_buffers(endpoint)?;
-        #[cfg(not(feature = "stream-socket-buffers"))]
-        let _ = endpoint;
+        crate::stream_link::refuse_stated_options(endpoint)?;
         self.open_listener(at)
     }
 

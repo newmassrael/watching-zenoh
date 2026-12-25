@@ -15,8 +15,11 @@
 
 pub mod bounded;
 pub mod owned_probe;
+pub mod sent_in_fragments;
 #[cfg(target_os = "linux")]
 pub mod serial_wire;
+pub mod stated_on_the_wire;
+pub mod tcp_queues;
 pub mod two_libraries;
 
 // The name rule lives with the door that re-runs a test (`wz_codegen_build::enter_network`), so
@@ -812,10 +815,9 @@ pub mod common {
     /// builds it before the query-timeout e2e drives it, so a tree without it
     /// builds it as a fixture ([`workspace_binary`]).
     ///
-    /// Its silence is enforced by its manifest (no `codec-response` /
-    /// `codec-response-final` / `query-queryable`, so a Reply and a
-    /// ResponseFinal are types it does not have), which is the whole reason
-    /// it exists — see its `Cargo.toml`.
+    /// Its silence is its own code's: a queryable on every key that keeps each query
+    /// it is handed and answers none, so no feature another package turns on can make
+    /// it answer.
     pub fn wz_e2e_silent_peer_binary() -> PathBuf {
         workspace_binary("wz-e2e-silent-peer")
     }
@@ -7185,7 +7187,7 @@ pub mod common {
     /// acceptor (`-e vsock/<cid>:<port>`) while listening on an OS-assigned tcp port (RETURNED beside the guard) for a
     /// pico client. The AF_VSOCK DIALER twin of [`spawn_zenohd_unixsock_dialer`],
     /// verifying wz's vsock ACCEPTOR (`BoundListener::Vsock` / `bind_vsock` — direct
-    /// wrap, no post-accept handshake — proven wz<->wz by `vsock_e2e`). Needs the
+    /// wrap, no post-accept handshake). Needs the
     /// SEPARATE [`zenohd_vsock_binary`] oracle: zenoh's `default` omits
     /// `transport_vsock` (and `cargo install` cannot add it), so a vsock zenohd needs
     /// a source build — the same reason unixpipe needs its own oracle. The caller

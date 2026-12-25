@@ -629,10 +629,12 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         assert_eq!(
             SessionApi::session_link_counts(&*first),
             wz_capi_port::SessionLinkCounts {
-                links_lost: Some(0),
-                #[cfg(feature = "link-loss-detail")]
-                declared_links_lost: Some(0),
-                dispatch_lost: cfg!(feature = "link-dispatch").then_some(0),
+                links_lost: 0,
+                dispatch_lost: if cfg!(feature = "link-dispatch") {
+                    0
+                } else {
+                    wz_capi_port::SessionLinkCounts::UNREAD
+                },
                 ..wz_capi_port::SessionLinkCounts::default()
             },
             "the group's link counted by the session"
@@ -1114,6 +1116,72 @@ fn a_put_on_a_group_session_is_one_write() {
         "one datagram of the member's carries the put"
     );
     SessionDrive::close(&*member);
+}
+
+/// A put on a group session that hands its own subscribers what it puts reaches its own once,
+/// inside the call, and the other member's once, over the group; a put on a key neither declared
+/// reaches neither, though the group carries it too. CONTROL: a put for its peers alone reaches
+/// the other member and not the session's own subscriber. Turned red by a put a group takes that
+/// leaves the session's own subscribers out, one for its peers alone that they are handed, or a
+/// member's put that fires its reader twice. Run under each seed of `SEEDS`, both members
+/// stepped by the test's turns.
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn a_put_on_a_group_reaches_the_sessions_own_subscriber_and_the_groups_once_each() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let open = |member: u8| {
+            let config = member_config(member, GROUP);
+            let policy = crate::tests::delivering_locally(&config);
+            turns
+                .open_under(&network, member, config, policy)
+                .expect("the member joins")
+        };
+        let (first, second) = (open(1), open(2));
+        members_know_each_other(&turns, &first, &second);
+        let own = subscribe(&first, "demo/group/**");
+        let theirs = subscribe(&second, "demo/group/**");
+        let put = |keyexpr: &str, payload: &[u8]| {
+            first
+                .publish_on_wire_all(
+                    keyexpr,
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put(),
+                )
+                .expect("a put the group carries");
+        };
+
+        put("demo/group/a", b"both");
+        assert_eq!(
+            *own.lock().unwrap(),
+            [b"both".to_vec()],
+            "the session's own subscriber heard it inside the call"
+        );
+        put("demo/elsewhere/a", b"neither");
+        world_put(&first, "demo/group/a", b"peers");
+        turns.until("the other member to hear the last put", || {
+            theirs
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|payload| payload == b"peers")
+        });
+        turns.for_ms(100);
+        assert_eq!(
+            *theirs.lock().unwrap(),
+            [b"both".to_vec(), b"peers".to_vec()],
+            "each put on the key once, and none off it"
+        );
+        assert_eq!(
+            *own.lock().unwrap(),
+            [b"both".to_vec()],
+            "a put for the peers alone was not the session's own to hear"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// A publisher's plain put on a group session is one write in every form:
@@ -2433,12 +2501,10 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// Each group's row is marked the group's at the open's join, and a read steps the rows so marked
 /// where its walk reaches them: a member's marked rows are its groups' places, the dial role's row
 /// none of them, and two members learn each other through their reads, the marks standing after
-/// them. Turned red by an open that marks no row (`PumpRows::hold_group` not called after the
-/// join, or, where the tables take their memory on use, called on a row the join did not make,
-/// `direct::make_face_row` left out of `Session::open_links`) or another row than the group's
-/// place, or by a mark past the bound of the rows a walk reaches (`PumpRows::walked`), where a
-/// read would find no row to step and the members would never meet. Run under each seed of
-/// `SEEDS`, every member stepped by the test's turns.
+/// them. Turned red by an open that marks no row (`PumpRows::hold_group` not called after the join)
+/// or another row than the group's place, or by a mark past the bound of the rows a walk reaches
+/// (`PumpRows::walked`), where a read would find no row to step and the members would never meet.
+/// Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     each_seed(|seed| {
@@ -4166,7 +4232,14 @@ mod asked {
                     network.beacons_of(1) >= beacons + 2
                 });
                 let sends = second.takes.owed_place_waits.load(Relaxed);
-                let (issued, seen) = ask(&first, "demo/group/unserved");
+                // Asked by a thread that holds nothing: where the faces share a session's send
+                // lock, the first's is not waited for under the second's place.
+                let (issued, seen) = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| ask(&first, "demo/group/unserved"))
+                        .join()
+                        .expect("the get is asked")
+                });
                 assert_eq!(issued, Ok(1), "one leg: the group");
                 // The second reads the query and keeps the Final it owes in the query's row; the
                 // walk after the record finds it owed and waits for the place this thread holds: the
@@ -5578,7 +5651,8 @@ mod cut {
     /// The group's batch, which every fragment of a chain fits.
     const BATCH: usize = 2_048;
     /// Whether a link has a batch for a cut chain's marker behind the fragment its socket refused:
-    /// its pipeline's, or a ring's of more than one.
+    /// its pipeline's, or a ring's of more than one. A ring of one batch has room for the marker
+    /// only where it is longer than that fragment, as one laid out for a wider batch is.
     const MARKS_THE_CUT: bool = cfg!(wz_link_pipeline) || crate::arena::LINK_TX_SLOTS > 1;
 
     /// A member's stack whose group socket can be made full: while it is, the socket takes nothing
@@ -6204,7 +6278,7 @@ mod cut {
     /// behind the fragment, and the put counted as a congestion drop. Once the socket takes
     /// datagrams again, the held fragment and the marker leave and the second member drops the
     /// chain: it hears the put that follows and never the large one. A link of one batch
-    /// ([`MARKS_THE_CUT`]) has its one slot under the held fragment, so its chain ends there with
+    /// ([`MARKS_THE_CUT`]) may have no room beside the held fragment, so its chain ends there with
     /// no marker, and the next frame takes the number the marker would have had. Every JOIN the
     /// first sent advertises the sequence number of the next reliable datagram its socket took,
     /// the one asked for while the socket was full among them.
@@ -6274,7 +6348,8 @@ mod cut {
         let wire = first.wire.lock().unwrap().clone();
         // The chain as the socket took it: fragments that say more follows, then the marker.
         let fragments = fragments_on(&first.wire);
-        let run = if MARKS_THE_CUT {
+        let marked = fragments.last().is_some_and(|(_, _, dropped)| *dropped);
+        let run = if MARKS_THE_CUT || marked {
             let (marker, run) = fragments
                 .split_last()
                 .expect("the chain's fragments were sent");

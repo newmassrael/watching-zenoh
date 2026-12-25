@@ -59,7 +59,7 @@ use std::time::Duration;
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
     graceful_terminate, read_captured, spawn_counting_relay, spawn_on_ephemeral_port,
-    wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard, RelayFault,
+    wait_for_substring, wz_ap_demo_binary_with, zenoh_pico_cli_binary, ChildGuard, RelayFault,
 };
 
 use wz_codecs::wire_const::T_MID_CLOSE;
@@ -83,7 +83,7 @@ const LEG_TIMEOUT: Duration = Duration::from_secs(20);
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo + zenoh-pico CLI); measurement lane"]
 fn who_sends_a_session_close_at_teardown() {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     // Made present before any leg's clock starts: making the C library runs its fixture's recipe,
     // a cargo invocation whose time belongs to the build, not to leg 3's open/put/close.
     let pico = crate::drop_in::PicoLib::open();
@@ -243,8 +243,7 @@ fn require_delivery(reader: &mut std::fs::File, leg: &str) {
 }
 
 /// Leg 3's client: the exported C ABI opens through the relay, publishes, and
-/// closes — the same publish-then-close program `teardown_drain.rs` gates —
-/// through the C library a C program links (`crate::drop_in`).
+/// closes, through the C library a C program links (`crate::drop_in`).
 ///
 /// Driven on its own thread so a wedged `z_open` / `z_close` surfaces as this
 /// function's timeout with a named cause, rather than hanging the whole lane.

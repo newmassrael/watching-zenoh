@@ -268,6 +268,14 @@ never as wz PARTIAL. The row is held both ways, as the decode differential holds
 disagreements (`scripts/run-ci.sh:20250-20256`): a pico-defect row whose cell stops diverging is
 red (zenoh-pico fixed it at a pin move, and wz is now the one that differs or the row is stale).
 
+Where a session's policy decides the behaviour, the row ends with `switched by`, the policy and the
+value that keeps the promise. The policy then defaults to that value, keeps zenoh-pico's own in
+`[policy.original_default]` and names the row in `defect` (`deploy/wz-config.toml`), so a program
+that wants zenoh-pico's behaviour states it and one that states nothing never runs the defect. A
+policy with no such row defaults to zenoh-pico's own value, and each departure from it is refused:
+the default without a `defect` by `wz_config.py`, the row and the policy that do not name each other
+by this gate's `--check`.
+
 A behaviour wz has on purpose is a policy that is off by default
 (`docs/design/behaviour-capabilities-as-policies.md`, section 1: upstream's behaviour by default,
 wz's own when the session's policy asks). Its cells are run with the policy at its default (records
@@ -288,7 +296,8 @@ the landing queue's text merge is enough and no merge driver is declared for the
   4.3); `pico-defect` followed by zenoh-pico's place in the anchor form the tree cites it by (the
   path under `vendor/zenoh-pico` in backticks, `@`, a text of that file in backticks), `against` and
   the promise it breaks in the same form (under `vendor/zenoh-pico/include` or `vendor/zenoh-pico/docs`,
-  or a path of zenoh-c or of zenoh), and `by <path>::<test>` (4.5);
+  or a path of zenoh-c or of zenoh), and `by <path>::<test>`, with ``switched by `<policy>` =
+  `<value>` `` after it where a policy decides the behaviour (4.5);
   `exempt <reason>`. The test's file must exist and name both the test and the function.
 - `deploy/capi-pico-differential/not-compared.toml`: one row a function or a value of an option (3.4)
   not yet compared, `"<name>" = "not compared"`.
@@ -315,6 +324,8 @@ It builds nothing and runs in seconds, in Layer C0. It is red when:
   not in the header or document it names. The text of a promise of zenoh-c or of zenoh is looked up in
   the pinned checkout by the gate that resolves every such citation of the tree
   (`scripts/wz-verify.sh upstream_citation_anchor_gate`, Layer Z), and this one holds its form;
+- a `pico-defect` row is switched by a policy that is not declared, that defaults to another value than
+  the row's or that does not name the row, or a policy's `defect` names no such row (4.5);
 - a value of an option has a row in neither table, as for a function (3.4);
 - a comment of a source under `crates` names a cell (`cell` and the row's key in backticks) no row has.
 
@@ -629,6 +640,18 @@ its two lists of nodes go by the session's own role, not the node's; the lists g
 closure moved to it; and its check of a payload or a string of no bytes it made says there is none,
 after it answered that the making succeeded. zenoh-c's check answers the same, against its own text of
 a check and of a creation, so there wz keeps to the text and is apart from both libraries.
+
+The 77 functions that answer a state came next, with the five of an error reply: what a sample, a
+query, a reply, a Hello, a link, a transport and an entity say of themselves. What they moved in wz:
+a publisher and a querier keep their key past `z_close` and match nothing there, and every entity of
+a closed session has the null id; a query of no parameters answers the null view; a string array of
+no strings is the null array, which its check answers false of, as zenoh-pico's and zenoh-c's are,
+where wz had made it a handle; a matching status or a cancel asked of a value that holds nothing is
+`Z_EINVAL`, where a null loan and it had been answered by one code; and a payload or a slice of a
+length no object has is refused, where a payload had answered another length. What stays apart is
+zenoh-pico's: it lends a reply's sample or error whichever the reply holds, calls a reply no
+queryable made one answered with an OK, sends a reply on the key of no text to a query that takes
+any, and says an error reply of no byte it copied is not valid.
 
 ## 10. What each part would have caught, and what it still would not
 

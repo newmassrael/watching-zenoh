@@ -616,11 +616,12 @@
               "x-zext-wire": "visible"
             },
             "write-filter-scope": {
-              "description": "Where a publisher's or a querier's write filter sends a put, a delete or a get.",
+              "description": "Which links a put, a delete or a get is sent on, of those its entity may use.",
               "enum": [
                 "session",
                 "link",
-                "off"
+                "off",
+                "peer-told"
               ],
               "default": "session",
               "x-zext-scope": "session",
@@ -1372,14 +1373,14 @@
                 "close-with-reason",
                 "fin"
               ],
-              "default": "fin",
+              "default": "close-with-reason",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
             "link-activation": {
-              "description": "When a session whose read task does not start with its open opens its links: its listeners, its groups and its dials.",
+              "description": "When a session opens its links: its listeners, its groups and its dials.",
               "enum": [
                 "at-open",
                 "at-first-run"

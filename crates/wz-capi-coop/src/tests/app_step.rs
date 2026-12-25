@@ -1250,7 +1250,9 @@ fn a_step_after_a_declaration_the_link_had_no_room_for_looks_at_the_rows() {
 }
 
 /// A declaration its link had no room for is counted as a reach of its face, as one the link took is
-/// not. The CONTROL is the peer, which hears each once the link takes bytes. Turned red by a write
+/// not, those included whose bytes the link holds unwritten: how many it holds is the build's, so the
+/// face is what says which declaration was left. The CONTROL is the peer, which hears each once the
+/// link takes bytes. Turned red by a write
 /// that leaves a change owed and counts nothing, or counts one the link took (`Replays::tell_owing`).
 #[cfg(all(
     feature = "std",
@@ -1266,25 +1268,37 @@ fn a_declaration_the_link_left_is_counted_and_one_it_took_is_not() {
     let watched = watches(&world.peers[0].engine);
     world.settles("the peer's Interest to cross", |_| true);
     let engine = &world.subject.engine;
+    let left = || !engine.owing_read_both_ways(false).1.is_empty();
     let moves = engine.link_moves();
-    let token = lives(engine);
+    let mut token = Some(lives(engine));
     assert_eq!(engine.link_moves(), moves, "one the link took");
     world.settles("CONTROL: the peer to hear the token", |_| {
         *watched.lock().unwrap() == [true]
     });
     let moves = engine.link_moves();
     world.net.take_only(SUBJECT, 0);
-    engine.undeclare_entity(token);
-    assert_eq!(
-        engine.link_moves(),
-        moves,
-        "one the link holds the bytes of"
-    );
-    let _token = lives(engine);
+    let mut told = 1;
+    while !left() {
+        assert_eq!(engine.link_moves(), moves, "{told} the link took");
+        assert!(told < STEPS, "the link has room without end");
+        match token.take() {
+            Some(row) => {
+                engine.undeclare_entity(row);
+            }
+            None => token = Some(lives(engine)),
+        }
+        told += 1;
+    }
+    assert!(told > 2, "CONTROL: the link held the bytes of one");
     assert_ne!(engine.link_moves(), moves, "one the link left");
     world.net.take_again(SUBJECT);
-    world.settles("CONTROL: the peer to hear both", |_| {
-        *watched.lock().unwrap() == [true, false, true]
+    world.settles("CONTROL: the peer to hear each", |_| {
+        watched
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .eq((0..told).map(|at| at % 2 == 0))
     });
 }
 
@@ -1344,7 +1358,7 @@ fn read_ends(session: &Driven, reads: usize) -> [usize; 3] {
 /// a sample did, which it hands out. The CONTROL is the sample. Turned red by a read that takes its
 /// bound from its caller alone (`Session::read_for_program`), which gathers a wait each time. A
 /// build whose stacks keep a timer of their own marks no link.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does() {
     const READS: usize = 50;
@@ -1461,14 +1475,14 @@ fn a_step_inside_the_callback_of_the_sessions_own_put_reads_nothing() {
 
 /// The steps of `session` that turned the rows their door found marked, and those that asked its
 /// links' stack.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 fn turned_or_asked(session: &Driven) -> [usize; 2] {
     let takes = &session.engine.takes;
     [&takes.marked_turns, &takes.links_asked].map(|count| count.load(Ordering::SeqCst))
 }
 
 /// The steps of `session` that read a link's session for what its row tells of it.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 fn sessions_read(session: &Driven) -> usize {
     session.engine.takes.sessions_read.load(Ordering::SeqCst)
 }
@@ -1482,7 +1496,7 @@ fn sessions_read(session: &Driven) -> usize {
 /// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
 /// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
 /// moved.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let mut world = World::with_room(
@@ -1540,7 +1554,7 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
 /// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
 /// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
 /// mark to nobody (`ReaderOwn::others` in `Session::turn_marked`).
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
     let mut world = World::with_room(
@@ -1582,7 +1596,7 @@ fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
     feature = "query",
     feature = "queryable",
     feature = "threads",
-    not(feature = "quic")
+    not(wz_runtime_link_steps)
 ))]
 #[test]
 fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {

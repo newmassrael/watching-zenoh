@@ -175,6 +175,11 @@ impl SendWithoutLink {
     /// ([`Self::refuses_unlinked`]): the build's domain holds `refuse`.
     pub const MAY_REFUSE_UNLINKED: bool =
         <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Refuse as usize);
+
+    /// Whether a session of this build may answer a write no link took as sent: the build's domain
+    /// holds `accept`.
+    pub const MAY_ACCEPT_UNLINKED: bool =
+        <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Accept as usize);
 }
 
 impl SnResolution {
@@ -1386,19 +1391,10 @@ mod tests {
             original_default("link-refusal", Original::Zenoh),
             Some("close-with-reason")
         );
-        // zenoh-pico lets go of a link whose handshake failed with no Close; zenoh sends one.
-        assert_eq!(
-            original_default("establishment-failure", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("establishment-failure", Original::Zenoh),
-            Some("close-with-reason")
-        );
-        assert_eq!(
-            original_default("establishment-failure", Original::ZenohC),
-            Some("close-with-reason")
-        );
+        // No original has a value of its own: the cell `z_open 0 scene-refused-answer`.
+        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
+            assert_eq!(original_default("establishment-failure", original), None);
+        }
         // zenoh-pico's listen has no link for a group that names no interface; zenoh's joins it.
         assert_eq!(
             original_default("multicast-link-requires-iface", Original::ZenohPico),
@@ -1723,13 +1719,12 @@ mod tests {
                     LeaseExpiry::OnceALease
                 );
             }
-            if !EstablishmentFailure::STATED && !EstablishmentFailure::own_allowance_stated(pico) {
-                assert!(EstablishmentFailure::DOMAIN.contains(EstablishmentFailure::Fin));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).establishment_failure(),
-                    EstablishmentFailure::Fin
-                );
-            }
+            // No original states a value of its own (`establishment-failure` of
+            // deploy/wz-config.toml).
+            assert_eq!(
+                SessionPolicy::of_original(pico).establishment_failure(),
+                EstablishmentFailure::DEFAULT
+            );
             if !MulticastLinkRequiresIface::STATED
                 && !MulticastLinkRequiresIface::own_allowance_stated(pico)
             {
@@ -1940,7 +1935,8 @@ mod tests {
         assert!(!LivelinessInterestKeyexprs::Omit.admitted(false));
     }
 
-    /// Every policy defaults to zenoh-pico's own value, the core's default; zenoh and zenoh-c
+    /// Every policy defaults to zenoh-pico's own value, or to the one it promises where its value
+    /// breaks its promise, the core's default; zenoh and zenoh-c
     /// state theirs in `original_default` and their ABIs open at it. A build whose environment
     /// states a policy holds that instead, and one built for zenoh's or zenoh-c's ABI alone builds
     /// a policy only the build decides at that original's value. The TLS refusal is `on` only
@@ -1986,7 +1982,6 @@ mod tests {
         pico!(LossClose, LossClose::ClientSessions);
         pico!(Reconnect, Reconnect::AsMode);
         pico!(LinkRefusal, LinkRefusal::Fin);
-        pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
             TlsEmptyRootsRefused::On
         } else {

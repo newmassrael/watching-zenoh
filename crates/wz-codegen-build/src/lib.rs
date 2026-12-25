@@ -33,6 +33,7 @@ use std::process::Command;
 
 mod data;
 mod fixture;
+mod legs;
 mod network;
 mod oracle_store;
 mod pico_oracle;
@@ -46,6 +47,7 @@ pub use fixture::{
     ensure_fixture, ensure_fixture_with, try_ensure_fixture, try_ensure_fixture_with,
     FIXTURES_PROGRAM,
 };
+pub use legs::{run_legs, Leg, LegOut};
 pub use network::{enter_network, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM, NET_FIXTURE_ENV};
 
 /// The name libtest knows test function `$test` of the calling file by, for a test binary that

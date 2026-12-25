@@ -54,7 +54,7 @@ use crate::transport_tx::Outbound;
 #[cfg(wz_data_send)]
 use crate::tx_buf::{Layout, WireWriter};
 #[cfg(wz_data_send)]
-use crate::tx_deadline::{PushDeadline, PushOutcome};
+use crate::tx_deadline::{PushDeadline, PushOutcome, SenderDeadline};
 use crate::tx_ring::{Reservation, TxRing};
 
 /// How many batches a send place holds at once, the one open or the one kept: one, as
@@ -1074,7 +1074,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     /// transport whose sender states them with each message, as a link's are its channel's.
     pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn) {
         self.state.limits.frame_budget = frame_budget;
-        self.state.limits.sn_mask = sn_mask;
+        self.sns.on_ring(sn_mask);
     }
 
     /// The channel and number of the frame open at the end of the batch, which a message of its
@@ -1575,13 +1575,13 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     ///
     /// As [`Self::push`]'s, and a link whose writer went, before anything of the message is
     /// written or numbered.
-    pub fn push_riding<W: PlaceWire + ?Sized>(
+    pub fn push_riding<W: PlaceWire + ?Sized, D: SenderDeadline>(
         &mut self,
         wire: &W,
         message: PlaceMessage,
         body: WireWriter<'_>,
         ride: PlaceRide,
-        deadline: &mut PushDeadline,
+        deadline: &mut D,
     ) -> Result<PushOutcome, SendWireError>
     where
         L: BatchLend<W>,
@@ -1589,9 +1589,9 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         let Self { lend, sns, state } = self;
         let io = &mut IoOf { lend, wire };
         if W::KEEPS_CHAINS {
-            state.push_within::<true, _, _, _>(io, sns, message, body, ride, deadline)
+            state.push_within::<true, _, _, _, _>(io, sns, message, body, ride, deadline)
         } else {
-            state.push_within::<false, _, _, _>(io, sns, message, body, ride, deadline)
+            state.push_within::<false, _, _, _, _>(io, sns, message, body, ride, deadline)
         }
     }
 
@@ -1698,12 +1698,14 @@ impl PlaceState {
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
     /// frames numbered from `sns`. `KEEPS` is the wire's [`PlaceWire::KEEPS_CHAINS`]: a wire
     /// that keeps none has senders that hold no promise of room and never come back, so neither
-    /// is asked about.
+    /// is asked about. The deadline is made where a frame opens or something kept is in front, and
+    /// not by a message that joins the frame its lane holds open.
     fn push_within<
         const KEEPS: bool,
         L: BatchLend<W>,
         W: PlaceWire + ?Sized,
         S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+        D: SenderDeadline,
     >(
         &mut self,
         io: &mut IoOf<'_, L, W>,
@@ -1711,7 +1713,7 @@ impl PlaceState {
         message: PlaceMessage,
         body: WireWriter<'_>,
         ride: PlaceRide,
-        deadline: &mut PushDeadline,
+        deadline: &mut D,
     ) -> Result<PushOutcome, SendWireError> {
         self.lost = false;
         let lane = Lane {
@@ -1729,8 +1731,6 @@ impl PlaceState {
         if !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
         }
-        let reserved = KEEPS && ride.reserved;
-        let may_wait = deadline.ask().wait_us() > 0;
         // A message of a window joins the frame its lane holds open with nothing a frame's opening
         // asks: no room of the link and no number.
         if self.joins(lane, ride.in_window) && self.claim_holds(io) {
@@ -1745,6 +1745,7 @@ impl PlaceState {
                     }
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
+                    let may_wait = || deadline.made().ask().wait_us() > 0;
                     return Ok(self.written(io, message, ride.in_window, may_wait));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
@@ -1753,6 +1754,9 @@ impl PlaceState {
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
+        let deadline = deadline.made();
+        let reserved = KEEPS && ride.reserved;
+        let may_wait = deadline.ask().wait_us() > 0;
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
@@ -1828,7 +1832,7 @@ impl PlaceState {
                 self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                Ok(self.written(io, message, ride.in_window, may_wait))
+                Ok(self.written(io, message, ride.in_window, || may_wait))
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
@@ -2127,16 +2131,17 @@ impl PlaceState {
     }
 
     /// `message` was written into the batch: the batch leaves now unless the window it rides
-    /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`).
+    /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`),
+    /// where `may_wait` is asked whether its link may be waited for.
     fn written<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W>,
         message: PlaceMessage,
         in_window: bool,
-        may_wait: bool,
+        may_wait: impl FnOnce() -> bool,
     ) -> PushOutcome {
         let given_up = (message.express || !in_window || !io.lend.keeps_open())
-            && self.send_batch(io, may_wait, message.rides.messages());
+            && self.send_batch(io, may_wait(), message.rides.messages());
         self.pushed(io, given_up)
     }
 
@@ -2168,7 +2173,7 @@ impl PlaceState {
     fn room<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W>,
-        deadline: &mut PushDeadline,
+        deadline: &mut impl SenderDeadline,
     ) -> bool {
         // A build whose places keep nothing has nothing to offer first.
         #[cfg(not(wz_place_keeps))]
@@ -2178,7 +2183,7 @@ impl PlaceState {
         }
         #[cfg(wz_place_keeps)]
         {
-            !self.held() || self.room_behind_held(io, deadline)
+            !self.held() || self.room_behind_held(io, deadline.made())
         }
     }
 
@@ -2278,7 +2283,7 @@ impl PlaceState {
         let plan = crate::frame_encode::FragmentPlan::measured_by_first(
             self.batch(io),
             sns.next(lane.priority, lane.reliable),
-            self.limits.sn_mask,
+            sns.ring(),
             ext_qos(lane.priority),
         );
         self.chain_from::<KEEPS, _, _, _>(io, sns, lane, deadline, body, plan)
@@ -2315,10 +2320,11 @@ impl PlaceState {
         sns: &mut PlaceSn<S>,
         lane: Lane,
         ride: PlaceRide,
-        deadline: &mut PushDeadline,
+        deadline: &mut impl SenderDeadline,
         body: WireWriter<'_>,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
+        let deadline = deadline.made();
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
@@ -2849,6 +2855,7 @@ mod tests {
     use crate::sn::{mask_from_res, ConduitSn, MulticastTxConduits};
     use crate::transport_tx::GroupTxLimits;
     use crate::tx_buf::{Layout, WireWriter};
+    use crate::tx_deadline::LateDeadline;
     use crate::tx_deadline::PushDeadline;
     use crate::tx_deadline::PushOutcome;
     use crate::tx_ring::TxRing;
@@ -3725,6 +3732,27 @@ mod tests {
         }
         assert!(seen.last().is_some_and(|last| last.ends_with(b"GHIJ")));
         assert_eq!(advertised(&place).0, seen.len() as u64);
+    }
+
+    /// A chain is numbered on the ring its sender stated last, across the end of it, whatever ring
+    /// the place was made on. Turned red by a chain that walks the ring of the place's own limits,
+    /// which numbers the fragment after the ring's last one past it.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_chain_is_numbered_on_the_ring_its_sender_stated() {
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+        let ring = mask_from_res(0);
+        let socket = Socket::with_room(16);
+        let mut place = place(24, false);
+        assert_ne!(ring, limits(24).sn_mask, "CONTROL: made on another ring");
+        place.frame_by(24, ring);
+        place.start_at(0x7e);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), LONG),
+            PushOutcome::Pushed
+        );
+        let numbers: Vec<u8> = socket.seen().iter().map(|fragment| fragment[1]).collect();
+        assert_eq!(numbers[..3], [0x7e, 0x7f, 0], "{numbers:?}");
     }
 
     /// The batch ends where its budget does, to the byte: a message that fills it leaves as one
@@ -5410,6 +5438,42 @@ mod tests {
             self.out = false;
             self.releases += 1;
         }
+    }
+
+    /// The deadline a sender makes late is made by the message that opens a frame, once, and by
+    /// none that joins it. Turned red by a push that asks for the deadline before it looks for a
+    /// frame to join, or that makes it at each ask.
+    #[test]
+    fn only_a_message_that_opens_a_frame_makes_its_deadline() {
+        let conf = waits(5);
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let makes = Cell::new(0);
+        for (bytes, made_by) in [(&b"a"[..], 1), (&b"b"[..], 0), (&b"c"[..], 0)] {
+            makes.set(0);
+            let make = || {
+                makes.set(makes.get() + 1);
+                PushDeadline::new(false, &conf)
+            };
+            let body = body(bytes);
+            assert_eq!(
+                place.push_riding(
+                    &socket,
+                    message(true, false),
+                    WireWriter::new(&body),
+                    windowed,
+                    &mut LateDeadline::new(false, make, &mut None),
+                ),
+                Ok(PushOutcome::Pushed)
+            );
+            assert_eq!(makes.get(), made_by, "{bytes:?}");
+        }
+        assert!(!place.flush(&socket), "nothing lost");
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"a", b"b", b"c"])]);
     }
 
     /// Each claim names the lane of the frame it opens with and what that frame is: one sent

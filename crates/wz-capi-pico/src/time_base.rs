@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn a_storage_a_hold_still_has_is_refused_until_the_programs_drop_ran() {
         assert!(
-            include_str!("../../wz-capi-core/include/zext/handles.h").contains(&format!(
+            crate::zext_headers::HANDLES_H.contains(&format!(
                 "#define ZEXT_TIME_BASE_STORAGE_SIZE {ZEXT_TIME_BASE_STORAGE_SIZE}\n"
             )),
             "the header states the storage's size"

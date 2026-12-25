@@ -244,9 +244,8 @@ session-slot = ["session-unicast", "reassembly-slots", "wz-session-core/session-
 # carry no second kind of datagram link, and so does one that listens on `tcp/` alone (`listen`
 # does not bring it). The links it listens with are the session shell's
 # (`ip_stack`, `udp_link`), compiled with `session-unicast`, so it asks for that too. A port keeps
-# its peers and their datagrams in what the session gives the links' ports, of the kind the links
-# count by (`link_cells::CountKind::Ports`): the rows and the slots it lent, or the heap's memory
-# counted to what it stated; links given nothing open no port.
+# its peers and their datagrams in the rows and the slots the session lent the links' ports; links
+# lent nothing open no port.
 udp-listen = ["alloc", "session-unicast"]
 
 # A link's buffers as upstream's transmission pipeline and receive pool hold them
@@ -388,9 +387,17 @@ close-tells-peers = ["session-unicast"]
 # The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) a `tcp/` or `tls/` endpoint's
 # `#config` states, as upstream's tcp and tls links read them: the reader takes the part where it
 # names those keys alone, and a dial or a listener that sizes no socket refuses an endpoint that
-# states one (`stream_link::refuse_stated_buffers`), so no stack opens a link and leaves a key
+# states one (`stream_link::refuse_stated_options`), so no stack opens a link and leaves a key
 # unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
 stream-socket-buffers = ["session-unicast", "wz-session-core/stream-socket-buffers"]
+
+# Where the socket of a `tcp/`, `tls/`, `udp/` or `quic/` link is bound (`iface`, `bind`) and how its
+# packets are marked (`dscp`), as an endpoint's `#config` states and as upstream's links of those
+# schemes read it (`socket_place`): the reader takes the three keys of the text of a link to open,
+# and a stack, a dial or a listener that applies none refuses an endpoint that states one
+# (`stream_link::refuse_stated_options`). Without it `iface` is a `udp/` link's key alone and the
+# reader refuses the other two.
+link-socket-place = ["session-unicast", "wz-session-core/link-socket-place"]
 
 # DTLS links (`dtls/` locators): the locator of one, read at the socket address a UDP link is
 # reached at and written under its own scheme, and a datagram link whose socket seals each datagram
@@ -844,6 +851,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."
 placed-reads = "use: A stream that holds what it received in memory of its own has its link read it there, and only a batch split between two pieces is copied."
 

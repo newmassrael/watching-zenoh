@@ -57,7 +57,8 @@ parameter counted from 1 (0 for `call`). The verdicts:
                                   the stronger guarantee of the design's section 4.3
     pico-defect `vendor/zenoh-pico/<path>` @ `<text>` against `<path>` @ `<text>`
         by <path>::<test>         zenoh-pico is the defective side, at that place, and breaks that
-                                  promise
+                                  promise; and where a session's policy decides it, then
+        switched by `<policy>` = `<value>`   that policy and the value that keeps the promise
     exempt <reason>               not compared, and why
 
 A test's file is a path of this tree that names the test and the function. A zenoh-pico place is
@@ -72,6 +73,11 @@ looked up in the pinned checkouts by the gate that resolves every such citation 
 (`wz-verify.sh upstream_citation_anchor_gate`), and this one holds the form it resolves. With no
 promise to cite, the row is no `pico-defect`: zenoh-pico's answer is wz's, or the input is one its
 documents leave undefined.
+
+A `pico-defect` row that a policy switches (`switched by`) states the policy's default, what upstream
+runs: `--check` holds the policy's `default` in deploy/wz-config.toml to it, and the policy's `defect`
+to the row, both ways, so no policy defaults to a judged defect and none departs from zenoh-pico's own
+value unjudged (`wz_config.py` refuses the latter for want of a `defect`).
 
 ## The scenes
 
@@ -128,7 +134,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
@@ -173,6 +179,7 @@ VERDICTS = {
     "pico-defect": re.compile(
         rf"pico-defect \x60(?P<place>{re.escape(PICO_ROOT)}[\w./-]+)\x60 @ \x60(?P<text>[^\x60]+)\x60 "
         rf"against (?P<promise>\x60(?P<source>[\w./-]+)\x60 @ \x60(?P<promised>[^\x60]+)\x60) by {_EVIDENCE}"
+        r"(?: switched by \x60(?P<policy>[a-z0-9-]+)\x60 = \x60(?P<value>[a-z0-9-]+)\x60)?"
     ),
     "exempt": re.compile(r"exempt (?P<reason>\S+(?: \S+){2,})"),
 }
@@ -208,8 +215,8 @@ _JUDGES = re.compile(r'\btwo_libraries::|"--compare"')
 @dataclass(frozen=True)
 class Inputs:
     """What the check judges: the inventory (name to prototype), the three tables' rows, the
-    functions of the inventory wz's library does not export, and the values of the options' enums
-    (value to its enum)."""
+    functions of the inventory wz's library does not export, the values of the options' enums
+    (value to its enum), and the declared policies (id to its default and the cell its `defect` names)."""
 
     inventory: dict[str, str]
     families: dict[str, str]
@@ -217,6 +224,7 @@ class Inputs:
     not_compared: dict[str, str]
     lacks: frozenset[str] = frozenset()
     values: dict[str, str] = field(default_factory=dict)
+    policies: dict[str, tuple[str, "str | None"]] = field(default_factory=dict)
 
 
 def reference_findings(doc: object, version: int = REFERENCE_VERSION) -> list[str]:
@@ -562,8 +570,41 @@ def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
         else:
             findings.append(f"NEW: {fn} is exported and compared with zenoh-pico nowhere: give each of its cells a row "
                             f"in {CELLS}, or, when the drawn list gained it in the same commit, a line in {NOT_COMPARED}")
+    findings.extend(policy_findings(inputs.cells, inputs.policies))
     not_compared = sum(1 for fn in subjects if fn not in rowed and fn not in inputs.lacks)
     return findings, not_compared
+
+
+def policy_findings(cells: dict[str, str], policies: dict[str, tuple[str, str | None]]) -> list[str]:
+    """Where a policy and the cell that judges zenoh-pico's value of it a defect do not name each other,
+    or the policy's default is not the value the cell says keeps the promise."""
+    found, switched = [], {}
+    for key, value in sorted(cells.items()):
+        m = VERDICTS["pico-defect"].fullmatch(value)
+        if m is None or m["policy"] is None:
+            continue
+        switched[key] = m["policy"]
+        if m["policy"] not in policies:
+            found.append(f"{CELLS}: {key}: the policy {m['policy']} is not declared")
+            continue
+        default, defect = policies[m["policy"]]
+        if default != m["value"]:
+            found.append(f"{CELLS}: {key}: the policy {m['policy']} defaults to {default!r}, and the row says "
+                         f"{m['value']!r} keeps the promise zenoh-pico breaks: the default is the row's")
+        if defect != key:
+            found.append(f"{CELLS}: {key}: the policy {m['policy']} names {defect or 'no cell'} as its defect")
+    found.extend(f"{CELLS}: the policy {pid} names the cell {defect!r} as its defect, and no pico-defect row "
+                 f"of that key is switched by it"
+                 for pid, (_, defect) in sorted(policies.items()) if defect is not None and switched.get(defect) != pid)
+    return found
+
+
+def declared_policies(root: pathlib.Path) -> dict[str, tuple[str, str | None]]:
+    """The policies the declaration of the tree at `root` has: each one's default and its defect's cell."""
+    import wz_config
+
+    decl = wz_config.load_decl(root / "deploy" / "wz-config.toml")
+    return {pol["id"]: (pol["default"], pol.get(wz_config.DEFECT_KEY)) for pol in decl["policies"]}
 
 
 def table_rows(text: str, path: str) -> dict[str, str]:
@@ -760,6 +801,7 @@ def run_added(root: pathlib.Path, range_: str) -> int:
 def run_check(root: pathlib.Path) -> int:
     try:
         inputs, findings = load(root, tree_pin)
+        inputs = replace(inputs, policies=declared_policies(root))
     except (OSError, ValueError) as err:
         print(f"capi-pico-differential: FAIL: {err}")
         return 1
@@ -1036,6 +1078,11 @@ CONFIG_KEY = frozenset({("zp_config_get", 2), ("zp_config_insert", 2)})
 DIALS = frozenset({("z_open", 2)})
 #: A role: a returned text that ends at a NUL, so it is read and not only placed.
 TEXT_RETURNS = frozenset({"zp_config_get"})
+#: A role: a length the call keeps with its buffer and reads no byte by, so one past the buffer is
+#: asked too, and of what the call made the bytes are not read.
+KEPT_LENGTH = frozenset({("z_bytes_from_buf", 3), ("z_slice_from_buf", 3)})
+#: A role: a text that names an address of the cell's own link, whose port is another in each run.
+PORTED = frozenset({("z_link_src", 2), ("z_link_dst", 2)})
 PAST_BUFFER = "a length past its buffer reads memory neither library owns"
 
 #: The entities a session declares, by the stem of the owned type: the declaration on the cell's
@@ -1103,6 +1150,11 @@ _LIVE = {
         ("transport_event", "{p}_transport_event(&{v}, 0)", "{p}_transport_event(&{v}, 1)"),
         ("link_event", "{p}_link_event(&{v}, 0)", "{p}_link_event(&{v}, 1)"))},
     "hello": ("{p}_hello(&{v}, 2)", "{p}_hello(&{v}, 0)", "{p}_hello(&{v}, 1)"),
+    "string_array": ("{p}_texts(&{v}, 2)", "{p}_texts(&{v}, 0)", "{p}_texts(&{v}, 1)"),
+    # A token has no length; what stands for its empty state is one cancelled.
+    "cancellation_token": ("z_cancellation_token_new(&{v})",
+                           "(z_cancellation_token_new(&{v}), z_cancellation_token_cancel(z_cancellation_token_loan_mut(&{v})))",
+                           None),
     "string": ('z_string_copy_from_str(&{v}, "live")', "z_string_empty(&{v})", 'z_string_copy_from_str(&{v}, "a")'),
     "slice": ('z_slice_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_slice_empty(&{v})",
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
@@ -1119,9 +1171,12 @@ _READERS = {
                '{p}_hex({k}, "{f}.data", z_string_data({l}), z_string_len({l}));'),
     "slice": ('{p}_size({k}, "{f}.len", z_slice_len({l}));',
               '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
-    "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));',),
-    "reply_err": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_reply_err_payload({l})));',),
-    "sample": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_sample_payload({l})));',),
+    "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));', '{p}_payload({k}, "{f}.data", {l});'),
+    "string_array": ('{p}_strings({k}, "{f}", {l});',),
+    "encoding": ('{p}_encoding({k}, "{f}.text", {l});',),
+    "cancellation_token": ('{p}_int({k}, "{f}.cancelled", z_cancellation_token_is_cancelled({l}));',),
+    "reply_err": ('{p}_payload({k}, "{f}.payload", z_reply_err_payload({l}));',),
+    "sample": ('{p}_payload({k}, "{f}.payload", z_sample_payload({l}));',),
     "transport": ('{p}_int({k}, "{f}.whatami", z_transport_whatami({l}));',
                   '{p}_int({k}, "{f}.multicast", z_transport_is_multicast({l}));'),
     "link": ('{p}_int({k}, "{f}.streamed", z_link_is_streamed({l}));',
@@ -1144,13 +1199,22 @@ _READERS = {
 _VALUE_READERS = {
     "z_entity_global_id_t": ('{p}_size({k}, "{f}.eid", (size_t)z_entity_global_id_eid({v}));',
                              '{{ z_id_t {p}_z = z_entity_global_id_zid({v}); {p}_hex({k}, "{f}.zid", &{p}_z, sizeof {p}_z); }}'),
+    "z_id_t": ('{p}_hex({k}, "{f}.id", ({v})->id, sizeof ({v})->id);',),
+    "z_matching_status_t": ('{p}_int({k}, "{f}.matching", ({v})->matching);',),
+    "z_query_consolidation_t": ('{p}_int({k}, "{f}.mode", ({v})->mode);',),
+    "z_source_info_t": ('{p}_size({k}, "{f}.sn", z_source_info_sn({v}));',
+                        '{{ z_entity_global_id_t {p}_g = z_source_info_id({v}); z_id_t {p}_z = z_entity_global_id_zid(&{p}_g); '
+                        '{p}_size({k}, "{f}.eid", z_entity_global_id_eid(&{p}_g)); {p}_hex({k}, "{f}.zid", &{p}_z, sizeof {p}_z); }}'),
+    "z_timestamp_t": ('{p}_size({k}, "{f}.time", (size_t)z_timestamp_ntp64_time({v}));',
+                      '{{ z_id_t {p}_z = z_timestamp_id({v}); {p}_hex({k}, "{f}.zid", &{p}_z, sizeof {p}_z); }}'),
 }
 #: A text or a buffer of each class, and its length; NULL is given the typical length, so the
 #: cell asks what a NULL where the buffer was does.
 _TEXT = {"null": ("NULL", 14), "empty": ('""', 0), "one-byte": ('"a"', 1), "typical": ('"demo/example/a"', 14),
          "invalid-utf8": ('"\\xff\\xfe"', 2), "over-limit": (f"{_P}_over_limit", OVER_LIMIT)}
 _BYTES = {"null": ("NULL", 10), "one-byte": ('(const uint8_t *)"\\x01"', 1), "typical": ('(const uint8_t *)"live-bytes"', 10)}
-_UNSIGNED_MAX = {"size_t": "SIZE_MAX", "unsigned long": "ULONG_MAX", "uint32_t": "UINT32_MAX", "uint8_t": "UINT8_MAX"}
+_UNSIGNED_MAX = {"size_t": "SIZE_MAX", "unsigned long": "ULONG_MAX", "uint64_t": "UINT64_MAX", "uint32_t": "UINT32_MAX",
+                 "uint16_t": "UINT16_MAX", "uint8_t": "UINT8_MAX"}
 _SIGNED = {"int": ("INT_MIN", "INT_MAX"), "int64_t": ("INT64_MIN", "INT64_MAX")}
 _STEM = re.compile(r"(?:const )?ze?_(owned|loaned|moved|view)_([a-z0-9_]+)_t [*]")
 _PLAIN = re.compile(r"(?:const )?([a-z_0-9]+) [*]")
@@ -1209,6 +1273,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         ctype = spelling
         if (fn, at) in LENGTH_OF:
             own = buffers.get(LENGTH_OF[(fn, at)], 0)
+            if (fn, at) in KEPT_LENGTH and cls in ("max", "max-minus-one"):
+                return Made([], f"({ctype})({_UNSIGNED_MAX[ctype]}{' - 1' if cls == 'max-minus-one' else ''})")
             value = {"zero": 0, "one": 1, "typical": own}.get(cls)
             if value is None or value > own:
                 return PAST_BUFFER
@@ -1256,10 +1322,11 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         elif cls not in ("gravestone", "loan-of-gravestone"):
             return f"the class {cls} of {family} is not made yet"
         if family == "owned-target":
+            read = _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key) if fn not in _KEY_UNREAD else []
+            if (fn, at) in PORTED:
+                read = [f'{_P}_unported({key}, "{f}.data", {ns}_{stem}_loan(&{o}));']
             after = [f'{_P}_int({key}, "{f}.check", {ns}_internal_{stem}_check(&{o}));',
-                     f"if ({ns}_internal_{stem}_check(&{o}) && {_P}_ok) {{",
-                     *("    " + r for r in _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)
-                       if fn not in _KEY_UNREAD), "}"]
+                     f"if ({ns}_internal_{stem}_check(&{o}) && {_P}_ok) {{", *("    " + r for r in read), "}"]
             return Made(decls, f"&{o}", f"&{o}", after, ends=ends)
         if family == "owned-read":
             return Made(decls, f"&{o}", f"&{o}", ends=ends)
@@ -1270,7 +1337,7 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             return Made(decls, f"{ns}_{stem}_loan(&{o})", f"&{o}", ends=ends)
         # What a call leaves of a value it may write.
         read = _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)
-        if stem in ("session", *_ENTITIES):  # The readers of a handle read through one that holds none.
+        if stem in ("session", "cancellation_token", *_ENTITIES):  # The readers of a handle read through one that holds none.
             read = [f"if ({ns}_internal_{stem}_check(&{o})) {{", *("    " + r for r in read), "}"]
         return Made(decls, f"{ns}_{stem}_loan_mut(&{o})", f"&{o}",
                     [f'{_P}_int({key}, "{f}.source-check", {ns}_internal_{stem}_check(&{o}));', *read], ends=ends)
@@ -1300,7 +1367,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         decls = [f"{view} {v};", f"memset(&{v}, {JUNK}, sizeof {v});", f"{view} {v}_was;",
                  f"memcpy(&{v}_was, &{v}, sizeof {v});"]
         after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
-                 f'if (!{_P}_ok) {_P}_int({key}, "{f}.empty", z_view_{stem}_is_empty(&{v}));',
+                 # Whatever the call answers: one that returns nothing says by the view alone it refused.
+                 f'{_P}_int({key}, "{f}.empty", z_view_{stem}_is_empty(&{v}));',
                  f"if ({_P}_ok) {{", *("    " + r for r in _readers(stem, f"z_view_{stem}_loan(&{v})", f, key)), "}"]
         return Made(decls, f"&{v}", f"&{v}", after)
     plain = _PLAIN.fullmatch(spelling)
@@ -1379,6 +1447,9 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         if got.length is not None:
             buffers[i] = got.length
         made[i] = got
+    if (fn, varied) in KEPT_LENGTH and cls.startswith("max"):
+        for one in made.values():
+            one.after = [line for line in one.after or () if ".data" not in line]
     ret = _return_type(fn, proto)
     args = ", ".join(made[i].arg for i in range(1, len(params) + 1))
     out = [d for i in range(1, len(params) + 1) for d in made[i].decls]
@@ -1391,7 +1462,10 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     elif ret == "z_result_t":
         out += [f"z_result_t {_P}_r = {fn}({args});", f'{_P}_int({key}, "rc", (long long){_P}_r);',
                 f"int {_P}_ok = {_P}_r == 0;"]
-    elif ret in ("_Bool", "bool", "int"):
+    elif ret in _VALUE_READERS:
+        out += [f"{ret} {_P}_r = {fn}({args});", f'{_P}_say({key}, "ret", "value");',
+                *(r.format(p=_P, k=key, f="ret", v=f"&{_P}_r") for r in _VALUE_READERS[ret]), f"int {_P}_ok = 1;"]
+    elif ret in ("_Bool", "bool", "int") or ("enum" in families and families["enum"][0].fullmatch(ret)):
         out += [f'{_P}_int({key}, "ret", (long long){fn}({args}));', f"int {_P}_ok = 1;"]
     elif ret in _UNSIGNED_MAX:
         out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
@@ -1401,6 +1475,7 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     elif ret.endswith("*"):
         out.append(f"const void *{_P}_p = (const void *){fn}({args});")
         loaned = _STEM.fullmatch(ret)
+        plain = _PLAIN.fullmatch(ret)
         if loaned and loaned.group(1) == "loaned" and cls == "junk":
             out.append(f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");')
         elif loaned and loaned.group(1) == "loaned":
@@ -1409,6 +1484,11 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
             out += [f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");',
                     f"if ({_P}_p != NULL) {{",
                     *("    " + r for r in _readers(loaned.group(2), f"({ret}){_P}_p", "ret", key)),
+                    "}"]
+        elif plain and plain.group(1) in _VALUE_READERS:
+            # What a value may lack is lent or is not; where it lies is the library's, as a loan's is.
+            out += [f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");', f"if ({_P}_p != NULL) {{",
+                    *("    " + r.format(p=_P, k=key, f="ret", v=f"(({ret}){_P}_p)") for r in _VALUE_READERS[plain.group(1)]),
                     "}"]
         else:
             where = " else ".join(
@@ -1478,6 +1558,48 @@ static void @_bytes(const char *k, const char *f, const void *p, size_t n) {
         char part[64];
         snprintf(part, sizeof part, "%s+%zu", f, at);
         @_hex(k, part, (const unsigned char *)p + at, n - at < 64 ? n - at : 64);
+    }
+}
+static void @_payload(const char *k, const char *f, const z_loaned_bytes_t *b) {
+    z_owned_slice_t s;
+    z_result_t rc = z_bytes_to_slice(b, &s);
+    size_t n = rc == 0 ? z_slice_len(z_slice_loan(&s)) : 0;
+    if (rc != 0) @_int(k, f, rc);
+    else @_hex(k, f, n != 0 ? (const void *)z_slice_data(z_slice_loan(&s)) : "", n);
+    if (rc == 0) z_slice_drop(z_slice_move(&s));
+}
+static void @_encoding(const char *k, const char *f, const z_loaned_encoding_t *e) {
+    z_owned_string_t s;
+    z_result_t rc = z_encoding_to_string(e, &s);
+    if (rc != 0) @_int(k, f, rc);
+    else @_hex(k, f, z_string_data(z_string_loan(&s)), z_string_len(z_string_loan(&s)));
+    if (rc == 0) z_string_drop(z_string_move(&s));
+}
+static void @_strings(const char *k, const char *f, const z_loaned_string_array_t *a) {
+    size_t n = z_string_array_len(a);
+    char part[64];
+    snprintf(part, sizeof part, "%s.len", f);
+    @_size(k, part, n);
+    for (size_t at = 0; at < n; at++) {
+        const z_loaned_string_t *s = z_string_array_get(a, at);
+        snprintf(part, sizeof part, "%s.%zu", f, at);
+        @_hex(k, part, z_string_data(s), z_string_len(s));
+    }
+}
+// An address without its port, which the system chose anew for each session.
+static void @_unported(const char *k, const char *f, const z_loaned_string_t *s) {
+    size_t n = z_string_len(s);
+    const char *t = z_string_data(s);
+    while (n != 0 && t[n - 1] >= '0' && t[n - 1] <= '9') n--;
+    @_hex(k, f, t, n);
+}
+static void @_texts(z_owned_string_array_t *v, int n) {
+    static const char *const texts[] = {"live", "more"};
+    z_string_array_new(v);
+    for (int at = 0; at < n; at++) {
+        z_view_string_t s;
+        z_view_string_from_str(&s, texts[at]);
+        z_string_array_push_by_copy(z_string_array_loan_mut(v), z_view_string_loan(&s));
     }
 }
 static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
@@ -1623,6 +1745,10 @@ static void @_dials(z_owned_config_t *c) {
     z_config_default(c);
     zp_config_insert(z_config_loan_mut(c), Z_CONFIG_MODE_KEY, "client");
     zp_config_insert(z_config_loan_mut(c), Z_CONFIG_CONNECT_KEY, where);
+    // The id of a session that names none is random, so what tells it would differ from run to run.
+    // zenoh-pico counts the fourth dash of the id's text two digits early (`_z_uuid_to_bytes`), so it
+    // reads the tenth byte's digits one place late; that byte is 09 here, which both read as 9.
+    zp_config_insert(z_config_loan_mut(c), Z_CONFIG_SESSION_ZID_KEY, "c0c1c2c3-c4c5-c6c7-c809-cacbcccdcecf");
 }
 static z_result_t @_puts(const z_loaned_session_t *s, const char *key) {
     z_view_keyexpr_t k;
@@ -1677,36 +1803,82 @@ static void @_told(z_result_t rc, const char *what) {
     if (rc != 0) @_no_world(what, (int)rc);
     if (read(@_asks[0], &told, 1) != 1 || told != 0) @_no_world(what, told);
 }
+// What a message may state besides its payload, each once: a source (the id b0b1, the entity 7, the
+// number 9), the encoding 4 with a schema, a timestamp (one second, of the id b0b1), an attachment.
+static const uint8_t @_source[] = {0xc1, 0x05, 0x10, 0xb0, 0xb1, 0x07, 0x09};
+static const uint8_t @_encoded[] = {0x09, 0x04, 'u', 't', 'f', '8'};
+static const uint8_t @_stamp[] = {0x80, 0x80, 0x80, 0x80, 0x10, 0x02, 0xb0, 0xb1};
+static const uint8_t @_note[] = {0x04, 'n', 'o', 't', 'e'};
+// The put a sample and a reply carry: the live one states all of it, any other its payload alone.
+static int @_is_full(const char *payload) { return strcmp(payload, "live") == 0; }
+static void @_say_put(const char *payload) {
+    static const uint8_t bare[] = {0x01}, full[] = {0xe1}, attached[] = {0x43};
+    if (@_is_full(payload)) {
+        @_say_of(full, sizeof full);
+        @_say_of(@_stamp, sizeof @_stamp);
+        @_say_of(@_encoded, sizeof @_encoded);
+        @_say_of(@_source, sizeof @_source);
+        @_say_of(attached, sizeof attached);
+        @_say_of(@_note, sizeof @_note);
+    } else {
+        @_say_of(bare, sizeof bare);
+    }
+    @_text_of(payload);
+}
+// A query on a key of one byte asks bare; any other states parameters, a source, a value and an attachment.
 static void @_query(z_owned_query_t *v, const char *key) {
-    static const uint8_t asks[] = {0x25, 0x00, 0x7c, 0x01, 0x00}, query[] = {0x03};
+    static const uint8_t asks[] = {0x25, 0x00, 0x7c, 0x01, 0x00}, query[] = {0x03}, full[] = {0xc3},
+                         value[] = {0xc3, 0x0a}, asked[] = {'l', 'i', 'v', 'e'}, attached[] = {0x45};
     @_say_of(asks, sizeof asks);
     @_text_of(key);
-    @_say_of(query, sizeof query);
+    if (key[1] != 0) {
+        @_say_of(full, sizeof full);
+        @_text_of("p=1;_anyke");
+        @_say_of(@_source, sizeof @_source);
+        @_say_of(value, sizeof value);
+        @_say_of(@_encoded, sizeof @_encoded);
+        @_say_of(asked, sizeof asked);
+        @_say_of(attached, sizeof attached);
+        @_say_of(@_note, sizeof @_note);
+    } else {
+        @_say_of(query, sizeof query);
+    }
     z_moved_closure_query_t *taking = @_taking_query();
     z_result_t rc = z_declare_background_queryable(@_session(), @_key_of(key), taking, NULL);
     @_told(rc == 0 ? @_puts(@_session(), @ASK) : rc, "no-query");
     memcpy(v, &@_taken_query, sizeof *v);
 }
 static void @_sample(z_owned_sample_t *v, const char *key, const char *payload) {
-    static const uint8_t pushes[] = {0x25, 0x00, 0x7d, 0x00}, put[] = {0x01};
-    @_say_of(pushes, sizeof pushes);
+    static const uint8_t pushes[] = {0x25, 0x00, 0x7d, 0x00}, states[] = {0x25, 0x00, 0xfd, 0x00},
+                         qos[] = {0x21, 0x1a};  // Express, blocking, of the priority 2.
+    @_say_of(@_is_full(payload) ? states : pushes, sizeof pushes);
     @_text_of(key);
-    @_say_of(put, sizeof put);
-    @_text_of(payload);
+    if (@_is_full(payload)) @_say_of(qos, sizeof qos);
+    @_say_put(payload);
     z_moved_closure_sample_t *taking = @_taking_sample();
     z_result_t rc = z_declare_background_subscriber(@_session(), @_key_of(key), taking, NULL);
     @_told(rc == 0 ? @_puts(@_session(), @ASK) : rc, "no-sample");
     memcpy(v, &@_taken_sample, sizeof *v);
 }
 static void @_reply(z_owned_reply_t *v, const char *key, const char *payload, int err) {
-    static const uint8_t answers[] = {0x25, 0x00, 0x7b, 0x00, 0x00}, put[] = {0x04, 0x01}, error[] = {0x05},
-                         final[] = {0x1a, 0x00};
-    @_say_of(answers, sizeof answers);
+    static const uint8_t answers[] = {0x25, 0x00, 0x7b, 0x00, 0x00}, states[] = {0x25, 0x00, 0xfb, 0x00, 0x00},
+                         by[] = {0x43, 0x04, 0x10, 0xb2, 0xb3, 0x0b}, reply[] = {0x04}, error[] = {0x05},
+                         encoded[] = {0x45}, final[] = {0x1a, 0x00};
+    @_say_of(@_is_full(payload) ? states : answers, sizeof answers);
     @_rids[0] = 3;
     @_text_of(key);
-    if (err) @_say_of(error, sizeof error);
-    else @_say_of(put, sizeof put);
-    @_text_of(payload);
+    if (@_is_full(payload)) @_say_of(by, sizeof by);
+    if (!err) {
+        @_say_of(reply, sizeof reply);
+        @_say_put(payload);
+    } else if (@_is_full(payload)) {
+        @_say_of(encoded, sizeof encoded);
+        @_say_of(@_encoded, sizeof @_encoded);
+        @_text_of(payload);
+    } else {
+        @_say_of(error, sizeof error);
+        @_text_of(payload);
+    }
     @_say_of(final, sizeof final);
     @_rids[1] = @_tells_n - 1;
     z_moved_closure_reply_t *taking = @_taking_reply();
@@ -2158,6 +2330,20 @@ def selftest() -> int:
                               + "\x60 @ \x60size_t z_bytes_len(\x60 by t/bytes.rs::bytes_len_cells"}),
            "not in the form of a pico-defect row")
 
+    # A defect a policy switches: the row and the policy name each other, and the default keeps the promise.
+    def switched(policies: dict[str, tuple[str, str | None]], says: str = "on") -> Inputs:
+        row = "pico-defect " + place("size_t z_bytes_len(") + f" switched by \x60told\x60 = \x60{says}\x60"
+        return _with(base, cells={**base.cells, "z_bytes_len 1 typical": row}, policies=policies)
+
+    expect("a defect and the policy that switches it", switched({"told": ("on", "z_bytes_len 1 typical")}), None, 1)
+    expect("a policy that defaults to a judged defect", switched({"told": ("off", "z_bytes_len 1 typical")}),
+           "the default is the row's")
+    expect("a judged defect its policy does not name", switched({"told": ("on", None)}), "names no cell as its defect")
+    expect("a defect switched by a policy no one declared", switched({}), "the policy told is not declared")
+    expect("a policy whose defect no row judges", _with(base, policies={"told": ("on", "z_bytes_len 1 typical")}),
+           "no pico-defect row of that key is switched by it")
+    expect("a policy of no defect", _with(base, policies={"told": ("off", None)}), None, 1)
+
     # The scenes: the one cell of an option's value, and those a function has beside its cells.
     expect("a value of an option in neither table", _with(base, cells=_drop(base.cells, "Z_MODE_LATEST 0 scene")),
            "NEW: Z_MODE_LATEST is a value of z_mode_t", 2)
@@ -2372,7 +2558,8 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move",
                      "z_open", "z_close", "z_declare_subscriber", "z_liveliness_declare_subscriber",
                      "z_condvar_loan", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
-                     "z_bytes_from_buf", "z_closure_reply_call")
+                     "z_bytes_from_buf", "z_closure_reply_call", "z_query_consolidation_none", "z_link_src",
+                     "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators")
 
 
 def _runner_selftest() -> list[str]:
@@ -2408,6 +2595,8 @@ def _runner_selftest() -> list[str]:
         ("a stronger row whose view was left as the program had it", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=1"), (k, "a2.empty=0")), {k: "stronger t::x"},
          "a refused view was not left empty"),
+        ("a stronger row of a call of no code whose view was emptied", run((k, "signal=11")),
+         run((k, "ret=void"), (k, "a2.untouched=0"), (k, "a2.empty=1")), {k: "stronger t::x"}, None),
         ("a stronger row whose view is empty and plain out value written", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.empty=1"), (k, "a3.untouched=0")), {k: "stronger t::x"},
          "a3.untouched: a plain out parameter was written"),
@@ -2472,10 +2661,20 @@ def _runner_selftest() -> list[str]:
         ("z_bytes_from_buf(&a1, a2, (size_t)10, " + _P + "_deleted, &" + _P + "_counts[5])",
          "a buffer is given with its length and a counting deleter"),
         (_P + '_reply(&o2, "demo/example/a", "", 0);', "a reply of no payload is made"),
+        ("z_bytes_from_buf(&a1, a2, (size_t)(SIZE_MAX), ", "a length a call only keeps is asked past its buffer"),
+        ('"z_query_consolidation_none 0 call", "ret.mode", (&' + _P + '_r)->mode', "a value a call of no parameter returns is read"),
+        ('_unported("z_link_src 2 junk", "a2.data"', "an address of the cell's own link is read without its port"),
+        ('"z_sample_timestamp 1 typical", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
+         "a value the callee may lack is placed as lent or not"),
+        ('"z_sample_kind 1 typical", "ret", (long long)', "a returned enumerator is its number"),
+        ('"z_publisher_id 1 typical", "ret.eid"', "a returned id is read by its two parts"),
+        ('_strings("z_hello_locators 2 junk", "a2"', "an array of strings is read whole"),
         ('"z_string_data 1 typical", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
         ('"z_reply_err_loan 1 gravestone", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
          "a returned loan is placed as null or not, never against the arguments"),
         ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
+        ('    ' + _P + '_int("z_bytes_get_contiguous_view 1 typical", "a2.empty", ',
+         "a view is read for being empty whatever the call answers"),
         ('z_reply_err_take_from_loaned(&a1, z_reply_err_loan_mut(&a1))',
          "an aliased argument is the loan of the object the other argument of its type holds"),
         ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
@@ -2503,7 +2702,9 @@ def _runner_selftest() -> list[str]:
             failures.append(f"--program: {what}: {needle!r} is not in the program")
     for needle, what in (
         ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
-        ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),        ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
+        ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
+        ('"z_bytes_from_buf 3 max", "a1.data"', "the bytes of a length past its buffer are read"),
+        ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
     ):
         if needle in text:
             failures.append(f"--program: {what}: {needle!r} is in the program")

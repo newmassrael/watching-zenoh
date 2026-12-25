@@ -2599,7 +2599,7 @@ where
         at: Locator,
         endpoint: &str,
     ) -> Result<AppListener<N, P>, LinkOpenError> {
-        crate::stream_link::refuse_stated_buffers(endpoint)?;
+        crate::stream_link::refuse_stated_options(endpoint)?;
         let (at, kind) = kind_at(at, AppLinkKind::StreamListen, AppLinkKind::DatagramListen)?;
         Ok(AppListener {
             port: begin_endpoint(&self.transport, &self.waits, kind, endpoint)?.opened()?,
@@ -2895,6 +2895,18 @@ mod tests {
             dial(Locator::udp(PEER), "udp/192.0.2.9:7447#iface=lo"),
             Err(LinkOpenError::Unsupported)
         ));
+        #[cfg(feature = "link-socket-place")]
+        for key in ["iface=lo", "bind=192.0.2.1:0", "dscp=8"] {
+            let placed = alloc::format!("tcp/192.0.2.9:7447#{key}");
+            assert!(matches!(
+                dial(Locator::tcp(PEER), &placed),
+                Err(LinkOpenError::Unsupported)
+            ));
+            assert!(matches!(
+                links.open_listener_for(Locator::tcp(PEER), &placed),
+                Err(LinkOpenError::Unsupported)
+            ));
+        }
         #[cfg(feature = "stream-socket-buffers")]
         {
             let sized = "tcp/192.0.2.9:7447#so_rcvbuf=4096";
@@ -3051,8 +3063,7 @@ mod tests {
     }
 
     impl AppLinks {
-        /// The links with a wake of the heap, as a session whose tables take their memory on use
-        /// lends them at its open: what the links a test drives with no session park on.
+        /// The links with a wake of the heap: what the links a test drives with no session park on.
         fn woken(mut self) -> Self {
             assert_eq!(self.lend_heap_wake(), Ok(()));
             self
@@ -5007,9 +5018,10 @@ mod tests {
         rows: usize,
         queue: wz_session_core::limit_binding::Quota,
     ) -> (Vec<RowRoom>, LentRows) {
-        use wz_session_core::app_link_table::LentQueues;
+        use wz_session_core::app_link_table::{LentQueues, QueueRows};
         const { assert!(core::mem::align_of::<RowRoom>() >= wz_session_core::bounded::ARENA_ALIGN) };
-        let bytes = LentQueues::bytes(rows, 0, queue).expect("within the address space");
+        let links = QueueRows::of(rows, 0, queue);
+        let bytes = LentQueues::bytes(links).expect("within the address space");
         let mut room: Vec<RowRoom> = (0..bytes.div_ceil(16).max(1))
             .map(|_| RowRoom([0; 16]))
             .collect();
@@ -5019,7 +5031,7 @@ mod tests {
         let at = NonNull::from(room.as_mut_slice()).cast::<u8>();
         // SAFETY: the storage is aligned as an arena's, of the bytes the lend reaches, zero, and
         // kept by the caller past every table it is lent to; its heap block does not move with it.
-        let lent = unsafe { LentQueues::over(at, rows, 0, queue).kept_by(hold) };
+        let lent = unsafe { LentQueues::over(at, links).kept_by(hold) };
         (room, lent)
     }
 
