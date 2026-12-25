@@ -331,7 +331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.note_repeat(repeats, &held, record, sample, &calls, whole);
         }
         drop(held);
-        self.call_pinned(&mut calls, whole, walk, past_close)
+        self.call_pinned(&mut calls, whole, &mut walk, past_close)
     }
 
     /// Pin under `held`, into `calls`, the rows `walk` reaches from where it stands: the
@@ -398,7 +398,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // length of calls is made on the way (R4800).
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
         mut whole: bool,
-        mut walk: Walk,
+        // Borrowed as well: its caller's frame lies under every call, and would hold a copy beside it.
+        walk: &mut Walk,
         past_close: bool,
     ) -> usize {
         // The room keeps a call as its row's one pointer.
@@ -424,7 +425,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Judged once here, before the first call, so every subscriber the key reaches reads the
         // one verdict and no frame is judged again as a second frame.
         #[cfg(all(feature = "sample-verdict", wz_hands_samples))]
-        let verdict = match (&walk, &self.sample_judge) {
+        let verdict = match (&*walk, &self.sample_judge) {
             (Walk::Sample(sample, _), Some(judge)) => judge.0.judge(sample),
             _ => None,
         };
@@ -448,7 +449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(not(wz_hands_samples))]
                             let _ = row;
                             #[cfg(wz_hands_samples)]
-                            if let (true, &Walk::Sample(sample, _)) = (open, &walk) {
+                            if let (true, &Walk::Sample(sample, _)) = (open, &*walk) {
                                 #[cfg(feature = "sample-verdict")]
                                 let judged;
                                 #[cfg(feature = "sample-verdict")]
@@ -467,7 +468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                         }
                         #[cfg(feature = "liveliness")]
-                        Listener::Tokens(row) => match (open, &walk) {
+                        Listener::Tokens(row) => match (open, &*walk) {
                             (true, &Walk::Token(sample, _)) => {
                                 self.tell_token(row, entity.retired(), sample);
                             }
@@ -479,7 +480,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // Only a query's walk pins a queryable's row.
                         #[cfg(feature = "queryable")]
                         Listener::Queries(_) => {
-                            if let Walk::Query(query, from) = &walk {
+                            if let Walk::Query(query, from) = &*walk {
                                 self.run_peer_queryable(entity, query, from);
                                 #[cfg(test)]
                                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
@@ -488,12 +489,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // Only a verdict's walk pins a matching listener's row.
                         Listener::Matching(listener) => {
                             #[cfg(wz_walks_records)]
-                            if let Walk::Verdict(matching) = walk {
+                            if let Walk::Verdict(matching) = *walk {
                                 MatchingCallback::tell(&listener.callback().sink, matching);
                             }
                             // The verdict's walk is the build's one walk.
                             #[cfg(not(wz_walks_records))]
-                            let Walk::Verdict(matching) = walk;
+                            let Walk::Verdict(matching) = *walk;
                             #[cfg(not(wz_walks_records))]
                             MatchingCallback::tell(&listener.callback().sink, matching);
                         }
@@ -512,7 +513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(mut held) = self.pin_hold(past_close) else {
                     break;
                 };
-                whole = self.pin_walk(&mut held, &mut walk, left.calls);
+                whole = self.pin_walk(&mut held, walk, left.calls);
             }
             // Every call was ended as it returned, so the room holds none to end.
             core::mem::forget(left);

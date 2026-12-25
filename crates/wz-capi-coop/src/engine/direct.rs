@@ -1267,13 +1267,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             Some(false) => {
                 if let Some((rid, qos)) = wz_session_core::query::request_final(record) {
                     let qos = engine.wire_dialect.final_qos(qos);
-                    let to = wz_session_core::query_plane::UnsentFinal::of(
-                        self.records.generation,
-                        rid,
-                        at,
-                        qos,
-                    );
-                    self.records.leave_refused(to);
+                    self.records.leave_refused(rid, qos);
                 }
                 None
             }
@@ -2406,7 +2400,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let face = self.records.face;
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
         let mut hand = held.0.hand();
-        let mut arriving = super::queries::Arriving::of(&self.engine.plane, &self.records);
+        let mut arriving = super::queries::Arriving::of(self.engine, &self.records);
         let mut pinned = hand.pin_request(face, record, &mut room, &mut arriving);
         match &mut pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
@@ -2417,7 +2411,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let query = unsafe { super::past_the_lock(query, record) };
                 self.engine.hand_query(held, &self.records, query);
             }
-            Ok(None) => self.engine.answer_refused(&self.records, &arriving),
+            // What it owes was told as it was read (`Arriving`).
+            Ok(None) => {}
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 if wz_session_core::driver_loop::OwedToProjection::BUILT {
                     self.engine

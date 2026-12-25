@@ -406,7 +406,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let (Some(repeats), true, Some(call)) = (repeats, whole && open, calls.only()) {
             repeats.note(record, sample, call, reached_at);
         }
-        let reached = self.call_pinned(&mut calls, whole, Walk::Sample(sample, &mut fan), false);
+        let reached = self.call_pinned(
+            &mut calls,
+            whole,
+            &mut Walk::Sample(sample, &mut fan),
+            false,
+        );
         #[cfg(test)]
         {
             self.takes.pushes_apart.fetch_add(1, Ordering::Relaxed);
