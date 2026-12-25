@@ -1226,6 +1226,8 @@ const _: () = assert!(
 );
 
 impl<W: DeclWatchCallback> DeclSink for WatchObserver<W> {
+    type Own = ();
+
     fn on_declared(&mut self, decl: &dyn DeclView) {
         heard(
             &self.watches,

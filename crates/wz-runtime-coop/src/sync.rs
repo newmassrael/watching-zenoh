@@ -1665,6 +1665,23 @@ impl RankHeld {
         }
     }
 
+    /// Fail a debug build where the calling thread takes a face's place holding neither the
+    /// session's send lock nor the session's lock, in a form whose faces share the send lock. An
+    /// operation there holds both as it tries a face's place, and what it finds held it cannot
+    /// write: a hold apart from both locks, however short, is one it may meet.
+    #[inline]
+    pub fn check_place_under_send_lock() {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        ranks_held::HELD.with(|held| {
+            let held = held.get();
+            let holds = |rank: HoldRank| held.get(rank as usize).is_some_and(|&count| count != 0);
+            assert!(
+                holds(HoldRank::SendLock) || holds(HoldRank::Session),
+                "a face's place is taken under neither the session's send lock nor its lock"
+            );
+        });
+    }
+
     /// Whether the calling thread holds a lock of a rank later than `rank`, as far as the marks
     /// say: never in a build that keeps none.
     #[inline]

@@ -6815,7 +6815,7 @@ _runci_c0wv_holds() {
     _runci_fixture zenoh-c-opaque-tables || return 1
     _runci_guarded_test "Layer C0wv (each gate held to what it declares it reads)" \
         cargo test --locked --profile hold --manifest-path ../tools/wz-verify/wz-verify/Cargo.toml \
-        --bin wz-verify over_this_repository:: -- --ignored
+        --bin wz-verify reads_only_what_it_declares:: -- --ignored
 }
 
 layer_c0wv_gate_tests() {
@@ -12032,7 +12032,10 @@ layer_c1pc_capi_pico_engines() {
     # reserving through it the share of the programs it runs in one process
     # (`crates/wz-capi-pico/Cargo.toml`). The runs above leave it out, so the library and the other
     # targets are tested in the forms that ship; it runs here, with the door.
-    _runci_leg it-cooperative-engine -- _runci_guarded_test "C1pc wz-capi-pico it, the cooperative engine" \
+    # Two of its tests send through the stock router, whose recipe fetches: they run in the isolated
+    # network, which reaches nothing past its stack, so a leg of the lane makes the router first.
+    _runci_leg router -- _runci_fixture zenohd
+    _runci_leg it-cooperative-engine --after router -- _runci_guarded_test "C1pc wz-capi-pico it, the cooperative engine" \
         cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it --no-fail-fast
     _runci_leg clippy-capi-pico-it.object-pool -- _c1pc_cargo clippy -p wz-capi-pico --features object-pool --test wz_capi_pico_it --quiet \
         -- -D warnings
@@ -14553,8 +14556,11 @@ layer_c1p32_pico_i686() {
     coop+=",advanced,unstable-api,connectivity,app-transport"
     _runci_legs_open C1p32 || return 1
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
+    # The stock router, which tests of `it` send through: its recipe fetches and they run in the
+    # isolated network, so a leg of the lane makes it first.
+    _runci_leg router -- _runci_fixture zenohd
     # Every test target of the profile's build: `it` requires the pools' door, which its form may name.
-    _runci_leg pico-profile --after kconfig -- pico_host_profile_tests C1p32 \
+    _runci_leg pico-profile --after kconfig,router -- pico_host_profile_tests C1p32 \
         --target "$target" --features object-pool --tests
     _runci_leg pico-coop -- _runci_guarded_test "C1p32 pico cooperative engine" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features --features "$coop" --lib \
@@ -17799,12 +17805,14 @@ layer_c1bs_live_capture() {
         # own with CAP_NET_RAW over it, which is what a build machine with neither
         # gives (bx names that facility `userns-netns`). Its `lo` is its own and
         # bwrap brings it up, so every read below, the tests' probe packets and the
-        # live arm's feeder, has to run inside the same wrapper.
+        # live arm's feeder, has to run inside the same wrapper. Whether sudo takes a
+        # command is asked of the two the legs run: a hosted runner took `sudo -n true`
+        # and asked a password for the test binary.
     _c1bs_choose_runner() {
         local sandbox_rc=0
         if "$bin" --list >/dev/null 2>&1 && _c1bs_has_net_raw; then
             runner=()
-        elif sudo -n true 2>/dev/null; then
+        elif sudo -n "$bin" --list >/dev/null 2>&1 && sudo -n bash -c true 2>/dev/null; then
             runner=(sudo -n)
         else
             (source scripts/lib/netns-topology.sh && netns_sandbox_probe) || sandbox_rc=$?
@@ -30057,6 +30065,9 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     # protocol, each answer held to its row and to what an upstream node saw.
     _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
         cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
+    # The same program above wz's crate of that API (`conformance/ut-zenoh-wz`), held to the same rows.
+    _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
+        cargo test --locked --manifest-path ../conformance/ut-zenoh-wz/Cargo.toml
     _runci_legs_close
 }
 
