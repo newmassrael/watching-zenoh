@@ -140,6 +140,23 @@ fn a_session_ordered_closed_stops_its_keepalives_and_tells_its_peer_at_once() {
     );
 }
 
+/// The one session named is asked to close, with no capacity control on the router, and a face the
+/// router holds no more asks nothing of any. Turned red by a close handed to another face, or by an
+/// answer that one was asked where none is held.
+#[test]
+fn a_face_asked_to_close_is_the_one_named_and_one_that_left_is_not_asked() {
+    let (fwd, held) = router_holding(3);
+    assert!(RouterInbound::close_face(&fwd, FaceId(1)));
+    let closing: Vec<bool> = held
+        .iter()
+        .map(|actions| actions.take_congestion_close())
+        .collect();
+    assert_eq!(closing, [false, true, false]);
+    fwd.deregister(FaceId(1));
+    assert!(!RouterInbound::close_face(&fwd, FaceId(1)), "it left");
+    assert!(held.iter().all(|actions| !actions.take_congestion_close()));
+}
+
 /// A session the router deregisters is no longer held by the registry, so that the registry holds
 /// no handle to a session that is gone and does not count it among those it keeps.
 #[test]
