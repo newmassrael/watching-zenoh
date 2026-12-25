@@ -71,7 +71,8 @@ use std::time::Duration;
 
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::{
-    AdvancedPublisherError, AdvancedPublisherOptions, MissDetectionConfig, Sequencing,
+    AdvancedPublisherError, AdvancedPublisherOptions, AdvancedPutOptions, MissDetectionConfig,
+    Sequencing,
 };
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
@@ -83,14 +84,12 @@ use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
     z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t, Handle,
 };
-use crate::bytes::{take_outbound, Outbound};
+use crate::bytes::{take_outbound, take_payload, Outbound};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
-use crate::publisher::{
-    z_publisher_options_t, z_publisher_put_options_t, PutOverrides, PUBLISHER_SET,
-};
+use crate::publisher::{z_publisher_options_t, z_publisher_put_options_t, PUBLISHER_SET};
 use crate::result::{
     ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK,
 };
@@ -921,7 +920,7 @@ unsafe fn declare_advanced_publisher(
 /// the publisher's own stamp where they state none, as zenoh-ext's builder takes it
 /// (`zenoh-ext/src/advanced_publisher.rs` @
 /// `builder: self.builder.timestamp(timestamp),`). The source info is the
-/// publisher's number and no caller's.
+/// publisher's number, which its subscribers order and recover by, and no caller's.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned advanced publisher; `payload` must be
@@ -938,14 +937,14 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         // sends it, and goes out as the descriptor to a peer that negotiated shared memory.
         // SAFETY: the caller's contract.
         let buf = unsafe { take_outbound(payload) };
-        // SAFETY: the caller's contract, the put options being the struct's one field.
-        let stated = unsafe { PutOverrides::take(options.cast()) };
+        // SAFETY: the caller's contract, delegated.
+        let stated = unsafe { taken_put_options(options) };
         // SAFETY: the caller's contract.
         let (Some(state), Some(buf)) = (unsafe { adv_pub_state(this_) }, buf) else {
             return Z_ENULL;
         };
         let sent = match buf {
-            Outbound::Bytes(bytes) => state.publisher.put_with(&bytes, stated.advanced()),
+            Outbound::Bytes(bytes) => state.publisher.put_with(&bytes, stated),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -955,11 +954,43 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
                 // the descriptor, and the cache holds the chunk so a recovery reply replays it
                 // as shared memory.
                 let chunk: Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk> = chunk;
-                state.publisher.put_shm_with(&chunk, stated.advanced())
+                state.publisher.put_shm_with(&chunk, stated)
             }
         };
         advanced_put_code(sent)
     })
+}
+
+/// What `options` state of a put: the encoding and the attachment are taken out of them, the
+/// timestamp read where the program keeps it.
+///
+/// # Safety
+/// `options` must be null or a valid put-options struct whose `encoding` and `attachment` are
+/// null or valid moved values and whose `timestamp` is null or a live one.
+unsafe fn taken_put_options(
+    options: *mut ze_advanced_publisher_put_options_t,
+) -> AdvancedPutOptions<'static> {
+    let mut stated = AdvancedPutOptions::default();
+    if options.is_null() {
+        return stated;
+    }
+    // SAFETY: the caller's contract, for the three.
+    let (encoding, attachment, timestamp) = unsafe {
+        let put = &(*options).put_options;
+        (
+            crate::encoding::take_moved_encoding(put.encoding),
+            take_payload(put.attachment),
+            crate::timestamp::timestamp_hint(put.timestamp),
+        )
+    };
+    if let Some(encoding) = encoding {
+        stated = stated.with_encoding(encoding);
+    }
+    if let Some(attachment) = attachment {
+        stated = stated.with_attachment(attachment);
+    }
+    stated.timestamp = timestamp;
+    stated
 }
 
 /// What `ze_advanced_publisher_put` answers for what the publisher did with the sample.
