@@ -15,6 +15,9 @@
 //! exit code is 0 whatever the gates say, and 2 where the change could not be read. One JSON object
 //! is printed: `gates`, for each gate asked its name, the path it was asked for, its exit code, its
 //! seconds and what it said; and `left`, the gates of `--but` that would have been.
+//!
+//! `wz-verify ask <gate>...` asks the gates it names of the tree, whatever moved, and prints the
+//! same object: how the caller asks `<base>` for all that failed over one reading of it.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
@@ -91,14 +94,9 @@ pub fn command(
     args: &[String],
     reports: &KeptReports<'_>,
 ) -> Report {
-    let refused = |why: String| {
-        let mut report = Report::refused(format!("wz-verify brings: error: {why}"));
-        report.code = 2;
-        report
-    };
     let (base, but) = match named(args) {
         Ok(named) => named,
-        Err(why) => return refused(why.to_string()),
+        Err(why) => return refused("brings", &why.to_string()),
     };
     let differs = [
         "diff",
@@ -113,14 +111,41 @@ pub fn command(
             .split_terminator('\0')
             .map(str::to_string)
             .collect(),
-        Err(why) => return refused(why.to_string()),
+        Err(why) => return refused("brings", &why.to_string()),
     };
     let (left, asked): (Vec<_>, Vec<_>) = gates
         .iter()
         .filter(|gate| gate.wired())
         .filter_map(|gate| Some((*gate, moved_by(*gate, &moved)?)))
         .partition(|(gate, _)| but.iter().any(|name| *name == gate.name()));
-    let said = wz_corpus::jobs::par_map(&asked, |(gate, why)| {
+    let left: Vec<&str> = left.iter().map(|(gate, _)| gate.name()).collect();
+    said(&asked, &left, reports)
+}
+
+/// `wz-verify ask <gate>...`.
+pub fn ask(gates: &[&'static dyn Gate], args: &[String], reports: &KeptReports<'_>) -> Report {
+    let named: Result<Vec<_>, &String> = args
+        .iter()
+        .map(|name| {
+            let gate = gates.iter().find(|gate| gate.name() == name);
+            gate.map(|gate| (*gate, name)).ok_or(name)
+        })
+        .collect();
+    match named {
+        Ok(asked) if !asked.is_empty() => said(&asked, &[], reports),
+        Ok(_) => refused("ask", "name at least one gate"),
+        Err(name) => refused("ask", &format!("no gate is called {name}")),
+    }
+}
+
+/// What each of `asked` says, each with why it was asked, side by side over the tree of
+/// `reports`, and `left` beside it.
+fn said(
+    asked: &[(&'static dyn Gate, &String)],
+    left: &[&str],
+    reports: &KeptReports<'_>,
+) -> Report {
+    let gates = wz_corpus::jobs::par_map(asked, |(gate, why)| {
         let began = Instant::now();
         let report = caught(|| reports.main(*gate, &default_args(*gate)));
         json!({
@@ -131,9 +156,15 @@ pub fn command(
             "said": report.stdout + &report.stderr,
         })
     });
-    let left: Vec<&str> = left.iter().map(|(gate, _)| gate.name()).collect();
     let mut report = Report::default();
-    report.out(json!({"gates": said, "left": left}).to_string());
+    report.out(json!({"gates": gates, "left": left}).to_string());
+    report
+}
+
+/// The report of a `command` that asked nothing.
+fn refused(command: &str, why: &str) -> Report {
+    let mut report = Report::refused(format!("wz-verify {command}: error: {why}"));
+    report.code = 2;
     report
 }
 
@@ -291,6 +322,30 @@ mod tests {
         );
         let said = of["gates"][0]["said"].as_str().expect("a string");
         assert_eq!(said, "FAIL -- it panicked: asked to\n");
+    }
+
+    #[test]
+    fn a_gate_named_is_asked_whatever_moved() {
+        let fx = Fixture::new();
+        fx.commit(&[("a.txt", Some("bad\n")), ("b.txt", Some("b\n"))], &[]);
+        let cx = Context::new(fx.root().to_path_buf());
+        let asked = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            ask(ALL, &names, &KeptReports::of_this_machine(&cx, None))
+        };
+        let report = asked(&["second_gate", "first_gate"]);
+        let of: Value = serde_json::from_str(&report.stdout).expect("one JSON object");
+        assert_eq!(
+            told(&of),
+            [
+                row("second_gate", "second_gate", 0),
+                row("first_gate", "first_gate", 1)
+            ]
+        );
+        for names in [&[][..], &["first_gate", "no_gate"][..]] {
+            let report = asked(names);
+            assert_eq!((report.code, report.stdout.as_str()), (2, ""), "{names:?}");
+        }
     }
 
     #[test]

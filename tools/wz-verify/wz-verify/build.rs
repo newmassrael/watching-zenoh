@@ -16,8 +16,8 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// The words of the command line a gate's name would shadow.
-const COMMANDS: [&str; 8] = [
-    "list", "run", "parity", "trace", "change", "counts", "brings", "sources",
+const COMMANDS: [&str; 9] = [
+    "list", "run", "parity", "trace", "change", "counts", "brings", "ask", "sources",
 ];
 
 fn main() {
