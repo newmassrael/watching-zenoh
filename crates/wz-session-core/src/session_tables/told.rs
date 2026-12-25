@@ -741,7 +741,12 @@ impl<K, const WORDS: usize> Drop for ToldRows<K, WORDS> {
     fn drop(&mut self) {
         let gone = self.gone;
         for place in gone.places_of(ToldTable::Entities) {
-            self.drop_entity_gone(place);
+            Self::let_go_of_debt(
+                &mut self.gone,
+                &mut self.gone_entities,
+                ToldTable::Entities,
+                place,
+            );
         }
     }
 }
@@ -774,20 +779,27 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
         }
     }
 
-    /// Drop the retraction of the entity at `place` where its told set is marked gone, the mark
-    /// cleared.
-    fn drop_entity_gone(&mut self, place: usize) {
-        let (Some(told), Some(debt)) = (
-            self.entities.get_mut(place),
-            self.gone_entities.get_mut(place),
-        ) else {
+    /// Take the row at `place` of `table` out of `gone`, the rows whose retraction is owed, and drop
+    /// what an entity's says of `debts`. The caller found the row's told set marked gone, and holds it
+    /// so no more.
+    // Cold: a retraction is dropped unpaid only where a slot serves another row first, or the tables
+    // end.
+    #[cold]
+    #[inline(never)]
+    fn let_go_of_debt(
+        gone: &mut RowPlaces,
+        debts: &mut [MaybeUninit<Debt<K>>],
+        table: ToldTable,
+        place: usize,
+    ) {
+        gone.mark(table, place, false);
+        if table != ToldTable::Entities {
             return;
-        };
-        if core::mem::take(&mut told.went) != 0 {
-            // SAFETY: an entity's retraction is written where its told set is marked gone, and
-            // the mark is cleared as it is dropped, once.
+        }
+        if let Some(debt) = debts.get_mut(place) {
+            // SAFETY: an entity's retraction is written where its told set is marked gone, and the
+            // caller lets go of that mark, so it is dropped once.
             unsafe { debt.assume_init_drop() };
-            self.gone.mark(ToldTable::Entities, place, false);
         }
     }
 
@@ -799,25 +811,25 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
         place: usize,
         generation: u16,
     ) -> Option<&mut FaceBits<WORDS>> {
-        let stale = self
-            .column(table)
-            .get(place)
-            .is_some_and(|told| told.generation != generation);
-        if stale {
-            if table == ToldTable::Entities {
-                self.drop_entity_gone(place);
-            }
-            if let Some(told) = self.column_mut(table).get_mut(place) {
-                *told = Told {
+        // The columns by themselves, beside the debts a stale set may leave.
+        let told = match table {
+            ToldTable::Keyexprs => self.keyexprs.get_mut(place),
+            ToldTable::Entities => self.entities.get_mut(place),
+            ToldTable::Filters => self.filters.get_mut(place),
+        }?;
+        if told.generation != generation {
+            let stale = core::mem::replace(
+                told,
+                Told {
                     generation,
                     ..Told::NONE
-                };
+                },
+            );
+            if stale.went != 0 {
+                Self::let_go_of_debt(&mut self.gone, &mut self.gone_entities, table, place);
             }
-            self.gone.mark(table, place, false);
         }
-        self.column_mut(table)
-            .get_mut(place)
-            .map(|told| &mut told.faces)
+        Some(&mut told.faces)
     }
 
     /// A change of the declarations ends a spell in which no face may be owed anything: every row

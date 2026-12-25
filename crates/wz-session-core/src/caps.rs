@@ -1062,6 +1062,13 @@ pub const PICO_CONNECT_TIMEOUT_MS: usize = generated::PICO_CONNECT_TIMEOUT_MS;
 /// `LinkRxConf` those sessions are given.
 pub const PICO_FRAG_MAX_BYTES: usize = generated::PICO_FRAG_MAX_BYTES;
 
+/// Whether a link may rejoin a message longer than a store sized by the build's bounds keeps, its
+/// length in 16 bits: one whose chains grow to the session's own bound (`growing-chains`), or a
+/// build that rejoins more than those bits count. A host that keeps such a Request nowhere leaves
+/// it unread instead ([`crate::driver_loop::EventSink::leaves_long_request`]).
+pub const REJOINS_PAST_A_STORE: bool =
+    cfg!(feature = "growing-chains") || PICO_FRAG_MAX_BYTES > u16::MAX as usize;
+
 /// How long, in milliseconds, a session that dials a lost endpoint again waits between rounds of
 /// dials, and before the first under the reconnect policy fixed-interval: zenoh-pico's reopen,
 /// which tries again a second after a try that failed

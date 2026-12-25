@@ -1781,6 +1781,101 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
     });
 }
 
+/// A query longer than any the session keeps, read while its link has no room, is not answered with
+/// its Final alone, which would tell its requester that nothing answers: its last fragment stays in
+/// the stream, and it reaches the callback once the link has room, after the queries read before it
+/// and before the one behind it, each with its reply and its Final. CONTROL: with no room the one
+/// query answered is the first, and the second is kept. Turned red by a query refused for its length
+/// (`DirectSink::leaves_long_request`), by a read that goes on past one left
+/// (`owed::Debts::leaves_long`), or by one handed before the queries kept.
+#[cfg(all(feature = "grow-with-peers", wz_owes_answers, not(wz_one_lock)))]
+#[test]
+fn a_query_too_long_to_keep_waits_in_the_stream_and_is_answered_in_its_turn() {
+    a_long_query_waits_its_turn(|policy| policy);
+}
+
+/// [`a_long_query_waits_its_turn`] of a session whose links' fragments are rejoined in Routers.
+#[cfg(all(
+    feature = "grow-with-peers",
+    feature = "reassembly-router",
+    wz_owes_answers,
+    not(wz_one_lock)
+))]
+#[test]
+fn a_query_too_long_to_keep_waits_its_turn_where_routers_rejoin_it() {
+    a_long_query_waits_its_turn(super::in_routers);
+}
+
+/// The body of [`a_query_too_long_to_keep_waits_in_the_stream_and_is_answered_in_its_turn`], its
+/// session opened under what `under` makes of its policy.
+#[cfg(all(feature = "grow-with-peers", wz_owes_answers, not(wz_one_lock)))]
+fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf7),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let policy = under(crate::engine::resolve_policy(&config));
+        let none = crate::OpenKeyIds::none();
+        let engine = sim
+            .open_ip_keyed(super::sim::SESSION_HOST, config, policy, none)
+            .expect("the session opens");
+        let asked: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let lengths = asked.clone();
+        declare(&engine, "demo/long/**", move |engine, query, row| {
+            lengths
+                .lock()
+                .unwrap()
+                .push(query.parameters.map_or(0, <[u8]>::len));
+            let _ = reply_own(engine, query, row, b"one");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let long = crate::engine::KEPT_REQUEST_BYTES + 1;
+        router.send(Command::Query(1, "demo/long/a"));
+        router.send(Command::Query(2, "demo/long/a"));
+        router.send(Command::QueryLong(3, "demo/long/a", long));
+        router.send(Command::Query(4, "demo/long/a"));
+        sim.steps_until(&engine, 0, "the read to stop at the long query", || {
+            engine.reads_stopped_for_room()
+        });
+        let mut steps = 0;
+        sim.steps_until(&engine, 0, "steps with the read stopped", || {
+            steps += 1;
+            steps > 20
+        });
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [0],
+            "CONTROL: the first query alone"
+        );
+        assert_eq!(engine.queries_refused(), 0, "none is refused");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [0, 0, long, 0],
+            "every query reaches the callback, the long one whole"
+        );
+        assert_eq!(engine.queries_refused(), 0);
+        let answers = router.seen(|s| {
+            let ids = s.answer_ids.iter().copied();
+            s.answers.iter().copied().zip(ids).collect::<Vec<_>>()
+        });
+        let whole = (1..=4).flat_map(|rid| [("reply", rid), ("final", rid)]);
+        assert_eq!(answers, whole.collect::<Vec<_>>(), "in the order asked");
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+    });
+}
+
 /// While every query row is held by a query the callback keeps and the link to the router takes
 /// no bytes, a query that finds no row is refused, its Final waiting in its face's place, and the
 /// read stops until that Final is sent: the queries after it stay in the stream, none refused, no
@@ -2422,6 +2517,10 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
                 base.with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(id),
+                    // The batch what the test sends is sized by, so each of its messages leaves
+                    // in one frame: a chain of fragments waits for room in its send, and no read
+                    // stops for what is not owed.
+                    batch_size: BATCH as u16,
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_MS * 1000,
                         expiry_keeps_session: false,

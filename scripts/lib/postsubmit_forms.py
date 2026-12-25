@@ -6,6 +6,7 @@
     postsubmit_forms.py --plan [--unit NAME]...         print the units a turn of bx's after-landing set of the forms judges
     postsubmit_forms.py --plan-lanes [--unit NAME]...   print those a turn of the set of the lanes judges
     postsubmit_forms.py --plan-legs [--unit NAME]...    print those a turn of the set of the test legs judges
+    postsubmit_forms.py --plan-gates [--unit NAME]...   print those a turn of the set of the static gates judges
     postsubmit_forms.py --show           what is red after a landing, a line a cause, and in the landing queue
     postsubmit_forms.py --selftest
 
@@ -26,12 +27,13 @@ bx starts a turn of each set of `[land] after` of bx.toml after each landing by 
 commit `BX_LAND_TIP`, over what bx knows of each unit of its set (the file `BX_LAND_KNOWN`).
 
 One turn of a set runs at a time, and the next starts at the newest landing: those between are read with it. The sets
-do not wait for each other: these three (`--plan-lanes`, `--plan`, `--plan-legs`), and that of the counts (`perf_landings.py --count-plan`).
+do not wait for each other: these four (`--plan-gates`, `--plan-lanes`, `--plan`, `--plan-legs`), and that of the counts (`perf_landings.py --count-plan`).
 
-The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved, so that main's tip is
-answered for in minutes while the turns of the others run for hours. A lane is one of them when a landing can break it and nothing else on the way of that
-landing runs it: zenoh on the cooperative engine (E19), the static gates (C0, a verdict a gate with what follows it, and
-C0s), and the tests of those gates with what each reads (C0wv).
+The static gates (Layer C0) are judged whole at every turn of a set of their own (`--plan-gates`), in the few units of
+`gate_turn.py`, so that a gate a landing broke is named within minutes of it. That plan reads no digest and asks no unit what moved.
+
+The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
+landing runs it: zenoh on the cooperative engine (E19), C0s, and the tests of the static gates with what each reads (C0wv).
 The forms' set (`--plan`) compiles and runs no test, so whether main compiles waits for no leg; the legs' (`--plan-legs`) are
 those of the lanes of `LEG_LANES` and the parts of those of `WAITING_LANES`. Each of the two judges:
 
@@ -71,7 +73,8 @@ bx's record on the remote is the one place it is kept, of these sets and of any 
 reads the same. `--show`, which land.sh prints at the end of a submission and in `--status`, is one table of them, a line
 for each cause: the first error's place, or the words of a red that names none. It says how many units are red for it, the
 commit last answered and how long ago that landed, what they came in with (an item of the queue and its branch, where bx
-narrowed the red to a landing), and the command that asks one of them again. An answer whose file a landing has changed
+narrowed the red to a landing), and the command that asks one of them again. A unit of the static gates is a line for each gate
+its last line names, with the landings since that gate alone came to be named (`gates_of`). An answer whose file a landing has changed
 since says nothing of main as it is, so those stand apart below. The forms main does not compile in by the judge of the
 queue's tip (queue_forms.py) are in the same table, and its open items that are red or were not judged above it. The last
 line says how many legs owe an answer and which has waited longest.
@@ -116,6 +119,7 @@ from typing import Callable, Iterable, NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gate_ledger as ledger  # noqa: E402
+import gate_turn  # noqa: E402
 import land_preflight as preflight  # noqa: E402
 import lane_graph  # noqa: E402
 import leg_forms  # noqa: E402
@@ -130,12 +134,12 @@ ROOT = Path(__file__).resolve().parents[2]
 EXIT_OK, EXIT_USAGE = 0, 2
 #: The sets, as bx.toml names them: the two planned here, and the one perf_landings.py plans.
 LANES_SET, SET, LEGS_SET = "postsubmit-lanes", "postsubmit-forms", "postsubmit-legs"
-COUNTS_SET = "postsubmit-counts"
-SETS = (LANES_SET, COUNTS_SET, SET, LEGS_SET)
+COUNTS_SET, GATES_SET = "postsubmit-counts", "postsubmit-gates"
+SETS = (GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET)
 #: The option that prints the plan of each set planned here.
-PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs"}
+PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates"}
 #: The lanes a set of their own judges.
-LANES = ("E19", "C0", "C0s", "C0wv")
+LANES = ("E19", "C0s", "C0wv")
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
@@ -583,6 +587,14 @@ def print_lanes(root: Path, env: dict[str, str], lanes: Callable[[list[str]], li
                        alone, lambda: by_hand(root, names, alone, lambda tip: plan_lanes(tip, {}, lanes or lanes_at(root, tip))))
 
 
+def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]] = gate_turn.plan_lines, names: Iterable[str] = ()) -> int:
+    """The plan of the static gates' set, as `print_plan` prints the forms'."""
+    def alone(_tip: str, unit: str) -> list[dict]:
+        return [line for line in lines() if line["name"] == unit]
+
+    return print_units(GATES_SET, env, lambda _tip, _known, _tell: lines(), alone, lambda: by_hand(root, names, alone, lambda _tip: lines()))
+
+
 def by_hand(root: Path, names: Iterable[str], alone: Callable[[str, str], list[dict]],
             every: Callable[[str], list[dict]]) -> list[dict]:
     """The plan of a question asked by hand at the checkout's commit: the lines `alone` gives of the units `names`, or
@@ -650,6 +662,8 @@ def dropped(root: Path, red: dict, main: str, answered: frozenset[str] = frozens
     lane, part = ledger.split_id(red["unit"])
     if lane in LANES:
         return red["set"] == SET
+    if lane == gate_turn.LANE:
+        return red["set"] in (SET, LANES_SET)
     if red["set"] == SET and red["unit"] in answered:
         return True
     if lane == leg_forms.FORM_UNIT:
@@ -680,6 +694,8 @@ class Red(NamedTuple):
     commit: str
     at: float
     came: str
+    #: Of a unit of the static gates, the one this is.
+    leg: str = ""
 
 
 def cause_of(red: Red) -> tuple[str, str]:
@@ -772,6 +788,30 @@ def came_with(red: dict, items_of: Callable[[str], str]) -> str:
     return f"one of {len(red['between']) + 1} landings up to {since[:12]}" if red["between"] else items_of(since)
 
 
+def gates_of(root: Path, red: Red, marks: dict, items_of: Callable[[str], str]) -> list[Red]:
+    """The red of each gate that the last line of a unit of the static gates names, with the landings it came in with: those
+    after the last answer of the unit that did not name it, of the reds bx's account keeps (`marks`), the oldest first."""
+    named = gate_turn.read_last(red.said)
+    if named is None:
+        return [red]
+    history = [(mark["commit"], gate_turn.read_last(mark.get("said") or "") or {}) for mark in marks.get("red") or []]
+
+    def came(leg: str) -> str:
+        since = list(itertools.takewhile(lambda one: leg in one[1], reversed(history)))
+        if not since:
+            return red.came
+        before = history[len(history) - len(since) - 1][0] if len(since) < len(history) else (marks.get("green") or {}).get("commit")
+        if not before:
+            return "red since the first answer"
+        try:
+            landings = int(git(root, "rev-list", "--first-parent", "--count", f"{before}..{since[-1][0]}").decode())
+        except GitError:
+            return "not read here"
+        return items_of(since[-1][0]) if landings == 1 else f"one of {landings} landings up to {since[-1][0][:12]}"
+
+    return [red._replace(leg=leg, said=f"{leg}: {why or 'its reason is in the log of the unit'}", came=came(leg)) for leg, why in named.items()]
+
+
 def queue_reds(kept: dict, waiting: dict[str, dict]) -> tuple[list[Red], list[str]]:
     """What the judge of the queue's tip knows (queue_forms.py): the forms main does not compile in, and a line for each
     item still in the queue that is red or was not judged."""
@@ -789,9 +829,10 @@ def queue_reds(kept: dict, waiting: dict[str, dict]) -> tuple[list[Red], list[st
 
 
 def show(root: Path, doc: dict, chain: list[tuple[str, int]], now: float, kept: dict | None = None,
-         answered: frozenset[str] = frozenset()) -> list[str]:
+         answered: frozenset[str] = frozenset(), gates: dict[str, dict] | None = None) -> list[str]:
     """What the queue's document says of the sets judged after its landings, and `kept`, the verdicts of the queue's tip,
-    of its open items and of main; `answered` is every unit the legs' set has given an answer of."""
+    of its open items and of main; `answered` is every unit the legs' set has given an answer of, and `gates` what bx's
+    account keeps of each unit of the static gates."""
     items = {item["seq"]: item for item in doc.get("items") or []}
     reds, out = queue_reds(kept or {"items": {}}, {item["id"]: item for item in items.values() if item.get("state") == "open"})
     after = doc.get("after")
@@ -817,10 +858,11 @@ def show(root: Path, doc: dict, chain: list[tuple[str, int]], now: float, kept: 
     for red in after["red"]:
         if red not in gone:
             last = (red.get("last") or red["since"])["commit"]
-            reds.append(Red(red["set"], red["unit"], red.get("said") or "", last, landed_at(root, last, when), came_with(red, items_of)))
+            one = Red(red["set"], red["unit"], red.get("said") or "", last, landed_at(root, last, when), came_with(red, items_of))
+            reds += gates_of(root, one, (gates or {}).get(one.unit, {}), items_of) if one.set == GATES_SET else [one]
     if reds:
         # A form both judges hold red is one unit.
-        out += table(root, list({red.unit: red for red in reds}.values()), chain[0][0], now, items_of)
+        out += table(root, list({(red.unit, red.leg): red for red in reds}.values()), chain[0][0], now, items_of)
     if gone:
         out.append(f"{len(gone)} unit(s) red once and asked for by no turn any more, {gone[0]['unit']} the first")
     return out or [f"no unit judged after a landing is red; the last turn is at {turns[-1]['landing'][:12]}"]
@@ -865,15 +907,17 @@ def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None
                account: Callable[[Path], dict] = account_here) -> int:
     doc, why = queue(root)
     answered: frozenset[str] = frozenset()
+    gates: dict[str, dict] = {}
     try:
         kept = account(root)
+        gates = kept["sets"].get(GATES_SET, {}).get("units", {})
         waited = waits(root, kept, chain_of(root)[0][0], now)
         answered = frozenset(u for u, marks in kept["sets"].get(LEGS_SET, {}).get("units", {}).items() if answers_of(marks))
     except (GitError, KeyError, TypeError, ValueError) as err:
         waited = f"how long the legs wait was not read: {err!r}"
     try:
         lines = [f"RED: what was judged after main's landings was not read ({why})"] if doc is None else \
-            show(root, doc, chain_of(root), now, queue_forms.read(queue_forms.home(root)), answered)
+            show(root, doc, chain_of(root), now, queue_forms.read(queue_forms.home(root)), answered, gates)
     except (GitError, KeyError, TypeError, ValueError) as err:
         lines = [f"RED: what was judged after main's landings does not read: {err!r}"]
     lines.append(waited)
@@ -1013,7 +1057,7 @@ def selftest() -> int:
         stands = [(LANES_SET, f"{LANES[1]}:x"), (SET, app), (SET, f"C1bnl:{row_table.leg_part(leg.name)}"), (SET, f"{WAITING_LANES[0]}:a.b")]
         for name, unit in stands:
             expect(f"{unit} is a red of {name} while main has it", not dropped(root, {"set": name, "unit": unit}, mains))
-        lost = [(SET, f"{LANES[1]}:x"), (SET, "form:gone.00000000"), (SET, "C1bnl:gone")]
+        lost = [(SET, f"{LANES[1]}:x"), (SET, "form:gone.00000000"), (SET, "C1bnl:gone"), (LANES_SET, f"{gate_turn.LANE}:x")]
         for name, unit in lost:
             expect(f"{unit} is none of {name} once main has it no more", dropped(root, {"set": name, "unit": unit}, mains))
         moved_to = stands[2][1]
@@ -1022,7 +1066,31 @@ def selftest() -> int:
         reds = [{"set": name, "unit": unit, "since": {"commit": filed}, "green": None} for name, unit in [*stands, *lost]]
         told = show(root, {"items": [], "after": {"turns": both, "red": reds}}, [(mains, 5000), *chain], late)
         expect("they are counted and not said to be red", any(x.startswith(f"{len(stands)} red unit(s)") for x in told)
-               and told[-1].startswith("3 unit(s) red once") and not any("gone" in x for x in told[:-1]), told)
+               and told[-1].startswith(f"{len(lost)} unit(s) red once") and not any("gone" in x for x in told[:-1]), told)
+        # Red if a gate is not in the table by its own name, or is laid at the landing its unit turned red with for another.
+        unit = f"{gate_turn.UNIT}:0"
+        both_red, one_red = (gate_turn.last_line(of, 9) for of in ({"a_gate": f"FAIL {engine}:3", "b_gate": "FAIL b"}, {"a_gate": "FAIL a"}))
+        marks = {"green": {"commit": first}, "red": [{"commit": one, "said": one_red}, {"commit": two, "said": both_red}]}
+        gate = Red(GATES_SET, unit, both_red, two, 1000.0, "its unit's")
+        expect("each gate of a unit came in with the landing that made it red",
+               [(red.leg, red.came) for red in gates_of(root, gate, marks, items_of)] == [("a_gate", "item 7 its-branch"), ("b_gate", "item 8, item 9")],
+               gates_of(root, gate, marks, items_of))
+        never = [red.came for red in gates_of(root, gate, {"red": marks["red"][1:]}, items_of)]
+        expect("one that never passed says so, and one not in the account what its unit's says", never == ["red since the first answer"] * 2
+               and gates_of(root, gate, {}, items_of)[0].came == "its unit's", never)
+        skipped = {**marks, "red": [{"commit": two, "said": one_red}]}
+        expect("more landings than one are a range", gates_of(root, gate._replace(said=one_red), skipped, items_of)[0].came == f"one of 2 landings up to {two[:12]}")
+        expect("a unit that names no gate is one red", gates_of(root, gate._replace(said="gates: x was not judged"), marks, items_of)[0].leg == "")
+        shown = show(root, {"items": [], "after": {"turns": both, "red": [{"set": GATES_SET, "unit": unit, "said": both_red, "since": {"commit": one},
+                                                                             "last": {"commit": two}, "green": {"commit": first}, "between": []}]}},
+                     chain, late, gates={unit: marks})
+        expect("the table names both and asks for their unit", any(x.startswith("2 red unit(s) of 2 cause(s)") for x in shown)
+               and any(x.startswith("b_gate: FAIL b | 1 |") and x.endswith(f"--plan-gates --unit {unit}") for x in shown), shown)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            codes = [print_gates(root, env, lambda: [{"name": unit}, {"name": "gates:1"}], names) for env, names in (
+                ({}, ()), ({}, ("gates:1",)), ({TIP_ENV: two, KNOWN_ENV: os.devnull}, ()), ({TIP_ENV: two, KNOWN_ENV: os.devnull, UNIT_ENV: unit}, ()))]
+        expect("a turn asks every unit of the gates, and a question by name that one", codes == [EXIT_OK] * 4 and [json.loads(x)["name"] for x in
+               out.getvalue().splitlines()] == [unit, "gates:1", "gates:1", unit, "gates:1", unit], out.getvalue())
         expect("a set no turn was taken of is red", show(root, {"after": {"turns": [], "red": []}}, chain, 0.0)
                == [f"RED: no turn of {name} was taken" for name in SETS])
         git(root, "update-ref", f"refs/remotes/{preflight.REMOTE}/{preflight.TARGET}", filed)
@@ -1225,9 +1293,10 @@ def selftest() -> int:
             expect(f"a search that names {unit} derives it alone", got_alone == (EXIT_OK, [in_a_turn[unit]], "")
                    and lane_asks == ([] if unit == extra else [[unit]]), (got_alone, lane_asks))
         lane_asks.clear()
-        got_alone = sought_alone(print_lanes, done, lane_rows, lambda _: ["one", "two"])
-        expect("one that names a lane's part derives it alone", got_alone == (EXIT_OK, plan_lanes(tip, {}, lane_rows)[:1], "")
-               and lane_asks[0] == [done], (got_alone, lane_asks))
+        parted = f"{LANES[0]}:one"
+        got_alone = sought_alone(print_lanes, parted, lane_rows, lambda _: ["one", "two"])
+        expect("one that names a lane's part derives it alone", got_alone == (EXIT_OK, [u for u in plan_lanes(tip, {}, lane_rows) if u["name"] == parted], "")
+               and lane_asks[0] == [parted], (got_alone, lane_asks))
         # Red if a name the tree has no unit of empties the plan or ends it: bx takes no line as nothing to judge.
         for unit in ("C1bnl:gone", f"{WAITING_LANES[0]}:gone.z", f"{leg_forms.FORM_UNIT}:gone", MEMORY_UNIT, "gone"):
             got_alone = sought_alone(print_plan, unit, lane_rows, parts_of, lambda _root, span: called_by([extra])(span), lambda: None)
@@ -1416,7 +1485,7 @@ def selftest() -> int:
         some = [next(iter(leg_units)), extra]
         expect("one that names units derives those alone", handed(print_plan, *some) == (EXIT_OK, [by_name[u] for u in some], "")
                and lane_asks == [[some[0]]], lane_asks)
-        expect("and a lane's", handed(print_lanes, done)[:2] == (EXIT_OK, plan_lanes(tip, {}, lane_rows)[:1]))
+        expect("and a lane's", [u["name"] for u in handed(print_lanes, parted)[1]] == [parted])
         code, lines, told_of = handed(print_plan, extra, "C1bnl:gone")
         expect("a name the tree has no unit of ends it", (code, lines) == (EXIT_USAGE, []) and "C1bnl:gone" in told_of and extra not in told_of, told_of)
 
@@ -1493,6 +1562,8 @@ def main(argv: list[str]) -> int:
     if args.show:
         return print_show(ROOT, time.time())
     account_cargo(os.environ, Path.home())
+    if args.plan_gates:
+        return print_gates(ROOT, dict(os.environ), names=args.unit)
     if args.plan_lanes:
         return print_lanes(ROOT, dict(os.environ), names=args.unit)
     return print_plan(ROOT, dict(os.environ), names=args.unit, of=SET if args.plan else LEGS_SET, now=time.time())

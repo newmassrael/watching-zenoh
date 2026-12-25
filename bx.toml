@@ -2412,9 +2412,9 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in four sets. One turn of a set runs
-# at a time, so the lanes no landing waits for, the static gates first, are a set of some 340 units of their own, as is what
-# the landing costs in instructions, and none waits for the turn that compiles forms for hours.
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in five sets. One turn of a set runs
+# at a time, so the static gates are a set of a few units of their own (`postsubmit-gates`), as are the other lanes no landing
+# waits for and what the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
 # `postsubmit-lanes` judges each part of those lanes that main moved. `postsubmit-forms` judges the
 # forms the landing asks for, what is red or was not answered, and those that waited longest
@@ -2426,6 +2426,14 @@ local = "never"
 #
 # `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
 # the fleet's lowest band, so that no landing waits for a machine a turn holds.
+#
+# `postsubmit-gates` judges every leg of Layer C0 at each landing, in the units of `scripts/lib/gate_turn.py`, and is to
+# answer within five minutes of it. So it asks for no lower band than any run's, which is still below a landing's: in the
+# lowest, one unit waited 30 to 276 s for each place it was given (2026-12-25).
+[checks.postsubmit-gates]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-gates"]
+local = "never"
+
 [checks.postsubmit-lanes]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-lanes"]
 local = "never"
@@ -2552,7 +2560,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs"]
+after          = ["postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"

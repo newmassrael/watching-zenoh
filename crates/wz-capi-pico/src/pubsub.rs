@@ -2775,23 +2775,19 @@ impl WriteFilter {
         )
     }
 
-    /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
-    /// publisher stands, which outlives the borrow its owner lends it by.
+    /// The publisher's key, where the filter's row keeps it: valid while the publisher stands.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
-        self.key(engine).map_or("", DeclaredKeyexpr::literal)
+    pub(crate) fn keyexpr(&self) -> &str {
+        self.key().map_or("", DeclaredKeyexpr::literal)
     }
 
-    /// The publisher's key in the words of the filter's row on `engine`, read as a key this crate
+    /// The publisher's key in the words of the filter's row, read as a key this crate
     /// keeps is ([`crate::keyexpr::declared_of`]).
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    pub(crate) fn key<'a>(
-        &'a self,
-        engine: &crate::session::EngineHold,
-    ) -> Option<&'a DeclaredKeyexpr> {
+    pub(crate) fn key(&self) -> Option<&DeclaredKeyexpr> {
         // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
         // the declaration (`crate::keyexpr::write_row_owner`).
-        unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
+        unsafe { crate::keyexpr::declared_of(self.lend()) }
     }
 
     /// The word of what it sends every write with ([`PublisherBits`]), in its filter's row;
@@ -3633,19 +3629,42 @@ impl SendParts {
                 || self.states_a_source())
     }
 
-    /// What a write of `kind` brings after its key: the moved attachment and encoding, read where
-    /// they lie for as long as these parts are, and the stamps. The one reading of what these parts
-    /// carry, whichever way the write goes, with `beside`, the attachment a door states beside them,
-    /// where they carry none; out of line so that no door holds a copy of it.
-    #[inline(never)]
-    fn body<'a>(&'a self, kind: SampleKind, beside: Option<&'a [u8]>) -> WriteBody<'a> {
-        WriteBody {
-            kind,
-            timestamp: self.timestamp(),
-            encoding: self.encoding(),
-            source_info: self.source_info(),
-            attachment: self.sent_attachment().ok().flatten().or(beside),
+    /// Put in `place` what a write of `kind` brings after its key: the moved attachment and encoding,
+    /// read where they lie for as long as these parts are, and the stamps, with `beside`, the
+    /// attachment a door states beside them, where they carry none. A put of its payload alone leaves
+    /// `place` as it is.
+    #[inline(always)]
+    fn bring<'a>(
+        &'a self,
+        kind: SampleKind,
+        beside: Option<&'a [u8]>,
+        place: &mut Option<WriteBody<'a>>,
+    ) {
+        if kind == SampleKind::Del || self.carry() || beside.is_some() {
+            self.lay_body(kind, beside, place);
         }
+    }
+
+    /// [`Self::bring`] of a write that brings something: the one reading of what these parts carry,
+    /// whichever way the write goes; out of line so that no door holds a copy of it.
+    // Each member written once, where the write reads it: a body made and then moved is read in wide
+    // loads of what was just written in narrow stores, which waits for them.
+    #[inline(never)]
+    fn lay_body<'a>(
+        &'a self,
+        kind: SampleKind,
+        beside: Option<&'a [u8]>,
+        place: &mut Option<WriteBody<'a>>,
+    ) {
+        let body = place.insert(WriteBody::of_kind(kind));
+        body.timestamp = self.timestamp();
+        if let Some(encoding) = self.encoding() {
+            body.encoding = Some(encoding);
+        }
+        if let Some(source) = self.source_info() {
+            body.source_info = Some(source.to_info());
+        }
+        body.attachment = self.sent_attachment().ok().flatten().or(beside);
     }
 
     /// Whether the options moved in an attachment.
@@ -3654,13 +3673,17 @@ impl SendParts {
     }
 
     /// The options a write of `kind` is sent with: what every put starts from ([`put_options`])
-    /// with what these parts carry over it ([`Self::body`]), and `levels`, what
+    /// with what these parts carry over it ([`Self::lay_body`]), and `levels`, what
     /// [`Self::levels`] read of them. One body for the four write doors, out of line so that no
     /// door holds a copy of it.
     #[inline(never)]
     fn options(&self, kind: SampleKind, levels: Option<QosLevels>) -> PublishOptions<'_> {
         let mut opts = put_options();
-        self.body(kind, None).lay_under(&mut opts);
+        let mut brought = None;
+        self.lay_body(kind, None, &mut brought);
+        if let Some(body) = brought {
+            body.lay_under(&mut opts);
+        }
         if let Some(levels) = levels {
             levels.apply(&mut opts);
         }
@@ -3791,14 +3814,16 @@ fn put_options() -> PublishOptions<'static> {
 
 #[cfg(test)]
 mod put_options_tests {
+    use core::ptr::NonNull;
+
     use wz_session_core::sample::SampleKind;
 
     use super::{
         z_delete_options_default, z_delete_options_t, z_publisher_delete_options_default,
         z_publisher_delete_options_t, z_publisher_options_default, z_publisher_options_t,
         z_publisher_put_options_default, z_publisher_put_options_t, z_put_options_default,
-        z_put_options_t, z_timestamp_t, SendFacts, SendParts, DELETE_DEFAULTS, DELETE_SEND,
-        PUBLISHER_DEFAULTS, PUBLISHER_DELETE_DEFAULTS, PUBLISHER_DELETE_SEND,
+        z_put_options_t, z_timestamp_t, SendFacts, SendParts, WriteOf, DELETE_DEFAULTS,
+        DELETE_SEND, PUBLISHER_DEFAULTS, PUBLISHER_DELETE_DEFAULTS, PUBLISHER_DELETE_SEND,
         PUBLISHER_PUT_DEFAULTS, PUBLISHER_PUT_SEND, PUT_DEFAULTS, PUT_SEND,
     };
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
@@ -4987,6 +5012,41 @@ mod put_options_tests {
         }
     }
 
+    /// A publisher's put is asked of the plan at its door where its options are NULL or as the
+    /// defaults leave them, and each member set in them, whatever it holds, hands it on; a delete
+    /// is no put. Turned red by a member `WriteOf::is_payload_alone` does not read.
+    #[test]
+    fn a_put_is_of_its_payload_alone_until_its_options_name_something() {
+        let set = |put: &dyn Fn(&mut z_publisher_put_options_t)| {
+            // SAFETY: zeroed options are a value of the type, and the defaults are written over them.
+            let mut options = unsafe { core::mem::zeroed::<z_publisher_put_options_t>() };
+            // SAFETY: a live place of this frame.
+            unsafe { z_publisher_put_options_default(&mut options) };
+            put(&mut options);
+            // SAFETY: live options of the row's type; what their members name is not read.
+            unsafe { WriteOf::publisher_put(&options).is_payload_alone() }
+        };
+        assert!(set(&|_| ()), "the defaults");
+        assert!(!set(
+            &|options| options.encoding = NonNull::dangling().as_ptr()
+        ));
+        assert!(!set(
+            &|options| options.attachment = NonNull::dangling().as_ptr()
+        ));
+        assert!(!set(
+            &|options| options.timestamp = NonNull::dangling().as_ptr()
+        ));
+        #[cfg(feature = "unstable-api")]
+        assert!(!set(
+            &|options| options.source_info = NonNull::dangling().as_ptr()
+        ));
+        // SAFETY: NULL options.
+        unsafe {
+            assert!(WriteOf::publisher_put(core::ptr::null()).is_payload_alone());
+            assert!(!WriteOf::publisher_delete(core::ptr::null()).is_payload_alone());
+        }
+    }
+
     /// Both put rows fold their options through one body: a moved attachment and a timestamp are
     /// carried into the options a session's put and a publisher's put are sent with, the QoS a
     /// session's put states beside them is kept, and the caller's moved bytes are spent.
@@ -5484,6 +5544,25 @@ impl WriteOf {
         }
     }
 
+    /// Whether it is a put of its payload alone: its options NULL, or each member they have to move in
+    /// or point at null, as a program's defaults leave them.
+    ///
+    /// # Safety
+    /// The options are null or a live struct of the type the row was written for.
+    #[inline(always)]
+    unsafe fn is_payload_alone(&self) -> bool {
+        // SAFETY: the caller's.
+        let none = |offset| unsafe { pointer_at(self.options, offset) }.is_null();
+        let facts = self.facts;
+        // Every member read, and one branch taken on them all.
+        self.kind == SampleKind::Put
+            && (self.options.is_null()
+                || none(facts.encoding)
+                    & none(facts.attachment)
+                    & none(facts.timestamp)
+                    & none(facts.source_info))
+    }
+
     /// `ze_advanced_publisher_put`'s, whose options embed a publisher put's.
     #[cfg(feature = "advanced")]
     pub(crate) fn advanced_put(
@@ -5710,8 +5789,8 @@ pub(crate) unsafe fn publisher_write(
         // What the write brings after its key, in the one place it is read from; none for a put of
         // its payload alone.
         let beside = stated.and_then(WriteStatements::attachment);
-        let brings = write.kind == SampleKind::Del || parts.carry() || beside.is_some();
-        let mut brought = brings.then(|| parts.body(write.kind, beside));
+        let mut brought = None;
+        parts.bring(write.kind, beside, &mut brought);
         let mut publish = |payload: &ByteBuf| {
             handle.publisher.publish_stated(
                 &handle.engine,
@@ -5730,7 +5809,7 @@ pub(crate) unsafe fn publisher_write(
                     Ok(bytes) => bytes,
                     Err(no_room) => return no_room.code(),
                 };
-                let key = handle.publisher.keyexpr(&handle.engine);
+                let key = handle.publisher.keyexpr();
                 return crate::config_e2e::put_protected(judge, key, &bytes, |frame| {
                     // SAFETY: the frame's bytes stand for the call, which keeps none of them.
                     publish(&unsafe { ByteBuf::lent(frame) })
@@ -5832,8 +5911,8 @@ pub(crate) unsafe fn publisher_door(
     retry: DoorRetry,
     stated: Option<&WriteStatements>,
 ) -> ZResult {
-    let bare = write.kind == SampleKind::Put && write.options.is_null();
-    if bare && stated.is_none_or(WriteStatements::levels_alone) {
+    // SAFETY: the caller's.
+    if unsafe { write.is_payload_alone() } && stated.is_none_or(WriteStatements::levels_alone) {
         match bare_put(publisher, payload, stated) {
             BarePut::Sent(answer) => return answer,
             BarePut::NoPlan => write.asked = true,
@@ -7544,11 +7623,15 @@ mod tests {
 
     /// A publisher kept past its session keeps none of its engine: the session's drop drops the
     /// engine, and then a put is refused with `Z_ERR_SESSION_CLOSED` as zenoh-pico's put answers
-    /// with no session, no key is lent, a matching status is refused with `Z_ERR_SESSION_CLOSED`,
+    /// with no session, its key is lent as zenoh-pico's publisher lends its own, and a key made of a
+    /// loan taken before the drop is its text alone, a matching status is refused with
+    /// `Z_ERR_SESSION_CLOSED`,
     /// a matching listener with `Z_ERR_GENERIC` as pico refuses it, its closure let go of, and the
     /// undeclaration answers `Z_OK` and leaves the block null. Turned red by a handle that counts
     /// the engine (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past
-    /// the session's drop.
+    /// the session's drop; by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`);
+    /// and by a key made of the loan that counts the engine that went
+    /// (`DeclaredKeyexpr::standing_engine`).
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -7588,8 +7671,10 @@ mod tests {
                 Z_OK
             );
             let loaned = z_publisher_loan(&publisher);
-            assert!(
-                !z_publisher_keyexpr(loaned).is_null(),
+            let lent = z_publisher_keyexpr(loaned);
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(lent),
+                Some(key),
                 "CONTROL: the publisher lends its key while its session stands"
             );
             let mut status = z_matching_status_t { matching: true };
@@ -7610,7 +7695,11 @@ mod tests {
                 ),
                 Z_ERR_SESSION_CLOSED
             );
-            assert!(z_publisher_keyexpr(loaned).is_null(), "no key is lent");
+            assert_eq!(z_publisher_keyexpr(loaned), lent, "the same loan");
+            assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(key));
+            let mut copy: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+            assert_eq!(crate::keyexpr::z_keyexpr_clone(&mut copy, lent), Z_OK);
+            assert!(engine.hold().is_none(), "the copy holds no engine");
             assert_eq!(
                 z_publisher_get_matching_status(loaned, &mut status),
                 Z_ERR_SESSION_CLOSED
@@ -7633,6 +7722,12 @@ mod tests {
                 Z_OK
             );
             assert!(publisher.handle.is_null(), "the block is null");
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(crate::keyexpr::z_keyexpr_loan(&copy)),
+                Some(key),
+                "the copy is its own"
+            );
+            crate::keyexpr::z_keyexpr_drop(crate::keyexpr::z_keyexpr_move(&mut copy));
         }
     }
 

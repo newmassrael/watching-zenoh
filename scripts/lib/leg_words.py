@@ -129,3 +129,32 @@ class RedReader:
         """The reason in one line, "" where the run printed none."""
         why = self.reason or self._marked or self._last
         return why if len(why) <= REASON_MOST else why[:REASON_MOST - 6] + " [...]"
+
+
+_OF_LEG = re.compile(r"^leg ([a-z0-9][a-z0-9._-]*):? (.*)$")
+
+
+class RedLegs:
+    """Each leg the ledger of `lane` failed and why (`RedReader`), read from the lines of its run as they come; the lane
+    itself where it is red for no leg."""
+
+    def __init__(self, lane: str) -> None:
+        self.lane = lane
+        self.reds: dict[str, str] = {}
+        self._reader = RedReader(lane)
+
+    def feed(self, line: str) -> None:
+        self._reader.feed(line)
+        if self._reader.reason:
+            leg = _OF_LEG.match(self._reader.said())
+            if leg is not None:
+                self.reds.setdefault(leg.group(1), leg.group(2))
+            elif not self.reds:
+                self.reds[self.lane] = self._reader.said()
+            self._reader = RedReader(self.lane)
+
+    def ended(self, code: int) -> dict[str, str]:
+        """The reds of a run that ended `code`: one that failed and named none is red for the last it said."""
+        if code != 0 and not self.reds:
+            self.reds[self.lane] = self._reader.said() or f"exit {code}, and it printed nothing"
+        return self.reds

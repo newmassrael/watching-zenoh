@@ -107,9 +107,11 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   ask for the fleet's lowest band, so what a landing waits for goes first
   and bx decides how many run at once. Beside the forms a turn judges the
   lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine;
-  C0, a verdict for each static gate, and C0s; C0wv, the tests of
+  C0s; C0wv, the tests of
   `tools/wz-verify` and each gate held to its reads), each by what it reads, in the set
-  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.postsubmit-legs]`
+  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.postsubmit-gates]` judges every
+  static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
+  line names each red gate. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
   those that owe an answer as the night has hours for. bx keeps the answers with
   the queue's record, and `scripts/land.sh` prints what is red there after

@@ -1885,6 +1885,15 @@ pub trait EventSink {
         false
     }
 
+    /// Whether the host leaves the last fragment of a Request of `wire` bytes unread now, having no
+    /// place to keep one so long: asked as [`Self::leaves_request`] is, of a chain that rejoins a
+    /// Request alone and only in a build that may rejoin one past a store
+    /// ([`crate::caps::REJOINS_PAST_A_STORE`]). Defaults to `false`.
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        let _ = wire;
+        false
+    }
+
     /// The records of the frame just walked have been handed, all of them or as many as the host
     /// took: a host that put off what follows each record of a run does it now. Called once a
     /// walk of a frame's records, after its last record and before what the walk answers is acted
