@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural step LC-9P3a: a publisher put whose upstream options are absent and whose extended options state levels alone asks its plan at the door, in the body a bare put runs, and publisher_write is entered only where there is no plan or where the options state a retry, a destination, an attachment or a report. Refusal codes are unchanged. Bodies deleted: the two whole copies of the extended put and delete options, lies_as_a_delete, the two doors of the defaults. Product lines -158.
+'''
+changes = '''
+- crates/wz-capi-pico/src/publication.rs: the door reads the extended options field by field; a whole copy is left only for a short or misaligned struct
+- crates/wz-capi-pico/src/pubsub.rs: a put of levels alone asks the plan before publisher_write
+- deploy/size-steps: LC-9P3a, pending and register
+'''
+verification = '''
+- publication tests of wz-capi-pico in two forms: 28 and 35 passed; redial_world: 10 passed on the tip
+- Images against 83fae866d88: nostd 0, pdef -16, api -16, ship 0; RAM 0 in all four
+- Instructions of one put, stepped on one thread: priority 1,438 to 1,240, express 3,177 to 2,979, empty extended options 1,325 to 1,125, bare 810 to 813
+- Not run: the whole suite, clippy of the other forms, the performance cells
+'''
+carry = '''
+- Upstream options that state only defaults still go through publisher_write, and put_own is not yet put_prepared
+'''
