@@ -2842,9 +2842,8 @@ struct RxHalf<C: CellFlag> {
     /// Whether the session holds a unit of the link's (`StreamFlow::next_unit`): no receive runs
     /// until it is done with it.
     out: Cell<bool>,
-    /// The place of the stream's own a unit is read in, while the link holds it: the session has
-    /// the unit, or another lies whole behind it for a session that reads on. `spent` and `held`
-    /// count that place's bytes then, as the buffer holds nothing where a place is read.
+    /// The place of the stream's own the unit the session holds (`out`) is read in. `spent` and
+    /// `held` count that place's bytes then, as the buffer holds nothing where a place is read.
     #[cfg(feature = "placed-reads")]
     place: Cell<Option<UnitPlace>>,
     /// Whether the stream holds its input in places of its own, read there
@@ -4134,7 +4133,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return None;
         };
         // What the link holds yet, read on in from the batch behind the last one.
-        let (mut bytes, mut start): (&mut [u8], usize) = match self.rx.place.take() {
+        let place = self.rx.place.take();
+        let reads_on = place.is_some();
+        let (mut bytes, mut start): (&mut [u8], usize) = match place {
             // SAFETY: the link holds the place still, its first `held` bytes as the stream wrote
             // them, and the session is done with what it was handed of it.
             Some(place) => (
@@ -4205,6 +4206,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     self.stream_socket().let_go_input(start);
                     self.rx.behind.set(Behind::Unread);
                     drop(reading);
+                    // The place of a session that reads on ends here: the rest of the batch is taken
+                    // now where the stream has it, by a later receive else.
+                    if reads_on && !self.input_held() {
+                        return None;
+                    }
                     let need = match cut {
                         Front::Partial { need } => need,
                         // The buffer's front answers it again.
@@ -4224,9 +4230,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return None;
         }
         #[cfg(feature = "placed-reads")]
-        if self.reads_in_place()
-            && (self.rx.spent.get() == self.rx.held.get() || self.rx.place.get().is_some())
-        {
+        if self.reads_in_place() && self.rx.spent.get() == self.rx.held.get() {
             return self.receive_placed();
         }
         self.receive(
@@ -4319,7 +4323,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// the link's, the front there read once, as the next unit's.
     pub(crate) fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
         #[cfg(feature = "placed-reads")]
-        if self.rx.place.get().is_some() {
+        if self.rx.place.get().is_some() && !self.gone() {
             let start = self.rx.spent.get().wrapping_add(unit.used());
             if start < self.rx.held.get() {
                 self.rx.out.set(false);
@@ -4357,18 +4361,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let start = self.rx.spent.get();
         let held = self.rx.held.get();
         let unread = held.saturating_sub(start);
-        // While a place of the stream's own is held, `spent` and `held` count that place's bytes.
-        #[cfg(feature = "placed-reads")]
-        let placed = self.rx.place.get().is_some();
-        #[cfg(not(feature = "placed-reads"))]
-        let placed = false;
         let posted = self.stream_socket().completes_into_buffer()
             && self.stream_socket().posted_read() != PostedRead::None;
         #[cfg(feature = "handshake-sieve")]
         let sifting = self.reading_through();
         #[cfg(not(feature = "handshake-sieve"))]
         let sifting = false;
-        if !buf.is_kept() || placed || sifting || posted || unread > len {
+        if !buf.is_kept() || sifting || posted || unread > len {
             return;
         }
         let Some(mut kept) = RxRegion::kept(buffers, len) else {
@@ -5263,11 +5262,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let Some(mut reading) = self.free_reading() else {
             return CloseTurn::Held;
         };
-        // So is a place of the stream's own the walk reads on in.
-        #[cfg(feature = "placed-reads")]
-        if self.rx.place.get().is_some() {
-            return CloseTurn::Held;
-        }
         self.close_turn_by(Some(reading.right.lend()), now_us)
     }
 
@@ -9559,10 +9553,9 @@ mod tests {
             }
             assert_eq!(stream.let_go.get(), lets_go);
             assert_eq!(stream.copied.get(), 0, "each read where it lay");
-            let last = next.expect("the batch cut at the end");
-            // SAFETY: the link stands, and the unit is over below.
-            assert_eq!(unsafe { last.bytes() }, b"cut");
-            assert_eq!(link.unit_after(last).map(|_| ()), None);
+            assert!(next.is_none(), "the place ends in the cut batch");
+            assert_eq!(received(&link).as_deref(), Some(&b"cut"[..]));
+            assert_eq!(received(&link), None);
             assert_eq!(link.lost(), None);
         }
     }
