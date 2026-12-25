@@ -3,6 +3,7 @@ design = "docs/size/steps/turn-work.md"
 section = "9.8"
 status = "branch"
 branch = "st-rx3-15b-1225"
+change = "Ib7f9a703cecaf001dcb1ed931c09a908507879e4"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "st-rx"
@@ -10,6 +11,7 @@ owner = "st-rx"
 # each is of one thread or names no push-runs. RAM of a link with threads: 504 B before ST-RX3-15, 144 after it, 504 here.
 estimate = [0, 0]
 deletes = [
-    "the hold of the session, the naming, the plan and the pin made for each message on another id than the last: 811 instructions a message",
+    "the hold of the session, the naming, the plan and the pin made for each message on another id than the last, with threads: 811 instructions a message",
+    "the walk of a planned key's one row with its room for calls, the second copy of the key and the hold let go of as a change, in one thread: 847 instructions a message to about 350",
 ]
 after = ["ST-RX3-15"]

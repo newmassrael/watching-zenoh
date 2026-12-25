@@ -181,7 +181,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 1,396 instructions a message on two keys in turn with sixteen subscriptions **M** | made |
 | ST-RX3-14 | a key's facts are read where a row's answer asks for them (section 9.6) | the facts read as each message's fan and each query's pin is made, the depth of the key asked before the match, and the match of two keys handed both keys' facts | 143 instructions a message on a planned key and 179 on a new one a wildcard meets **M** at main | made |
 | ST-RX3-15 | a link knows a Push by the bytes of one it kept, whatever key it is on (section 9.7) | the four Pushes kept with threads and their search, the noting of a Push by its hand, the naming a read team kept beside it, and that team's own hand of a Push | 1,470 to 1,570 instructions a message on another key in one thread **E** | made |
-| ST-RX3-15b | the keys a peer's ids name are kept as they are told, sixteen a link with threads (section 9.8) | the hold of the session for each message on another id than the last | 811 to 300 instructions a message on an id told before, with threads **E** | made |
+| ST-RX3-15b | the keys a peer's ids name are kept as they are told, sixteen a link with threads; in one thread a key and its row are told in one lookup of the peer's row (section 9.8) | the hold of the session for each message on another id than the last; the walk, its room and the second copy of the key for a key one row hears | a message on another id: 811 to 300 instructions with threads, 847 to 350 in one **E** | made |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | dropped: no lost cell is shown to move by it |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -701,8 +701,36 @@ of the session held; none of the bodies of the table's second half is called. Th
 | a read each, two keys | 4,096 | 3,570 to 3,620 | 3,735 |
 | lines, gathered | 301 to 321 | 210 to 225 | 227 to 277 |
 
-The names are of a build whose threads read the links side by side alone; elsewhere a key is still told in a hold no other thread
-waits for. Their room, by link:
+The names are of a build whose threads read the links side by side alone. In a build of one thread no one waits for the hold, so nothing is
+kept and no byte is added: the key is told of the peer's own row of its id for each message, and the call begun there. That row
+holds the key's text and the rows it reaches (the plan, `rx-key-plans`), so one lookup tells both, and where they are one row the
+walk with its room for calls is not made (`SessionTables::begin_alone`). The text is copied once, not twice, and the hold is let go
+of as one that changed nothing (`let_go_read`), which asks no due and no verdict.
+
+| one message on another id than the last, in one thread | at 9.7 **M** | now **E** |
+|---|---:|---:|
+| `name_repeat`, the walk's room and the calls' in it | 465 | 90 |
+| the id's row found (`find_lent_id`, `find_id`, `lent_raw_space`, `lend_ref`) | 89 | 76 |
+| the row by its place, and whether it hears | 148 | 68 |
+| the Push renamed | 80 | 60 |
+| the hold taken and let go of | 65 | 30 |
+| together | 847 | 320 to 370 |
+| lines of the first cache | 75 | 30 to 35 |
+
+| cell, one thread | at 9.7 **M** | now **E** | target **M** |
+|---|---:|---:|---:|
+| gathered, two keys | 24,846 | 16,900 to 17,700 | 19,040 |
+| gathered, eight | 25,374 | 17,400 to 18,200 | 19,424 |
+| gathered, fourteen | 25,902 | 17,900 to 18,700 | 19,808 |
+| a read each, two keys | 3,620.5 | 3,120 to 3,170 | 4,315 |
+| lines, gathered, two keys | 260 | 215 to 220 | 182 |
+| lines, a read each, two keys | 222 | 178 to 182 | 217 to 219 |
+
+It is not the 80 a name kept would cost, and the lines of the gathered cells are not won by it. What is left of them is
+not the naming's alone: the compares of a record's front (`memcmp`, `FrameRepeat::turned`, 7 lines, 101 instructions a message) and the
+turn behind the read (`turn_marked`, 15.5). A build with threads tells a key it has not kept by the same way, for its first message.
+
+The room of the names, by link:
 
 | bytes of a link's kept Pushes | |
 |---|---:|
