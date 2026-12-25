@@ -1325,7 +1325,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         decls = [f"{view} {v};", f"memset(&{v}, {JUNK}, sizeof {v});", f"{view} {v}_was;",
                  f"memcpy(&{v}_was, &{v}, sizeof {v});"]
         after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
-                 f'if (!{_P}_ok) {_P}_int({key}, "{f}.empty", z_view_{stem}_is_empty(&{v}));',
+                 # Whatever the call answers: one that returns nothing says by the view alone it refused.
+                 f'{_P}_int({key}, "{f}.empty", z_view_{stem}_is_empty(&{v}));',
                  f"if ({_P}_ok) {{", *("    " + r for r in _readers(stem, f"z_view_{stem}_loan(&{v})", f, key)), "}"]
         return Made(decls, f"&{v}", f"&{v}", after)
     plain = _PLAIN.fullmatch(spelling)
@@ -2538,6 +2539,8 @@ def _runner_selftest() -> list[str]:
         ("a stronger row whose view was left as the program had it", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=1"), (k, "a2.empty=0")), {k: "stronger t::x"},
          "a refused view was not left empty"),
+        ("a stronger row of a call of no code whose view was emptied", run((k, "signal=11")),
+         run((k, "ret=void"), (k, "a2.untouched=0"), (k, "a2.empty=1")), {k: "stronger t::x"}, None),
         ("a stronger row whose view is empty and plain out value written", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.empty=1"), (k, "a3.untouched=0")), {k: "stronger t::x"},
          "a3.untouched: a plain out parameter was written"),
@@ -2614,6 +2617,8 @@ def _runner_selftest() -> list[str]:
         ('"z_reply_err_loan 1 gravestone", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
          "a returned loan is placed as null or not, never against the arguments"),
         ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
+        ('    ' + _P + '_int("z_bytes_get_contiguous_view 1 typical", "a2.empty", ',
+         "a view is read for being empty whatever the call answers"),
         ('z_reply_err_take_from_loaned(&a1, z_reply_err_loan_mut(&a1))',
          "an aliased argument is the loan of the object the other argument of its type holds"),
         ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
