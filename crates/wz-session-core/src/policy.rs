@@ -1386,8 +1386,7 @@ mod tests {
             original_default("link-refusal", Original::Zenoh),
             Some("close-with-reason")
         );
-        // zenoh sends a Close on a link whose handshake failed; zenoh-pico promises one and writes
-        // none, which is not followed, so no original has a value of its own.
+        // No original has a value of its own: the cell `z_open 0 scene-refused-answer`.
         for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
             assert_eq!(original_default("establishment-failure", original), None);
         }
@@ -1978,11 +1977,6 @@ mod tests {
         pico!(LossClose, LossClose::ClientSessions);
         pico!(Reconnect, Reconnect::AsMode);
         pico!(LinkRefusal, LinkRefusal::Fin);
-        // zenoh-pico writes no Close there, against its own promise: the value it promises.
-        assert!(
-            option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE").is_some()
-                || EstablishmentFailure::DEFAULT == EstablishmentFailure::CloseWithReason
-        );
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
             TlsEmptyRootsRefused::On
         } else {

@@ -4,10 +4,8 @@
 //! What a peer sees of the library's defaults, where they are zenoh-pico's and not zenoh's: a
 //! session whose program states no policy.
 //!
-//! - A connection whose handshake fails is told why by a Close before it is closed, as zenoh-pico
-//!   promises (`vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @
-//!   `//     1) in response to an OPEN message which is not accepted;`) and zenoh does, where
-//!   zenoh-pico's accept task writes nothing (the policy `establishment-failure`).
+//! - A connection whose handshake fails is told why by a Close before it is closed (the policy
+//!   `establishment-failure`; cell `z_open 0 scene-refused-answer`).
 //! - A group to listen on that names no interface is refused, as zenoh-pico's listen has no link
 //!   for it (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`), where zenoh
 //!   joins it (the policy `multicast-link-requires-iface`).
