@@ -1415,6 +1415,55 @@ fn a_key_expression_ids_rows_are_searched_only_once_ids_are_minted_again() {
     assert_eq!(declares("e"), (first + 1, 4), "every id from here on");
 }
 
+/// Beside a dictionary of shared key ids a key it holds is declared under its own id there, once,
+/// and any other key under none of its, before the count went round and after it. Turned red by a
+/// key of the dictionary under another id, or by another key under an id of it.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
+    let ids = crate::shared_key_ids::KeyIds::new([(1, "lab/a"), (3, "lab/b")]).expect("valid");
+    let mut tables = of_build::<Calls>();
+    let mut declare = |key: &str, apart: bool| {
+        tables
+            .declare_keyexpr_where(key, apart, OwnIds::beside(Some(&ids)))
+            .map(|declared| (declared.id, declared.new))
+    };
+    assert_eq!(declare("lab/b", false), Ok((3, true)));
+    assert_eq!(declare("lab/b", false), Ok((3, false)), "held once more");
+    assert_eq!(
+        declare("lab/b", true),
+        Ok((2, true)),
+        "a declaration apart is not the dictionary's: its id is held"
+    );
+    assert_eq!(declare("lab/x", false), Ok((4, true)));
+    tables.expr_ids_from(ExprId::MAX);
+    let mut declare = |key: &str| {
+        tables
+            .declare_keyexpr_where(key, false, OwnIds::beside(Some(&ids)))
+            .map(|declared| declared.id)
+    };
+    assert_eq!(declare("lab/y"), Ok(ExprId::MAX));
+    assert_eq!(
+        declare("lab/z"),
+        Ok(5),
+        "past the dictionary's and the held"
+    );
+    assert_eq!(declare("lab/a"), Ok(1), "its own id, still free");
+
+    let top = crate::shared_key_ids::KeyIds::new([(ExprId::MAX, "lab/top")]).expect("valid");
+    let mut tables = of_build::<Calls>();
+    let mut declare = |key: &str| {
+        tables
+            .declare_keyexpr_where(key, false, OwnIds::beside(Some(&top)))
+            .map(|declared| declared.id)
+    };
+    assert_eq!(declare("lab/x"), Ok(1));
+    assert_eq!(declare("lab/top"), Ok(ExprId::MAX));
+    let mut tables = of_build::<Calls>();
+    let none = tables.declare_keyexpr_where("lab/top", false, OwnIds::any());
+    assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
+}
+
 /// A rule that refuses the ids up to `held` and those from `end` on, and counts how often it is
 /// asked.
 struct HeldIds<'a> {
@@ -14407,8 +14456,9 @@ fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
 }
 
 /// A liveliness subscriber declared on a set hears a token that came over a face of its set
-/// alone. The CONTROL is the same token through the face of its set. Turned red by a token's
-/// fan that reads no face (`FanReach::hears`).
+/// alone, and one of the session's own, which came over none. The CONTROL is the same token through
+/// the face of its set. Turned red by a token's fan that reads no face, or that asks the row's links
+/// of an own token (`FanReach::hears`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
@@ -14421,20 +14471,25 @@ fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
             only(0),
         )
         .unwrap();
-    let pinned = |tables: &mut LatchedTables, face| {
-        let mut fan = PinnedFanOut::token("demo/t", false).through(face);
+    let walked = |tables: &mut LatchedTables, mut fan: PinnedFanOut<'_>| {
         let mut calls = BoundedVec::<_, 8, Static>::new_static();
         assert!(tables.pin_subscribers(&mut fan, &mut calls));
         let rows = numbers(&calls);
         assert!(!end_all(&mut calls));
         rows
     };
+    let token = || PinnedFanOut::token("demo/t", false);
     assert_eq!(
-        pinned(&mut tables, face_of(0)),
+        walked(&mut tables, token().through(face_of(0))),
         std::vec![1],
         "CONTROL: a token over a face of the set"
     );
-    assert!(pinned(&mut tables, face_of(3)).is_empty());
+    assert!(walked(&mut tables, token().through(face_of(3))).is_empty());
+    assert!(
+        walked(&mut tables, token()).is_empty(),
+        "a peer's token over a face no slot names"
+    );
+    assert_eq!(walked(&mut tables, token().own()), std::vec![1]);
 }
 
 /// A peer's Interest is answered with the subscribers and tokens whose links admit the face it

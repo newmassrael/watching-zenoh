@@ -2332,10 +2332,6 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
         alloc::vec![&mut self.spaces]
     }
 
-    fn key_ids(&self) -> Option<&crate::agg::KeyexprSpaces> {
-        Some(&self.spaces)
-    }
-
     fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
         let Self {
             census,

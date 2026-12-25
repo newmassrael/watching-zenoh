@@ -168,18 +168,13 @@ pub(crate) trait OrderedFold: Clone {
     /// compile error until someone says whether it names a list.
     fn relist(&mut self, moves: &ListMoves);
 
-    /// The table of key ids each plane of this fold reads references by: what it
-    /// learnt of them is a fact about the capture and not about its selector, so
-    /// it is handed to a fold that begins over the same lists, and kept to what the
-    /// messages held can read ([`Resumable`]). None for a fold that has no table.
+    /// The table of key ids each plane of this fold reads references by. It is
+    /// handed what the rows a ceiling took declared, and kept to what the messages
+    /// held can read ([`Resumable`]). None for a fold that has no table.
     ///
     /// Required for the reason [`Self::moving_facts`] is: a table nobody was told
     /// of grows with the capture.
     fn key_ids_mut(&mut self) -> Vec<&mut KeyexprSpaces>;
-
-    /// One of those tables, where there is one: every plane is fed every
-    /// declaration, whatever its selector, so each holds the same bindings.
-    fn key_ids(&self) -> Option<&KeyexprSpaces>;
 
     /// A ceiling took messages of the list at `list` before any walk of this
     /// fold read them: called before the walk that finds them gone feeds what
@@ -204,6 +199,11 @@ pub(crate) fn fold_whole_capture<F: OrderedFold>(
     dissection: &Dissection,
     grouping: &SessionGrouping,
 ) {
+    let nothing_taken = OrderMarks::default();
+    let gone = dissection.gone_ids(&nothing_taken, grouping);
+    for ids in fold.key_ids_mut() {
+        ids.take_in(&gone);
+    }
     let order = dissection
         .message_frames_in_capture_order()
         .reading(fold.payload_bytes_read());
@@ -323,59 +323,31 @@ impl<F: OrderedFold> Saved<F> {
     ) -> Option<Self> {
         let going = self.goes_on(dissection, grouping, origin_ms)?;
         self.fold.relist(&going.moves);
-        self.observed.unobserved += self.step_over(dissection);
+        self.observed.unobserved += self.step_over(dissection, grouping);
         self.marks = going.new.marks_after(0);
         self.grouping = grouping.clone();
         Some(self)
     }
 
-    /// Tell the fold, which names the lists as they stand now, of the messages a
-    /// ceiling took past where it stopped, and say how many they are.
-    fn step_over(&mut self, dissection: &Dissection) -> u64 {
+    /// Tell the fold, which names the lists as they stand now and their spaces as
+    /// `grouping` does, of the messages a ceiling took past where it stopped, and
+    /// say how many they are. The key ids they declared are handed to it, so what
+    /// follows them is read under the names they gave.
+    fn step_over(&mut self, dissection: &Dissection, grouping: &SessionGrouping) -> u64 {
+        let trimmed = dissection.trimmed_unwalked(&self.marks);
+        if trimmed.is_empty() {
+            return 0;
+        }
+        let gone = dissection.gone_ids(&self.marks, grouping);
+        for ids in self.fold.key_ids_mut() {
+            ids.take_in(&gone);
+        }
         let mut all = 0;
-        for (list, gone) in dissection.trimmed_unwalked(&self.marks) {
+        for (list, gone) in trimmed {
             self.fold.let_go(list);
             all += gone;
         }
         all
-    }
-}
-
-/// The key ids a fold had read when it stopped, for one that begins over the same
-/// lists: the rows that declared them may be held no more.
-#[derive(Debug, Clone)]
-struct Known {
-    ids: KeyexprSpaces,
-    grouping: SessionGrouping,
-    marks: OrderMarks,
-}
-
-impl Known {
-    fn of<F: OrderedFold>(saved: &Saved<F>) -> Option<Self> {
-        Some(Self {
-            ids: saved.fold.key_ids()?.clone(),
-            grouping: saved.grouping.clone(),
-            marks: saved.marks.clone(),
-        })
-    }
-
-    /// The ids, their spaces named as `dissection` does now. A table of ids is
-    /// judged by no selector, so it goes on wherever a fold that reads nothing that
-    /// moves would.
-    fn named_as_now(
-        mut self,
-        dissection: &Dissection,
-        grouping: &SessionGrouping,
-    ) -> Option<KeyexprSpaces> {
-        let going = dissection.goes_on_since(
-            &self.grouping,
-            &self.marks,
-            grouping,
-            crate::filter::MovingFacts::default(),
-            true,
-        )?;
-        self.ids.relist(&going.moves);
-        Some(self.ids)
     }
 }
 
@@ -398,9 +370,6 @@ pub(crate) struct Resumable<F> {
     /// What the last call renamed in the fold it went on with; nothing where it
     /// began one.
     moves: ListMoves,
-    /// What the next fold to begin here knows of the key ids, where no fold is
-    /// kept that would say.
-    known: Option<Known>,
     /// The rows the last call folded again ([`Self::folded_again`]).
     #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     again: Vec<crate::payload::RowKey>,
@@ -412,7 +381,6 @@ impl<F> Default for Resumable<F> {
             saved: None,
             below: Vec::new(),
             moves: ListMoves::default(),
-            known: None,
             #[cfg(all(feature = "dissect", feature = "network-codecs"))]
             again: Vec::new(),
         }
@@ -489,25 +457,9 @@ impl<F: OrderedFold> Resumable<F> {
             .map(|saved| &saved.fold)
     }
 
-    /// What a fold that begins is told of the key ids.
-    fn known(&self) -> Option<Known> {
-        let of_the_fold = self.saved.as_ref().and_then(Known::of);
-        of_the_fold.or_else(|| self.known.clone())
-    }
-
-    /// Nothing folded, for another question asked of the capture `other` is folded
-    /// over: the fold the next call begins knows the key ids that one read.
-    pub(crate) fn following(other: &Self) -> Self {
-        Self {
-            known: other.known(),
-            ..Self::default()
-        }
-    }
-
-    /// Give the fold up: the next call begins one, which knows the key ids this
-    /// one read.
+    /// Give the fold up: the next call begins one.
     pub(crate) fn begin_again(&mut self) {
-        *self = Self::following(self);
+        *self = Self::default();
     }
 
     /// The rows an earlier call took that the last one folded again, their lists
@@ -597,29 +549,22 @@ impl<F: OrderedFold> Resumable<F> {
                         .filter_map(|copy| copy.named_as_now(dissection, grouping, origin_ms))
                         .collect();
                 }
-                let unobserved = saved.step_over(dissection);
+                let unobserved = saved.step_over(dissection, grouping);
                 (saved, copies, going.new, unobserved)
             }
             None => {
                 let new = dissection
                     .new_messages_since(None)
                     .expect("a walk with nothing remembered has nothing to disagree with");
-                let mut fold = begin();
-                let known = self.known();
-                if let Some(known) = known.and_then(|k| k.named_as_now(dissection, grouping)) {
-                    for ids in fold.key_ids_mut() {
-                        ids.know(&known);
-                    }
-                }
                 let mut saved = Saved {
-                    fold,
+                    fold: begin(),
                     grouping: grouping.clone(),
                     origin_ms,
                     marks: OrderMarks::default(),
                     observed: Observed::default(),
                 };
                 // Gone before the fold began, so no hole in what it observed.
-                let _ = saved.step_over(dissection);
+                let _ = saved.step_over(dissection, grouping);
                 (saved, Vec::new(), new, 0)
             }
         };
@@ -653,14 +598,7 @@ impl<F: OrderedFold> Resumable<F> {
             if !steps(progress, F::PLANES) {
                 // A fold that was beginning touched nothing of what was held;
                 // one that went on has taken some of the new messages, and is
-                // gone with the copies it went on from, but for the key ids.
-                if !begins {
-                    self.known = saved.fold.key_ids().cloned().map(|ids| Known {
-                        ids,
-                        grouping: grouping.clone(),
-                        marks,
-                    });
-                }
+                // gone with the copies it went on from.
                 return None;
             }
             if let Some((_, marks)) = cuts.next_if(|(at, _)| *at == taken) {
@@ -699,9 +637,6 @@ impl<F: OrderedFold> Resumable<F> {
             for ids in saved.fold.key_ids_mut() {
                 ids.forget_unread(&readers);
             }
-        }
-        if saved.fold.key_ids().is_some() {
-            self.known = None;
         }
         self.below = copies_to_keep(below, &saved.marks, &places);
         self.saved = Some(saved);
@@ -929,10 +864,6 @@ impl OrderedFold for CensusFold {
         ids
     }
 
-    fn key_ids(&self) -> Option<&KeyexprSpaces> {
-        self.keyexprs.key_ids()
-    }
-
     fn settle(&mut self) {
         #[cfg(feature = "network-codecs")]
         {
@@ -1006,14 +937,6 @@ struct SelectorPlanes {
 }
 
 impl SelectorPlanes {
-    /// Empty planes, which begin knowing the key ids of the `newest` selector's.
-    fn following(newest: Option<&Self>) -> Self {
-        Self {
-            planes: newest.map_or_else(Resumable::default, |n| Resumable::following(&n.planes)),
-            ..Self::default()
-        }
-    }
-
     /// Keep the planes near what the lists hold, and say
     /// whether they have outgrown it all the same.
     ///
@@ -1193,7 +1116,7 @@ impl CensusMemory {
         filter: &crate::filter::Filter,
         read: crate::filter::Filter,
     ) {
-        let slot = self.planes.touch(filter, SelectorPlanes::following);
+        let slot = self.planes.touch(filter, SelectorPlanes::default);
         if slot.read.as_ref() != Some(&read) {
             slot.planes.begin_again();
             slot.read = Some(read);
@@ -1213,7 +1136,7 @@ impl CensusMemory {
     ) {
         if self.planes.is_empty() {
             self.planes
-                .touch(&crate::filter::Filter::any(), SelectorPlanes::following);
+                .touch(&crate::filter::Filter::any(), SelectorPlanes::default);
         }
         let Self {
             planes,
