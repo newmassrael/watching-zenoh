@@ -66,6 +66,8 @@ rows = [
     { asks = "KEYEXPR-UNDECLARE after SESSION-CLOSE", said = { rust = "Failed: session closed", c-api = "Failed: the session is closed" } },
     { asks = "SESSION-OPEN peer listen-on port 0", said = { every = "InvalidArgument: listen-on: port 0 is none the lower tester can dial" } },
     { asks = "SESSION-OPEN peer listen-on", said = { every = "Ok" } },
+    { asks = "SESSION-OPEN peer listen-on group", said = { every = "Ok" } },
+    { asks = "SESSION-OPEN client connect-to datagram", said = { every = "Ok" } },
     { asks = "reset", said = { every = "Ok" } },
 ]
 

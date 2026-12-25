@@ -5,8 +5,12 @@
 //!
 //! A test system starts an upper tester as a program, and reads where it is from what [`build`]
 //! prints and from nowhere else. That is a line for each upper tester of `upper-testers.toml`, in
-//! the file's order: its id, a tab, and the absolute path of its program. An upper tester that was
-//! not built has its line too: `not built: ` and the reason stand in the place of the path.
+//! the file's order, of three columns with a tab between them: its id, the implementation under
+//! test it is above, and the absolute path of its program. An upper tester that was not built has
+//! its line too: `not built: ` and the reason stand in the place of the path.
+//!
+//! Programs of other repositories read these lines, so a column is added after the last one and
+//! none is changed, moved or taken away.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -18,6 +22,8 @@ use crate::upper::{UpperTester, UpperTesterFile};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub id: String,
+    /// The implementation under test, in the word of the suite's file.
+    pub implementation: String,
     pub place: Result<PathBuf, String>,
 }
 
@@ -39,6 +45,7 @@ impl Program {
         };
         Self {
             id: tester.id.clone(),
+            implementation: tester.implementation.clone(),
             place,
         }
     }
@@ -46,11 +53,12 @@ impl Program {
 
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}\t{}\t", self.id, self.implementation)?;
         match &self.place {
-            Ok(place) => write!(f, "{}\t{}", self.id, place.display()),
+            Ok(place) => write!(f, "{}", place.display()),
             Err(why) => {
                 let why: Vec<&str> = why.split_whitespace().collect();
-                write!(f, "{}\tnot built: {}", self.id, why.join(" "))
+                write!(f, "not built: {}", why.join(" "))
             }
         }
     }
@@ -85,14 +93,14 @@ rows = []
 [[tester]]
 id = "one"
 library = "A library."
-implementation = "one"
+implementation = "wz"
 fixture = "upper-tester-one"
 reads = ["every"]
 
 [[tester]]
 id = "two"
 library = "Another library."
-implementation = "two"
+implementation = "zenoh"
 reads = []
 "#;
 
@@ -126,7 +134,12 @@ reads = []
             .testers
             .iter()
             .zip(&fixtures)
-            .map(|(tester, fixture)| format!("{}\t/built/{fixture}\n", tester.id))
+            .map(|(tester, fixture)| {
+                format!(
+                    "{}\t{}\t/built/{fixture}\n",
+                    tester.id, tester.implementation
+                )
+            })
             .collect();
         assert_eq!(String::from_utf8(out).unwrap(), lines.concat());
     }
@@ -137,8 +150,8 @@ reads = []
         assert!(!all);
         assert_eq!(
             said,
-            "one\tnot built: cc failed: no such file\n\
-             two\tnot built: the upper tester is not written\n"
+            "one\twz\tnot built: cc failed: no such file\n\
+             two\tzenoh\tnot built: the upper tester is not written\n"
         );
     }
 
@@ -146,7 +159,7 @@ reads = []
     fn one_that_is_not_written_is_a_failure_beside_one_that_is_built() {
         let (all, said) = built(TWO, |_| Ok(PathBuf::from("/built/one")));
         assert!(!all);
-        assert!(said.starts_with("one\t/built/one\n"), "{said}");
+        assert!(said.starts_with("one\twz\t/built/one\n"), "{said}");
     }
 
     #[test]
@@ -154,7 +167,7 @@ reads = []
         let (all, said) = built(TWO, |_| Ok(PathBuf::from("target/one")));
         assert!(!all);
         assert!(
-            said.starts_with("one\tnot built: upper-tester-one is at target/one,"),
+            said.starts_with("one\twz\tnot built: upper-tester-one is at target/one,"),
             "{said}"
         );
     }

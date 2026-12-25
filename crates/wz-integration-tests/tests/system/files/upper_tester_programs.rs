@@ -19,14 +19,18 @@ fn one_call_builds_every_upper_tester_and_says_where_it_is() {
     let all = build(&file, wz_codegen_build::try_ensure_fixture, &mut out);
     let said = String::from_utf8(out).expect("the output is text");
     assert!(all.expect("the output is written"), "{said}");
-    let lines: Vec<(&str, &str)> = said
+    let lines: Vec<[&str; 3]> = said
         .lines()
-        .map(|line| line.split_once('\t').expect("an id, a tab and a place"))
+        .map(|line| {
+            let columns: Vec<&str> = line.split('\t').collect();
+            columns.try_into().expect("three columns")
+        })
         .collect();
-    let ids: Vec<&str> = lines.iter().map(|(id, _)| *id).collect();
-    let testers: Vec<&str> = file.testers.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, testers);
-    for (id, place) in lines {
+    let names: Vec<[&str; 2]> = lines.iter().map(|&[id, of, _]| [id, of]).collect();
+    let testers = file.testers.iter();
+    let testers: Vec<[&str; 2]> = testers.map(|t| [&*t.id, &*t.implementation]).collect();
+    assert_eq!(names, testers);
+    for [id, _, place] in lines {
         let program = std::fs::metadata(place).unwrap_or_else(|e| panic!("{id}, {place}: {e}"));
         let runs = program.permissions().mode() & 0o111 != 0;
         assert!(program.is_file() && runs, "{id}: {place} is no program");

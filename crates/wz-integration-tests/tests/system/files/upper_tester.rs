@@ -18,7 +18,8 @@
 //! reached the other end before the next.
 
 use std::collections::VecDeque;
-use std::net::{TcpListener, TcpStream};
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -363,12 +364,13 @@ struct Node {
 }
 
 impl Node {
-    fn listening() -> Self {
-        let config = Config::from_json5(
-            r#"{ mode: "peer",
-                 listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } } }"#,
-        )
+    /// The node on the loopback, over the transport `link`.
+    fn listening(link: &str) -> Self {
+        let config = Config::from_json5(&format!(
+            r#"{{ mode: "peer",
+                  listen: {{ endpoints: ["{link}/127.0.0.1:0"] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
         .expect("a configuration zenoh reads");
         let session = zenoh::open(config).wait().expect("the node opens");
         let locators = session.info().locators().wait();
@@ -421,11 +423,51 @@ fn kept_address() -> (socket2::Socket, String) {
         .set_reuse_address(true)
         .expect("a number others may share");
     keeper
-        .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
+        .bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())
         .expect("a port of the kernel's");
     let address = keeper.local_addr().expect("the port the kernel chose");
     let address = address.as_socket().expect("an address of the internet");
     (keeper, format!("tcp/{address}"))
+}
+
+/// A multicast group on the host's loopback, and a socket that is a member of it. The socket takes a
+/// number of the kernel's that nobody shares, and lets others share it once it has it: a session
+/// that joins the group binds beside it, and no socket that asks the kernel for a number is given
+/// this one.
+fn a_group() -> (UdpSocket, String) {
+    const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 233);
+    let member = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)
+        .expect("a UDP socket");
+    member
+        .bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())
+        .expect("a port of the kernel's");
+    member
+        .set_reuse_address(true)
+        .expect("a number others may share");
+    let member = UdpSocket::from(member);
+    member
+        .join_multicast_v4(&GROUP, &Ipv4Addr::LOCALHOST)
+        .expect("a member of the group on the loopback");
+    member
+        .set_nonblocking(true)
+        .expect("a socket that is asked");
+    let port = member.local_addr().expect("the port the kernel chose");
+    let address = SocketAddr::from((GROUP, port.port()));
+    (member, format!("udp/{address}#iface=lo"))
+}
+
+/// Waits for a datagram on the group of `member` that carries the identifier `zid`.
+fn is_told_of(member: &UdpSocket, zid: &[u8]) {
+    // The wire carries an id without the zeros at its end.
+    let size = zid.iter().rposition(|&byte| byte != 0).expect("an id") + 1;
+    let mut datagram = vec![0; usize::from(u16::MAX)];
+    until("a datagram of the session on its group", || {
+        match member.recv(&mut datagram) {
+            Ok(len) => datagram[..len].windows(size).any(|at| *at == zid[..size]),
+            Err(why) if why.kind() == ErrorKind::WouldBlock => false,
+            Err(why) => panic!("the group is not read: {why}"),
+        }
+    });
 }
 
 /// A peer that dialled `at` and has the session whose identifier is `zid` for a peer.
@@ -525,7 +567,7 @@ pub fn holds(of: &str) -> Vec<String> {
 
 /// Every service primitive asked of `upper`, in the order the rows are listed.
 fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, String)> {
-    let node = Node::listening();
+    let node = Node::listening("tcp");
     let mut rows = Rows {
         of,
         made: Vec::new(),
@@ -623,6 +665,26 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
     let dialling = a_peer_of(&address, zid.as_slice());
     upper.made(keyexpr(listening));
     upper.made(subscriber_of(listening, "node/left", None));
+    let (member, group) = a_group();
+    let joined = rows.ask(
+        &mut upper,
+        "SESSION-OPEN peer listen-on group",
+        peer(&group),
+    );
+    if let Some(joined) = joined.handle {
+        let zid = upper.ask(zid_of(joined)).answer.expect("its identifier");
+        is_told_of(&member, zid.as_slice());
+    }
+    let by_datagram = Node::listening("udp");
+    let connect = Some(text(&by_datagram.at));
+    let dialled = rows.ask(
+        &mut upper,
+        "SESSION-OPEN client connect-to datagram",
+        open(TmpReqSessionOpenSessionMode::Client, connect, None),
+    );
+    if let Some(dialled) = dialled.handle {
+        upper.settled(dialled);
+    }
     let reset = upper.confirmed(|sequence_number| {
         TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number })
     });
