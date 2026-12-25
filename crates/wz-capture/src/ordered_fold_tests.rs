@@ -461,10 +461,10 @@ fn a_new_flow_is_gone_on_across_wherever_its_list_lands() {
 
 /// A message decoded AFTER a packet that followed it: bytes of a stream that
 /// arrived behind a gap are held until the gap fills, so the message they carry
-/// sorts before a message another flow already contributed. The fold has no place
-/// for it and begins again.
+/// sorts before a message another flow already contributed. The fold goes back to
+/// the copy it kept where that stream was waiting, and takes again what followed.
 #[test]
-fn a_message_that_sorts_before_one_already_folded_begins_again() {
+fn a_message_that_sorts_before_one_already_folded_is_taken_from_there() {
     let mut g = Growing::new(Dissection::new(), "");
     // Packet 0: the first stream bytes, which fix where the stream begins.
     g.raw(&tcp_packet_on(1111, 0, &framed_keepalive()));
@@ -495,15 +495,15 @@ fn a_message_that_sorts_before_one_already_folded_begins_again() {
     // so a message of packet 1 appears behind a message of packet 3.
     let held = g.messages();
     g.raw(&tcp_packet_on(1111, 3, &framed_keepalive()));
-    assert!(
-        g.messages() >= held + 2,
-        "the gap filling releases the held segment"
-    );
+    let released = g.messages() - held;
+    assert!(released >= 2, "the gap filling releases the held segment");
     let (before, after) = g.ask("the gap fills");
+    let work = delta(before, after);
+    assert_eq!((work.restarts, work.resumes), (0, PLANES), "{work:?}");
     assert_eq!(
-        delta(before, after).restarts,
-        PLANES,
-        "a message that sorts before the last one folded cannot be fed to a fold"
+        work.messages_folded,
+        (released + 2) * PLANES,
+        "the released messages, and the two datagrams that followed the first"
     );
 }
 

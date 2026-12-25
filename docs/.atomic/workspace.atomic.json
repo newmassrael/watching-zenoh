@@ -4848,6 +4848,63 @@
         "Layer E still builds the demo once; the form shares no target directory with the lane's test build",
         "133 files still read target/debug: 130 test files, 2 host-interop files, 1 example; not moved here"
       ]
+    },
+    "Round 7511": {
+      "decision_summary": "A live step after a lossy stretch works on the messages that followed the hole and not on the capture before it. A stream's message is read when its last byte arrives, and one behind a lost segment when the wait is given up, so it can sort in capture order before messages of other flows that were already folded; every kept reading then began again at the first message. Where such a message will stand is known while it waits, so a walk that passes the place now leaves a copy of its fold there and the walk that finds the message goes on from the copy. The field document holds the rows folded again against what it wrote and no others. Deleted: ordered_fold Share and Wanted with the tap, fields_json CaptureTables, keep_table, absorbed and pairing_outgrew, tcp earliest_unread_instant, capture_order_since_policy, segment_chain Frontier.",
+      "changes_bullets": [
+        "crates/wz-capture/src/ordered_fold.rs: Resumable keeps at most three copies below the fold, one before each place a stream still has bytes to read, and goes on from the nearest. lib.rs, tcp.rs: Dissection::unread_places and new_messages_since name the places and a late message. overlay_map.rs, verdict_column.rs, e2e_plane.rs: the copies share what was folded before them and merge their recent writes at the end of a call. fields_json.rs: bindings are read off the pairing's fold; a late message asks the rows that followed it; the joined pieces are kept where no unread piece precedes a joined one of its list and direction. selection_json.rs, field_values.rs, exchange.rs: what an owner does to a fold is done to its copies. FieldsStats gains asked_again."
+      ],
+      "verification_bullets": [
+        "wz-capture (dissect,fixtures): 972 lib tests of the touched areas passed on the fix and 138 on the tip. The count test asks every kept reading after each of 40 steps with a segment lost in the middle, and with messages as long as seven packets, behind 100 and behind 800 messages: the most messages folded, walked and compared in one step is the same number; before the fix it was 263 and 963. The documents equal those of a reading that begins again, and the rows a reader holds equal the whole document at the end. wz-capi-dissect: 45 lib tests by name. clippy of wz-capture in three forms, wz-capi-dissect, wz-ap-demo and wz-analyze: exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The fold still begins again, at the cost of the capture, where a message sorts before every place that was waiting: one a key opens later out of an encrypted record, and one of a recovered QUIC stream. A late message that declares a key, under a segment rule, makes the field document compare every row once. The work of a step still follows the messages that arrived since the hole, so a long wait is a long step."
+      ]
+    },
+    "Round 7512": {
+      "decision_summary": "Each landing that carried a round generated the Rust code again since the locks became a derive. bx reads two patterns as meeting once one is used up, so the locks' input deploy/*/Cargo.toml met the file the filing of a round writes in deploy/, and through one lock the regeneration followed. The inputs name the directories they read now, and a gate refuses an input that goes below a file a derive writes.",
+      "changes_bullets": [
+        "bx.toml: cargo-locks reads deploy/host-*, deploy/mcu-* and deploy/zephyr-*; its chain is itself, and regen-codegen's is the feature models and the locks.",
+        "derive_outputs_gate.py: below_file_findings names an input that meets a derive's file only by going below it, over every action of bx.toml; no other action has one.",
+        "Its arm --order reads the declaration alone and runs at the submission of a change of bx.toml."
+      ],
+      "verification_bullets": [
+        "Before: six derives in a row called by a round ran regen-codegen for 122 to 521 s, two of them of items that moved no source (277 and 259 s of derive).",
+        "The gate named all six edges on the declaration as it was, and passes on this one; its selftest and --check pass.",
+        "land_preflight.py --tip passes; the static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A change of a crate's manifest still calls the regeneration, by the lock of xtask that the locks' derive writes: 95 of the 783 first-parent commits since 2026-12-22 move one.",
+        "What a derive with no round takes after this is read from the queue's phases once it has landed."
+      ]
+    },
+    "Round 7513": {
+      "decision_summary": "A publisher's put goes by the publisher's gate on each link, in every door that offers the gate.\n\nA gate on each new link (link-history-gate) was read only for a put named by its publisher's write filter. The Rust publisher and zenoh-c's advanced publisher send their puts by a key of their own, so their gates were stated, accepted and never read: a link that came up later was sent live samples before it had asked for the history.\n\nNaming those puts by the filter was considered and refused. Such a put reads its key's text from the filter's row past the take, on the word that nobody retracts the filter meanwhile. In Rust a session that shares its node retracts its filters on close while another thread may be in a put, both in safe code. So the put keeps lending its key and states in its options which publisher it is made through; the take that decides the put reads that publisher's gate, and a put whose publisher is gone is sent nowhere.",
+      "changes_bullets": [
+        "PublishOptions names the publisher a put is made through, and Session::key_of reads that publisher's gate under the take that decides the put; both only under link-history-gate",
+        "the Rust publisher's put, delete and sink and zenoh-c's advanced put, delete and shared-memory put name their publisher",
+        "deploy/counts/pending/link-gate-put-1225.toml: the two records of a put grow by that one field, 543 bytes of source"
+      ],
+      "verification_bullets": [
+        "before the fix both doors' new tests failed: every put reached every link, for bytes and for a chunk of shared memory; on the fix they pass",
+        "tests by name on 078049704627: zenoh-ext 21, wz-capi-c 6, wz-capi-coop 8, wz-session-core 18, none failed",
+        "images nostd, api and pdef against main b9ade22084: +0 flash and +0 RAM each",
+        "on eb7ad4bc391d: 18 static and ported gates exit 0, the door's preflight onto main a56fa1f4c4a0 exit 0",
+        "clippy, warnings denied, exit 0: wz-session-core, wz-capi-coop (default and all features), wz-capi-port, zenoh (all features and the tokio engine with the gate), zenoh-ext, wz-capi-c with the gate",
+        "not run: Windows, whole suites, the listed wz-capi-c host form again after main's 994dd035703, which repairs the three unused test helpers it failed on"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
