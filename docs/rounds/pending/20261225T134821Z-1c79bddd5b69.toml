@@ -1,0 +1,78 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The landing's regeneration runs two generators made once for the fleet
+
+sce-codegen and codec-gen were compiled inside regen-codegen, once per machine and one after the
+other. In the three kept runs that compiled them the command held its machine 348 to 473 s, every
+regeneration reserved 16 GB for a compile it seldom makes, and one given 4096 MB was ended while it
+compiled (exit 137).
+Each is now a product action of its own, and a regeneration runs on what bx lays, compiles neither
+and reserves 2 GB. A product is an oracle store of one entry, named by the SCE revision, the recipe
+and the toolchain, so both doors read it by the rule they already have. The action refuses to start
+where either is not laid; a call by hand still builds.
+
+The four legs of a regeneration run together
+
+xtask regen ran its codecs, state charts, switchboards and conformance codecs one after another,
+each on one core. They now run beside one another, so the time is the longest leg's and not the sum.
+Each leg states the directories of out/** it writes and is handed a path in no other, and two legs
+that state one directory are refused before either starts.
+Of the 500 landings of 14 days 54 moved what a regeneration reads, and a leg alone in 30 of them, so
+the action was not cut in four: its inputs seldom part, and each action more would queue, send and
+compile the xtask again.
+A person told to run the generator is now given bx --actions, which takes the two generators the
+fleet keeps; bx --action, which the refusal named, makes both again.
+The door asked for a kept run of the generator and read none as a refusal. A lookup is given no
+digest of a product, so it has no key for an action that reads one and finds none of its runs: each
+submission was refused, passed or not. It now says that was not asked and leaves the item to the
+integrator's derive; which action that is, is read from the declaration.
+'''
+changes = '''
+- bx.toml: sce-codegen and codec-gen are product actions; regen-codegen names both and declares 2048 MB
+- scripts/build-sce.sh: --product <dir> makes a store that holds this tree's build alone
+- scripts/build-codec-gen.sh: --product <dir>, the same
+- scripts/lib/sce-codegen-oracle.sh: sce_codegen_use_product; a laid product is never marked
+- scripts/regen-codegen.sh: runs what is laid; in the action it builds no generator
+- crates/wz-codegen-build/tests/system/files/products.rs: the scripts over a stand-in cargo
+- crates/wz-codegen-build/tests/system/files/provenance.rs: shares its fixture
+- crates/wz-codegen-build/tests/system/files/mod.rs: names the new file
+- docs/agent-reference.md: where a landing's regeneration takes its generators from
+- crates/wz-codegen-build/src/legs.rs: the legs, their directories and the runner
+- crates/wz-codegen-build/src/lib.rs: names it
+- xtask/src/main.rs: the four legs as a table; regen and one leg by name both go through the runner
+- scripts/lib/land_preflight.py: the refusal of a generation nobody ran names bx --actions
+- scripts/lib/out_source_hash_gate.py: so does its advice
+- scripts/lib/sce_autoroll.py: so do the commands of a pin roll
+- docs/agent-reference.md: so does the guide
+- scripts/regen-codegen.sh: so does its header
+- bx.toml: so does the comment of regen-codegen; the chain's actions run one after another
+- scripts/lib/land_preflight.py: nothing kept of a generator that reads another action's product is said, not refused
+'''
+verification = '''
+- wz_codegen_build_system: 20 passed, 0 failed, 4 of them new
+- With the guards of a laid product taken away 3 of the 4 new tests are red
+- clippy of wz-codegen-build, all targets: 0; the static and ported gates: 0; land_preflight --tip: 0
+- bx plans regen-codegen as xtask-lock, codec-gen, feature-models, sce-codegen, then itself
+- Kept logs: a regeneration peaks at 1.05 GB and one core; the compiles took 158 to 372 s and 146 to 266 s, 12.6 GB
+- The three actions were not run by this lane
+- wz_codegen_build legs:: 3 passed, 0 failed, all new
+- With both refusals taken away 2 of the 3 are red
+- cargo check of the xtask with forge, all targets, and without: 0; clippy of it without forge: 0
+- clippy of wz-codegen-build, all targets: 0
+- The selftests of land_preflight, out_source_hash_gate and sce_autoroll: 0
+- The static and ported gates: 0; land_preflight --tip: 0
+- In the run of tip 26 the legs took 8.7, 5.9, 3.5 and 1.6 s one after another
+- The regeneration with the legs together was not run by this lane
+- land_preflight selftest: 285 cases, 0 failed, 8 of them new; taking either answer for all generators is red
+- The static and ported gates: 0; land_preflight --tip: 0
+'''
+carry = '''
+- The regeneration is still one action: its four legs write disjoint directories and read different documents
+- The 14336 MB of each generator is the peak of both read together; it comes down once each is read alone
+- formal-units and formal-transport-models still find or build sce-codegen by the machine's store
+- codec-gen goes once the pinned sce-codegen has --cold-codecs
+- The memory of the two generators stays at 14336 MB until each is measured alone
+- The memory of regen-codegen is of the legs one after another until the parallel run is read
+- The tests of the xtask's own library run in no lane
+- An item whose document such a generator refuses is found by the integrator's derive, not at the door, until bx's lookup is given the products' digests
+'''
