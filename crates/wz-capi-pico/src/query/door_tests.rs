@@ -492,7 +492,7 @@ fn a_reply_is_sent_under_the_key_it_is_handed() {
 /// The three reply doors answer through one body: a Put and a Del under a key the query covers
 /// are sent as their kinds, a Del the engine refuses for its key is answered
 /// `Z_ERR_KEYEXPR_NOT_MATCH` and a null key `Z_ERR_NULL`, an Err names no key and is sent, and
-/// a null query is `Z_EINVAL` with its moved payload consumed. Every reply names the listener's
+/// a null query is `Z_ERR_NULL` with its moved payload consumed. Every reply names the listener's
 /// session, with entity id 0, as zenoh-pico names itself on every reply
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_msg_make_reply_ok_put(&z_msg, &zn->_local_zid,`).
 /// Turned red by a body that judges an Err's key (the Err with a null key refused), one that
@@ -541,7 +541,7 @@ fn each_reply_door_answers_through_one_body() {
             Z_ERR_KEYEXPR_NOT_MATCH,
             Z_ERR_NULL,
             Z_OK,
-            Z_EINVAL
+            Z_ERR_NULL,
         ]
     );
     assert!(consumed, "the refused reply's payload is consumed");
