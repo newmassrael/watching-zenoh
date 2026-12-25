@@ -132,7 +132,7 @@ fn a_configs_material_makes_the_quic_dial_and_listener_that_meet() {
 /// alone, or a `tls/` endpoint kept (`with_endpoints`).
 #[test]
 fn a_quic_endpoints_own_material_makes_its_own_link_and_no_other() {
-    const OWN: &str = "quic/127.0.0.1:7447#root_ca_certificate_raw=x";
+    const OWN: &str = "quic/127.0.0.1:0#root_ca_certificate_raw=x";
     let ours = pem();
     let theirs = pem();
     let endpoint = |role, row, endpoint: &str, tls| EndpointTls {
@@ -153,7 +153,7 @@ fn a_quic_endpoints_own_material_makes_its_own_link_and_no_other() {
             endpoint(
                 TlsRole::Dial,
                 0,
-                "tls/127.0.0.1:1",
+                "tls/127.0.0.1:0",
                 config(Some(&ours), None)
             ),
             endpoint(TlsRole::Dial, 1, OWN, config(Some(&ours), None)),
@@ -163,9 +163,9 @@ fn a_quic_endpoints_own_material_makes_its_own_link_and_no_other() {
     let dialled = |row, text| reaches_for(&dialler, DialPeer::in_row(text, row), &listener, "");
     assert_eq!(dialled(1, OWN), Ok(()));
     assert!(dialled(0, OWN).is_err(), "the row is another endpoint's");
-    assert!(dialled(1, "quic/127.0.0.1:7447").is_err());
+    assert!(dialled(1, "quic/127.0.0.1:0").is_err());
     assert!(
-        dialled(0, "tls/127.0.0.1:1").is_err(),
+        dialled(0, "tls/127.0.0.1:0").is_err(),
         "another link's material"
     );
 
@@ -211,18 +211,18 @@ fn an_endpoint_that_closes_at_expiry_gives_its_own_link_the_clock() {
         dials: true,
         handshake_timeout_ms: None,
     };
-    let own = "quic/127.0.0.1:7447";
+    let own = "quic/127.0.0.1:0";
     let tls = HostQuic::from_session(&SessionTls {
         session: config(Some(&ours), Some(&ours)),
         endpoints: std::vec![closing(TlsRole::Dial, own), closing(TlsRole::Listen, own)],
     })
     .expect("the TLS");
     let clocked = |tls: Option<&QuicTls>| tls.map(|tls| tls.expiry_clock().is_some());
-    let at = SocketAddr::new(LOOPBACK.ip(), 7447);
+    let other = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
     assert_eq!(clocked(tls.of_dial(DialPeer::in_row(own, 0))), Some(true));
     assert_eq!(clocked(tls.of_dial(DialPeer::NONE)), Some(false));
-    assert_eq!(clocked(tls.of_listen(at, own)), Some(true));
-    assert_eq!(clocked(tls.of_listen(LOOPBACK, "")), Some(false));
+    assert_eq!(clocked(tls.of_listen(LOOPBACK, own)), Some(true));
+    assert_eq!(clocked(tls.of_listen(other, "")), Some(false));
 }
 
 /// Made for links that read their material where each is made, an endpoint's dial its material
@@ -240,7 +240,7 @@ fn a_quic_endpoint_that_cannot_be_made_fails_alone_or_is_named() {
     let dial = |row, tls, dials| EndpointTls {
         role: TlsRole::Dial,
         row,
-        endpoint: "quic/127.0.0.1:7447".into(),
+        endpoint: "quic/127.0.0.1:0".into(),
         tls,
         dials,
         handshake_timeout_ms: None,
@@ -258,10 +258,13 @@ fn a_quic_endpoint_that_cannot_be_made_fails_alone_or_is_named() {
     ));
     let made = HostQuic::from_session_at_link(&tls, true).expect("a dial fails alone");
     let host = QuicHost::<host::UdpSocket, HostQuic>::new((), made);
+    let listening = self::host(&config(None, Some(&ours)))
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into(), "")
+        .expect("a listener");
     let dialled = |row| {
-        let peer = DialPeer::in_row("quic/127.0.0.1:7447", row);
-        let to = SocketAddr::new(LOOPBACK.ip(), 7447);
-        host.dial(to, QuicStreams::DEFAULT.into(), peer).map(|_| ())
+        let peer = DialPeer::in_row("quic/127.0.0.1:0", row);
+        host.dial(listening.local(), QuicStreams::DEFAULT.into(), peer)
+            .map(|_| ())
     };
     assert_eq!(dialled(0), Err(LinkOpenError::Unsupported));
     assert_eq!(dialled(1), Err(LinkOpenError::Unsupported));
@@ -276,7 +279,7 @@ fn a_quic_endpoint_that_cannot_be_made_fails_alone_or_is_named() {
         endpoints: std::vec![EndpointTls {
             role: TlsRole::Listen,
             row: 3,
-            endpoint: "quic/127.0.0.1:7448".into(),
+            endpoint: "quic/127.0.0.1:0".into(),
             tls: broken.clone(),
             dials: true,
             handshake_timeout_ms: None,

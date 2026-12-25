@@ -231,7 +231,7 @@ pub struct HostTls<D, C, H: HostChannel = DefaultChannel> {
     listen_roots: Option<&'static H::Roots>,
     /// The dial of each endpoint that stated material of its own, by the endpoint's row and its
     /// text as the engine is handed it.
-    own_dials: Vec<EndpointDial<D, H>>,
+    own_dials: Vec<EndpointDial<OwnDial<D, H>>>,
     /// The listener of each endpoint that stated material of its own, by the address or the host it
     /// names: `None` when that material has no certificate chain and key.
     own_listens: Vec<AddressListen<D, C, H>>,
@@ -264,39 +264,34 @@ type OwnDial<D, H> = (RoleDial<D, H>, Option<RootsOf<H>>);
 /// The dial a config states and the roots it verifies against, each `None` without roots.
 type DialHalf<D, H> = (Option<RoleDial<D, H>>, Option<RootsOf<H>>);
 
-/// The dial of one endpoint of the session's own that stated material of its own.
-struct EndpointDial<D, H: HostChannel> {
+/// What one endpoint of the session's own that stated material of its own is dialled with: how a
+/// `tls/` or a `quic/` link finds what its endpoint stated for it alone.
+#[derive(Clone)]
+pub(crate) struct EndpointDial<T> {
     /// The endpoint's row among those the session dials.
     row: usize,
     /// The endpoint's text as the engine is handed it.
     endpoint: String,
-    /// The dial its material makes: `None` when that material has neither roots nor a pre-shared
-    /// key, so the dial is refused as the session's is.
-    dial: Option<OwnDial<D, H>>,
+    /// What its material makes: `None` when that material makes no dial, so the dial is refused as
+    /// it is made and never falls to the session's.
+    pub(crate) dial: Option<T>,
 }
 
-impl<D: Clone, H: HostChannel> Clone for EndpointDial<D, H> {
-    fn clone(&self) -> Self {
+impl<T> EndpointDial<T> {
+    /// The dial of the endpoint `own`, made as `dial`.
+    pub(crate) fn of(own: &EndpointTls, dial: Option<T>) -> Self {
         Self {
-            row: self.row,
-            endpoint: self.endpoint.clone(),
-            dial: self.dial.clone(),
+            row: own.row,
+            endpoint: own.endpoint.clone(),
+            dial,
         }
     }
-}
 
-impl<D, H: HostChannel> EndpointDial<D, H> {
     /// Whether this is the dial of `peer`: the session's own endpoint in its row, by the text the
     /// row holds. A dial no row holds is no endpoint's of these.
-    fn is_of(&self, peer: DialPeer<'_>) -> bool {
-        is_in_row(peer, self.row, &self.endpoint)
+    pub(crate) fn is_of(&self, peer: DialPeer<'_>) -> bool {
+        peer.row() == Some(self.row) && peer.endpoint() == self.endpoint
     }
-}
-
-/// Whether `peer` is the session's own endpoint in `row` of those it dials, whose text is
-/// `endpoint`: how a link finds what its endpoint stated for it alone.
-pub(crate) fn is_in_row(peer: DialPeer<'_>, row: usize, endpoint: &str) -> bool {
-    peer.row() == Some(row) && peer.endpoint() == endpoint
 }
 
 /// A listener's half of the channel and the roots it verifies a client against.
@@ -557,11 +552,7 @@ where
                         (Some(dial), roots) => Some((dial, roots)),
                         (None, _) => None,
                     };
-                    self.own_dials.push(EndpointDial {
-                        row: own.row,
-                        endpoint: own.endpoint.clone(),
-                        dial,
-                    });
+                    self.own_dials.push(EndpointDial::of(own, dial));
                 }
                 TlsRole::Listen => {
                     let Some(at) = ListenedAt::of(&own.endpoint) else {
@@ -840,7 +831,7 @@ mod tests {
     #[test]
     fn an_endpoints_own_dial_is_found_by_its_row_and_its_text() {
         const AT: &str = "tls/127.0.0.1:7447";
-        let own = EndpointDial::<(), DefaultChannel> {
+        let own = EndpointDial::<()> {
             row: 1,
             endpoint: String::from(AT),
             dial: None,

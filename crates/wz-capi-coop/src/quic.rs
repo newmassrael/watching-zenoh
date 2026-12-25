@@ -11,7 +11,6 @@
 //!
 //! The connections are `std`'s: a build with this links it, and an image has none of it.
 
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 
@@ -20,7 +19,7 @@ use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionTls, TlsRole}
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_tls_rustls::{MaterialError, Roots, RustlsError, RustlsTrust, SharedIdentity, WALL_CLOCK};
 
-use crate::tls::{is_in_row, HostChannel, HostTlsError, LinkRefused, ListenedAt, RustlsTls};
+use crate::tls::{EndpointDial, HostChannel, HostTlsError, LinkRefused, ListenedAt, RustlsTls};
 
 pub use wz_link_quic::{QuicConnection, QuicHost, QuicTls};
 pub use wz_runtime_coop::quic_link::QuicLinks;
@@ -53,19 +52,8 @@ type QuicRefused = HostTlsError<RustlsError, MaterialError>;
 #[derive(Clone)]
 pub struct HostQuic {
     session: QuicTls,
-    dials: Vec<EndpointDial>,
+    dials: Vec<EndpointDial<QuicTls>>,
     listens: Vec<(ListenedAt, QuicTls)>,
-}
-
-/// The TLS of the dial of one endpoint of the session's own.
-#[derive(Clone)]
-struct EndpointDial {
-    /// The endpoint's row among those the session dials.
-    row: usize,
-    /// The endpoint's text as the engine is handed it.
-    endpoint: String,
-    /// `None` for a dial its material could not make, which is refused as it is made.
-    tls: Option<QuicTls>,
 }
 
 /// The links of a session no endpoint of which stated material of its own.
@@ -121,11 +109,7 @@ impl HostQuic {
                         Err(_) if at_link => None,
                         made => made.map_err(LinkRefused::session)?,
                     };
-                    self.dials.push(EndpointDial {
-                        row: own.row,
-                        endpoint: own.endpoint.clone(),
-                        tls,
-                    });
+                    self.dials.push(EndpointDial::of(own, tls));
                 }
                 TlsRole::Listen => {
                     // A text that names nothing this engine listens on is never asked for.
@@ -146,12 +130,8 @@ impl HostQuic {
 
 impl QuicMaterial for HostQuic {
     fn of_dial(&self, peer: DialPeer<'_>) -> Option<&QuicTls> {
-        match self
-            .dials
-            .iter()
-            .find(|own| is_in_row(peer, own.row, &own.endpoint))
-        {
-            Some(own) => own.tls.as_ref(),
+        match self.dials.iter().find(|own| own.is_of(peer)) {
+            Some(own) => own.dial.as_ref(),
             None => Some(&self.session),
         }
     }

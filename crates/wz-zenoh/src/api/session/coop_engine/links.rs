@@ -42,10 +42,8 @@ use wz_capi_coop::tls::{
 };
 use wz_open_plan::open_plan::OpenPlan;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-use wz_open_plan::open_plan::{EndpointMaterial, TlsUnread};
+use wz_open_plan::open_plan::{EndpointMaterial, StatedEndpoints, TlsUnread};
 use wz_open_plan::zenoh_config::LinkSocketBuffers;
-#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-use wz_open_plan::zenoh_config::SecretEndpoints;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_session_core::policy::SessionPolicy;
@@ -217,11 +215,9 @@ pub(super) struct HostPlan {
     tls_unread: TlsUnread,
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     endpoint_tls: Vec<EndpointMaterial>,
-    /// The endpoints, by the rows the endpoints' own material names them at.
+    /// The endpoints the plan opens, by the rows the endpoints' own material names them at.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    connect: SecretEndpoints,
-    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    listen: SecretEndpoints,
+    stated: StatedEndpoints,
 }
 
 impl HostPlan {
@@ -245,9 +241,10 @@ impl HostPlan {
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
             endpoint_tls: core::mem::take(&mut plan.endpoint_tls),
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            connect: plan.connect.clone(),
-            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            listen: plan.listen.clone(),
+            stated: StatedEndpoints {
+                connect: plan.connect.clone(),
+                listen: plan.listen.clone(),
+            },
         }
     }
 }
@@ -363,8 +360,8 @@ fn host_made(
     let tls = wz_platform::tls_material::SessionTls {
         session: material.tls.clone().into_owned(),
         endpoints: endpoint_tls(
-            &plan.connect,
-            &plan.listen,
+            &plan.stated.connect,
+            &plan.stated.listen,
             &plan.endpoint_tls,
             at_link,
             CARRIED_SECURE,
@@ -478,7 +475,7 @@ fn material(plan: &HostPlan) -> ZResult<Material<'_>> {
     material_of(
         &plan.tls,
         &plan.tls_unread,
-        &plan.listen,
+        &plan.stated.listen,
         &plan.endpoint_tls,
         CARRIED_SECURE,
     )
@@ -513,7 +510,7 @@ fn in_upstreams_words<E>(
     refused: LinkRefused<HostTlsError<E, MaterialError>>,
 ) -> Result<zenoh_result::Error, HostTlsError<E, MaterialError>> {
     let LinkRefused { listener, refused } = refused;
-    let listener = match listener.and_then(|row| plan.listen.get(row)) {
+    let listener = match listener.and_then(|row| plan.stated.listen.get(row)) {
         // Its material was judged at this address before it was made (`endpoint_tls`).
         Some(own) => listener_at(own, CARRIED_SECURE).ok().flatten(),
         None => material.listener,
