@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two test helpers compile in the forms no lane had built them in. A bundle test names its key as the kept put now takes it, and the row reader of the publisher's send tests stands only where the test that reads it stands.
+'''
+changes = '''
+- wz-session-core bundle_tests.rs: the two tests built without transport-stats give KeptPut::of a KeptKey
+- wz-capi-pico pubsub.rs: the test helper send_rows::laid stands under the condition of publisher_metadata::sessions
+'''
+verification = '''
+- The two session-core tests by name in the form with storage-profile, transport-batching, tx-lend-only and codec-push and without transport-stats: 2 passed, and clippy of that form exits 0
+- wz-capi-pico with publisher-metadata: clippy with every target exits 0, 7 tests of publisher_metadata pass
+- land_preflight.py --tip exits 0; no product line moves, so no image was measured
+'''
+carry = '''
+- The after-landing check of 70001b58307 to d32355cdfae named 23 red forms; those not repaired by this and the two before it are with their lanes
+'''
