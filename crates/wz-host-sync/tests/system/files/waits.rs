@@ -5,11 +5,12 @@
 //! and an unpark, and a thread nobody joins runs on. A wait here has no deadline, or one no test comes
 //! to, so a wake that never reaches its sleeper is a hang and no wait that ran out.
 
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_host_sync::{
-    current_thread, spawn_fn, Condvar, Mutex, Parker, RawCondvar, RawLock, RawMutex,
+    current_thread, spawn_on, Condvar, Mutex, Parker, RawCondvar, RawLock, RawMutex, ThreadRecord,
 };
 use wz_host_test_support::stall::until;
 
@@ -142,13 +143,16 @@ fn a_wake_ends_a_timed_park_long_before_its_deadline() {
 fn a_thread_dropped_unjoined_runs_on() {
     let go = Arc::new(AtomicBool::new(false));
     let ran = Arc::new(AtomicUsize::new(0));
+    // The thread may end after the test, so nothing gives its record back.
+    let record = NonNull::from(Box::leak(Box::new(ThreadRecord::new())));
     let thread = {
         let (go, ran) = (Arc::clone(&go), Arc::clone(&ran));
-        spawn_fn(move || {
+        let body = move || {
             until("its handle is dropped", || go.load(Ordering::SeqCst));
             ran.store(current_thread(), Ordering::SeqCst);
-        })
-        .expect("a host gives a thread")
+        };
+        // SAFETY: the record is free and lies where it is for the process's life.
+        unsafe { spawn_on(record, None, body) }.expect("a host gives a thread")
     };
     let id = thread.id();
     drop(thread);
