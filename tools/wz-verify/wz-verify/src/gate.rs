@@ -809,6 +809,14 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
             counts.stderr
         ));
     }
+    // What a landing that moves what the gate counts pays for it.
+    for line in counts
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("counts: "))
+    {
+        wz_corpus::hold::note(&format!("{HOLD} hold {line}"));
+    }
     if !red.is_empty() {
         found.push(format!(
             "{} of its {count} run(s) over this repository did not pass, which the lane running \
