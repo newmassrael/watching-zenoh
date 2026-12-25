@@ -260,6 +260,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
@@ -527,6 +528,13 @@ fn main() {
     let one_link = !threads && !takes_faces;
     if one_link {
         println!("cargo:rustc-cfg=wz_one_link");
+    }
+    // The peer of a link a session closes may be a session of the same thread, which reads and ends
+    // its stream only as the program steps it: the close leaves its links to the other sessions'
+    // reads (`src/engine/reading_out.rs`). Only a session that listens takes another of its
+    // program's as a peer over a stream.
+    if !threads && set("CARGO_FEATURE_LISTEN") {
+        println!("cargo:rustc-cfg=wz_reads_out_beside");
     }
     // Every send ends in the call that makes it, the read's own among them: one that may not be
     // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write

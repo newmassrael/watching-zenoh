@@ -313,6 +313,12 @@ use reach::ReachEngine;
 #[cfg(any(feature = "engine-rows", test))]
 pub use reach::{RowClaim, RowsRefused};
 
+// The closed sessions whose peers the other sessions of the same thread read out.
+#[cfg(wz_reads_out_beside)]
+mod reading_out;
+#[cfg(wz_reads_out_beside)]
+pub(crate) use reading_out::wait_for_all as wait_for_closing;
+
 mod ledger;
 use ledger::{Due, Ledger, Seen};
 
@@ -3407,6 +3413,10 @@ pub struct Session<
     /// as one on a closed session, while the close may still wait for the read task to stop
     /// before it marks the session closed (`closed`), which ends what the session reads.
     closing: AtomicBool,
+    /// Where the session stands once closed, while the peers of its links are read to their ends by
+    /// the reads of the program's other sessions (`reading_out`).
+    #[cfg(wz_reads_out_beside)]
+    reading_out: reading_out::ReadingOut,
     /// Whether the dial role's face came to what the open waits for: its link brought up past its
     /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
@@ -16628,6 +16638,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
+            #[cfg(wz_reads_out_beside)]
+            reading_out::ReadingOut::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).reading_out)),
+                this,
+            );
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
@@ -16829,6 +16844,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 longest_key: _,
                 closed: _,
                 closing: _,
+                #[cfg(wz_reads_out_beside)]
+                    reading_out: _,
                 dial_opened: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
@@ -16873,6 +16890,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // SAFETY: every field of the engine is written: its state by the open, the rest above.
         let engine = unsafe { claim.written() };
+        #[cfg(wz_reads_out_beside)]
+        engine.reading_out.set_open(true);
         EngineHold::of(engine)
     }
 
@@ -25375,6 +25394,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
+        #[cfg(wz_reads_out_beside)]
+        self.reading_out.set_open(false);
         // No handle reaches the session from here on: a key, a query or a token kept past the
         // close finds it closed whatever still holds the engine.
         #[cfg(any(feature = "engine-rows", test))]
