@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-RX3-12 and ST-RX3-13. A tick that ends with the line silent owes its KeepAlive, and the turn's one send pays what is owed: the timers held two sends, each compiled into them, and asked a held link for room twice in a turn. The debt is taken before the send, so of two threads that judge one tick one sends. A message on a key with a plan is walked by the rows the plan names: the pin passed the whole table and asked of each row whether the plan names it. The step is taken where the plan is read and in the arm of a planned reach, so a walk with no plan asks nothing for it. The gate of the lock forms gives a build script the words its dependencies state when it asks what a capability brings, and three of its debts are gone. The replacement ST-RX3 stays open.
+'''
+changes = '''
+- wz-session-core drive.rs, session_actions.rs, transport_timers.rs, transport_tx.rs: judge_keepalive ends the tick and owes, send_owed_keep_alive pays
+- wz-session-core match_set.rs, session_tables.rs, session_tables/plans.rs: PlaceSet::go_on; the pin and the tables' own delivery go from one named row to the next
+- scripts/lib/leg_forms.py: Reader.stated is what a package's dependencies state to its build script; scripts/lib/lock_form_gate.py gives it to both builds it compares
+- scripts/lib/lock_form_rows.toml: the debts of push-runs in two forms and of host-pages in one are taken out
+- docs/size/steps/turn-work.md: who repays nostd's 80, and section 9.6, a message that is no repeat of the one before it
+- deploy/size-steps rows ST-RX3, ST-RX3-12 and ST-RX3-13
+'''
+verification = '''
+- at 9d14ea4b703, whose code is that of fc954babfa7, passed: 61 tests of wz-capi-coop direct_receive in the wide form, 18 of push_runs in a one-thread form
+- at 34b35f5acf1 passed: 91 tests of wz-session-core by the name plan
+- at c48201669b1 passed: 295 tests of wz-session-core by the name keep; at 18aa618d7e1, 13 of wz-capi-coop keep_alive and 4 of row_timers in the wide form
+- clippy exit 0 at 9d14ea4b703: wz-session-core and wz-capi-coop with --all-features, and two non-default forms, one of wz-session-core with rx-key-plans and one of wz-capi-coop; wz-session-core default at the commit before 34b35f5acf1
+- the 18 static gates, the selftests of lock_form_gate and leg_forms and the preflight of the tip exit 0 at 9d14ea4b703; lock_form_gate --check exit 0 before main was merged
+- images at fc954babfa7 against main 319120f0588: nostd -144, pdef -128, api -128, RAM +0 in the three
+- read by the measuring lane at 39031ca2ecd against main 24aba89a32a: two keys in turn in the build of one thread 6,052 to 4,656 instructions a message; a new key 5,827 to 5,846, whose cause 34b35f5acf1 takes out
+- not measured: the ship image; a new key and two keys at 34b35f5acf1
+- not run: the full suites
+'''
+carry = '''
+- A message on another key than the last still costs more than the target's in the build of one thread, 4,656 against 4,315 with a read each and 2,028 against 1,190 gathered, and with threads from five keys on. A query received costs 16 instructions more than on main 24aba89a32a. pdef and api owe 140 B each of the price of the cold arms. The marked turn's own body is deleted by one-read-5b.
+'''
