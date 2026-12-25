@@ -607,8 +607,9 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
 /// alone. Not one whose links do what a node's leave to its router (its namespace,
 /// `CoopConfig::link_namespace`; its traffic policy, `CoopConfig::link_traffic_policy`), as
 /// those links stand by then, nor one that joins a group, whose members were told by then what the
-/// session declared, nor one whose entities may each name the links they are told on
-/// (`entity-link-restriction`), which a router tells to every face alike.
+/// session declared, nor one of a policy whose value the router does not do
+/// (`SessionPolicy::kept_from_node`): one that answers no peer's Interest, say, which the router
+/// would answer.
 #[cfg(feature = "router")]
 fn becomes_node(plan: &OpenPlan) -> bool {
     #[cfg(feature = "interceptors")]
@@ -619,7 +620,7 @@ fn becomes_node(plan: &OpenPlan) -> bool {
         && plan.carries.router_node
         && plan.groups.is_empty()
         && plan.namespace.is_none()
-        && !plan.session_policy.entity_link_restriction()
+        && plan.session_policy.kept_from_node().is_none()
 }
 
 /// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
@@ -1087,9 +1088,10 @@ mod tests {
     /// A peer's plan opens no node and hands the session the one it becomes with its first link to a
     /// remote south of it, as the document states it; a router's, which is a node from its open, and
     /// a client's, which is none, hand it none. Nor does a peer's whose links do for themselves what
-    /// a node's leave to its router, or whose entities name their links. Turned red by a factory
-    /// that leaves `CoopConfig::node_at_south` unset for a peer, or by a rule that reads its role
-    /// alone (`becomes_node`).
+    /// a node's leave to its router, or that states a value the router does not do: one whose
+    /// entities name their links, or that answers no peer's Interest, which no peer does in a build
+    /// without the answer. Turned red by a factory that leaves `CoopConfig::node_at_south` unset for
+    /// a peer, or by a rule that reads its role alone (`becomes_node`).
     #[cfg(feature = "router")]
     #[test]
     fn a_peers_plan_hands_it_the_node_it_becomes() {
@@ -1099,6 +1101,35 @@ mod tests {
         };
         let (node, at_south) = becomes("peer", "");
         assert!(!node, "a peer among peers is no node");
+        let of = |state: &dyn Fn(&mut wz_session_core::policy::SessionPolicy) -> bool| {
+            let mut stating =
+                plan(&alone("peer", ""), Some("peer"), &[]).expect("a document this engine reads");
+            state(&mut stating.session_policy).then(|| {
+                let open = PlannedOpen::of(stating, choices()).expect("the peer opens");
+                open.config.node_at_south.is_some()
+            })
+        };
+        assert_ne!(
+            of(&|policy| {
+                let off = wz_session_core::policy::InterestAnswer::Off;
+                policy.select_interest_answer(off).is_ok()
+            }),
+            Some(true),
+            "a peer that answers no Interest"
+        );
+        assert_ne!(
+            of(&|policy| {
+                let on = wz_session_core::policy::EntityLinkRestriction::On;
+                policy.select_entity_link_restriction(on).is_ok()
+            }),
+            Some(true),
+            "a peer whose entities name their links"
+        );
+        if !wz_session_core::policy::SessionPolicy::of_original(Original::ZenohC).interest_answer()
+        {
+            assert!(at_south.is_none(), "no session of this build answers one");
+            return;
+        }
         let at_south = at_south.expect("and becomes one");
         assert_eq!(
             at_south.south,
@@ -1112,16 +1143,6 @@ mod tests {
             becomes("peer", r#"namespace: "apart""#),
             (false, None)
         ));
-        let mut restricted =
-            plan(&alone("peer", ""), Some("peer"), &[]).expect("a document this engine reads");
-        if restricted
-            .session_policy
-            .select_entity_link_restriction(wz_session_core::policy::EntityLinkRestriction::On)
-            .is_ok()
-        {
-            let open = PlannedOpen::of(restricted, choices()).expect("the peer opens");
-            assert!(open.config.node_at_south.is_none());
-        }
     }
 
     /// `body`, the rows of `routing/router/linkstate/transport_weights`, as a document's member.

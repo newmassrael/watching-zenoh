@@ -2298,15 +2298,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn asks_faces(&self) -> bool {
         self.config.whatami != WhatAmI::Client && self.policy.interest_answer()
     }
-
-    /// Whether the FUTURE Interests of a face whose peer is a client south of the session are kept
-    /// where it answers none (its policy `interest-answer` off), for the router the session may make to
-    /// hold with the face (`keeps-client-interests`): in a session that is no client itself, as
-    /// only a router or a peer has clients south of it.
-    #[cfg(feature = "keeps-client-interests")]
-    pub(super) fn keeps_client_interests(&self) -> bool {
-        self.config.whatami != WhatAmI::Client
-    }
 }
 
 /// Whether a change some destination `refused` failed whole in a session that is `whatami`:

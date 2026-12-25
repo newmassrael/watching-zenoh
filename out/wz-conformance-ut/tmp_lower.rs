@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8d83d515662df1c793b042877376e512a95841af74dd3893cd2b8a13eb76520c
+// source-hash: 3265872f9fab5bce15e42a8acc2199e41d870253b00a5b5b602c457f0a38b144
 // source: tmp_lower.scxml
 // SCE-MAP: tmp_lower.scxml:11 :: _forge_body
 
@@ -27,6 +27,7 @@ use super::tmp_req_session_open;
 use super::tmp_req_session_open_session_mode;
 use super::tmp_req_session_close;
 use super::tmp_req_session_zid;
+use super::tmp_req_timestamp_new;
 use super::tmp_req_keyexpr_declare;
 use super::tmp_req_keyexpr_undeclare;
 use super::tmp_req_publisher_declare;
@@ -44,6 +45,7 @@ use super::tmp_req_subscriber_undeclare;
 use super::tmp_req_queryable_declare;
 use super::tmp_req_queryable_undeclare;
 use super::tmp_req_query_reply;
+use super::tmp_req_query_reply_sample_kind;
 use super::tmp_req_query_end;
 use super::tmp_req_get;
 use super::tmp_req_get_target;
@@ -204,27 +206,28 @@ fn check_record_tmp_msg_command(record: &tmp_msg_command::TmpMsgCommandPayload::
 /// judged for its count before its key is read, keyed by a case's variant
 /// name, whose value is the case's record or a map of no field it declares.
 fn decode_union_tmp_request(c: &mut SceCursor<'_>) -> Result<tmp_request::TmpRequest::<::sce_forge_runtime::portable::Inline>, CodecError> {
-    match cbor::read_variant(c, &["SESSION_OPEN", "SESSION_CLOSE", "SESSION_ZID", "KEYEXPR_DECLARE", "KEYEXPR_UNDECLARE", "PUBLISHER_DECLARE", "PUBLISHER_UNDECLARE", "PUBLISHER_PUT", "PUBLISHER_DELETE", "SESSION_PUT", "SESSION_DELETE", "SUBSCRIBER_DECLARE", "SUBSCRIBER_UNDECLARE", "QUERYABLE_DECLARE", "QUERYABLE_UNDECLARE", "QUERY_REPLY", "QUERY_END", "GET", "TOKEN_DECLARE", "TOKEN_UNDECLARE"])? {
+    match cbor::read_variant(c, &["SESSION_OPEN", "SESSION_CLOSE", "SESSION_ZID", "TIMESTAMP_NEW", "KEYEXPR_DECLARE", "KEYEXPR_UNDECLARE", "PUBLISHER_DECLARE", "PUBLISHER_UNDECLARE", "PUBLISHER_PUT", "PUBLISHER_DELETE", "SESSION_PUT", "SESSION_DELETE", "SUBSCRIBER_DECLARE", "SUBSCRIBER_UNDECLARE", "QUERYABLE_DECLARE", "QUERYABLE_UNDECLARE", "QUERY_REPLY", "QUERY_END", "GET", "TOKEN_DECLARE", "TOKEN_UNDECLARE"])? {
         0 => Ok(tmp_request::TmpRequest::SESSIONOPEN(decode_record_tmp_req_session_open(c)?)),
         1 => Ok(tmp_request::TmpRequest::SESSIONCLOSE(decode_record_tmp_req_session_close(c)?)),
         2 => Ok(tmp_request::TmpRequest::SESSIONZID(decode_record_tmp_req_session_zid(c)?)),
-        3 => Ok(tmp_request::TmpRequest::KEYEXPRDECLARE(decode_record_tmp_req_keyexpr_declare(c)?)),
-        4 => Ok(tmp_request::TmpRequest::KEYEXPRUNDECLARE(decode_record_tmp_req_keyexpr_undeclare(c)?)),
-        5 => Ok(tmp_request::TmpRequest::PUBLISHERDECLARE(decode_record_tmp_req_publisher_declare(c)?)),
-        6 => Ok(tmp_request::TmpRequest::PUBLISHERUNDECLARE(decode_record_tmp_req_publisher_undeclare(c)?)),
-        7 => Ok(tmp_request::TmpRequest::PUBLISHERPUT(decode_record_tmp_req_publisher_put(c)?)),
-        8 => Ok(tmp_request::TmpRequest::PUBLISHERDELETE(decode_record_tmp_req_publisher_delete(c)?)),
-        9 => Ok(tmp_request::TmpRequest::SESSIONPUT(decode_record_tmp_req_session_put(c)?)),
-        10 => Ok(tmp_request::TmpRequest::SESSIONDELETE(decode_record_tmp_req_session_delete(c)?)),
-        11 => Ok(tmp_request::TmpRequest::SUBSCRIBERDECLARE(decode_record_tmp_req_subscriber_declare(c)?)),
-        12 => Ok(tmp_request::TmpRequest::SUBSCRIBERUNDECLARE(decode_record_tmp_req_subscriber_undeclare(c)?)),
-        13 => Ok(tmp_request::TmpRequest::QUERYABLEDECLARE(decode_record_tmp_req_queryable_declare(c)?)),
-        14 => Ok(tmp_request::TmpRequest::QUERYABLEUNDECLARE(decode_record_tmp_req_queryable_undeclare(c)?)),
-        15 => Ok(tmp_request::TmpRequest::QUERYREPLY(decode_record_tmp_req_query_reply(c)?)),
-        16 => Ok(tmp_request::TmpRequest::QUERYEND(decode_record_tmp_req_query_end(c)?)),
-        17 => Ok(tmp_request::TmpRequest::GET(decode_record_tmp_req_get(c)?)),
-        18 => Ok(tmp_request::TmpRequest::TOKENDECLARE(decode_record_tmp_req_token_declare(c)?)),
-        19 => Ok(tmp_request::TmpRequest::TOKENUNDECLARE(decode_record_tmp_req_token_undeclare(c)?)),
+        3 => Ok(tmp_request::TmpRequest::TIMESTAMPNEW(decode_record_tmp_req_timestamp_new(c)?)),
+        4 => Ok(tmp_request::TmpRequest::KEYEXPRDECLARE(decode_record_tmp_req_keyexpr_declare(c)?)),
+        5 => Ok(tmp_request::TmpRequest::KEYEXPRUNDECLARE(decode_record_tmp_req_keyexpr_undeclare(c)?)),
+        6 => Ok(tmp_request::TmpRequest::PUBLISHERDECLARE(decode_record_tmp_req_publisher_declare(c)?)),
+        7 => Ok(tmp_request::TmpRequest::PUBLISHERUNDECLARE(decode_record_tmp_req_publisher_undeclare(c)?)),
+        8 => Ok(tmp_request::TmpRequest::PUBLISHERPUT(decode_record_tmp_req_publisher_put(c)?)),
+        9 => Ok(tmp_request::TmpRequest::PUBLISHERDELETE(decode_record_tmp_req_publisher_delete(c)?)),
+        10 => Ok(tmp_request::TmpRequest::SESSIONPUT(decode_record_tmp_req_session_put(c)?)),
+        11 => Ok(tmp_request::TmpRequest::SESSIONDELETE(decode_record_tmp_req_session_delete(c)?)),
+        12 => Ok(tmp_request::TmpRequest::SUBSCRIBERDECLARE(decode_record_tmp_req_subscriber_declare(c)?)),
+        13 => Ok(tmp_request::TmpRequest::SUBSCRIBERUNDECLARE(decode_record_tmp_req_subscriber_undeclare(c)?)),
+        14 => Ok(tmp_request::TmpRequest::QUERYABLEDECLARE(decode_record_tmp_req_queryable_declare(c)?)),
+        15 => Ok(tmp_request::TmpRequest::QUERYABLEUNDECLARE(decode_record_tmp_req_queryable_undeclare(c)?)),
+        16 => Ok(tmp_request::TmpRequest::QUERYREPLY(decode_record_tmp_req_query_reply(c)?)),
+        17 => Ok(tmp_request::TmpRequest::QUERYEND(decode_record_tmp_req_query_end(c)?)),
+        18 => Ok(tmp_request::TmpRequest::GET(decode_record_tmp_req_get(c)?)),
+        19 => Ok(tmp_request::TmpRequest::TOKENDECLARE(decode_record_tmp_req_token_declare(c)?)),
+        20 => Ok(tmp_request::TmpRequest::TOKENUNDECLARE(decode_record_tmp_req_token_undeclare(c)?)),
         _ => Err(CodecError::CborUnknownVariant),
     }
 }
@@ -244,6 +247,10 @@ fn encode_union_tmp_request<S: SceSink + ?Sized>(w: &mut S, value: &tmp_request:
         tmp_request::TmpRequest::SESSIONZID(record) => {
             cbor::write_variant(w, "SESSION_ZID")?;
             encode_record_tmp_req_session_zid(w, record)
+        }
+        tmp_request::TmpRequest::TIMESTAMPNEW(record) => {
+            cbor::write_variant(w, "TIMESTAMP_NEW")?;
+            encode_record_tmp_req_timestamp_new(w, record)
         }
         tmp_request::TmpRequest::KEYEXPRDECLARE(record) => {
             cbor::write_variant(w, "KEYEXPR_DECLARE")?;
@@ -322,6 +329,7 @@ fn check_union_tmp_request(value: &tmp_request::TmpRequest::<::sce_forge_runtime
         tmp_request::TmpRequest::SESSIONOPEN(_) => Ok(()),
         tmp_request::TmpRequest::SESSIONCLOSE(_) => Ok(()),
         tmp_request::TmpRequest::SESSIONZID(_) => Ok(()),
+        tmp_request::TmpRequest::TIMESTAMPNEW(_) => Ok(()),
         tmp_request::TmpRequest::KEYEXPRDECLARE(_) => Ok(()),
         tmp_request::TmpRequest::KEYEXPRUNDECLARE(_) => Ok(()),
         tmp_request::TmpRequest::PUBLISHERDECLARE(_) => Ok(()),
@@ -496,6 +504,41 @@ fn encode_record_tmp_req_session_zid<S: SceSink + ?Sized>(w: &mut S, record: &tm
     Ok(())
 }
 
+/// Read one record of the event schema `tmp_req_timestamp_new` from `c`, into the payload
+/// type the schema's own unit declares: one CBOR map of its present fields,
+/// each under its id as text (docs/adr/0101, section 2.1). Its keys in any
+/// order, a key the schema does not declare skipped whole, a key given twice
+/// and a field that is not optional missing refused, and a value of no field's
+/// type refused.
+fn decode_record_tmp_req_timestamp_new(c: &mut SceCursor<'_>) -> Result<tmp_req_timestamp_new::TmpReqTimestampNewPayload, CodecError> {
+    let count = cbor::read_map_len(c)?;
+    let mut held_session: Option<u64> = None;
+    for _ in 0..count {
+        match cbor::read_text(c, None)? {
+            "session" => {
+                // A key given twice is not one map entry.
+                if held_session.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_session = Some(cbor::read_uint(c)?);
+            }
+            _ => cbor::skip(c)?,
+        }
+    }
+    Ok(tmp_req_timestamp_new::TmpReqTimestampNewPayload {
+        session: held_session.ok_or(CodecError::CborRequiredKeyMissing)?,
+    })
+}
+
+/// Write one record of `tmp_req_timestamp_new` as one map of its present fields, the keys
+/// in the order RFC 8949 §4.2.1 sorts their encodings: a shorter key first.
+fn encode_record_tmp_req_timestamp_new<S: SceSink + ?Sized>(w: &mut S, record: &tmp_req_timestamp_new::TmpReqTimestampNewPayload) -> Result<(), S::Error> {
+    cbor::write_map_head(w, 1)?;
+    cbor::write_text(w, "session")?;
+    cbor::write_uint(w, record.session)?;
+    Ok(())
+}
+
 /// Read one record of the event schema `tmp_req_keyexpr_declare` from `c`, into the payload
 /// type the schema's own unit declares: one CBOR map of its present fields,
 /// each under its id as text (docs/adr/0101, section 2.1). Its keys in any
@@ -591,6 +634,7 @@ fn decode_record_tmp_req_publisher_declare(c: &mut SceCursor<'_>) -> Result<tmp_
     let mut held_congestion: Option<tmp_req_publisher_declare_congestion::TmpReqPublisherDeclareCongestion> = None;
     let mut held_express: Option<bool> = None;
     let mut held_reliability: Option<tmp_req_publisher_declare_reliability::TmpReqPublisherDeclareReliability> = None;
+    let mut held_advanced: Option<bool> = None;
     for _ in 0..count {
         match cbor::read_text(c, None)? {
             "session" => {
@@ -635,6 +679,13 @@ fn decode_record_tmp_req_publisher_declare(c: &mut SceCursor<'_>) -> Result<tmp_
                 }
                 held_reliability = Some(tmp_req_publisher_declare_reliability::TmpReqPublisherDeclareReliability::from_underlying(cbor::read_uint_upto(c, u64::from(u8::MAX))? as u8).ok_or(CodecError::UndeclaredEnumValue)?);
             }
+            "advanced" => {
+                // A key given twice is not one map entry.
+                if held_advanced.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_advanced = Some(cbor::read_bool(c)?);
+            }
             _ => cbor::skip(c)?,
         }
     }
@@ -645,6 +696,7 @@ fn decode_record_tmp_req_publisher_declare(c: &mut SceCursor<'_>) -> Result<tmp_
         congestion: held_congestion,
         express: held_express,
         reliability: held_reliability,
+        advanced: held_advanced,
     })
 }
 
@@ -664,6 +716,9 @@ fn encode_record_tmp_req_publisher_declare<S: SceSink + ?Sized>(w: &mut S, recor
     if record.reliability.is_some() {
         count += 1;
     }
+    if record.advanced.is_some() {
+        count += 1;
+    }
     cbor::write_map_head(w, count)?;
     if let Some(value) = &record.express {
         cbor::write_text(w, "express")?;
@@ -673,6 +728,10 @@ fn encode_record_tmp_req_publisher_declare<S: SceSink + ?Sized>(w: &mut S, recor
     cbor::write_text(w, record.keyexpr.as_str())?;
     cbor::write_text(w, "session")?;
     cbor::write_uint(w, record.session)?;
+    if let Some(value) = &record.advanced {
+        cbor::write_text(w, "advanced")?;
+        cbor::write_bool(w, *value)?;
+    }
     if let Some(value) = &record.priority {
         cbor::write_text(w, "priority")?;
         cbor::write_uint(w, *value)?;
@@ -863,6 +922,8 @@ fn decode_record_tmp_req_publisher_delete(c: &mut SceCursor<'_>) -> Result<tmp_r
     let count = cbor::read_map_len(c)?;
     let mut held_publisher: Option<u64> = None;
     let mut held_attachment: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
+    let mut held_timestamp_time: Option<u64> = None;
+    let mut held_timestamp_id: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
     for _ in 0..count {
         match cbor::read_text(c, None)? {
             "publisher" => {
@@ -879,12 +940,28 @@ fn decode_record_tmp_req_publisher_delete(c: &mut SceCursor<'_>) -> Result<tmp_r
                 }
                 held_attachment = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
             }
+            "timestamp_time" => {
+                // A key given twice is not one map entry.
+                if held_timestamp_time.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_timestamp_time = Some(cbor::read_uint(c)?);
+            }
+            "timestamp_id" => {
+                // A key given twice is not one map entry.
+                if held_timestamp_id.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_timestamp_id = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
+            }
             _ => cbor::skip(c)?,
         }
     }
     Ok(tmp_req_publisher_delete::TmpReqPublisherDeletePayload {
         publisher: held_publisher.ok_or(CodecError::CborRequiredKeyMissing)?,
         attachment: held_attachment,
+        timestamp_time: held_timestamp_time,
+        timestamp_id: held_timestamp_id,
     })
 }
 
@@ -895,12 +972,26 @@ fn encode_record_tmp_req_publisher_delete<S: SceSink + ?Sized>(w: &mut S, record
     if record.attachment.is_some() {
         count += 1;
     }
+    if record.timestamp_time.is_some() {
+        count += 1;
+    }
+    if record.timestamp_id.is_some() {
+        count += 1;
+    }
     cbor::write_map_head(w, count)?;
     cbor::write_text(w, "publisher")?;
     cbor::write_uint(w, record.publisher)?;
     if let Some(value) = &record.attachment {
         cbor::write_text(w, "attachment")?;
         cbor::write_bytes(w, value.as_slice())?;
+    }
+    if let Some(value) = &record.timestamp_id {
+        cbor::write_text(w, "timestamp_id")?;
+        cbor::write_bytes(w, value.as_slice())?;
+    }
+    if let Some(value) = &record.timestamp_time {
+        cbor::write_text(w, "timestamp_time")?;
+        cbor::write_uint(w, *value)?;
     }
     Ok(())
 }
@@ -909,6 +1000,11 @@ fn encode_record_tmp_req_publisher_delete<S: SceSink + ?Sized>(w: &mut S, record
 /// carries: a list below its lower count, a byte string past its bound.
 fn check_record_tmp_req_publisher_delete(record: &tmp_req_publisher_delete::TmpReqPublisherDeletePayload::<::sce_forge_runtime::portable::Inline>) -> Result<(), CodecError> {
     if let Some(value) = &record.attachment {
+        if value.len() > 4096 {
+            return Err(CodecError::CborOutOfRange);
+        }
+    }
+    if let Some(value) = &record.timestamp_id {
         if value.len() > 4096 {
             return Err(CodecError::CborOutOfRange);
         }
@@ -1322,6 +1418,8 @@ fn decode_record_tmp_req_query_reply(c: &mut SceCursor<'_>) -> Result<tmp_req_qu
     let mut held_keyexpr: Option<::sce_forge_runtime::codec::SceString<1024, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_payload: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_is_error: Option<bool> = None;
+    let mut held_sample_kind: Option<tmp_req_query_reply_sample_kind::TmpReqQueryReplySampleKind> = None;
+    let mut held_attachment: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
     for _ in 0..count {
         match cbor::read_text(c, None)? {
             "query" => {
@@ -1352,6 +1450,20 @@ fn decode_record_tmp_req_query_reply(c: &mut SceCursor<'_>) -> Result<tmp_req_qu
                 }
                 held_is_error = Some(cbor::read_bool(c)?);
             }
+            "sample_kind" => {
+                // A key given twice is not one map entry.
+                if held_sample_kind.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_sample_kind = Some(tmp_req_query_reply_sample_kind::TmpReqQueryReplySampleKind::from_underlying(cbor::read_uint_upto(c, u64::from(u8::MAX))? as u8).ok_or(CodecError::UndeclaredEnumValue)?);
+            }
+            "attachment" => {
+                // A key given twice is not one map entry.
+                if held_attachment.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_attachment = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
+            }
             _ => cbor::skip(c)?,
         }
     }
@@ -1360,6 +1472,8 @@ fn decode_record_tmp_req_query_reply(c: &mut SceCursor<'_>) -> Result<tmp_req_qu
         keyexpr: held_keyexpr,
         payload: held_payload.ok_or(CodecError::CborRequiredKeyMissing)?,
         is_error: held_is_error,
+        sample_kind: held_sample_kind,
+        attachment: held_attachment,
     })
 }
 
@@ -1371,6 +1485,12 @@ fn encode_record_tmp_req_query_reply<S: SceSink + ?Sized>(w: &mut S, record: &tm
         count += 1;
     }
     if record.is_error.is_some() {
+        count += 1;
+    }
+    if record.sample_kind.is_some() {
+        count += 1;
+    }
+    if record.attachment.is_some() {
         count += 1;
     }
     cbor::write_map_head(w, count)?;
@@ -1386,6 +1506,14 @@ fn encode_record_tmp_req_query_reply<S: SceSink + ?Sized>(w: &mut S, record: &tm
         cbor::write_text(w, "is_error")?;
         cbor::write_bool(w, *value)?;
     }
+    if let Some(value) = &record.attachment {
+        cbor::write_text(w, "attachment")?;
+        cbor::write_bytes(w, value.as_slice())?;
+    }
+    if let Some(value) = &record.sample_kind {
+        cbor::write_text(w, "sample_kind")?;
+        cbor::write_uint(w, u64::from(value.to_underlying()))?;
+    }
     Ok(())
 }
 
@@ -1394,6 +1522,11 @@ fn encode_record_tmp_req_query_reply<S: SceSink + ?Sized>(w: &mut S, record: &tm
 fn check_record_tmp_req_query_reply(record: &tmp_req_query_reply::TmpReqQueryReplyPayload::<::sce_forge_runtime::portable::Inline>) -> Result<(), CodecError> {
     if record.payload.len() > 4096 {
         return Err(CodecError::CborOutOfRange);
+    }
+    if let Some(value) = &record.attachment {
+        if value.len() > 4096 {
+            return Err(CodecError::CborOutOfRange);
+        }
     }
     Ok(())
 }
