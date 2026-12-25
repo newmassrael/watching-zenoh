@@ -376,7 +376,7 @@ impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
     /// Every row up to the last one made, in order, each its value once it was made.
     #[inline(always)]
     pub fn rows(&self) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
-        self.first_rows(self.count)
+        self.walk(self.made_to())
     }
 
     /// The first `rows` rows in order, up to the last one made, each its value once it was made:
@@ -386,9 +386,15 @@ impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
         &self,
         rows: usize,
     ) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
+        self.walk(rows.min(self.made_to()))
+    }
+
+    /// A walk of the first `rows` rows, each made or before one that is.
+    #[inline(always)]
+    fn walk(&self, rows: usize) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
         BlockWalk {
             next: self.first.as_ptr(),
-            left: rows.min(self.made_to()),
+            left: rows,
             stride: self.stride,
             _table: PhantomData::<&Self>,
         }
