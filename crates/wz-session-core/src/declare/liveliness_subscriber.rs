@@ -2794,7 +2794,12 @@ mod tests {
     /// gone. The CONTROL is the rows before the refusal, the repeat among them. Turned red by a
     /// refusal that leaves the rows read as whole (`RemoteTokens::told_declared`), a repeat read
     /// as a miss, or a flush that keeps the miss (`RemoteTokens::flush_on_link_loss_while`).
-    #[cfg(all(feature = "storage-profile", feature = "alloc"))]
+    // The subscriber's key is a pattern.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "alloc",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn a_token_refused_past_the_quota_is_missed_until_the_link_is_lost() {
         use crate::limit_binding::Quota;

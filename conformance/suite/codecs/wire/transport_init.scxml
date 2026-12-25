@@ -9,7 +9,7 @@
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
-       sce:kind="codec" sce:default-endian="little" sce:encode-may-fail="true" name="init">
+       sce:kind="codec" sce:default-endian="little" sce:encode-may-fail="true" name="transport_init">
   <sce:import src="zid_info.scxml" kind="codec" as="zid_info"/>
   <sce:import src="size_params.scxml" kind="codec" as="size_params"/>
   <sce:import src="ext_entry.scxml" kind="codec" as="ext_entry"/>
