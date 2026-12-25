@@ -169,11 +169,17 @@ impl UdpGroup {
         &self.joins
     }
 
-    /// What the endpoint states of the sending socket. A build without `multicast-locator-keys`
-    /// refuses each of its keys, so it has none to answer.
-    #[cfg(feature = "multicast-locator-keys")]
+    /// What the endpoint states of the sending socket: nothing in a build without
+    /// `multicast-locator-keys`, which refuses each of its keys.
     pub fn sends(&self) -> SendKeys {
-        self.sends
+        #[cfg(feature = "multicast-locator-keys")]
+        {
+            self.sends
+        }
+        #[cfg(not(feature = "multicast-locator-keys"))]
+        {
+            SendKeys::default()
+        }
     }
 
     /// The words `words` took of `endpoint`'s config ([`read_udp_endpoint`]), for the group
@@ -884,6 +890,7 @@ mod tests {
         let group = udp("udp/239.1.2.3:7447#iface=eth0;join=239.1.2.4");
         assert_eq!(group.iface(), Some("eth0"), "CONTROL: iface is read");
         assert_eq!(group.joins().len(), 1, "CONTROL: join is read");
+        assert_eq!(group.sends(), SendKeys::default());
         // Laid out where the build's own rule is the one that reads past them.
         let by_name = LinkKey::Ttl.read_by_the_build();
         for (endpoint, key) in [

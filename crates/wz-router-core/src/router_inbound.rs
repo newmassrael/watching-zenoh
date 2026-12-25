@@ -61,7 +61,7 @@ impl<W> Deref for SourceGate<W> {
     }
 }
 
-impl<W> AsRef<W> for FaceGate<W> {
+impl<W> AsRef<W> for SourceGate<W> {
     fn as_ref(&self) -> &W {
         self
     }

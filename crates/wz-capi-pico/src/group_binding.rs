@@ -159,7 +159,8 @@ fn binding_of(locator: &str) -> Result<zext_group_binding_t, ZResult> {
         struct_size: size_of::<zext_group_binding_t>(),
         group: zext_link_address_t::of_socket(group.group()),
         send: group
-            .bind()
+            .sends()
+            .bind
             .map_or(zext_link_address_t::NONE, zext_link_address_t::of_socket),
         receive,
         iface: iface.map_or(core::ptr::null(), |iface| iface.as_ptr().cast()),

@@ -184,8 +184,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         Self {
             #[cfg(wz_owes_answers)]
             owed: super::owed::HeldRows {
-                rows: TableRows::INLINE,
-                bytes: TableRows::INLINE,
+                rows: UnmadeRows::INLINE,
+                bytes: UnmadeRows::INLINE,
             },
             #[cfg(feature = "ticker")]
             jobs: UnmadeRows::INLINE,

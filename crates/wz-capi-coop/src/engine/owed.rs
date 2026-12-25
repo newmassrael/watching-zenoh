@@ -32,7 +32,7 @@ use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 #[cfg(wz_owes_answers)]
-use super::table_rows::{RowsHeld, TableRows};
+use super::table_rows::{RowsHeld, UnmadeRows};
 #[cfg(wz_owes_answers)]
 use wz_session_core::caps;
 #[cfg(wz_owes_answers)]
@@ -52,10 +52,10 @@ pub(super) struct HeldRows {
 }
 /// The rows of the replies held.
 #[cfg(wz_owes_answers)]
-pub(super) type ReplyRows = TableRows<UnsentReply, { caps::MAX_PENDING_REPLIES }>;
+pub(super) type ReplyRows = UnmadeRows<UnsentReply, { caps::MAX_PENDING_REPLIES }>;
 /// The rows of the bytes they share.
 #[cfg(wz_owes_answers)]
-pub(super) type ByteRows = TableRows<u8, UNSENT_BYTES>;
+pub(super) type ByteRows = UnmadeRows<u8, UNSENT_BYTES>;
 
 /// What a send of one owed answer came to.
 #[cfg(wz_owes_answers)]
@@ -799,8 +799,8 @@ mod tests {
     /// A store made as [`store`] makes one, over rows of the byte `fill`.
     fn store_over(fill: u8) -> alloc::boxed::Box<OwedAnswers> {
         let rows = HeldRows {
-            rows: TableRows::for_a_test(fill),
-            bytes: TableRows::for_a_test(fill),
+            rows: UnmadeRows::for_a_test(fill),
+            bytes: UnmadeRows::for_a_test(fill),
         };
         let mut place = alloc::boxed::Box::<OwedAnswers>::new_uninit();
         // SAFETY: the box's place is valid and aligned for a store, holds nothing, and the store

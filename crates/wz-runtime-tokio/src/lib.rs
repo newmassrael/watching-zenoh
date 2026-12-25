@@ -4957,12 +4957,13 @@ impl McastGroupOptions {
         use wz_session_core::group_locator::UdpGroup;
 
         let keys = self.keys.as_ref();
+        let sends = keys.map(UdpGroup::sends).unwrap_or_default();
         McastSocketConfig {
             iface: keys.and_then(UdpGroup::iface),
-            ttl: keys.and_then(UdpGroup::ttl),
+            ttl: sends.ttl,
             extra_joins: keys.map(UdpGroup::joins).unwrap_or_default(),
-            bind: keys.and_then(UdpGroup::bind),
-            dscp: keys.and_then(UdpGroup::dscp),
+            bind: sends.bind,
+            dscp: sends.dscp,
             loopback: self.loopback,
             link_requires_iface: self.link_requires_iface,
         }
