@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a liveliness token's state costs to ask again is one comparison. The answer that was read is kept in the token's own row, with the told set and the count of the session's links it was read at, and it is given again only while both are what they were. Nothing that moves either writes the kept answer, so a link that comes or goes walks no token. It lies in the room a row keeps for a callback, which a token has none of, so no row is wider. A build whose told set is more than one word, one without link sets and one of 32-bit pointers keep nothing and read as before. On a library of one thread the read takes the session's lock in line.
+'''
+changes = '''
+- StandsNote and StandsAs keep a token's told slots in its row, keyed by its told set and the links' generation
+- Listener::token hands the note out, and a token's row is made by Listener::new_token in every form
+- a debug build compares each kept answer with a new read and stops where they differ
+- the phase of a token's state is chosen of two values, with no arithmetic
+- two legs run the declaration pace and face table tests under ten faces, the build that keeps the answer
+- deleted: none; the walk stays as the one read behind the kept answer
+- the TKS-2 row of the size register and section 3 of its design document
+'''
+verification = '''
+- on the tip: wz-capi-coop declaration pace tests under ten faces 4 passed; clippy exit 0 on wz-capi-coop with every feature and wz-capi-pico with switch-doors,token-state
+- before the last merge with main: wz-capi-coop token tests under ten faces 20 passed and face table tests 8 passed; wz-session-core token and link tests 3 passed; wz-capi-pico token state 3 passed on many threads and 2 on one
+- before the last merge: clippy exit 0 on wz-capi-coop by default, wz-session-core with link-sets,entity-link-rules and the wz-capi-pico library with no operating system
+- before three merges with main: wz-capi-coop token tests on one thread under ten faces 20 passed
+- land_preflight --tip: exit 0
+- the instructions of a read and the sizes of the images are not measured on this change
+'''
+carry = '''
+- a token's state read over twenty link orders on both forms, against the 183 it is compared with
+- the four images against main, whose size is asked of this change after it is handed over
+- step 4 of ODT: the door's four layers as one body, with the facts of a key read once
+'''
