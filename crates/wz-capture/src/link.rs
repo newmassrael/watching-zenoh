@@ -399,7 +399,7 @@ impl Endpoint {
                     if i > 0 {
                         s.push(':');
                     }
-                    let _ = write!(s, "{b:02x}");
+                    wz_session_core::doc_out::hex_onto(&[*b], &mut s);
                 }
             }
             LinkKind::Vsock => {
