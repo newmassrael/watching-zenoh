@@ -1083,11 +1083,13 @@ mod searches {
     }
 
     /// Wherever the put reaches C, which it does only once M holds C's face up, A was told of C
-    /// before it. The put sleeps until C answered M's first message, the last M waits for, so the
+    /// before it: on A's own link, and before any byte of the put went to C, whose node may pass it
+    /// on to A at once. The put sleeps until C answered M's first message, the last M waits for, so the
     /// schedules searched are those in which M takes C's face up and tells A. The CONTROL is that
     /// among the schedules the put reached C and that it missed it.
     /// Turned red by a face up before the lists its coming up makes are its neighbours' debts
-    /// (`Session::gossip_owes_faces` left to a later hold of the session).
+    /// (`Session::gossip_owes_faces` left to a later hold of the session), and by a look that tells
+    /// C all it is owed and leaves A's list to A's next turn (`Session::tell_older_lists`).
     #[test]
     fn a_put_that_meets_a_new_face_stands_behind_the_list_that_names_it() {
         let seen: Arc<[AtomicUsize; 2]> = Arc::default();
@@ -1127,6 +1129,17 @@ mod searches {
             assert!(
                 !reached_c || list < data,
                 "the put at byte {data} overtook the list at {list}"
+            );
+            let writes = sim.recorded_in_order();
+            let wrote = |stream: usize, bytes: &[u8]| {
+                writes
+                    .iter()
+                    .position(|(to, written)| *to == stream && first_of(written, bytes).is_some())
+            };
+            let (told_a, sent_c) = (wrote(0, &[C_ZID; 4]), wrote(1, b"beside"));
+            assert!(
+                sent_c.is_none_or(|sent| told_a.is_some_and(|told| told < sent)),
+                "the put went to C by write {sent_c:?}, A was told of C by write {told_a:?}"
             );
         });
         for (at, reached) in ["missed C", "reached C"].iter().enumerate() {

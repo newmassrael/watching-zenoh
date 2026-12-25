@@ -14508,6 +14508,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if brought_up {
             self.carry_lists();
         }
+        // Before the replay writes the new face its list, which opens it to every send.
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        if brought_up {
+            self.tell_older_lists(Some(face.at()));
+        }
         // A Final left in its row goes at the face's look too, so one whose link had no room is
         // sent again however quiet the faces' input is.
         #[cfg(wz_owes_answers)]
@@ -16034,6 +16039,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn write_told(&self) {
         let _ = self.live_on_link(|core, tx| {
             let _ = self.tell_faces_owed(core, &mut Legs::now(tx, None));
+        });
+    }
+
+    /// Write the face at place `at` alone what it is owed of the declarations, as
+    /// `Self::write_told` writes every face.
+    #[cfg(all(feature = "gossip", not(wz_plans), not(wz_told_at_once)))]
+    pub(super) fn write_told_at(&self, at: usize) {
+        let _ = self.live_on_link(|core, tx| {
+            let reach = super::replay::Reach::Held { tx, waits: false };
+            let _ = core.tell_owed(at, None, &reach, None);
+            let _ = self.note_owing(core);
         });
     }
 
