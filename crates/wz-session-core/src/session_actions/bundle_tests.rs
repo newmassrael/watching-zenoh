@@ -7308,12 +7308,21 @@ mod drain_at_close {
     #[test]
     fn an_express_drain_walks_the_conduits_only_where_one_may_be_open() {
         use crate::transport_tx::{WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES};
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BlockedLink {
-            closed: Mutex::new(false),
-            changed: Condvar::new(),
-            slot: std::sync::Mutex::new(alloc::vec![0; 2048]),
-            sent: std::sync::Mutex::new(0),
-        });
+
+        /// A link nothing is sent on.
+        struct UnusedLink;
+
+        impl BoxedLinkDriver for UnusedLink {
+            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+                panic!("a drain of conduits with nothing open sends nothing")
+            }
+
+            fn open_blocking(&self) {}
+
+            fn close(&self, _: crate::link::CloseWait) {}
+        }
+
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(UnusedLink);
         let actions =
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
                 .expect("the heap has room");
