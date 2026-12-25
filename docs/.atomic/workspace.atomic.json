@@ -11032,6 +11032,27 @@
       "carry_forward_bullets": [
         "the seconds of a refused submission are to be read from the submissions after this lands: the one that showed the fault knew its conflict at 15 s and answered at 223 s"
       ]
+    },
+    "Round 7799": {
+      "decision_summary": "Three more steps of the open of a session, each a body the open walked for what a config does not state. A program's transport judges a locator by the one reading of an endpoint, where it had lists of its own. An open whose config names no persistence is answered at once, and a build that reads no such key holds no reader of one. The key ids, link statements and groups a config states lie in one value, so a config that states none of the three asks once.",
+      "changes_bullets": [
+        "Deleted: app_transport's refused_open with its two lists, and the call of kind_for_locator",
+        "Deleted: the calls of hex_bytes and pico_uuid_wire apart, and open_flag and open_timeout in a build that reads no such key",
+        "Deleted: the write, the copy and the drop of three tables in a config that states none of them",
+        "One answer differs: over a program's transport an endpoint tcp/?x, which names no address, is refused as tcp/ is; it was passed over"
+      ],
+      "verification_bullets": [
+        "158, 83, 99 and 1 tests of the changed parts pass; clippy of two forms, fourteen static gates and four of wz-verify return 0",
+        "The preflight of the tip returns 0 over main 088943544b5"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The four images are being measured; the register rows of OC-3b, OC-5b and OC-6 hold estimates until then",
+        "The instructions of a second session's prepare are estimated at 490 fewer, and are read with the next count of the open cells",
+        "open/prepare of a second session still loses to zenoh-pico; the layout of its budget over every owner is owed"
+      ]
     }
   },
   "inventory_entries": {
