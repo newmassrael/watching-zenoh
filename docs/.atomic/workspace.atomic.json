@@ -6694,6 +6694,36 @@
         "15 more tests of the engine hold what the cooperative engine does not do and wait for the owner: the connect list and the plugins section replaced whole at run time (2), the report of a loop that stopped turning (8), and the lifecycle queries' status, grants and open of a node (5).",
         "The rest of the first half: the modules from router_forward to session/subscriber.rs with the two multicast ones, and tests/it."
       ]
+    },
+    "Round 7595": {
+      "decision_summary": "Fourteen refusals of the Layer C0 gates on main are repaid. Four were the gates' own readers: an attribute was lost where its item opens its brace on a later line, a move closure of one expression was not seen to hold the socket it names, a querier that asks the router first was read as a lost race, and the witnesses of the scouting axes were looked for in one runtime only. The rest were the tree's: a renamed module, a path that was no literal, a stale row, a leg without --no-fail-fast.",
+      "changes_bullets": [
+        "mcast_egress_callers_gate: an attribute holds until its item's brace opens or the item ends",
+        "released_port_gate: a move closure whose body is one expression holds what it names",
+        "foreign_query_readiness_gate: a querier may ask once where until_queryable was asked earlier in the same function, or by each caller of the function that spawns it",
+        "scouting_socket_axis_census: reads wz-runtime-posix too, and names the witnesses that stand there for bind, dscp and link_requires_iface",
+        "discard_site_lint: two rows name the removals as they are written now; five removals of wz-capture are registered with their reasons",
+        "the build script of the gates says its directory before any way out of it",
+        "the recorded sessions and chains name each capture by a literal where it is declared",
+        "the module of a build that shares no program, and of one that places no socket, has a name of its own, and the leg of the latter asks for it",
+        "wz-e2e-silent-peer drops a log line no test read, and its log dependency",
+        "the error reply's z_get states why it asks once; both upper tester legs of Layer E19 carry --no-fail-fast"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings ended 0: wz-verify, wz-e2e-silent-peer, wz-conformance-suite, wz-integration-tests, wz-runtime-coop (default, and link-socket-place with alloc), wz-capi-pico (default, and the features its shared programs ask)",
+        "tests by name passed: 37 of the five changed gates, 7 of the recorded captures, 5 of the suite's programs, 1 of the placeless socket",
+        "the multicast cases turned red with the carried attribute thrown away",
+        "the static gates and land_preflight --tip end 0",
+        "not run: the --check of the fourteen gates over the tree, the pico error reply test, Layer E19"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "completeness_gate asks for a test record of Layer Z, which a night that passes Z writes; the last night (tree 404df62b5f2) failed nine legs of Z by one build error that 84e42a0962d removed after it",
+        "layer_direction, limit_read, policy_read, script_exercise and totality_debt still refuse main",
+        "an attribute of an item is not ended by a match arm's or a block's end without ; or , on the line"
+      ]
     }
   },
   "inventory_entries": {
