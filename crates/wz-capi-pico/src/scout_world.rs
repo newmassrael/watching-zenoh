@@ -18,6 +18,7 @@ use wz_capi_coop::scout_datagram::{scout_window, LookSocket};
 use wz_capi_coop::ClockSource;
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::erased_socket::Present;
+use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::session_drive::NoWaits;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_session_core::scouting_host::hello_table::HelloTable;
@@ -198,11 +199,15 @@ impl DatagramSocket for GroupSocket {
         false
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(&self, _right: ReadRight<'_>, buf: &mut [u8]) -> Result<Option<Received>, ()> {
         let group = here().ok_or(())?;
         let Some(datagram) = group.waiting(self.0, VecDeque::pop_front).ok_or(())? else {
             if group.look_ms.get() > 0 {

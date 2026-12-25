@@ -1,0 +1,59 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A close made inside two callbacks at once no longer waits ten seconds. When two threads of a program each ran a callback of one session and closed it there, the closes returned after 10.56 s. They now return at once: the program's own test ends in 0.11 s.
+
+What held them. The first close drained what its links still owed, up to 10 s for the peers to read, with the session's lock held through the wait. The reader that would have read those peers held a row's read slot and waited for that same lock. The order of the locks is the row's slot first and the session's lock after it, so whoever holds the session's lock must never wait for a peer.
+
+Two changes were both needed. First, a close holds nothing while it waits: each turn of the drain takes the locks, writes what the stream has room for, lets go of both and only then waits. That alone would let a reader in between two turns, drop a link the close is still writing, or have a driver read the peers out and block the worker they need. So, second, a row of a session whose close is under way is the close's: a reader leaves it, a driver reads the peers out in turns that never wait, and whoever left a row looks at it once more after the close let go of the session.
+
+A close beside another close waits until the first released the session. One made from inside a callback of the session waits for nothing.
+
+The wake that rings the driver is kept and the 10 s bound is as it was: neither was the fault.
+
+The change rests on one owner of each socket's right to read. A read of a shared stream or datagram socket now takes that right as a value which cannot be copied, so two reads beside each other by one right do not compile, and whoever makes the right states in an unsafe block that it is the socket's only one. A caller that holds the socket alone reads through its mutable reference, which is the same right. On Windows a receive under way is told apart from a socket let go of.
+
+No formal model of this repository was found to cover the order of these locks; the overview and the models of entity lifecycles and of connection events were read for it, not every model. The model checker that runs the code covers the hand-over: a close beside a reader standing up, a read that left a row, and a close beside a close, each under every schedule of one preemption and a drawn sample of deeper ones.
+'''
+changes = '''
+- wz-runtime-coop src/faces.rs: the end of the links is told first, drained turn by turn (`close_turn`, `drain_closes`) with nothing held between two turns, and finished last (`finish_end`)
+- wz-capi-coop src/engine.rs: `Session::close` lets go of the session's and the send lock around the drain; the close's mark gains the state of a close under way; `close_again` is what a close beside another does
+- wz-capi-coop src/engine/direct.rs: `close_row` leaves a row of a close under way; `let_go_links` reads the peers out and closes the rows in one walk; `let_go_links_released` looks a second time; `driven_close` reads the peers out in turns that do not wait
+- wz-capi-coop src/engine/driven.rs and seat.rs: a driver's turn on a closed session is a turn of that close, and it is rung once the close let go of the session
+- wz-runtime-coop src/read_right.rs, new: the right to read one socket, which every read of a stream and of a datagram socket takes
+- wz-runtime-coop, wz-runtime-posix, wz-runtime-zephyr, wz-link-lwip, wz-link-quic and wz-tls-mbedtls: their sockets' reads take that right; a caller that holds the socket alone reads as before through a mutable reference
+- wz-runtime-posix src/windows: a posted receive is ended and its packet collected by the one owner of the socket's receive
+- main's test of a step made inside a hub's close now holds that the close waits with no lock held, where it held that the locks around the step were the hub's; the cycle its search plants takes the hub's lock itself, which a drain holds no more
+- the hub's close searches give the peer its room back after twenty turns of the drain, so that a schedule is not thousands of turns that differ in none
+- wz-runtime-posix src/multicast.rs: the scripted socket of main's test of a group's joins reads by the one right
+- wz-runtime-posix tests/system and src/windows: the socket tests main moved read by the one right, and the test of a close that leaves its peer every byte reads that peer to its end at one reading of the clock, so no linger ends it
+- wz-runtime-coop src/stream_link.rs: a test of a close beside a read its link posted, over a scripted stream, orders the close's turns and the reader's looks itself; it stands for the Windows test of two threads, whose order the host gave
+- wz-runtime-posix src/windows/posted.rs: the guard that refuses a second reach of a socket's receive no longer counts, and has a test of its own
+- wz-capi-coop tests: the wait of a close for room, a close in an owner's callback, a read that left a row, and a close beside a close
+- docs/design/windows-receive-owner.md: the owner of a socket's receive on Windows, and how it is built
+'''
+verification = '''
+- on 5e50eb8553b, which has main 1c4cd2d0555 in it: wz-capi-coop with every feature, the tests named close, owned_faces, driven, seat, let_go, looks_again, redial_step, world_group, faces::searches and router_role::steps_inside_a_call, 253 passed and one left to its own lane; wz-runtime-coop without the session-slot feature, the tests named stream_link, ws_link, locator_text, app_link, a_closed_link and faces, 473 passed; the program's own test of the defect, a_close_inside_a_read_teams_callback of the zenoh crate, 1 passed in 0.09 s. That test was reported at 10.6 s and red on main by the lane that wrote it
+- on 5e50eb8553b: clippy, all targets and warnings denied, exit 0 for wz-capi-coop by default, with every feature, with link-facts, listen and router, and with connectivity, driven-reader, query, queryable, read-team, transport-multilink and udp-listen; for wz-runtime-coop with every feature and without session-slot
+- the form with link-facts, listen and router was red on 8834b5f4460: a helper of a test was built where the test is not. The helper is gone
+- on f4c9d9fd21d, one commit later, which changes a test's scripted socket alone: clippy of wz-runtime-posix without session-slot, exit 0, where main's new test of a group's joins had not compiled against the one read right; that test and its neighbour of the same name, passed; 18 static and ported gates, exit 0
+- on eed1a47002b, which has main 705ac2c67ac in it: wz-runtime-posix without session-slot, the datagram, stream and wait tests of its new system target, 67 passed, and the scout tests, 2 passed; clippy of wz-runtime-posix without session-slot on Linux and for x64 Windows, of wz-capi-coop with every feature and with link-facts, listen and router, of wz-runtime-coop with every feature and of wz-runtime-zephyr, exit 0; wz-capi-coop with every feature, the tests named above, 254 passed and one left to its own lane; a_close_inside_a_read_teams_callback, 1 passed in 0.09 s; 18 static and ported gates, exit 0
+- main moved the socket tests to tests/system while this branch had edited them: main's text stands and the reads were fitted to the one right in a commit of its own
+- on 6504f12ae6d, which has the full group's world merged in and the Windows test of two threads gone: wz-runtime-coop without session-slot, the tests named stream_link, ws_link, app_link, a_closed_link and faces, 426 passed, the new one of a posted read among them; clippy, exit 0, of wz-runtime-coop without session-slot, by default and with every feature, and of wz-runtime-posix by default and, for x64 Windows, with serial; 18 static and ported gates, exit 0
+- a test of main read a link's buffer at the place it had before this branch, and did not compile without session-slot from the merge of 705ac2c67ac on; the forms run on that merge leave the test out. It is fitted in a commit of its own
+- the form with link-facts, listen and router was run on eed1a47002b without the crate's default features; with them, as the leg builds it, it was run on 5e50eb8553b and on the step above this one, exit 0
+- on 2b626428b67, before the last merges: the search of a hub's close in every schedule of one preemption, which Layer C1mc runs by name, 1 passed in 854 s on the machine where main's took 2,853 s, in a scene that now gives its peer room back after twenty turns; the first run has 1,475 choices, on main 3,813
+- on ebef6b921e3: wz-link-lwip with alloc and tcp, the tests of its stream, 13 passed, and its clippy, exit 0
+- on cc91f50f95b: wz-link-quic with every feature, the tests of its wire, 21 passed
+- on e8525b0ee16: clippy of wz-tls-mbedtls with vendored and host-lock, and of wz-runtime-posix for x64 Windows with owner-ports, exit 0; the in-memory TLS tests of wz-tls-mbedtls under the model checker, 5 passed
+- red by mutation, each on a commit thrown away since: the drain made under the session's lock; a driver that reads the peers out with a wait; a close that lets a driver's links go itself; a driver that ends the rows beside the close; a row taken while its close is under way; a second close that returns while the first is under way; no second look at a row left; no ring of the driver. Eight changes, each its own red, seen on earlier commits of the branch and not made again since
+- the search of a close beside a close first held the second to the links let go of and turned red under one schedule: the first may still let its rows go as the second returns, as on main, whose second close waited for the lock alone. The test holds the contract: the session is released, its links' closes written
+- sizes on 5e50eb8553b against its merge base 1c4cd2d0555, not taken again after the merge of 705ac2c67ac: the client without threads or a listener, flash +152; the API image, flash +928; the default pico image, flash +880; static memory 0 in all three. The largest growth is the turn of the drain that lets go of the locks (602) and the two halves of a link's close that the drain and the reader share (363, 406 less in the body they came from)
+- not run: whole suites, the two Windows tests on a Windows host, the shipped Windows library's size, formal models
+'''
+carry = '''
+- The comments of Layer C1mc in scripts/run-ci.sh still call the hub's close search most of an hour; it took 854 s once the scene gave the room back.
+- A build of one link still drains its close with the session's lock held (`finish_end`); it has no second row whose reader could wait for that lock, and it was not measured.
+- A row whose slot a callback of the program holds is let go of when that callback's turn ends, as before.
+- No test sets a close beside a reader on a Windows socket any more: the order is held over a scripted stream. Nothing of this item was run on a Windows host, whose runs are held after a crash; the Windows form was checked by the linter for that target alone.
+- No formal model states that no holder of the session's lock waits for a peer; the model checker's tests hold it for the orders they build.
+'''

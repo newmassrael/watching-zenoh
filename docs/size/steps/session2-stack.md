@@ -933,7 +933,25 @@ The count is held over a stream link of a session with a pool of one buffer
 link leaves nothing, and the other link's next put unread where the walk does not let go.
 
 The images, with S2Q-10, against main `4023e06d37b` **M**: nostd +128, pdef +416, api +416, RAM 0.
-The instructions are not read.
+Read at `b4d6a6601e3`, two threads, against main `98c14191105` **M**: a query answered 28,224 to
+28,208 instructions, 298 of S2Q-10's gone, and its link asked to receive twice.
+
+### 9.8 S2Q-12: what a receive and an idle read were asked more
+
+The same reading **M** has a put received at +4, recovery at +142 in session 2 and +106 in session 1, and
+the links up at +109 and +75. The growth is in three bodies: the walk of a face's read (+91 of the
+142), the receive's end (+42) and the unit's hand (+13). A walk that took a message is 6 fewer there, so
+the walk's share is of the reads that find nothing.
+
+Read from the machine code of `pico-default` **R**, a walk that took nothing went through the joined
+causes of its serve, 25 instructions from the take to the serve, and asked a session in its handshake
+twice whether it completed. It asks nothing now after such a take: 8 instructions to the serve. The
+receive's end put the spent places to 0 for a batch left and one not left, and asked of the left one
+apart; a left batch keeps them now, as a buffer of the link's own does, until `let_go_lent` puts them to
+0 and gives the buffer back, and the end asks one question more than it did before S2Q-11.
+
+The images, with S2Q-11, against main `d930f3885dd` **M**: nostd -64, pdef +192, api +192, RAM 0. The
+instructions of the step are not read.
 
 ## 10. After S2: a Request's view under its delivery
 
