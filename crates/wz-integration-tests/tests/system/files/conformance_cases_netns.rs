@@ -207,12 +207,12 @@ fn hold(ids: &[&str], table: &[&str]) {
 
 /// zenoh-pico as its own CMake configures it, and wz's library of its API.
 ///
-/// TP-INIT-3 fails on both. zenoh ends a refused establishment with a Close of reason invalid
+/// TP-INIT-3 fails on zenoh-pico. zenoh ends a refused establishment with a Close of reason invalid
 /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `if i_fsn_res > m_fsn_res {`), the
-/// source of B-INIT-8. zenoh-pico's open returns without one
+/// source of B-INIT-8, and wz's library does so too, by the `close-with-reason` of the policy
+/// `establishment-failure`. zenoh-pico's open returns without one
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), and wz's library does as it does under the
-/// `fin` of the policy `establishment-failure`.
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
 ///
 /// TP-OPEN-2 and TP-INT-1 fail on both. A listening zenoh-pico states an empty cookie and reads none
 /// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
@@ -234,7 +234,7 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
         &[
             "TP-INIT-1 pass pass",
             "TP-INIT-2 pass pass",
-            "TP-INIT-3 fail fail",
+            "TP-INIT-3 fail pass",
             "TP-OPEN-1 pass pass",
             "TP-OPEN-2 fail fail",
             "TP-EXT-1 pass pass",
