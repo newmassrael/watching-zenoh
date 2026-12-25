@@ -14692,8 +14692,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_key_beside)]
         {
             #[cfg(feature = "key-wire-forms")]
-            if self.with_facts(|facts| facts.link_keys.form())
-                != crate::policy::KeyWireForm::Declared
+            if self
+                .with_facts(|facts| facts.link_keys.form() != crate::policy::KeyWireForm::Declared)
             {
                 return false;
             }
