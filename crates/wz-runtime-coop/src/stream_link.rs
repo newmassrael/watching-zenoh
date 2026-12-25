@@ -2918,11 +2918,24 @@ mod tx_half {
 
     /// A hold of the half stands (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
-    const HELD: u8 = 1;
+    pub(super) const HELD: u8 = 1;
+
+    /// Whether the library is built for one thread; an image's interrupts never are.
+    #[cfg(feature = "keeps-rest")]
+    const ONE_THREAD: bool = {
+        #[cfg(any(unix, windows))]
+        {
+            wz_host_sync::ONE_THREAD
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    };
 
     /// The ring owed its stream a record as the last hold of the half let go (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
-    const OWED: u8 = 1 << 1;
+    pub(super) const OWED: u8 = 1 << 1;
 
     /// A step under the standing hold moved the ring (`TxHold::ring_moves`): its let-go reads what
     /// the ring owes again (`TxHalf::word`).
@@ -2967,9 +2980,23 @@ mod tx_half {
         #[cfg(feature = "keeps-rest")]
         #[inline(never)]
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
-            let was = self.word.fetch_or(HELD, Ordering::Acquire);
+            let was = self.mark_held(ONE_THREAD);
             // Made only where the take won: a hold made and dropped here would let go of another's.
             (was & HELD == 0).then(|| TxHold { half: self })
+        }
+
+        /// Mark the half held: the word as it stood before. Every reach of the half is a library
+        /// call's or a step's, so in a build of `one_thread` none lies between the read and the
+        /// write.
+        #[cfg(feature = "keeps-rest")]
+        #[inline(always)]
+        pub(super) fn mark_held(&self, one_thread: bool) -> u8 {
+            if one_thread {
+                let was = self.word.load(Ordering::Acquire);
+                self.word.store(was | HELD, Ordering::Relaxed);
+                return was;
+            }
+            self.word.fetch_or(HELD, Ordering::Acquire)
         }
 
         /// Let go of the hold the caller has: the word kept with what the ring owes its stream,
@@ -9623,6 +9650,23 @@ mod tests {
             };
             lost.end(later);
             assert_eq!(lost.get(), Some(cause));
+        }
+    }
+
+    /// A mark of the send half says how the word stood and leaves it held with what it owed, in a
+    /// build of one thread as in any. Turned red by an arm of `TxHalf::mark_held` that marks
+    /// nothing, that drops what the ring owes, or that tells the word it left.
+    #[cfg(feature = "keeps-rest")]
+    #[test]
+    fn a_mark_of_the_send_half_reads_the_word_it_leaves_held() {
+        for one_thread in [false, true] {
+            let link = trying();
+            assert_eq!(send_lent(&link, b"slow!", Some(3)), LinkSendOutcome::Sent);
+            assert!(link.owes(), "CONTROL: the rest is owed");
+            assert_eq!(link.tx.mark_held(one_thread), tx_half::OWED);
+            let held = tx_half::OWED | tx_half::HELD;
+            assert_eq!(link.tx.mark_held(one_thread), held, "the word is left held");
+            assert_eq!(link.tx.mark_held(one_thread), held, "a mark twice is one");
         }
     }
 
