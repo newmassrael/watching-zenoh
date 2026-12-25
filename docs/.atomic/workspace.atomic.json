@@ -8459,6 +8459,23 @@
         "debt-counts-open-op-follows-the-scheduler: the parts are read and judged by nothing until a run gives them their first rows; the waits of an open judged as whole numbers come with them",
         "Where the way of counting alone turns a cell zenoh-pico wins into one wz wins, it stays counted as lost until the owner rules"
       ]
+    },
+    "Round 7679": {
+      "decision_summary": "Layer C1 leaves the tests of zenoh, zenoh-ext and wz-capture to two shards of their own, C1zen and C1cap, which the change run alone judged, so a landing that broke one was named by nothing on its way. The postsubmit tier now asks both after a landing that moves what they read.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: C1zen and C1cap among the lanes of the set",
+        "docs/agent-reference.md, docs/verdicts-in-the-fleet.md: the two named where the tier's lanes are"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest: 208 cases, exit 0; the static gates a branch runs before it lands: exit 0",
+        "neither lane was run on the fleet yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What each takes and any red of its first run are read from its first answer"
+      ]
     }
   },
   "inventory_entries": {
