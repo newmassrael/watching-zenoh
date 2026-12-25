@@ -10692,6 +10692,27 @@
       "carry_forward_bullets": [
         "A node allocates 19 times for each put its own subscriber hears, in the router's copy of the message and in the sample made of it. It is only read and not held at a bound."
       ]
+    },
+    "Round 7783": {
+      "decision_summary": "Three static gates were red on main for what the gates read, not for what the code does wrong. The gate that refuses a list checked against its own length read a list that is given a new value in a loop as the list its first line wrote. The gate that keeps the layers apart did not know the crate that ends a test process for a panic off its tests, which the platform and the heap link in their tests. And the gate of the limits found three reads of the build: two size storage and are listed with their reasons, and the third, a link's bound on the queries it notes, is read from the rows that hold them.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-verify/src/gates/self_counted_table_gate.rs: a second value of a name is read as its growth is, with a row of the fixture for it and one for a comparison",
+        "tools/wz-verify/wz-verify/src/gates/layer_direction_gate.rs: wz-test-panics is a test fixture, and the fixtures may name each other",
+        "tools/wz-verify/wz-verify/src/gates/limit_read_gate.rs: the longest kept message and the rows a dictionary reserves are allowed sites",
+        "crates/wz-session-core/src/shared_key_ids.rs: a link's bound on noted queries is held to its own rows"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify layer_direction limit_read self_counted: 35 passed; cargo test -p wz-session-core with shared-key-ids, shared_key_ids: passed",
+        "cargo clippy -p wz-verify, all targets, warnings denied: exit 0",
+        "the preflight of the tip onto main: exit 0",
+        "the three gates themselves were not run over the tree here; the turn of the gates after the landing answers them"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the reason of a red gate of the asked unit has no room in the line the queue keeps where seven are red"
+      ]
     }
   },
   "inventory_entries": {
