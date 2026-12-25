@@ -14591,6 +14591,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if brought_up {
             self.gossip_owes_faces(core);
         }
+        // A link the look lost may be the one an older gateway's answer was waited for on.
+        #[cfg(feature = "gossip")]
+        self.go_on_past_gateways(core);
         // What the look hands out once its lock is let go of, read under it: the tokens a lost
         // link left to retract, the gets it ended with a link it lost, and
         // whether the engine's router holds the face's link.
@@ -14784,10 +14787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // An up link's life has no wake of its own, and the turn of a replay that another write
             // took leaves the next one to be armed here.
-            if wz_session_core::replay_pacing::ReplayPacing::REACHABLE
-                && !replays
-                && wake_us.is_none()
-            {
+            if super::replay::WAITS_ON_TIME && !replays && wake_us.is_none() {
                 wake_us = place
                     .replay
                     .next_turn_ms()
@@ -16617,6 +16617,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 token,
             );
         });
+        #[cfg(feature = "gossip")]
+        {
+            core.engine.hear_handled(records.face.id(), declare);
+            self.go_on_past_gateways(core);
+        }
     }
 
     /// A step of the answers to the peer's Interests of the face `face` reads, answered through

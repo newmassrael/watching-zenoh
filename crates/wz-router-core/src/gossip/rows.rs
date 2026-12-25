@@ -34,6 +34,7 @@ use core::ops::DerefMut;
 use sce_forge_runtime::codec::{
     Bounded, FrameBytes, FrameRun, FrameSlice, FrameText, FrameTextRun, SliceSink,
 };
+use wz_codecs::declare::{DeclareView, DeclareViewVariant};
 use wz_codecs::linkstate::{LinkstateOptionsH, LinkstateParts, LinkstateView};
 use wz_codecs::linkstate_link::LinkstateLinkParts;
 use wz_codecs::linkstate_list::LinkstateListView;
@@ -51,6 +52,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{role_of_wire, takes_face_of, FaceIdentity, GossipPolicy, WhatAmIMatcher};
+use crate::handled_lists::{Asked, HandledLists};
 
 /// The bits of an entry's options byte, as the graph writes them: the zid is carried (P), the role
 /// (W), the locators (L), and the node is a gateway (G).
@@ -241,8 +243,11 @@ pub struct GossipFaceRow<M, D> {
     south: bool,
     numbers: M,
     debt: D,
-    /// Whether `debt` owes anything: what `GossipTable::owing` counts.
+    /// Whether `debt` owes anything, or a question behind it: what `GossipTable::owing` counts.
     owes: bool,
+    /// What this far end has handled of the lists, and whether its link waits for the others', where
+    /// it is a gateway.
+    lists: HandledLists,
 }
 
 /// Where a table's rows are held: its node rows (the first the session's own) and its face rows.
@@ -1182,6 +1187,17 @@ impl<S: GossipStore, R: OwedRoom> OwingTable<S, R> {
         }
     }
 
+    /// A Declare arrived on `face`: the Final of a question the face was asked behind its list says
+    /// that its far end has handled the list ([`GossipTable::answered`]), and any other is not
+    /// gossip's.
+    pub fn declared(&mut self, face: u64, declare: &DeclareView<'_>) {
+        if let (DeclareViewVariant::CodecZenohDeclFinal(_), Some(&id)) =
+            (&declare.body, declare.interest_id.as_option())
+        {
+            self.table.answered(face, id);
+        }
+    }
+
     /// A list arrived on `face` ([`GossipTable::received`]). None is read while the caller begins
     /// the dials, which it does under the hold that keeps the table.
     pub fn received(&mut self, face: u64, list: &LinkstateListView<'_>) {
@@ -1316,6 +1332,8 @@ pub struct GossipTable<S: GossipStore> {
     changed: u32,
     /// How many faces are still to be told something.
     owing: usize,
+    /// How many links to gateways came up, which numbers each ([`HandledLists`]).
+    gateway_links: u32,
 }
 
 impl<S: GossipStore> GossipTable<S> {
@@ -1356,6 +1374,7 @@ impl<S: GossipStore> GossipTable<S> {
             freed: 0,
             changed: 0,
             owing: 0,
+            gateway_links: 0,
         })
     }
 
@@ -1620,6 +1639,7 @@ impl<S: GossipStore> GossipTable<S> {
             numbers: S::Numbers::default(),
             debt: S::Debt::default(),
             owes: false,
+            lists: HandledLists::default(),
         };
         let Some(neighbour) = neighbour else {
             self.put_face(slot, row);
@@ -1653,6 +1673,10 @@ impl<S: GossipStore> GossipTable<S> {
         };
         row.linked = true;
         row.south = gateway;
+        if gateway {
+            self.gateway_links = self.gateway_links.wrapping_add(1).max(1);
+            row.lists = HandledLists::of_new(self.gateway_links);
+        }
         self.put_face(slot, row);
         if let Some(own) = self.node_mut(SELF_ROW) {
             own.links.insert(at);
@@ -1697,8 +1721,76 @@ impl<S: GossipStore> GossipTable<S> {
                 } else {
                     self.owe_list(index, |_, each| each(SELF_ROW, Details::LinksOnly));
                 }
+                if gateway && south {
+                    let link = self.gateway_links;
+                    if let Some(Some(row)) = self.store.faces_mut().get_mut(index) {
+                        row.lists.tell(link);
+                    }
+                }
             }
         }
+    }
+
+    /// Ask the face `face` whether it has handled the lists it was told, where it was told of a new
+    /// link since it was last asked: `send` sends the question and answers how it went ([`Asked`]).
+    /// Whether it is owed still. Called once the face was told its list ([`Self::tell`]).
+    pub fn ask_handled(&mut self, face: u64, send: impl FnOnce() -> Asked) -> bool {
+        let Some(at) = self.face_at(face) else {
+            return false;
+        };
+        // A question goes behind the list, so it waits while any of that is owed.
+        let list = |row: &GossipFaceRow<S::Numbers, S::Debt>| {
+            self.held_rows().any(|node| row.debt.owed(node) != 0)
+        };
+        if self
+            .face_row(at)
+            .is_none_or(|row| !row.lists.owes_question() || list(row))
+        {
+            return self.owes_list(face);
+        }
+        let Some(Some(row)) = self.store.faces_mut().get_mut(at) else {
+            return false;
+        };
+        match send() {
+            Asked::Under(id) => row.lists.ask(id),
+            Asked::Never => row.lists.give_up(),
+            Asked::NoRoom => return true,
+        }
+        self.settle_face(at);
+        false
+    }
+
+    /// The Final of the Interest `id` came from the face `face`: whether it answers the question the
+    /// face was last asked ([`Self::ask_handled`]).
+    pub fn answered(&mut self, face: u64, id: u64) -> bool {
+        self.face_at(face)
+            .and_then(|at| self.store.faces_mut().get_mut(at)?.as_mut())
+            .is_some_and(|row| row.lists.answer(id))
+    }
+
+    /// Whether the declarations of the link of the face `face` wait for an older gateway to handle the
+    /// list that names it.
+    pub fn waits(&self, face: u64) -> bool {
+        self.face_at(face)
+            .and_then(|at| self.face_row(at))
+            .is_some_and(|row| {
+                let mut others = self.store.faces().iter().flatten();
+                others.any(|other| row.lists.waits_for(&other.lists))
+            })
+    }
+
+    /// A face whose declarations waited and wait no more, each named once.
+    pub fn take_waited(&mut self) -> Option<u64> {
+        let face = self
+            .store
+            .faces()
+            .iter()
+            .flatten()
+            .find(|row| row.lists.waits() && !self.waits(row.face))?
+            .face;
+        let at = self.face_at(face)?;
+        self.store.faces_mut().get_mut(at)?.as_mut()?.lists.go_on();
+        Some(face)
     }
 
     /// A face went down: it is forgotten, and with it the node at its far end and every node no
@@ -2229,6 +2321,14 @@ impl<S: GossipStore> GossipTable<S> {
             None => bump(&mut self.counts.lists_unsent),
         }
         self.settle_face(at);
+        // The question behind the list is owed still ([`Self::ask_handled`]).
+        if let Some(Some(row)) = self.store.faces_mut().get_mut(at) {
+            if row.lists.owes_question() {
+                row.owes = true;
+                self.owing += 1;
+                return true;
+            }
+        }
         false
     }
 
