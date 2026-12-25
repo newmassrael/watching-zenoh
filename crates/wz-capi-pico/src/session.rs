@@ -2994,15 +2994,19 @@ mod open_persistence_tests {
             (Z_CONFIG_CONNECT_KEY, GOOD),
             (Z_CONFIG_CONNECT_KEY, UNKNOWN),
         ];
-        let beside = |listen| [&dials[..], &[(Z_CONFIG_LISTEN_KEY, listen)]].concat();
         assert_ne!(
             code(UNREAD),
             code(UNKNOWN),
             "CONTROL: two codes to tell apart"
         );
         assert_eq!(passed_over(&dials, PASSING), Ok(Some(code(UNREAD))));
-        assert_eq!(passed_over(&beside(ALSO_GOOD), PASSING), Ok(None));
-        assert_eq!(passed_over(&beside(GROUP), PASSING), Ok(None));
+        // A client build refuses a config with a listener before it judges a locator.
+        #[cfg(feature = "peer")]
+        {
+            let beside = |listen| [&dials[..], &[(Z_CONFIG_LISTEN_KEY, listen)]].concat();
+            assert_eq!(passed_over(&beside(ALSO_GOOD), PASSING), Ok(None));
+            assert_eq!(passed_over(&beside(GROUP), PASSING), Ok(None));
+        }
         assert_eq!(
             passed_over(&[(Z_CONFIG_CONNECT_KEY, GOOD)], PASSING),
             Ok(None)
@@ -3057,7 +3061,7 @@ mod open_persistence_tests {
     /// on the first it tries where it listens on nothing, and on the last where it listens.
     /// Turned red by a peer that goes on past it, or answers the other end's code.
     #[test]
-    #[cfg(feature = "link-tcp")]
+    #[cfg(all(feature = "link-tcp", feature = "peer"))]
     fn a_peer_told_to_fail_fails_on_a_refused_connect_locator() {
         let connects = [
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -3090,7 +3094,7 @@ mod open_persistence_tests {
     /// no transport where it has none. Turned red by a listener refused or passed over the other
     /// way round.
     #[test]
-    #[cfg(feature = "link-tcp")]
+    #[cfg(all(feature = "link-tcp", feature = "peer"))]
     fn a_refused_listen_locator_fails_the_open_only_where_it_is_told_to() {
         let alone = [(Z_CONFIG_LISTEN_KEY, UNKNOWN)];
         assert_eq!(judged(&alone, EXITING), Err(code(UNKNOWN)));
@@ -3103,7 +3107,7 @@ mod open_persistence_tests {
     /// listen has none for it: it fails an open told to fail on it, and is passed over otherwise.
     /// Turned red by a listener on port 0 taken at the policy's default.
     #[test]
-    #[cfg(feature = "link-tcp")]
+    #[cfg(all(feature = "link-tcp", feature = "peer"))]
     fn a_listener_on_port_0_names_no_link_at_picos_value() {
         if super::SessionPolicy::defaults().listen_port_zero() {
             return;
