@@ -37,7 +37,7 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 406
+items = 408
 bytes = 239105
 
 [[type_twin]]
@@ -6101,7 +6101,7 @@ why = "one compound name in 3 crates, 0 member(s) in common: the window as each 
 
 [totals.second_form]
 items = 238
-bytes = 340083
+bytes = 341606
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -9549,6 +9549,18 @@ sites = [
 source = "crates/wz-capi-pico/src/get.rs"
 register = []
 why = "4 field(s) copied by taken: where the options hold each value, and the value taken out of them"
+
+[[second_form]]
+key = "form:wz-session-core::metadata::PushMetadata~wz-session-core::publish_options::WriteBody"
+count = 2
+bytes = 0
+sites = [
+  "crates/wz-session-core/src/metadata.rs:31",
+  "crates/wz-session-core/src/publish_options.rs:1044",
+]
+source = "crates/wz-session-core/src/publish_options.rs"
+register = []
+why = "4 field(s) copied by metadata: what a write brings, and what the build's gates leave of it for the wire, as with PublishOptions"
 
 [[second_form]]
 key = "form:wz-session-core::reply_stage::ReplyParts~wz-session-core::reply_stage::WireReply"
