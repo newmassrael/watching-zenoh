@@ -252,6 +252,25 @@ fn a_walk_opens_to_no_node_but_the_one_that_answered() {
     );
 }
 
+/// A node that answers with a locator nothing listens at is no node the client opens to: its link
+/// is asked for and the open ends with no session, within its time. The CONTROL is the same answer
+/// with the node there. Turned red by an open that is done once its look found a node.
+#[test]
+fn a_walk_opens_to_no_node_that_is_not_where_it_answers() {
+    let open = |there: bool| {
+        let sim = Sim::new(SEED);
+        let _router = there.then(|| sim.stand_in(CatchAll::None));
+        let _node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+        opened(&sim, looking(&sim, false)).map(|engine| engine.faces_up())
+    };
+    assert_eq!(open(true), Ok(1), "CONTROL: the node is where it answers");
+    let refused = open(false).err();
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(ref why)) if why.why != Refusal::NoNodeFound),
+        "the node found is dialled and does not answer: {refused:?}"
+    );
+}
+
 /// The node of an open session that looked it up, lost, is looked up again under the session's
 /// `lookup-after-loss` policy and opened to again, as zenoh-pico's reopen does; without the policy
 /// the session goes on without it and scouts no more, as zenoh's client does (the CONTROL). Turned

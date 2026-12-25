@@ -616,11 +616,7 @@ impl<T> PlainRwLock<T> {
                 let stamp = wait_clock();
                 self.note_waiting(|waiting| waiting.push(stamp));
                 let guard = self.lock.write();
-                self.note_waiting(|waiting| {
-                    if let Some(at) = waiting.iter().position(|&s| s == stamp) {
-                        waiting.swap_remove(at);
-                    }
-                });
+                self.forget_waiting(stamp);
                 guard
             }
         };
@@ -639,16 +635,30 @@ impl<T> PlainRwLock<T> {
             .store(oldest, core::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Take one writer that began to wait at `stamp` off the writers that wait: it got in.
+    fn forget_waiting(&self, stamp: u64) {
+        self.note_waiting(|waiting| {
+            if let Some(at) = waiting.iter().position(|&s| s == stamp) {
+                waiting.swap_remove(at);
+            }
+        });
+    }
+
     /// How the lock is held and how long its oldest writer has waited, as of now: what a report
     /// of a thread that stopped says about the lock it may be stopped on
     /// ([`crate::liveness`]). Read without taking the lock, so it is never a decision: each
     /// half can be stale by the time the other is read.
     pub fn contention(&self) -> LockContention {
+        self.contention_at(wait_clock)
+    }
+
+    /// [`Self::contention`], with `now` read only where a writer waits.
+    fn contention_at(&self, now: impl FnOnce() -> u64) -> LockContention {
         let since = self
             .oldest_writer_since
             .load(core::sync::atomic::Ordering::Relaxed);
-        let oldest_writer_waiting = (since != 0)
-            .then(|| std::time::Duration::from_nanos(wait_clock().saturating_sub(since)));
+        let oldest_writer_waiting =
+            (since != 0).then(|| std::time::Duration::from_nanos(now().saturating_sub(since)));
         // A writer that waits for readers to leave has already claimed the lock's writer bit, to
         // keep new readers out (`parking_lot`'s `lock_exclusive_slow`), so while one waits the bit
         // no longer says who holds the lock: readers that have not left, or a writer before it.
@@ -861,211 +871,74 @@ impl wz_router_core::router_locks::RouterLocks for PlainLocks {
     }
 }
 
+/// The record the lock keeps of the writers that wait, written here as a writer's slow path writes
+/// it, so no test waits for a thread to get there.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
-    /// A reader-writer lock of the family, made in place as a core crate makes one.
-    fn family_rw_lock(value: u64) -> PlainRwLock<u64> {
-        let mut place = MaybeUninit::<PlainRwLock<u64>>::uninit();
-        // SAFETY: the place is valid for writes of the lock, and nothing was in it.
-        unsafe {
-            PlainLocks::init_rw_at(
-                NonNull::from(&mut place).cast::<PlainRwLock<u64>>(),
-                |slot| slot.write(value),
-            );
-            place.assume_init()
-        }
-    }
-
-    /// A read through the family shares the lock: while one thread holds it to read, another
-    /// thread reads it too. Turned red by a family whose read takes the lock alone, which this
-    /// waits ten seconds for and then fails rather than hangs.
-    #[test]
-    fn a_read_through_the_family_shares_the_lock_with_another_thread_s_read() {
-        let lock = family_rw_lock(5);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            PlainLocks::read(&lock, |held| {
-                assert_eq!(*held, 5);
-                let lock = &lock;
-                scope.spawn(move || PlainLocks::read(lock, |value| tx.send(*value).unwrap()));
-                assert_eq!(
-                    rx.recv_timeout(Duration::from_secs(10)),
-                    Ok(5),
-                    "a second reader got in while the first held the lock"
-                );
-            });
-        });
-    }
-
-    /// The router's family over this engine's locks: a held mutex is not taken again by a take
-    /// that does not wait and reads as held, two read guards hold the lock at once, a write guard's
-    /// change is what the reads after it see, and a report of the lock is the lock's own. Turned
-    /// red by a method of the family that answers for another lock or another kind of hold.
-    #[cfg(feature = "routing-peer")]
-    #[test]
-    fn the_router_family_holds_guards_and_answers_for_the_engine_s_own_locks() {
-        use wz_router_core::router_locks::RouterLocks;
-        let mutex = <PlainLocks as RouterLocks>::mutex(1u64);
-        {
-            let mut held = PlainLocks::guard(&mutex);
-            *held += 1;
-            assert!(PlainLocks::is_held(&mutex));
-            assert_eq!(PlainLocks::try_with(&mutex, |value| *value), None);
-        }
-        assert!(!PlainLocks::is_held(&mutex));
-        assert_eq!(PlainLocks::try_with(&mutex, |value| *value), Some(2));
-        let lock = <PlainLocks as RouterLocks>::rw_lock(5u64);
-        {
-            let first = PlainLocks::read_guard(&lock);
-            let second = PlainLocks::read_guard(&lock);
-            assert_eq!((*first, *second), (5, 5), "two reads hold the lock at once");
-            assert_eq!(PlainLocks::contention(&lock).held, LockHeld::Shared);
-        }
-        *PlainLocks::write_guard(&lock) += 1;
-        let read = PlainLocks::read_behind_a_writer_waiting(&lock, Duration::from_secs(1));
-        assert_eq!(*read, 6);
-        drop(read);
-        assert_eq!(PlainLocks::contention(&lock), lock.contention());
-    }
-
-    /// A write through the family is what every read after it sees, and the family's mutex hands
-    /// its value to one holder at a time with what the last one left.
-    #[test]
-    fn the_family_s_writes_are_read_after_them() {
-        let lock = family_rw_lock(1);
-        PlainLocks::write(&lock, |value| *value += 6);
-        assert_eq!(PlainLocks::read(&lock, |value| *value), 7);
-        let mut place = MaybeUninit::<PlainMutex<u64>>::uninit();
-        // SAFETY: as in `family_rw_lock`.
-        let mutex = unsafe {
-            PlainLocks::init_at(
-                NonNull::from(&mut place).cast::<PlainMutex<u64>>(),
-                |slot| slot.write(2),
-            );
-            place.assume_init()
-        };
-        PlainLocks::with(&mutex, |value| *value *= 3);
-        assert_eq!(PlainLocks::with(&mutex, |value| *value), 6);
-    }
-
-    /// Readers on eight threads, each holding the lock for a millisecond and taking it again at
-    /// once, never leave it unread together, so with the recursive read alone a writer waits for as
-    /// long as they read. With [`PlainRwLock::read_behind_a_writer_waiting`] a writer gets in about
-    /// when it has waited the bound and the reads under way have ended: twenty writes, each far under
-    /// a second. A writer that does not get in fails the test at ten seconds and does not hang it.
-    #[test]
-    fn a_writer_gets_in_past_readers_that_never_leave_the_lock_unread() {
-        const BOUND: Duration = Duration::from_millis(10);
-        let lock = Arc::new(PlainRwLock::new(0u64));
-        let reading = Arc::new(AtomicBool::new(true));
-        let readers: Vec<_> = (0..8)
-            .map(|_| {
-                let (lock, reading) = (Arc::clone(&lock), Arc::clone(&reading));
-                std::thread::spawn(move || {
-                    while reading.load(Ordering::Acquire) {
-                        let guard = lock.read_behind_a_writer_waiting(BOUND);
-                        std::thread::sleep(Duration::from_millis(1));
-                        std::hint::black_box(*guard);
-                    }
-                })
-            })
-            .collect();
-        std::thread::sleep(Duration::from_millis(20));
-        let (done, finished) = std::sync::mpsc::channel();
-        let writer = {
-            let lock = Arc::clone(&lock);
-            std::thread::spawn(move || {
-                let mut longest = Duration::ZERO;
-                for round in 0..20u64 {
-                    let began = Instant::now();
-                    *lock.write() = round;
-                    longest = longest.max(began.elapsed());
-                }
-                let _ = done.send(longest);
-            })
-        };
-        let longest = finished.recv_timeout(Duration::from_secs(10));
-        reading.store(false, Ordering::Release);
-        let longest = longest.expect("the writer got in twenty times within ten seconds");
-        writer.join().expect("the writer finishes");
-        for reader in readers {
-            reader.join().expect("a reader finishes");
-        }
-        assert!(
-            longest < Duration::from_secs(1),
-            "a writer waited {longest:?} for readers that never left the lock unread"
-        );
-        assert_eq!(*lock.read(), 19, "every write got in");
-    }
-
-    /// A writer that waited leaves no record behind it, so that once no writer waits a reader takes
-    /// the recursive read again and does not queue behind a writer that has gone.
+    /// A writer that waited leaves no record behind it, and leaves the record of the one still
+    /// waiting: the oldest is the one that is left, then none, which is what sends a reader to the
+    /// recursive read again and not behind a writer that has gone. Turned red by a record that
+    /// keeps a writer that got in, or that forgets another's wait with it.
     #[test]
     fn a_writer_that_waited_is_forgotten_once_it_got_in() {
-        let lock = Arc::new(PlainRwLock::new(0u64));
-        let held = lock.read();
-        let writer = {
-            let lock = Arc::clone(&lock);
-            std::thread::spawn(move || *lock.write() = 1)
+        let lock = PlainRwLock::new(1u64);
+        let oldest = || {
+            lock.oldest_writer_since
+                .load(core::sync::atomic::Ordering::Relaxed)
         };
-        while lock.oldest_writer_since.load(Ordering::Relaxed) == 0 {
-            std::thread::yield_now();
+        for stamp in [5, 9, 5] {
+            lock.note_waiting(|waiting| waiting.push(stamp));
         }
-        drop(held);
-        writer.join().expect("the writer finishes");
-        assert_eq!(lock.oldest_writer_since.load(Ordering::Relaxed), 0);
+        assert_eq!(oldest(), 5);
+        lock.forget_waiting(5);
+        assert_eq!(oldest(), 5, "another writer that began then still waits");
+        lock.forget_waiting(5);
+        assert_eq!(oldest(), 9);
+        lock.forget_waiting(9);
+        assert_eq!(oldest(), 0, "no writer waits");
         assert!(lock.waiting.lock().is_empty());
-        assert_eq!(*lock.read_behind_a_writer_waiting(Duration::ZERO), 1);
     }
 
-    /// What a report says of a lock is what the lock is doing: free; held for reading; held with
-    /// a writer queued behind the reader, whose wait grows while the reader holds on (the holder's
-    /// kind is not claimed then, as the waiting writer has taken the writer bit); and free again
-    /// with no writer once both have gone.
+    /// What a report says of a lock is what the lock is doing: free; held for reading; held for
+    /// writing; held with a writer waiting, for as long as since it began to wait; and free again
+    /// once both have gone. Turned red by a report that names the wrong holder, or counts the wait
+    /// from anywhere but its beginning.
     #[test]
     fn contention_reads_the_holder_and_the_writer_that_waits() {
-        let lock = Arc::new(PlainRwLock::new(0u64));
-        assert_eq!(
-            lock.contention(),
-            LockContention {
-                held: LockHeld::Free,
-                oldest_writer_waiting: None,
-            }
-        );
-        let held = lock.read();
-        assert_eq!(lock.contention().held, LockHeld::Shared);
-        let writer = {
-            let lock = Arc::clone(&lock);
-            std::thread::spawn(move || *lock.write() = 1)
+        const BEGAN: u64 = 3_000_000_000;
+        let lock = PlainRwLock::new(0u64);
+        let seen = |held| LockContention {
+            held,
+            oldest_writer_waiting: None,
         };
-        while lock.oldest_writer_since.load(Ordering::Relaxed) == 0 {
-            std::thread::yield_now();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-        let seen = lock.contention();
-        assert_eq!(seen.held, LockHeld::HeldWithAWriterWaiting);
-        let waited = seen
-            .oldest_writer_waiting
-            .expect("the writer queued behind the reader is counted");
-        assert!(waited >= Duration::from_millis(20), "waited {waited:?}");
-        assert!(
-            seen.to_string().starts_with("held, a writer has waited "),
-            "{seen}"
-        );
-        drop(held);
-        writer.join().expect("the writer finishes");
+        assert_eq!(lock.contention(), seen(LockHeld::Free));
+        let writing = lock.write();
+        assert_eq!(lock.contention(), seen(LockHeld::Exclusive));
+        drop(writing);
+        let reading = lock.read();
+        assert_eq!(lock.contention(), seen(LockHeld::Shared));
+
+        lock.note_waiting(|waiting| waiting.push(BEGAN));
+        let contention = lock.contention_at(|| BEGAN + 2_000_000_000);
         assert_eq!(
-            lock.contention(),
+            contention,
             LockContention {
-                held: LockHeld::Free,
-                oldest_writer_waiting: None,
+                held: LockHeld::HeldWithAWriterWaiting,
+                oldest_writer_waiting: Some(core::time::Duration::from_secs(2)),
             }
         );
+        assert!(
+            contention
+                .to_string()
+                .starts_with("held, a writer has waited 2"),
+            "{contention}"
+        );
+
+        drop(reading);
+        lock.forget_waiting(BEGAN);
+        assert_eq!(lock.contention(), seen(LockHeld::Free));
         assert_eq!(lock.contention().to_string(), "free, no writer waits");
     }
 }

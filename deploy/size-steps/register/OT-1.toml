@@ -1,0 +1,24 @@
+title = "a build of one thread marks a send half and names a send with no locked instruction, and keeps the program's own threads out"
+design = "docs/size/steps/one-thread.md"
+section = "3"
+status = "branch"
+branch = "one-thread-1224"
+change = "I13c26bb24aad03f80950b6dcd01f6eb2947a38ad"
+families = ["publish-tx"]
+cases = ["pico-peer-coop"]
+owner = "one-drive-1220"
+# Locked instructions of a build of one thread, not bytes: a put in an open batch runs 4 at most,
+# each a count of the session's memory, and one sent alone 16 at most with the pass that follows
+# it (files::locked_instructions of wz-capi-pico). The compared stack built for one thread runs none.
+# No image of the register is built for one thread, so what the four read is the one take of a conduit
+# alone.
+# The counts wait for OT-2: a hand-in of the program's own thread lets one go beside the library's
+# calls, so a count kept with a load and a store would lose an update. The package builds no library
+# of one thread until then.
+estimate = [0, 16]
+deletes = [
+    "the second take of a conduit compiled in a build whose sends end in their call",
+    "the flag a build of one thread held the transport's table and the links' wakes by",
+]
+adds = []
+after = ["LC-7"]

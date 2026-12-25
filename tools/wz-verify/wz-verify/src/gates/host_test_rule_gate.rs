@@ -41,6 +41,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use wz_corpus::argparse::{Arg, Cli, Group};
+use wz_corpus::jobs::par_map;
 use wz_corpus::Corpus;
 
 use super::deterministic_test_layer_gate as layer;
@@ -1394,41 +1395,49 @@ fn census<'t>(
     files: &[(String, &'t str, bool)],
     crates: &[String],
     modelled: &BTreeSet<String>,
-    reach: impl Fn(&str) -> Reach,
+    reach: impl Fn(&str) -> Reach + Sync,
     known: &mut Parsed<'t>,
 ) -> Census {
     let mut out = Census::default();
     let mut reads: BTreeMap<String, Read> = BTreeMap::new();
-    for (path, text, whole) in files {
+    let read = par_map(files, |(path, text, whole)| {
         if path == GUARD.0 {
-            continue;
+            return Ok(None);
         }
         let modelled = modelled.contains(&layer::owner(path, crates));
         let held = known.get(path).filter(|kept| {
             let same = kept.modules.iter().all(|(m, had, _)| reach(m) == *had);
             kept.text == *text && kept.whole == *whole && kept.modelled == modelled && same
         });
-        if held.is_none() {
-            match read_file(path, text, *whole, &reach) {
-                Ok(found) => {
-                    let modules = found.into_iter().map(|(m, read)| {
-                        let reached = reach(&m);
-                        (m, reached, read)
-                    });
-                    let kept = Kept {
-                        text,
-                        whole: *whole,
-                        modelled,
-                        modules: modules.collect(),
-                        locks: unmodeled_locks::sites(text, *whole, modelled),
-                    };
-                    known.insert(path.clone(), kept);
-                }
-                Err(why) => {
-                    out.unread.push(why);
-                    continue;
-                }
+        if held.is_some() {
+            return Ok(None);
+        }
+        let modules = read_file(path, text, *whole, &reach)?.into_iter();
+        let modules = modules.map(|(m, read)| {
+            let reached = reach(&m);
+            (m, reached, read)
+        });
+        Ok(Some(Kept {
+            text,
+            whole: *whole,
+            modelled,
+            modules: modules.collect(),
+            locks: unmodeled_locks::sites(text, *whole, modelled),
+        }))
+    });
+    for ((path, ..), read) in files.iter().zip(read) {
+        match read {
+            Ok(None) => {}
+            Ok(Some(kept)) => {
+                known.insert(path.clone(), kept);
             }
+            Err(why) => {
+                out.unread.push(why);
+                continue;
+            }
+        }
+        if path == GUARD.0 {
+            continue;
         }
         let kept = &known[path];
         for (module, _, read) in &kept.modules {

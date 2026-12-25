@@ -19,7 +19,7 @@
 use std::ffi::CString;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use wz_capi_pico::config_policy::zext_config_apply_document;
@@ -31,6 +31,8 @@ use wz_capi_pico::{
 };
 use wz_session_core::caps::PICO_LEASE_MS;
 use wz_session_core::limits::SessionLimits;
+
+use super::advertised_pico_numbers::OpenerEnd;
 
 /// zenoh's INIT and OPEN message ids, the low five bits of a transport header.
 const MID_INIT: u8 = 0x01;
@@ -134,24 +136,6 @@ fn admits(lease: usize) -> bool {
     SessionLimits::defaults()
         .select_pico_lease_ms(lease)
         .is_ok()
-}
-
-/// The end of the thread that opens the session, however it ends: what its open answered, or
-/// none for a thread that panicked before, told to the listening side, and then a connection to
-/// the listener of its own, so an accept still waiting for the session's dial returns and reads
-/// that the open ended rather than waiting on a dial that never comes.
-struct OpenerEnd {
-    told: Sender<Option<ZResult>>,
-    port: u16,
-    answer: Option<ZResult>,
-}
-
-impl Drop for OpenerEnd {
-    fn drop(&mut self) {
-        let _ = self.told.send(self.answer);
-        // Refused once the listener is gone, after it read the handshake: nothing waits then.
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
-    }
 }
 
 /// What the session whose config connects to `connect` (`{port}` the listener's port) and is

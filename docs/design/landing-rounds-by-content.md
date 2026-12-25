@@ -97,7 +97,7 @@ names no other item:
   `file-round` is also no function of its declared inputs (it checks the citations of the round's
   prose against the whole tree and the home directory of the account), and its store moves in every
   round, so it is not cached and a key would serve nothing.
-- `test-sets`, `census-shards`, `size-file`, `opcount-file` and `size-view` may take a key but no
+- `test-sets`, `census-shards`, `size-file`, `opcount-file`, `counts-file` and `size-view` may take a key but no
   preparation: the rows of the whole batch decide them.
 
 ## 6. Derived files: committed, written by the landing alone

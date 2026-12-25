@@ -149,8 +149,8 @@ The tests: `a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_rout
 `only_a_router_takes_the_senders_own_write_from_the_faces_it_holds` in
 `crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs`. The first routes a burst of 64
 blocking Puts to 16 client faces over the production stream driver and queue, and asserts that the
-routing thread was asked for no write, that every face was written on its writer's thread, and that
-each face took at most one write for eight Puts.
+routing thread was asked for no write, that every face was written each Put once by its writer, and
+that each face took at most one write for eight Puts.
 
 ### Row 2: the carrier encoded once
 

@@ -15,8 +15,3 @@ mod files;
 // The owner of a session a test opened, which every file of `files/` that opens one holds it in:
 // every build has one, `open_refusals` holding it on either engine.
 mod opened;
-
-// The node that answers a Scout with a Hello of the test's choosing, which the scouting files
-// share. Gated as they are.
-#[cfg(feature = "peer-scouting")]
-mod scout_stand_in;

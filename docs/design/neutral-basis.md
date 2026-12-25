@@ -78,7 +78,7 @@ A basis is a string that starts with its class:
   citation gate (`bash scripts/wz-verify.sh upstream_citation_anchor_gate`) resolves every one at
   the pin: it reads every tracked file, TOML unescaped, so a basis in `deploy/wz-config.toml` or a
   manifest is resolved with no reader of its own. A line form (`<path>:<line>`) is refused here:
-  the citation gate holds that form by a budget that only falls, and its line names something else
+  the citation gate counts that form and no landing may add one, and its line names something else
   once upstream moves.
 - `use: <sentence>`: one sentence, ending in a full stop, saying what general use the protocol
   permits the value serves.

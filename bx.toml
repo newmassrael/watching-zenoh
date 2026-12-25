@@ -1331,7 +1331,7 @@ capabilities = ["multicast-loopback"]
 # the gate the other machines run. A command table states no kernel module, so the run names it:
 # `bx --require module:vsock_loopback --command vsock-loopback`.
 [commands.vsock-loopback]
-run = "cargo test --manifest-path Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path Cargo.toml -p wz-capi-c --no-default-features --features os-host,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock a_put_crosses_a_vsock_link_each_way"
+run = "cargo test --manifest-path Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path Cargo.toml -p wz-capi-c --no-default-features --features os-host,peer,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock a_put_crosses_a_vsock_link_each_way"
 
 [commands.upstream-traces]
 run = "python3 scripts/formal/upstream_traces.py"
@@ -1780,6 +1780,24 @@ inputs = [
 ]
 outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pending/*.json"]
 when = ["deploy/opcount-ratchet/pending/*.json"]
+cache = true
+
+# THE COUNTS A LANDING MAY RAISE (scripts/lib/held_counts.py): what the tree owes is counted by its gates
+# and a landing that raises a count of main's is refused. An item that must raise one carries a row that
+# says how many more and why, and the filing writes deploy/counts/raised.toml whole with the rows of the
+# candidate, so the table holds one landing's and a row main holds is spent. Run only where a candidate
+# carries a row; the last three inputs are its reader of this file and the memory it is held to.
+[actions.counts-file]
+run = "python3 -I scripts/lib/held_counts.py --file-pending"
+inputs = [
+    "deploy/counts/**",
+    "scripts/lib/held_counts.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["deploy/counts/raised.toml", "deploy/counts/pending/*.toml"]
+when = ["deploy/counts/pending/*.toml"]
 cache = true
 
 # UP TO WHEN MAIN'S HOSTED RUNS WERE READ (scripts/lib/hosted_artifacts.py): GitHub keeps what a run
@@ -2239,7 +2257,7 @@ local = "never"
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
-# nothing reads what it writes, so it has no order with them; `opcount-file` and `hosted-read` have none either.
+# nothing reads what it writes, so it has no order with them; `opcount-file`, `counts-file` and `hosted-read` have none either.
 # `census-shards` reads the timings `test-sets` files, so it runs after it.
 #
 # `feature-models` writes the models the machines import, so `regen-codegen` runs after it, and
@@ -2301,7 +2319,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
+                  "opcount-file", "counts-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
                   "test-legs-owed"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"

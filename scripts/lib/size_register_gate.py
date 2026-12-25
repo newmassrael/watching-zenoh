@@ -180,7 +180,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
 
@@ -432,12 +431,6 @@ def disk(root: pathlib.Path) -> Tree:
         place = root / directory
         return sorted(p.name for p in place.iterdir() if p.is_file()) if place.is_dir() else []
     return Tree(read, names)
-
-
-def at_commit(git: Git, rev: str) -> Tree:
-    """The register's files in the commit 'rev' of a clone, read off its objects."""
-    return Tree(lambda path: git.text_at(rev, path),
-                lambda directory: sorted(p.name for p in git.files_at(rev, directory)))
 
 
 def render_reading(reading: dict, rows: list[dict], instances: list[dict] | tuple = ()) -> str:
@@ -1301,19 +1294,13 @@ def check(text: str, root: pathlib.Path, git: Git,
 CHECKED = (REGISTER, STEPS, READINGS, LEDGER, LANDED, PENDING, DOCS)
 
 
-def tree_at(root: pathlib.Path, rev: str, place: pathlib.Path) -> bool:
-    """The files `check` reads of the commit `rev`, written under `place`: those of `CHECKED` and
-    each design and replaced path its register names, read off the commit's objects, so a commit no
-    checkout holds (a merge made only to be judged) is judged as one would be; False where git
-    cannot answer."""
-    git = Git(root)
-    named: set[str] = set()
-    text, _ = compose(at_commit(git, rev))
-    register = parse(text)[0] if text is not None else None
-    if register is not None:
-        named = {s["design"] for s in register.all("step") if isinstance(s.get("design"), str)}
-        named |= {old for d in register.all("document") for old in d.get("replaces", []) if isinstance(old, str)}
-    held = git._run("ls-tree", "--name-only", rev, "--", *(p.as_posix() for p in CHECKED), *sorted(named))
+def laid_at(root: pathlib.Path, rev: str, place: pathlib.Path, paths: list[str]) -> bool:
+    """Each of 'paths' the commit 'rev' holds, with what is under it, written under 'place'; False where git
+    cannot answer. In one call: the register is hundreds of files, and a call of git for each took a check
+    half of its time."""
+    held = Git(root)._run("ls-tree", "--name-only", rev, "--", *paths) if paths else None
+    if held is None:
+        return True
     if held.returncode != 0:
         return False
     present = held.stdout.splitlines()
@@ -1326,6 +1313,22 @@ def tree_at(root: pathlib.Path, rev: str, place: pathlib.Path) -> bool:
     with tarfile.open(fileobj=io.BytesIO(done.stdout)) as archive:
         archive.extractall(place, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     return True
+
+
+def tree_at(root: pathlib.Path, rev: str, place: pathlib.Path) -> bool:
+    """The files `check` reads of the commit `rev`, written under `place`: those of `CHECKED` and
+    each design and replaced path its register names, read off the commit's objects, so a commit no
+    checkout holds (a merge made only to be judged) is judged as one would be; False where git
+    cannot answer."""
+    if not laid_at(root, rev, place, [p.as_posix() for p in CHECKED]):
+        return False
+    text, _ = compose(disk(place))
+    register = parse(text)[0] if text is not None else None
+    if register is None:
+        return True
+    named = {s["design"] for s in register.all("step") if isinstance(s.get("design"), str)}
+    named |= {old for d in register.all("document") for old in d.get("replaces", []) if isinstance(old, str)}
+    return laid_at(root, rev, place, sorted(path for path in named if not (place / path).exists()))
 
 
 def check_at(root: pathlib.Path, rev: str, against: str | None = None) -> list[str] | None:
@@ -1343,10 +1346,9 @@ def check_at(root: pathlib.Path, rev: str, against: str | None = None) -> list[s
                 return None
             return check_tree(place, Git(root, at, histories))[0]
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        mine = pool.submit(judged, rev)
-        theirs = pool.submit(judged, against) if against is not None else None
-        found, before = mine.result(), (theirs.result() if theirs is not None else [])
+    found = judged(rev)
+    # The base is asked only of a finding, as the check of a whole register takes seconds.
+    before = judged(against) if found and against is not None else []
     if found is None or before is None:
         return None
     return [finding for finding in found if finding not in before]
@@ -1363,7 +1365,11 @@ def unfiled(root: pathlib.Path, span: str) -> list[str] | None:
     added = git.added(span, DOCS) if held is not None else None
     if held is None or added is None or git.text_at(head, REGISTER) is None:
         return None
-    text, found = compose(at_commit(git, head))
+    with tempfile.TemporaryDirectory(prefix="wz-size-at-") as tmp:
+        place = pathlib.Path(tmp)
+        if not laid_at(root, head, place, [p.as_posix() for p in (REGISTER, STEPS, READINGS)]):
+            return None
+        text, found = compose(disk(place))
     register, problems = parse(text) if text is not None else (None, [])
     if register is None or found:
         return found + problems
@@ -2316,6 +2322,10 @@ def selftest() -> int:
         expect("the merge of an item that files the step the row names is not refused for it",
                told is not None and not any('step = "S1", change' in f for f in told), told)
         expect("a commit git does not have is not answered", check_at(cand, "0" * 40, row) is None)
+        expect("a merge nothing is found of is answered without its base",
+               before == [] and check_at(cand, row, "0" * 40) == [], before)
+        expect("a finding whose base git does not have is not answered",
+               check_at(cand, merged, "0" * 40) is None)
 
     # The landing's derive of the view, as bx.toml declares it: the integrator runs it on every
     # landing, and in a copy that holds only its declared inputs (as bx runs a kept action) it

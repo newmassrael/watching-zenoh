@@ -69,10 +69,25 @@ mod group_peers;
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread"
+    any(feature = "multi-thread", feature = "single-thread")
 ))]
 #[path = "../support/program_world.rs"]
 mod world;
+
+// A program whose transport carries nothing, for the file that reads what a session leaves with it.
+#[cfg(all(
+    feature = "link-tcp",
+    feature = "peer",
+    feature = "app-transport-lend",
+    feature = "memory-provider",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "single-thread",
+    feature = "model"
+))]
+#[path = "../support/still_program.rs"]
+mod still_program;
 
 // The streams of that world, over the program's transport.
 #[cfg(all(
@@ -80,7 +95,21 @@ mod world;
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread"
+    any(feature = "multi-thread", feature = "single-thread")
 ))]
 #[path = "../support/program_streams.rs"]
 mod streams;
+
+// A publisher of that world whose samples a subscriber hears, for the files that read what a put
+// costs.
+#[cfg(all(
+    feature = "link-tcp",
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    any(feature = "multi-thread", feature = "single-thread")
+))]
+#[path = "../support/heard_publisher.rs"]
+mod heard_publisher;
