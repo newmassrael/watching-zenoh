@@ -10885,6 +10885,39 @@
         "the default of reply-ext-chain and of fragment-first-after-gap moved before this gate and no record tells a reader",
         "the zenoh-c ABI has no door that takes a policy by name, so its family is not held"
       ]
+    },
+    "Round 7792": {
+      "decision_summary": "A short candidate lands beside the derive of a longer one, whose tree is then laid over it, only where that tree takes no landed line away. Files a derive writes whole always do, and each such pair waited. Fourteen derive actions now name those of their files a run writes whole. The ledger store, its segments and the ABI registers only grow and are named in none, so a landing's lines there are still held.",
+      "changes_bullets": [
+        "bx.toml: rewrites on regen-codegen, feature-models, formal-transport-models, abi-file, file-round, test-sets, census-shards, opcount-file, counts-file, hosted-read, size-view, wz-config-write, cargo-locks and xtask-lock"
+      ],
+      "verification_bullets": [
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not run: a landing beside a longer one's derive"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a candidate whose derive holds a landing's line in the store or a register waits as before"
+      ]
+    },
+    "Round 7793": {
+      "decision_summary": "Tell a red leg of tests by the test that failed, not by a gate's word a passing test let through",
+      "changes_bullets": [
+        "the reader of a red leg gave the first line of a mark, and a fixture gate of a passing test prints one straight to the terminal, so Layer C0wv's tests were told by that line and the failed test was not named",
+        "the harness's line over a failed test's output now takes the place of any mark before it but the compiler's error"
+      ],
+      "verification_bullets": [
+        "runci_plan.py --selftest: 128 cases pass; the new case fails with the reader as it was, with the words main's red was told by",
+        "the fixture's line is in the log of a run of the same tests that passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "which test failed in Layer C0wv at the commit that was asked is not known from its last line; the next red of that leg names it"
+      ]
     }
   },
   "inventory_entries": {
