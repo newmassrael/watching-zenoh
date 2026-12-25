@@ -12,17 +12,17 @@ part = "network"
 id = "TP-PUSH-1"
 requirements = ["B-PUSH-1", "B-NET-2", "B-KE-2"]
 configuration = "CF-UC-IUT-DIALS"
-primitives = ["SESSION-OPEN", "SESSION-PUT"]
-with = "A session is established, and the LT has declared a subscriber on a/**."
-when = "The UT puts the payload 0x01 on a/b."
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = 'The UT puts the payload "put" on a/b.'
 then = "The LT reads a Push whose wire expression stands for a/b, in canon form, carrying the payload."
 
 [[purpose]]
 id = "TP-PUSH-2"
 requirements = ["B-NET-4", "B-PUSH-1"]
 configuration = "CF-UC-IUT-DIALS"
-primitives = ["SESSION-OPEN", "PUBLISHER-DECLARE", "PUBLISHER-PUT"]
-with = "A session is established, the LT has declared a subscriber on a/b, and the UT has declared a publisher on a/b with priority 2, block and express."
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "PUBLISHER-PUT"]
+with = "A session is established, the UT has declared a publisher on a/b with priority 2, block and express, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The UT puts through the publisher."
 then = "The Push the LT reads carries its own network QoS extension (id 0x1) whose value is priority 2 with D and E set (0x1a); the Frame's QoS extension, the transport's priority channel, is not what this purpose reads."
 

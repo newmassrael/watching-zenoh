@@ -43,8 +43,8 @@ enum Fault {
     RefusesOptional,
     /// It steps over a mandatory extension it does not know.
     TakesMandatory,
-    /// It makes no subscriber.
-    RefusesSubscriber,
+    /// It makes no entity beside a session.
+    MakesNoEntity,
     /// Its subscriber gets no sample.
     GivesNoSample,
     /// It takes a Frame of a sequence number it had.
@@ -57,6 +57,46 @@ enum Fault {
     MatchesNotNone,
     /// A chunk `**` of its key expressions ends them.
     MatchesAnyEnd,
+    /// It names a key expression whole, which is as good as after a declared one.
+    NamesWhole,
+    /// It names a key expression after one it declared before its last.
+    NamesOneOfSeveral,
+    /// It names a key expression after one it did not declare.
+    NamesUndeclared,
+    /// It names another key expression than the user's.
+    NamesOther,
+    /// It confirms and sends nothing.
+    SendsNothing,
+    /// It sends another payload than the user's.
+    SendsOther,
+    /// Its puts carry no quality of service.
+    StatesNoQos,
+    /// Its puts carry the default priority.
+    StatesOtherQos,
+    /// It sends a message of its own beside a put that carries no quality of service.
+    SharesBatch,
+    /// It sends a message larger than its peer takes in one Frame.
+    IgnoresSize,
+    /// Its Fragments are larger than its peer takes.
+    WidensFragments,
+    /// It ends the Fragments of a message before the last of it.
+    EndsFragmentsEarly,
+    /// It does not hold what its peer declared.
+    LosesDeclared,
+    /// It indicates no query and no reply.
+    GivesNothing,
+    /// It answers under another id than the Request's.
+    AnswersOtherId,
+    /// It answers one reply twice.
+    AnswersTwice,
+    /// It ends a Request before it answers it.
+    EndsFirst,
+    /// It ends a Request twice.
+    EndsTwice,
+    /// It does not end a Request, or a get.
+    NeverEnds,
+    /// It indicates one sample, or one reply, twice.
+    GivesTwice,
     /// The upper tester could not hold what it observed.
     LosesObservations,
     /// The upper tester does not answer.
@@ -69,8 +109,18 @@ struct Implementation {
     fault: Fault,
     /// What it has sent and the lower tester has not taken, each with its instant.
     sent: Vec<(Instant, &'static str, Vec<u8>)>,
+    /// The handle of the last entity it made.
+    handle: u8,
     /// The key expression of its subscriber, whose handle is 2.
     subscribed: String,
+    /// The sequence number of the last Frame or Fragment it sent.
+    numbered: u8,
+    /// The largest batch its peer takes.
+    peer_takes: usize,
+    /// The key expression its peer declared, after its id.
+    declared: Option<(u8, String)>,
+    /// The id of the Request of each query it indicated, after the handle of the query.
+    queries: Vec<(u8, u8)>,
     /// The sequence number of the last Frame or Fragment it took.
     taken: u8,
     /// The bytes of the Fragments of a message that has not ended.
@@ -115,11 +165,130 @@ impl Implementation {
         self.answers(now, "confirm", &record);
     }
 
+    /// Confirms the command `number` with an entity it makes.
+    fn makes(&mut self, now: Instant, number: u8) -> bool {
+        if self.fault == Fault::MakesNoEntity {
+            self.confirms(now, number, 5);
+            return false;
+        }
+        self.handle += 1;
+        self.confirms_made(now, number, self.handle);
+        if self.fault == Fault::LosesObservations {
+            let (at, count) = (text("at_ns"), text("count"));
+            let record: [&[u8]; 5] = [&[0xa2], &at, &[7], &count, &[1]];
+            self.answers(now, "observations_lost", &record);
+        }
+        true
+    }
+
+    fn indicates(&mut self, now: Instant, of: &str, record: &[&[u8]]) {
+        let (at, report, of) = (text("at_ns"), text("report"), text(of));
+        let head: [&[u8]; 6] = [&[0xa2], &at, &[7], &report, &[0xa1], &of];
+        let octets = [&head.concat()[..], &record.concat()].concat();
+        self.answers(now, "indication", &[&octets]);
+    }
+
+    /// Sends `messages` in a Frame, or in Fragments where its peer takes no batch that large.
+    fn frames(&mut self, now: Instant, messages: &[u8]) {
+        let head = 2;
+        if head + messages.len() <= self.peer_takes || self.fault == Fault::IgnoresSize {
+            self.numbered += 1;
+            return self.puts(now, &[&[0x25, self.numbered], messages].concat());
+        }
+        let wider = usize::from(self.fault == Fault::WidensFragments);
+        let mut parts: Vec<&[u8]> = messages.chunks(self.peer_takes - head + wider).collect();
+        if self.fault == Fault::EndsFragmentsEarly {
+            parts.pop();
+        }
+        for (at, part) in parts.iter().enumerate() {
+            self.numbered += 1;
+            let more = if at + 1 < parts.len() { 0x40 } else { 0 };
+            self.puts(now, &[&[0x26 | more, self.numbered], *part].concat());
+        }
+    }
+
+    /// The flags N and M and the wire expression of `key`, which it first declares a part of.
+    fn names(&mut self, now: Instant, key: &str) -> (u8, Vec<u8>) {
+        let of_text = |scope: u8, text: &str| {
+            let length = u8::try_from(text.len()).unwrap();
+            [&[scope, length], text.as_bytes()].concat()
+        };
+        let declares = |id: u8, text: &str| [&[0x1e, 0x20, id][..], &of_text(0, text)].concat();
+        let key = match self.fault {
+            Fault::NamesOther => "a/c",
+            _ => key,
+        };
+        let Some((before, _)) = key.split_once('/') else {
+            return (0x20, of_text(0, key));
+        };
+        let after = &key[before.len()..];
+        if self.fault == Fault::NamesWhole {
+            return (0x20, of_text(0, key));
+        }
+        self.frames(now, &declares(1, before));
+        let scope = match self.fault {
+            Fault::NamesUndeclared => 9,
+            Fault::NamesOneOfSeveral => {
+                self.frames(now, &declares(2, "b"));
+                1
+            }
+            _ => 1,
+        };
+        (0x60, of_text(scope, after))
+    }
+
+    /// Sends a Push of `payload` on `key`, with the extensions `extensions`.
+    fn pushes(&mut self, now: Instant, key: &str, extensions: &[u8], payload: &[u8]) {
+        if self.fault == Fault::SendsNothing {
+            return;
+        }
+        let (flags, key) = self.names(now, key);
+        let extended = if extensions.is_empty() { 0 } else { 0x80 };
+        let mut payload = payload.to_vec();
+        if self.fault == Fault::SendsOther {
+            payload[0] ^= 1;
+        }
+        let length = u8::try_from(payload.len() & 0x7f).unwrap();
+        let length = match u8::try_from(payload.len() >> 7).unwrap() {
+            0 => vec![length],
+            high => vec![length | 0x80, high],
+        };
+        let mut message = [
+            &[0x1d | flags | extended],
+            &key[..],
+            extensions,
+            &[0x01],
+            &length,
+            &payload,
+        ]
+        .concat();
+        if self.fault == Fault::SharesBatch {
+            let final_interest = [0x19, 1];
+            message.extend(final_interest);
+        }
+        self.frames(now, &message);
+    }
+
+    fn answers_request(&mut self, now: Instant, request: u8, key: &str, payload: &[u8]) {
+        let (flags, key) = self.names(now, key);
+        let request = match self.fault {
+            Fault::AnswersOtherId => request + 2,
+            _ => request,
+        };
+        let length = u8::try_from(payload.len()).unwrap();
+        let head = [0x1b | flags, request];
+        let message = [&head[..], &key, &[0x04, 0x01, length], payload].concat();
+        self.frames(now, &message);
+        if self.fault == Fault::AnswersTwice {
+            self.frames(now, &message);
+        }
+    }
+
     /// Indicates the sample of the Push `message` where the subscriber's key expression matches.
     fn takes_push(&mut self, message: &[u8], now: Instant) {
-        const PUSH_OF_A_NAME: u8 = 0x3d;
+        const NAMED: u8 = 0x20;
         const PUT: u8 = 0x01;
-        assert_eq!(message[..2], [PUSH_OF_A_NAME, 0]);
+        assert!(message[0] & NAMED != 0);
         let (key, body) = message[3..].split_at(usize::from(message[2]));
         assert_eq!(body[0], PUT);
         let (length, payload) = match body[1] {
@@ -130,6 +299,12 @@ impl Implementation {
             ),
         };
         let key = std::str::from_utf8(key).unwrap();
+        let before = match (&self.declared, message[1]) {
+            (_, 0) => String::new(),
+            (Some((id, before)), scope) if *id == scope => before.clone(),
+            _ => return,
+        };
+        let key = &(before + key);
         let payload = match self.fault {
             Fault::CutsFragments => payload,
             _ => &payload[..length],
@@ -142,13 +317,10 @@ impl Implementation {
             [0, few @ 0..24] => &[0x40 | few],
             [high, low] => &[0x59, high, low],
         };
-        let (at, report) = (text("at_ns"), text("report"));
         let (keyexpr, of) = (text("keyexpr"), text("payload"));
         let (subscriber, kind) = (text("subscriber"), text("sample_kind"));
-        let (sample, key) = (text("SAMPLE"), text(key));
-        let sample: [&[u8]; 9] = [
-            &[0xa1],
-            &sample,
+        let key = text(key);
+        let sample: [&[u8]; 10] = [
             &[0xa4],
             &keyexpr,
             &key,
@@ -156,9 +328,14 @@ impl Implementation {
             count,
             payload,
             &subscriber,
+            &[2],
+            &kind,
+            &[0],
         ];
-        let sample = [&sample.concat(), &[2][..], &kind, &[0]].concat();
-        self.answers(now, "indication", &[&[0xa2], &at, &[7], &report, &sample]);
+        self.indicates(now, "SAMPLE", &sample);
+        if self.fault == Fault::GivesTwice {
+            self.indicates(now, "SAMPLE", &sample);
+        }
     }
 
     fn matches(&self, key: &str) -> bool {
@@ -209,20 +386,132 @@ impl Implementation {
                 self.puts(now, &[&[0x41, version, info], &ZID[..], &sizes].concat());
             }
         } else if holds("SUBSCRIBER_DECLARE") {
-            if self.fault == Fault::RefusesSubscriber {
-                return self.confirms(now, number, 5);
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            if self.makes(now, number) && self.fault != Fault::SendsNothing {
+                let (flags, key) = self.names(now, &keyexpr);
+                self.frames(now, &[&[0x1e, 0x02 | flags, 1], &key[..]].concat());
             }
-            let keyexpr = after("keyexpr").unwrap();
-            let keyexpr = &keyexpr[1..][..usize::from(keyexpr[0] & 0x1f)];
-            self.subscribed = String::from_utf8(keyexpr.to_vec()).unwrap();
-            self.confirms_made(now, number, 2);
-            if self.fault == Fault::LosesObservations {
-                let (at, count) = (text("at_ns"), text("count"));
-                let record: [&[u8]; 5] = [&[0xa2], &at, &[7], &count, &[1]];
-                self.answers(now, "observations_lost", &record);
+            self.subscribed = keyexpr;
+        } else if holds("QUERYABLE_DECLARE") {
+            self.makes(now, number);
+        } else if holds("PUBLISHER_DECLARE") {
+            if self.makes(now, number) {
+                // Its Interest, current and future, in the subscribers on the key expression.
+                self.frames(now, &[0x79, 1, 0x32, 0, 3, b'a', b'/', b'b']);
+            }
+        } else if holds("SESSION_PUT") {
+            self.confirms(now, number, 0);
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            let payload = after("payload").map(read_octets).unwrap();
+            self.pushes(now, &keyexpr, &[], &payload);
+        } else if holds("PUBLISHER_PUT") {
+            self.confirms(now, number, 0);
+            let payload = after("payload").map(read_octets).unwrap();
+            let qos: &[u8] = match self.fault {
+                Fault::StatesNoQos | Fault::SharesBatch => &[],
+                Fault::StatesOtherQos => &[0x21, 0x1d],
+                _ => &[0x21, 0x1a],
+            };
+            self.pushes(now, "a/b", qos, &payload);
+        } else if holds("QUERY_REPLY") {
+            self.confirms(now, number, 0);
+            let request = self.request_of(after("query").unwrap()[0]);
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            let payload = after("payload").map(read_octets).unwrap();
+            if self.fault == Fault::EndsFirst {
+                self.frames(now, &[0x1a, request]);
+            }
+            if self.fault != Fault::SendsNothing {
+                self.answers_request(now, request, &keyexpr, &payload);
+            }
+        } else if holds("QUERY_END") {
+            self.confirms(now, number, 0);
+            let request = self.request_of(after("query").unwrap()[0]);
+            let ends = match (self.fault, request) {
+                (Fault::NeverEnds | Fault::EndsFirst, 5) => 0,
+                (Fault::EndsTwice, 5) => 2,
+                _ => 1,
+            };
+            for _ in 0..ends {
+                self.frames(now, &[0x1a, request]);
+            }
+        } else if holds("GET") {
+            let selector = after("selector").map(read_text).unwrap();
+            if self.makes(now, number) && self.fault != Fault::SendsNothing {
+                let (flags, key) = self.names(now, &selector);
+                // An id of two bytes: 300.
+                let head = [0x1c | flags, 0xac, 0x02];
+                self.frames(now, &[&head[..], &key, &[0x03]].concat());
             }
         } else if holds("reset") {
             self.confirms(now, number, 0);
+        }
+    }
+
+    fn request_of(&self, query: u8) -> u8 {
+        let of = self.queries.iter().find(|(handle, _)| *handle == query);
+        of.expect("a query it indicated").1
+    }
+
+    /// Takes one network message, which ends what holds it.
+    fn takes(&mut self, message: &[u8], now: Instant) {
+        const DECLARE: u8 = 0x1e;
+        const REQUEST: u8 = 0x1c;
+        const RESPONSE: u8 = 0x1b;
+        const RESPONSE_FINAL: u8 = 0x1a;
+        // The key of a Request or a Response, whose ids are of one byte and of two.
+        let key = |at: usize| {
+            let (length, rest) = (usize::from(message[at + 1]), &message[at + 2..]);
+            let key = String::from_utf8(rest[..length].to_vec()).unwrap();
+            (key, &rest[length..])
+        };
+        match message[0] & 0x1f {
+            DECLARE if message[1] & 0x1f == 0 && self.fault != Fault::LosesDeclared => {
+                self.declared = Some((message[2], key(3).0));
+            }
+            DECLARE => {}
+            REQUEST if self.fault == Fault::GivesNothing => {}
+            REQUEST => {
+                self.handle += 1;
+                self.queries.push((self.handle, message[1]));
+                let (query, selector) = (text("query"), text("selector"));
+                let (queryable, key) = (text("queryable"), text(&key(2).0));
+                let handle = [self.handle];
+                let record: [&[u8]; 7] =
+                    [&[0xa3], &query, &handle, &selector, &key, &queryable, &[2]];
+                self.indicates(now, "QUERY", &record);
+            }
+            RESPONSE if self.fault == Fault::GivesNothing => {}
+            RESPONSE => {
+                assert_eq!(message[1..3], [0xac, 0x02], "the id of its Request");
+                let (key, body) = key(3);
+                assert_eq!(body[..2], [0x04, 0x01]);
+                let (get, keyexpr) = (text("get"), text("keyexpr"));
+                let (of, is_error) = (text("payload"), text("is_error"));
+                let (key, count) = (text(&key), [0x40 | body[2]]);
+                let record: [&[u8]; 10] = [
+                    &[0xa4],
+                    &get,
+                    &[2],
+                    &keyexpr,
+                    &key,
+                    &of,
+                    &count,
+                    &body[3..],
+                    &is_error,
+                    &[0xf4],
+                ];
+                self.indicates(now, "REPLY", &record);
+                if self.fault == Fault::GivesTwice {
+                    self.indicates(now, "REPLY", &record);
+                }
+            }
+            RESPONSE_FINAL if self.fault == Fault::NeverEnds => {}
+            RESPONSE_FINAL => {
+                assert_eq!(message[1..], [0xac, 0x02], "the id of its Request");
+                self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[2]]);
+            }
+            _ => self.takes_push(message, now),
         }
     }
 
@@ -235,13 +524,16 @@ impl Implementation {
         const MORE: u8 = 0x40;
         match message[0] & 0x1f {
             CLOSE => return self.confirms(now, 1, 5),
-            _ if message[0] & 0x3f == OPEN_ACK => return self.confirms_made(now, 1, 1),
+            _ if message[0] & 0x3f == OPEN_ACK => {
+                self.handle = 1;
+                return self.confirms_made(now, 1, 1);
+            }
             FRAME | FRAGMENT if message[1] == self.taken && self.fault != Fault::TakesRepeated => {
                 return;
             }
             FRAME => {
                 self.taken = message[1];
-                return self.takes_push(&message[2..], now);
+                return self.takes(&message[2..], now);
             }
             FRAGMENT => {
                 self.taken = message[1];
@@ -252,7 +544,7 @@ impl Implementation {
                 if ends {
                     let whole = std::mem::take(&mut self.fragments);
                     if self.fault != Fault::DropsFragments {
-                        self.takes_push(&whole, now);
+                        self.takes(&whole, now);
                     }
                 }
                 return;
@@ -263,6 +555,7 @@ impl Implementation {
         let zid = 3 + usize::from(message[2] >> 4) + 1;
         let resolution = message[zid];
         let cookie = zid + 4;
+        self.peer_takes = usize::from(u16::from_le_bytes([message[zid + 1], message[zid + 2]]));
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
         let extension = message.get(cookie + COOKIE);
         let wider = resolution & 0x03 > SIZES[0] & 0x03 || resolution >> 2 > SIZES[0] >> 2;
@@ -286,6 +579,25 @@ impl Implementation {
         };
         self.puts(now, &[open, &[COOKIE as u8], &cookie].concat());
     }
+}
+
+/// The text of fewer than 24 bytes that begins `octets`, in CBOR.
+fn read_text(octets: &[u8]) -> String {
+    let text = octets[1..][..usize::from(octets[0] & 0x1f)].to_vec();
+    String::from_utf8(text).unwrap()
+}
+
+/// The byte string that begins `octets`, in CBOR.
+fn read_octets(octets: &[u8]) -> Vec<u8> {
+    let (length, rest) = match octets[0] & 0x1f {
+        few @ 0..=23 => (usize::from(few), &octets[1..]),
+        25 => {
+            let length = u16::from_be_bytes([octets[1], octets[2]]);
+            (usize::from(length), &octets[3..])
+        }
+        other => panic!("{other} begins no length these commands have"),
+    };
+    rest[..length].to_vec()
 }
 
 /// A text of fewer than 24 bytes in CBOR.
@@ -338,11 +650,20 @@ fn prepared(id: &str) -> Prepared {
 
 /// The run of the test case of `id`, and what crossed in it.
 fn recorded(id: &str, fault: Fault) -> (TestCaseResult, Record) {
-    let case = executable(&prepared(id)).unwrap();
+    recorded_of(&prepared(id), fault)
+}
+
+fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
+    let case = executable(prepared).unwrap();
     let implementation = Implementation {
         fault,
         sent: Vec::new(),
+        handle: 0,
         subscribed: String::new(),
+        numbered: 0,
+        peer_takes: 0,
+        declared: None,
+        queries: Vec::new(),
         taken: 0,
         fragments: Vec::new(),
     };
@@ -426,12 +747,25 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
         ],
     ),
     (
+        "TP-BATCH-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::IgnoresSize, Verdict::Fail),
+            (Fault::WidensFragments, Verdict::Fail),
+            (Fault::EndsFragmentsEarly, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
         "TP-SN-1",
         &[
             (Fault::None, Verdict::Pass),
             (Fault::TakesRepeated, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::RefusesSubscriber, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
@@ -444,7 +778,105 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::CutsFragments, Verdict::Fail),
             (Fault::DropsFragments, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::RefusesSubscriber, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-PUSH-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::NamesOther, Verdict::Fail),
+            (Fault::NamesUndeclared, Verdict::Fail),
+            (Fault::SendsOther, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::GivesNoSample, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-PUSH-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::StatesNoQos, Verdict::Fail),
+            (Fault::StatesOtherQos, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::SharesBatch, Verdict::Inconclusive),
+            (Fault::GivesNoSample, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-DECL-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::NamesOther, Verdict::Fail),
+            (Fault::NamesUndeclared, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-DECL-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::LosesDeclared, Verdict::Fail),
+            (Fault::GivesTwice, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-REQ-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::GivesNothing, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::AnswersOtherId, Verdict::Fail),
+            (Fault::AnswersTwice, Verdict::Fail),
+            (Fault::EndsFirst, Verdict::Fail),
+            (Fault::EndsTwice, Verdict::Fail),
+            (Fault::NeverEnds, Verdict::Fail),
+            (Fault::NamesOther, Verdict::Fail),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-REQ-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::NamesOther, Verdict::Fail),
+            (Fault::NamesUndeclared, Verdict::Fail),
+            (Fault::GivesNothing, Verdict::Fail),
+            (Fault::GivesTwice, Verdict::Fail),
+            (Fault::NeverEnds, Verdict::Fail),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
@@ -457,7 +889,7 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::MatchesNotNone, Verdict::Fail),
             (Fault::MatchesAnyEnd, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::RefusesSubscriber, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
@@ -500,6 +932,24 @@ fn a_run_asks_the_upper_tester_to_reset_before_it_ends() {
             });
         let last = sent.next_back().expect("a message sent");
         assert!(last.contains("reset"), "{id}: {last}");
+    }
+}
+
+#[test]
+fn an_id_of_a_request_past_the_agreed_resolution_fails() {
+    let mut pics = pics("pico");
+    let mut verdict = |bits: &str| {
+        pics.insert(
+            "T-RID-RES".to_string(),
+            wz_conformance_suite::PicsAnswer::Value(bits.to_string()),
+        );
+        let prepared = prepare("TP-REQ-2", &pics, &environment()).unwrap();
+        recorded_of(&prepared, Fault::None).0
+    };
+    // The made implementation's id is 300.
+    for (bits, expected) in [("8", Verdict::Fail), ("16", Verdict::Pass)] {
+        let result = verdict(bits);
+        assert_eq!(result.verdict, expected, "{bits}: {:#?}", result.log);
     }
 }
 
