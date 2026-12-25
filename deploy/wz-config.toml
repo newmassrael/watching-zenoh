@@ -42,7 +42,8 @@
 # capability is exported (core is the model under both ABIs and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
-# capability off. A build of the pico ABI that names nothing
+# capability off. `off_features` is a table of ABIs, each with the features of its crate, none of
+# them a capability, that a build without the capability turns on. A build of the pico ABI that names nothing
 # is zenoh-pico's own default build, and one of the zenoh-c ABI zenoh-c's: a capability is on
 # there exactly where `upstream_on` names that
 # original, so no extension of wz's is on until a build or a document turns it on (owner,
@@ -1854,14 +1855,17 @@ help = "The locality fields of pico's queryable, get and querier options, as its
 # The struct sizes differ between the arms, so a program compiled against one header arm must be
 # linked to a build of the same arm. The model has no thread choice of its own (a wz session drives
 # itself either way); the core feature exists because every capability is one of the core's.
+# Left out, the pico library is built for one thread (its crate's `single-thread`): zenoh-pico's own
+# single-threaded build takes no lock, and this arm's program calls from one thread at a time.
 [[capability]]
 id = "multi-thread"
 kconfig = "WZ_CAP_MULTI_THREAD"
 os_needs = []
 upstream_on = ["zenoh-pico"]
 abis = ["core", "pico"]
+off_features = { pico = ["single-thread"] }
 implies = []
-help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one."
+help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one, whose library takes one call at a time."
 
 # A step of a session the program runs on its own cycle (zext_session_step and its report),
 # opened without its read task; the read task steps the session without it. Off in a build that

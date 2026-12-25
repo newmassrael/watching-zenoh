@@ -54,8 +54,11 @@ thread 5 instructions a put, 46 a declaration and 32 bytes of the second session
 **OT-2, the counts.** The counts of a session's memory are kept with a load and a store, and a hand-in lets go of none
 of them.
 
-**OT-3, the switch.** `WZ_CAP_MULTI_THREAD` off turns `single-thread` on in the package. Until then the package keeps
-the host's locks: switched on over counts a hand-in lets go of, the library would have promised what it did not keep.
+**OT-3, the switch.** `WZ_CAP_MULTI_THREAD` off turns `single-thread` on (`off_features` of `deploy/wz-config.toml`), so
+the package's single-threaded libraries are the build this note measures. The declaration states it once, and what
+builds from a configuration reads it there. The cost gate's pico cases each name their arm, as no configuration makes a
+build of neither. None of those libraries holds a door that starts a thread of its own, which a build of one thread
+refuses: `std`, the tasks of paths and the scouting beside a session are in no pico library.
 
 ## 4. What holds it
 

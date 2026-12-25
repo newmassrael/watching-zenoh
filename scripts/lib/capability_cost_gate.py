@@ -1197,7 +1197,7 @@ CASES: tuple[Case, ...] = (
     # +2,828 capic-client-small, +13,988 capic-scout. Chosen: the boundaries are the structure that
     # keeps a library's code from growing with the number of places that drive it, and each case's
     # budget moves by its own change and keeps its headroom.
-    Case("pico-client","wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp", 2_024_404,
+    Case("pico-client","wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,single-thread", 2_024_404,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 2,007,557 hosted, +9,344 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1232,7 +1232,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +2,364 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-client-small", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp", 1_657_964,
+    Case("pico-client-small", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,single-thread", 1_657_964,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,644,062 hosted, +8,004 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1268,7 +1268,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +1,360 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-client-udp", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-udp,link-tcp", 2_088_660,
+    Case("pico-client-udp", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-udp,link-tcp,single-thread", 2_088_660,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 2,075,981 hosted, +7,732 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1798,7 +1798,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: -28,336 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer,scout", 3_218_864,
+    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer,scout,single-thread", 3_218_864,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 3,241,530 hosted, +2,124 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -5353,7 +5353,11 @@ def cmd_selftest() -> int:
     stated_base = wz_config.load_decl()["base"]["pico"]
     expect("a case over the pico base is built with the features the declaration gives it",
            feature_list(Case("t", "p", "l", PICO_BASE + ",link-tcp", 1)) == ",".join((*stated_base, "link-tcp"))
-           and feature_list(by_id["pico-client"]) == ",".join((*stated_base, "link-tcp")))
+           and feature_list(by_id["pico-client"]) == ",".join((*stated_base, "link-tcp", "single-thread")))
+    # A build that names no arm is one no configuration makes (`off_features` of `multi-thread`).
+    expect("every pico case of its own features names one threading arm",
+           all(len({"single-thread", "multi-thread"} & set((feature_list(c) or "").split(","))) == 1
+               for c in CASES if c.package == "wz-capi-pico" and c.features is not None))
     if wz_config.kconfiglib_module() is not None:
         like = pico_windows_package.library_features(
             pico_windows_package.resolve_profile(
