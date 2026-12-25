@@ -408,8 +408,10 @@ same seconds, so that what the session does by the clock (its keep-alives, its l
 runs whose difference is the cell; an operation that starts a slot or more late stretches its run and breaks
 that. `opprofile` reports such a run and keeps its figure, `opcount` runs it again and takes no late run
 (NOT-MEASURED after `PICO_CMP_OPPROF_TRIES`). The windows, the get's relay and the declarations are judged by
-events already. What is left to the clock is the time before each run's instant, which a busy machine lengthens
-and the session's clock work fills; that is what the tolerance below leaves room for.
+events already, and so is how far the session's own read task came: an open is closed once that task waits, and
+the declarations `declare-recv` is told reach it in one write while it does (`pico-compare.sh`, THE READER AT
+REST). What is left to the clock is the time before each run's instant, which a busy machine lengthens and the
+session's clock work fills; that is what the tolerance below leaves room for.
 
 With `PICO_CMP_TRANSPORT=multicast` the pair joins a group, and the operations are the put, the get and
 `declare-recv`: what a member pays for one query it answers and for one declaration it is told with its
@@ -530,7 +532,8 @@ thirds of the tolerance: one arm's 200-get run had waited 300 times and the othe
 instructions of an operation outside the wait, which `scripts/lib/opcount_waits.py` reads from the same callgrind
 files (`waits.tsv`), and what is taken out is kept beside it: `none/wait`, the instructions of one wait, is a cell like
 the others, and each row's `waits`, how many an operation made, is read and judged by nothing. The functions the
-figure is made of, by their own instructions, are left beside it (`functions.tsv`), and what is judged after a landing
+figure is made of, by their own instructions, are left beside it (`functions.tsv`), an open is cut in its call, its close and what the read
+task did beside them (`parts.tsv`), and what is judged after a landing
 prints the largest moves of a cell that rose. Read again so, the
 files of that pair and of a third run of the same source on another machine are
 

@@ -8,9 +8,9 @@
 //! `xtask` regenerates `out/**`. Built with `forge` it generates the codecs in its own process;
 //! built without, it hands the set to `codec-gen` (`src/bin/codec_gen.rs`), which is `forge`
 //! alone. SCE's library is most of what the xtask takes to compile and moves only with the SCE
-//! pin, while the lists of `main.rs` move with every document, so `scripts/regen-codegen.sh`
-//! keeps `codec-gen` built per pin (`scripts/build-codec-gen.sh`) and compiles the xtask without
-//! the library.
+//! pin, while the lists of `main.rs` move with every document, so each program is built and kept
+//! for what it is compiled from (`scripts/build-xtask.sh`), the xtask without the library, and
+//! `scripts/regen-codegen.sh` runs the two.
 
 pub mod codec_set;
 #[cfg(feature = "forge")]

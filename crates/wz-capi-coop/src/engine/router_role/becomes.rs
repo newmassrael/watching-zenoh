@@ -209,6 +209,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             router.go_on_from(handed.id, &handed.held);
             true
         });
+        for (_, handed) in taken.iter().filter(|(_, handed)| handed.held.waits) {
+            router.wait_for_gateways(handed.id);
+        }
         for (face, handed) in taken.iter() {
             RouterInbound::adopt(router, handed.id, &handed.said);
             face.routed().store(true, Ordering::Relaxed);

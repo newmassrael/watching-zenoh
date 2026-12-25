@@ -129,6 +129,7 @@ ARM_READS = {
         "scripts/lib/oracle_store.py",
         "scripts/lib/row_table.py",
         "scripts/lib/sce-codegen-oracle.sh",
+        "scripts/lib/sce-codegen-store.sh",
         "scripts/lib/upstream_release_distance.py",
         "scripts/lib/vendored-oracle.sh",
         "scripts/lib/wz-builds.sh",

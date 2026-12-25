@@ -342,11 +342,29 @@ peers declared, and is made outside the session's lock, between two holds of it:
    is read. What the program declares from here is owed.
 4. No lock of the session's held: a router no other thread knows takes the faces, each with what its
    peer holds of the session, and goes on from the numbers the session gave out (its declarations',
-   its interests', its queries', its gossip lists').
+   its interests', its queries', its gossip lists'). A gateway the session told nothing yet, as an
+   older one has not handled the list that names it, is told nothing by the router until it has
+   (`docs/design/gossip-fixed-rows.md` 4.8).
 5. Second hold, the critical section of this section: the gets the session has out go to the router,
    and its cell is set. Before it every send is the session's whole, and after it the router's whole.
 6. The session's entities are hosted: one its peers hold is not told again, one declared since the
    first hold is told once, and one that went since is undeclared.
+
+**What is handed over is what the peer was sent**, and nothing the session only counts as told: a
+client is told a subscriber where an Interest of its asks for it, so one that none asks for is no
+row of what it holds, and one that answers an aggregated Interest is that Interest's own
+declaration. An id withdrawn that the peer never heard of ends its session where the peer reads it
+so (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`).
+
+**Each row goes where the router gives such a declaration its id.** For a client that is the store
+of what it asked for and was told (`future_interest`), and for any other peer the ids of its face
+(`declaration_ids`). Kept in a second place beside the store, the session's id 1 and the store's
+own first id were two declarations of one number, and the end of the one took the other with it.
+
+**The name of a key goes on.** A key expression the session declared stays declared to the peer that
+was told it, and the peer names the key by that id for as long as its link stands, so the router
+resolves it on that face as it does the peer's own (`Face::key_spaces`). One whose end the session
+owed the peer is withdrawn as the face is settled.
 
 The paths of data pay no atom and no lock. A put reads the router's cell where it read it before, and
 a read turn the count of the faces held unread, which a router's session had; a put that names a key
@@ -360,8 +378,7 @@ policy, one that joined a group, and one whose entities name the links they are 
 such a peer reaches that peer alone, as before.
 
 **What is not passed on.** The nodes the session heard of by its peers' gossip: the router hears them
-as the peers tell their lists again. A key expression the session declared stays declared to the peer
-that was told it, under an id no message names from here.
+as the peers tell their lists again.
 
 **The router is made at the open** (4b, part 1): a session that listens and states what node it
 becomes makes it once its ports are bound (`Session::ports_bound`), with no face, and nothing speaks

@@ -5040,9 +5040,8 @@ mod build_default_tests {
             );
         }
         assert_eq!(opened, build, "every other policy is the build's");
-        if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Unchecked) && !HandshakeCookie::STATED
-        {
-            assert_eq!(opened.handshake_cookie(), HandshakeCookie::Unchecked);
+        if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Drawn) && !HandshakeCookie::STATED {
+            assert_eq!(opened.handshake_cookie(), HandshakeCookie::Drawn);
         }
         if TxExpiryKeepsSession::DOMAIN.contains(TxExpiryKeepsSession::On)
             && !TxExpiryKeepsSession::STATED

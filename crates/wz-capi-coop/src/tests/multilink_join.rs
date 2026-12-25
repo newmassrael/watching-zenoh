@@ -1369,6 +1369,266 @@ fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
     });
 }
 
+/// A KeepAlive a joined link owes is written under the place of the face it joined, whose kernel the
+/// two links share, and beside no other hold of it: while another thread holds that place, as a
+/// send on the face does, nothing leaves on the joined link past its KeepAlives' dues, and the
+/// KeepAlive leaves once the place is let go of. The CONTROL is a KeepAlive on the joined link with
+/// the place free. Turned red by a read that writes a joined link under its own row's place
+/// (`DirectSink::sends`): its KeepAlive drains the face's batches beside the holder.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+#[test]
+fn a_joined_links_keep_alive_waits_for_the_place_of_its_face() {
+    /// Of both ends, whose KeepAlives are due at least once in half of it.
+    const LEASE_MS: u64 = 4_000;
+    /// How far the clock moves at each turn.
+    const STEP_MS: u64 = 20;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let leasing = || {
+            holding(2).with(|config| CoopConfig {
+                lease_ms: LEASE_MS,
+                ..config
+            })
+        };
+        let (listener, client, endpoint) = linked(&sim, leasing(), leasing());
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        sim.tap_streams_at(newest_link(&sim, &endpoint));
+        let sent = || sim.tapped().from.len();
+        sim.turns_with_time(STEP_MS, "CONTROL: the joined link's KeepAlive", || {
+            sent() > 0
+        });
+        let face = client
+            .joined_face_at()
+            .expect("CONTROL: the client's face holds a joined link");
+        let engine: &IpEngine = &client;
+        std::thread::scope(|scope| {
+            let (held, holds) = std::sync::mpsc::channel();
+            let (go, waits) = std::sync::mpsc::channel::<()>();
+            let holder = scope.spawn(move || {
+                engine.holding_the_send_place_of(face, || {
+                    let _ = held.send(());
+                    let _ = waits.recv();
+                })
+            });
+            holds.recv().expect("the holder holds the face's place");
+            let before = sent();
+            for _ in 0..(LEASE_MS / 2 / STEP_MS) {
+                sim.turn();
+                sim.advance_ms(STEP_MS);
+            }
+            assert_eq!(
+                sent(),
+                before,
+                "seed {seed:#x}: the joined link is written beside a hold of its face's place"
+            );
+            drop(go);
+            assert!(holder.join().expect("the holder").is_some());
+            sim.turns_with_time(STEP_MS, "the KeepAlive owed meanwhile", || sent() > before);
+        });
+        hold(&listener, &client, (1, 1));
+    });
+}
+
+/// Put `text` on "lab/rig" for the peers of `engine` from a thread of its own, which ends with it.
+#[cfg(wz_joins_apart)]
+fn put_beside(engine: &IpEngine, text: &'static [u8]) {
+    std::thread::scope(|scope| {
+        let put = scope.spawn(move || {
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            engine
+                .publish_on_wire_all("lab/rig", &WireKey::literal(), text, &remote)
+                .is_ok()
+        });
+        assert!(put.join().expect("the put's thread"), "the put is taken");
+    });
+}
+
+/// The KeepAlive a program asks for is written on each link of a face of two under that face's
+/// place: a put of another thread takes the face's batches under it, so one written on the joined
+/// link under its own row's place would take them under no lock the two share, which a debug build
+/// stops at (the lockset check). The CONTROL is the put heard before it. Turned red by a leg that
+/// holds each row's own place (`Session::write_leg`).
+#[cfg(wz_joins_apart)]
+#[test]
+fn an_asked_keep_alive_on_a_joined_link_is_written_under_the_faces_place() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        put_beside(&client, b"ahead");
+        sim.turns_until("CONTROL: the put before the KeepAlive", || {
+            heard.lock().unwrap().iter().any(|(_, got)| got == b"ahead")
+        });
+        sim.turns_to_rest();
+        sim.tap_streams_at(newest_link(&sim, &endpoint));
+        client.send_keep_alive().expect("the session is open");
+        assert!(
+            !sim.tapped().from.is_empty(),
+            "seed {seed:#x}: the joined link carries no KeepAlive"
+        );
+        hold(&listener, &client, (1, 1));
+    });
+}
+
+/// The program's batch window steps the batches of a face of two links under that face's place
+/// alone: a put of another thread on the face takes them under it, so a window stepped after under
+/// the joined row's place would take them under no lock the two share, which a debug build stops
+/// at (the lockset check). The CONTROL is the put heard before the window. The put made inside the
+/// window is heard once the window stops. Turned red by a step that holds each row's own place
+/// (`Session::step_face_windows`).
+#[cfg(wz_joins_apart)]
+#[test]
+fn a_window_over_a_face_of_two_links_steps_under_the_faces_place() {
+    use wz_capi_port::BatchStep;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        let hears = |text: &[u8]| heard.lock().unwrap().iter().any(|(_, got)| got == text);
+        put_beside(&client, b"ahead");
+        sim.turns_until("CONTROL: the put before the window", || hears(b"ahead"));
+        client.batch_all(BatchStep::Start);
+        put_beside(&client, b"inside");
+        client.batch_all(BatchStep::Flush);
+        client.batch_all(BatchStep::Stop);
+        sim.turns_until("the put made inside the window", || hears(b"inside"));
+        hold(&listener, &client, (1, 1));
+    });
+}
+
+/// A session's close writes the end of a link that joined a face under that face's send place, the
+/// one a put on the face holds as it writes on the link: here a put another thread made on a face
+/// that goes on over its joined link, its own link lost. The CONTROL is that put, heard. Turned red
+/// by a close that holds the joined row's own place alone (`PeerSite::face_site`): the link's
+/// conduits are then taken by a second thread under no lock the put held, which the lockset check
+/// fails.
+#[cfg(all(wz_joins_apart, debug_assertions))]
+#[test]
+fn a_close_ends_a_joined_link_under_the_place_its_faces_sends_hold() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _) = lose_the_first_of_two(&sim);
+        let heard = hear(&listener, "lab/**");
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"over-the-joined");
+        let engine: &IpEngine = &client;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                engine
+                    .publish_on_wire_all("lab/rig", &WireKey::literal(), b"beside", &remote)
+                    .expect("the face takes the put");
+            });
+        });
+        sim.turns_until("CONTROL: the other thread's put to be heard", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, got)| got == b"beside")
+        });
+        wz_capi_port::SessionDrive::close(engine);
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+    });
+}
+
+/// How many Close messages, each a batch of its own on its stream, `bytes` holds.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+fn closes_in(mut bytes: &[u8]) -> usize {
+    let mut closes = 0;
+    while let [low, high, rest @ ..] = bytes {
+        let (batch, after) = rest.split_at(usize::from(u16::from_le_bytes([*low, *high])));
+        closes += usize::from(matches!(batch, [head, _] if head & 0x1f == 0x03));
+        bytes = after;
+    }
+    closes
+}
+
+/// A session closed while another thread holds the send place of a face a second link joined tells
+/// neither link its end until the place is let go of, and then tells each once: the face's own by
+/// the place's holder as it lets go, the joined one by the look that loses it, which waits for the
+/// place. The CONTROL is the count before the close, none. Turned red by a joined link's Close
+/// written while the place is held (`SiteWire::close`), and by one never written, its link gone
+/// with no Close (`PeerSite::leave_close`).
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+#[test]
+fn a_close_beside_a_held_face_place_tells_a_joined_link_once_it_is_let_go_of() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a stream endpoint");
+        sim.tap_streams_at(at);
+        let face = client
+            .joined_face_at()
+            .expect("CONTROL: the client's face holds a joined link");
+        assert_eq!(closes_in(&sim.tapped().towards), 0, "CONTROL");
+        let engine: &IpEngine = &client;
+        let told_held = Arc::new(Mutex::new(None));
+        std::thread::scope(|scope| {
+            let (held, holds) = std::sync::mpsc::channel();
+            let (go, gone) = std::sync::mpsc::channel::<()>();
+            let holder = scope.spawn(move || {
+                engine.holding_the_send_place_of(face, || {
+                    let _ = held.send(());
+                    gone.recv().is_ok()
+                })
+            });
+            holds.recv().expect("the place is held");
+            let into = told_held.clone();
+            client.takes.close_window.set(Box::new(move |_| {
+                *into.lock().unwrap() = Some(closes_in(&super::sim::tapped_beside().towards));
+                let _ = go.send(());
+            }));
+            wz_capi_port::SessionDrive::close(engine);
+            assert_eq!(holder.join().expect("the holder"), Some(true));
+        });
+        assert_eq!(
+            *told_held.lock().unwrap(),
+            Some(0),
+            "seed {seed:#x}: neither link is told while the place is held"
+        );
+        assert_eq!(
+            closes_in(&sim.tapped().towards),
+            2,
+            "seed {seed:#x}: each link is told once"
+        );
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+    });
+}
+
 /// How long a thread waits to be told to take the place, of the host's time.
 #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
 const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);

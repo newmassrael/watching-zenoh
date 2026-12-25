@@ -4526,6 +4526,16 @@ impl<
         )
     }
 
+    /// Have the walk of the step [`Self::walk_begins`] began read none of the group's datagrams
+    /// (`wz_session_core::group_step::GroupStep::leaves_input`).
+    #[cfg(not(feature = "threads"))]
+    pub(super) fn leaves_input(&mut self) {
+        // SAFETY: as `Self::place_mut`.
+        if let Some(step) = unsafe { self.row.place.as_mut() }.step.as_mut() {
+            step.leaves_input();
+        }
+    }
+
     /// The walk of the step [`Self::walk_begins`] began, at `now_ms`, into `hand`, its reads
     /// made once out of what the slot holds handles on (`GroupPlace::walk`), the members' chains in
     /// `reasm` as there. What the step sends of its own leaves through `held`, the hold of the

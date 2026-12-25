@@ -1534,6 +1534,13 @@
 "wz-capi-coop:link_sets:::232a6708 listen" = ""
 "wz-capi-coop:link_sets:::232a6708 query" = ""
 "wz-capi-coop:link_sets:::232a6708 queryable" = ""
+
+# An entity's set of links where a link is told a key at its first use (`keyexpr-declare-on-use`):
+# a put kept for the faces of a set, past a link outside it that was told nothing.
+"wz-capi-coop:link_sets:::303635ab" = "wz-capi-coop|hook|link_sets::|"
+"wz-capi-coop:link_sets:::303635ab keyexpr-declare-on-use" = ""
+"wz-capi-coop:link_sets:::303635ab link-sets" = ""
+"wz-capi-coop:link_sets:::303635ab listen" = ""
 "wz-capi-coop:link_sets:::81d94584" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::81d94584 get-to-peer" = ""
 "wz-capi-coop:link_sets:::81d94584 listen" = ""
@@ -1740,7 +1747,7 @@
 
 # A listener whose links are the program's and tell what they hold, with no QUIC: the one form in
 # which a step answers at its door and turns the rows a mark names (`Session::stands_quiet`,
-# `Session::turn_marked`). The leg of the thread that steps a session alone turns QUIC on, whose
+# `Session::pump`). The leg of the thread that steps a session alone turns QUIC on, whose
 # stack marks nothing, and the one-lock leg withholds the value locks. Scope `lane`: its tests ran
 # 69 s on a 32-core host (2026-12-24).
 "wz-capi-coop:tests:::3190dcc0" = "wz-capi-coop|lane|tests::|"
@@ -3780,6 +3787,23 @@
 "wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc interest-answer" = ""
 "wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc router" = ""
 
+# What the peers of a session are told as it becomes a node, one that told its clients as their
+# Interests ask among them (`interest-answer` with `router`).
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee" = "wz-capi-coop|hook|tests::router_role::becomes::|"
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee connectivity" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee get-to-peer" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee interest-answer" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee liveliness" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee liveliness-get" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee local-queryable" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee publish-target" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee pubsub-ts-stack" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee query" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee queryable" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee replay-cache" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee router" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee routing-namespace" = ""
+
 # What is put and declared on a thread of its own as a peer's first client has it become a node, in
 # every schedule the model checker searches (`model`), 70 s of the module's 71: each reaches a peer
 # that stood there once (`tests::router_role::becomes::searches::`).
@@ -3855,6 +3879,15 @@
 "wz-capi-coop:tests::router_role::spans:::2e70d597 queryable" = ""
 "wz-capi-coop:tests::router_role::spans:::2e70d597 tracing-spans" = ""
 
+# A peer linked to two gateways of its region (`gossip`), a session and a node (`router`), whose
+# older gateway reads late of the newer: each put is heard once, and the peer's declarations wait
+# for the older one's answer (`tests::router_role::two_gateways::`).
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf" = "wz-capi-coop|hook|tests::router_role::two_gateways::|"
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf gossip" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf query" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf queryable" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf router" = ""
+
 # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
 "wz-capi-coop:tests::rsa_identity:::adb02dca" = "wz-capi-coop|hook|tests::rsa_identity::|"
 "wz-capi-coop:tests::rsa_identity:::adb02dca auth-pubkey" = ""
@@ -3925,6 +3958,16 @@
 "wz-capi-coop:tests::session_counts:::21c3a5c7" = "wz-capi-coop|hook|tests::session_counts::|"
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
+
+# A shared dictionary's keys where a link is told any other key at its first use
+# (`keyexpr-declare-on-use`): a face that comes up after a put was kept is told the key before the
+# next names it.
+"wz-capi-coop:tests::shared_key_ids:::85046853" = "wz-capi-coop|hook|tests::shared_key_ids::|"
+"wz-capi-coop:tests::shared_key_ids:::85046853 keyexpr-declare-on-use" = ""
+"wz-capi-coop:tests::shared_key_ids:::85046853 listen" = ""
+"wz-capi-coop:tests::shared_key_ids:::85046853 query" = ""
+"wz-capi-coop:tests::shared_key_ids:::85046853 queryable" = ""
+"wz-capi-coop:tests::shared_key_ids:::85046853 shared-key-ids" = ""
 
 # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
 # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
@@ -11717,6 +11760,15 @@
 "zenoh:api::plugins:::93a970d0 plugin-dynamic-loading" = ""
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
+
+# The watch that keeps the receive runtime reading beside a callback that blocks, which the
+# cooperative engine's sessions start and a build that also names `engine-tokio` does not compile:
+# its judging of the workers and what the callbacks say to it. The filter is the module, so a test
+# added there is run.
+"zenoh:api::receive_watch:::d3b899f3" = "zenoh|hook|api::receive_watch::|"
+"zenoh:api::receive_watch:::d3b899f3 -default" = ""
+"zenoh:api::receive_watch:::d3b899f3 engine-coop" = ""
+"zenoh:api::receive_watch:::d3b899f3 transport_tcp" = ""
 
 # What a session lends `zenoh-ext` (`advanced-host`, wz's own addition, which `WZ_EXTENSION` in
 # `feature_public_surface_census.py` holds to this table): a closed session refused, a peer and
