@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The turn after a landing now asks for legs of the packages that use what changed. A landing changed only what a session-core module does, under a feature: no name and no cfg moved. The forms it asked for were those of the packages it reached, 7 in all, and the test that went red stood in a leg of the cooperative C library whose own feature turns that module on, two packages up. Nothing asked for that leg.
+
+A leg is asked for when it turns on a feature around a changed line of a package it depends on, its own package's plain build does not, no other leg of its package does so with less, and one of its own words names that feature. A leg that turns it on by another name is not asked for at once: it goes before those that wait longest. No landing waits for either.
+'''
+changes = '''
+- leg_forms.users reads the changed lines, the features around each and the legs that turn them on in another package.
+- postsubmit_forms.plan calls those that name the feature. The others get at most 30 of the 40 places a turn fills, for what this turn and the two before it read as changed.
+- The plan says on standard error how many legs it calls and puts first, and whether the turn before ended, with how many units it left and how long after its commit the last answer came.
+'''
+verification = '''
+- The leg that went red is asked for by the landing that turned it red.
+- That landing asks for 20 such legs, 14 of them not already asked for as built in one of its forms. Seven consecutive batches of 2026-12-24 ask for 0 to 95; the six that ask for any add 3, 58, 40, 22, 58 and 23 not already asked for.
+- Legs of another name are 0 to 115 a batch. Replayed over the seven batches, 30 places and two turns looked back at leave one leg waiting three turns and none longer; with no turn looked back at, one waited six.
+- The reading takes 9 to 61 s a batch and the look back 30 to 48 s over two batches, beside 45 to 233 s for the forms; at most 325 MB, of 1024.
+- leg_forms.py --selftest and postsubmit_forms.py --selftest pass. Of 16 changes of the new lines, each made alone, 15 are red; the other removes a shortcut and changes no answer. The static gates pass.
+- Not run: a turn of bx with this plan, and any of the legs it asks for.
+'''
+carry = '''
+- The replay takes the batches of one afternoon and assumes that every leg asked for gets its answer in its turn.
+- A plan cannot say whether its own turn ends: the next one says it, and nothing says it of the last turn before a quiet spell.
+- How long the added legs take was not measured.
+- A leg whose user is built by another workspace, or reached through a cfg that a build script sets, is left to the units that wait longest.
+'''
