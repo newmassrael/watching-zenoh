@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The last line of a red leg is all an after-landing set keeps of it. The nineteen legs red in the first turn said which leg and not which test, since that turn asked two minutes before the landing that made a leg's line give way to its cause. Read against what cargo prints, that reader still lost four: a panic of a thread the test started did not name the test, one a passing test let through was taken for the reason, a test program that died was said by how to run it again, and a remark before the legs stood for the leg that failed. The one reader now tells a failed test's own output by the harness's line over it.
+'''
+changes = '''
+- scripts/lib/leg_words.py: RedReader names the failed test beside its first error, the signal a test program died by, and takes a leg said to fail before what was remarked earlier
+'''
+verification = '''
+- runci_plan.py --selftest: 113 cases, exit 0, seven texts added to the case that reads a run's last line; the static gates a branch runs before it lands: exit 0
+- the texts are in the form cargo prints; no red leg was run to make them
+'''
+carry = '''
+- The red legs of the turn at 3760d87aed0 are read for their tests' names, and what is still said without one is owed here
+'''
