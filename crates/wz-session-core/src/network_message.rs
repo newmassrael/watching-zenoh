@@ -8180,9 +8180,8 @@ mod repeated_extension_tests {
     /// `commons/zenoh-codec/src/network/request.rs` @ `_ => return Err(DidntRead),`,
     /// `commons/zenoh-codec/src/zenoh/mod.rs` @ `let sn: u32 = self.codec.read(&mut *reader)?;`).
     /// The same message with that entry well formed is admitted on every reading.
-    // The walk reads a Push only with `rx-push`, a Request only with `rx-request` and a Response only
-    // with `rx-response`.
-    #[cfg(all(feature = "rx-push", feature = "rx-request", feature = "rx-response"))]
+    // The walk reads a Push only with `rx-push` and a Response only with `rx-response`.
+    #[cfg(all(feature = "rx-push", feature = "rx-response"))]
     #[test]
     fn a_malformed_last_entry_refuses_the_message_on_every_reading() {
         use crate::ext_header::ext_eid;
@@ -8252,6 +8251,10 @@ mod repeated_extension_tests {
             ),
         ];
         for (what, good, bad, eid) in cases {
+            if what == "request target" && !cfg!(feature = "rx-request") {
+                // The walk refuses the kind by name, whatever the entry.
+                continue;
+            }
             assert_eq!(
                 refusals(&good),
                 [Ok(()); 2],
