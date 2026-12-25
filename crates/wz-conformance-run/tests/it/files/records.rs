@@ -6,7 +6,7 @@
 //! with. A directory is named by the upper tester the run was above.
 //!
 //! `wz-integration-tests` prints the record of every run it makes
-//! (`tests/system/files/conformance_cases.rs`), which is what a file here holds. A test case whose
+//! (`tests/system/files/conformance_cases_netns.rs`), which is what a file here holds. A test case whose
 //! documents send something else than they did then refuses its records, and they are made again.
 
 use std::sync::Arc;

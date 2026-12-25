@@ -168,7 +168,7 @@ fn hold(ids: &[&str], table: &[&str]) {
 /// `fin` of the policy `establishment-failure`.
 // wz-proves: none -- the suite judges wz's library here and the table states each verdict; no claim of the store names it yet
 #[test]
-#[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer E"]
+#[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1cc"]
 fn the_test_cases_on_zenoh_pico_and_on_wz() {
     let this = libtest_name!(the_test_cases_on_zenoh_pico_and_on_wz);
     let fixtures = ["upper-tester-zenoh-pico", "upper-tester-wz-pico"];
