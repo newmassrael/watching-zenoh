@@ -13016,6 +13016,50 @@
         "The key of every form whose loaded manifests grew moves once, so each such form is compiled once more.",
         "A turn still runs from the caller's working tree, so a tree older than main refuses main's lanes; the turn is to run from a copy of the commit it judges."
       ]
+    },
+    "Round 7358": {
+      "decision_summary": "The mark of a pair of messages rides the byte a message's place already reads. A key expression's\ndeclaration and the message made on it leave in one frame, and a lost frame loses both, so the send\nsays it lays out two. That was a field of its own from the message to its place, and the place kept\nit: six instructions of every put (d9, 8a26868e688), for a message no put ever is. A message is alone,\na reply its link's read holds, or a pair, and never two of these, so one byte (Rides) says which.",
+      "changes_bullets": [
+        "Rides { Alone, HeldReply, Pair } takes the place of Conduit::held, PushOn::held and the four pair fields",
+        "the place counts by the message in hand and keeps no note of it; BatchLoss::pair, writes and adds are gone but for link-loss-detail's",
+        "a batch's messages are counted without a bound that no batch can reach"
+      ],
+      "verification_bullets": [
+        "On 7d9a2a034d5 (main 15eac059591 merged), wz-session-core:",
+        "the lend-only form of retraction_naming: 41 tests pass, lost_messages_of_a_pair_are_two and a_pair_whose_frame_is_lost_is_two_messages_lost among the ones the form compiles",
+        "group_tx_tests in its own form: 19 pass",
+        "clippy -D warnings: default, --all-features, the lend-only form, and codec-push with link-loss-detail",
+        "before the merge, send_place::tests under --all-features: 59 pass",
+        "The images and the instructions of a put are not measured yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "measure sixteen bare puts in one thread: 37 over the reference at 8a26868e688, 95 of them the pair's"
+      ]
+    },
+    "Round 7359": {
+      "decision_summary": "A bench could read the clock and reach nothing else of the host, so the three measurements of the router's tables whose subject is what threads cost each other had no place: outside benches/ they are test modules that reach threads, inside it they were refused for them.\n\nA bench may now start threads where it judges nothing: no assertion, no panic of its own, no exit. What threads come to depends on how the host schedules them, and a bench that only prints cannot fail by it. A bench on one thread keeps the assertions that it measured what it names, which hold alike in every run. Sleeps, bounded waits and a verdict on a time stay refused in a bench by host_test_rule_gate, which this does not change.",
+      "changes_bullets": [
+        "deterministic_test_layer_gate: a file under benches/ that starts threads is no longer owed a move for them where its text holds no assert, panic, unreachable, todo or process::exit",
+        "deterministic_test_layer_gate: one that starts threads and holds such a word is refused as reaching threads beside a verdict of its own",
+        "docs/deterministic-tests.md: what a bench may reach"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify deterministic_test_layer_gate:: 13 passed, 0 failed",
+        "clippy of wz-verify, all targets: clean",
+        "The static gates run by hand exit 0, the test layer gate among them; no bench on the tree starts threads today, so none changes its verdict",
+        "Not run: Layer C0wv, and the gate with a named base"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The reading is of the bench's own text: what a helper it calls asserts is not read",
+        "A step that cannot go on (expect, unwrap) still ends a bench as failed, and is no judgement of what it measured",
+        "The three measurements of the router's tables are still to be moved into benches/"
+      ]
     }
   },
   "inventory_entries": {
