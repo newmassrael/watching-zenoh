@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A stream link's close waits for the bytes its own stack still holds for the peer, and no longer for a peer that has them all and never ends its stream. What a close guards is the delivery of what a program put: a connection let go of while its stack holds bytes is reset by the peer's next send, which throws them away. Each stack is now asked that directly after the sending half ended; a stack that cannot tell keeps the wait for the peer's end, within the linger. A drop makes the same turns as the link's reader, in place of a loop of its own.
+'''
+changes = '''
+- StreamSocket::holds_sent: TIOCOUTQ on Linux and Android, SO_NWRITE on macOS, SIO_TCP_INFO on Windows, false for a Unix-domain socket, the stream below for a TLS channel, true for a stack that cannot tell
+- StreamFlow::read_to_peer_end answers that the peer is read out once nothing more has arrived and the stack holds nothing for it
+- StreamFlow::read_out is the reader's own turns (close_turn_by), its loop and its second reading of the due deleted
+- the text of LINK_CLOSE_LINGER_US and the table of the stacks in windows-receive-owner.md
+- step OP-tout: the walk that judges an endpoint's text keeps its tout, which repays part of what reading it cost
+'''
+verification = '''
+- a program's z_drop against a peer that never ends its stream, on a Linux host: 10.6 to 11.3 s before, 3 to 5 ms after, zenoh-pico 3 to 41 ms
+- wz-runtime-coop: 172 passed over stream_link, erased_socket, tls_stream, unixsock_link and session_drive
+- wz-runtime-posix system tests of the streams: 35 passed, a silent peer and a reset after the last acknowledgement among them
+- wz-capi-coop: 40 passed over the close tests
+- the scene of a close with the peer's bytes unread, merged on a branch apart: zenoh-pico loses the last put and wz delivers it
+- clippy of wz-runtime-coop in two forms and of wz-runtime-posix for Linux and for x86_64-pc-windows-msvc
+'''
+carry = '''
+- the Windows answer is compiled and linted and has not run: the two reset tests need a Windows host
+- step OP-tout is not started
+'''
