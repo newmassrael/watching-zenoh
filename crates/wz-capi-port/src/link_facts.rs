@@ -58,7 +58,7 @@ pub struct LinkFacts {
     /// (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`): what was dropped
     /// for want of room before that, and a control message, are none of them. `None` where the
     /// engine keeps no such count, and for a group's member, whose group's link is counted by
-    /// [`SessionLinkCounts::groups_framed_data_lost_this_life`].
+    /// [`SessionLinkCounts::framed_data_lost_this_life`].
     #[cfg(feature = "link-loss-detail")]
     pub framed_data_lost_this_life: Option<u64>,
 }
@@ -94,11 +94,31 @@ impl LinkFacts {
     }
 }
 
-/// What an engine counts of its links as a whole, beside any one link's facts
-/// ([`crate::SessionApi::session_link_counts`]): what no walk of the rows can sum, since a group's
-/// link is reported by each of its members.
+/// What an engine counts of its links as a whole ([`crate::SessionApi::session_link_counts`]): its
+/// unicast links that are up, by the end that opened each and by whether its declarations are
+/// synced, with what they and the links of the groups it joined lost, and the links that went. A
+/// group's members, and a link whose role the engine cannot say, are counted in none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionLinkCounts {
+    /// The links up that the session dialled.
+    pub dialled: usize,
+    /// The links up that it accepted.
+    pub accepted: usize,
+    /// Of [`Self::dialled`], those whose declarations are synced.
+    pub dialled_synced: usize,
+    /// Of [`Self::accepted`], those whose declarations are synced.
+    pub accepted_synced: usize,
+    /// The frames the counted links did not write, summed, saturating. A link whose count the
+    /// engine does not keep adds none.
+    pub lost_frames: u64,
+    /// The messages the counted links lost in their current lives, and those the links of the
+    /// groups the session joined lost in their joins', each group's link once however many members
+    /// it has, summed, saturating. A link whose count the engine does not keep adds none.
+    pub messages_lost_this_life: u64,
+    /// The data messages those links and groups lost after a frame had taken them, summed
+    /// likewise. Read only where [`Self::declared_links_lost`] is kept.
+    #[cfg(feature = "link-loss-detail")]
+    pub framed_data_lost_this_life: u64,
     /// The unicast links of the session that went since it opened, each departure of a link that
     /// came up counted (a link that comes back and goes again counts again), saturating, whether
     /// or not a watcher of the links was set; no link's life resets it. `None` where the engine
@@ -106,21 +126,45 @@ pub struct SessionLinkCounts {
     pub links_lost: Option<u64>,
     /// Of those, the links whose peer the session had begun to tell its declarations before they
     /// went: its first send of them was made ready, or it had none to send and its telling ended.
-    /// Saturating; `None` where the engine keeps no such count.
+    /// Saturating; `None` where the engine keeps no count of a loss's detail.
     #[cfg(feature = "link-loss-detail")]
     pub declared_links_lost: Option<u32>,
-    /// The messages the links of the groups the session joined lost in their joins' current
-    /// lives, each group's link once however many members it has, saturating; `None` where the
-    /// engine keeps no such count.
-    pub groups_messages_lost_this_life: Option<u64>,
     /// The samples the dispatch lanes of the session's paths lost since it opened, summed,
-    /// saturating; `None` where the engine runs no dispatch task.
+    /// saturating; `None` where the engine runs no dispatch task. Each link of a path reports its
+    /// path's lane, so no sum over the links is this.
     pub dispatch_lost: Option<u64>,
-    /// The data messages the links of the groups the session joined lost in their joins' current
-    /// lives after a frame had taken them, each group's link once, saturating; `None` where the
-    /// engine keeps no such count.
-    #[cfg(feature = "link-loss-detail")]
-    pub groups_framed_data_lost_this_life: Option<u64>,
+}
+
+impl SessionLinkCounts {
+    /// Count `links` links that `facts` is said of, whose losses in `facts` are all of theirs
+    /// summed.
+    pub fn count(&mut self, facts: &LinkFacts, links: usize) {
+        let (all, synced) = match facts.role {
+            LinkRole::Dialled => (&mut self.dialled, &mut self.dialled_synced),
+            LinkRole::Accepted => (&mut self.accepted, &mut self.accepted_synced),
+            LinkRole::Group | LinkRole::Unstated => return,
+        };
+        *all = all.saturating_add(links);
+        if facts.declarations_synced {
+            *synced = synced.saturating_add(links);
+        }
+        self.lost_frames = self
+            .lost_frames
+            .saturating_add(facts.lost_frames.unwrap_or(0));
+        self.add_messages_lost(facts.messages_lost_this_life.unwrap_or(0));
+        #[cfg(feature = "link-loss-detail")]
+        {
+            let framed = facts.framed_data_lost_this_life.unwrap_or(0);
+            self.framed_data_lost_this_life =
+                self.framed_data_lost_this_life.saturating_add(framed);
+        }
+    }
+
+    /// Add `messages` a counted link lost in its current life, or a joined group's link in its
+    /// join's.
+    pub fn add_messages_lost(&mut self, messages: u64) {
+        self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(messages);
+    }
 }
 
 /// What a session counted since its open ([`crate::SessionApi::session_counts`]), over every link
@@ -230,6 +274,99 @@ mod tests {
             "two peers: the remote's Final is owed"
         );
         assert!(LinkFacts::synced(true, Some(true), true));
+    }
+
+    /// What a link of `role` says that lost one frame, two messages and three framed data messages.
+    fn lossy(role: LinkRole, declarations_synced: bool) -> LinkFacts {
+        LinkFacts {
+            role,
+            declarations_synced,
+            lost_frames: Some(1),
+            messages_lost_this_life: Some(2),
+            messages_lost_every_life: Some(64),
+            dispatch_lost: Some(64),
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_lost_this_life: Some(3),
+        }
+    }
+
+    /// Each unicast link is counted by its role, and among the synced of that role when it is, and
+    /// what it lost summed; a group's member and a link of no stated role are counted in none,
+    /// their losses included, and a count a link does not keep adds none. No link's dispatch lane
+    /// is summed: each link of a path reports its path's. Turned red by a count that takes a
+    /// member for a dialled link, a synced count that ignores the role, one count written in
+    /// another's place, or a sum over the links counted in none.
+    #[test]
+    fn the_links_are_counted_by_role_and_by_sync_with_what_they_lost() {
+        let mut counts = SessionLinkCounts::default();
+        for (role, synced) in [
+            (LinkRole::Dialled, true),
+            (LinkRole::Dialled, false),
+            (LinkRole::Accepted, false),
+            (LinkRole::Accepted, false),
+            (LinkRole::Accepted, true),
+            (LinkRole::Group, true),
+            (LinkRole::Unstated, true),
+        ] {
+            counts.count(&lossy(role, synced), 1);
+        }
+        counts.count(
+            &LinkFacts {
+                role: LinkRole::Accepted,
+                ..LinkFacts::unstated(&row(false))
+            },
+            1,
+        );
+        assert_eq!(
+            counts,
+            SessionLinkCounts {
+                dialled: 2,
+                accepted: 4,
+                dialled_synced: 1,
+                accepted_synced: 1,
+                lost_frames: 5,
+                messages_lost_this_life: 10,
+                #[cfg(feature = "link-loss-detail")]
+                framed_data_lost_this_life: 15,
+                ..SessionLinkCounts::default()
+            }
+        );
+    }
+
+    /// A face of several links says its facts once for all of them: each is counted, each synced
+    /// where the face is, and their losses, summed in the facts, once. Turned red by losses added
+    /// a link, or by a synced count of one a face.
+    #[test]
+    fn the_links_of_one_face_are_each_counted_and_their_losses_once() {
+        let mut counts = SessionLinkCounts::default();
+        counts.count(&lossy(LinkRole::Accepted, true), 2);
+        assert_eq!((counts.accepted, counts.accepted_synced), (2, 2));
+        assert_eq!(counts.lost_frames, 1);
+        assert_eq!(counts.messages_lost_this_life, 2);
+        #[cfg(feature = "link-loss-detail")]
+        assert_eq!(counts.framed_data_lost_this_life, 3);
+    }
+
+    /// What a group's link lost is added to the counted links', and each sum stays at its ceiling
+    /// rather than wrapping to a small count. Turned red by a wrapping sum.
+    #[test]
+    fn a_groups_losses_are_added_and_each_sum_stays_at_its_ceiling() {
+        let mut counts = SessionLinkCounts::default();
+        counts.count(&lossy(LinkRole::Dialled, false), 1);
+        counts.add_messages_lost(9);
+        assert_eq!(counts.messages_lost_this_life, 11);
+        counts.add_messages_lost(u64::MAX - 1);
+        assert_eq!(counts.messages_lost_this_life, u64::MAX);
+        let most = LinkFacts {
+            lost_frames: Some(u64::MAX),
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_lost_this_life: Some(u64::MAX),
+            ..lossy(LinkRole::Dialled, false)
+        };
+        counts.count(&most, 1);
+        assert_eq!(counts.lost_frames, u64::MAX);
+        #[cfg(feature = "link-loss-detail")]
+        assert_eq!(counts.framed_data_lost_this_life, u64::MAX);
     }
 
     #[test]

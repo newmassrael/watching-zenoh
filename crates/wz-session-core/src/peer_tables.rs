@@ -908,10 +908,8 @@ const PEER_POOLS: usize = {
 
 /// The bytes of the session's directory of its pools.
 #[cfg(feature = "peer-row-pools")]
-const DIRECTORY: usize = match Arena::span(core::mem::size_of::<PeerSpaces>()) {
-    Some(bytes) => bytes,
-    None => panic!("a directory is a span"),
-};
+const DIRECTORY: usize =
+    core::mem::size_of::<PeerSpaces>().next_multiple_of(crate::bounded::ARENA_ALIGN);
 
 /// The bytes of the directory and of the pools' heads after it, one span.
 #[cfg(feature = "peer-row-pools")]

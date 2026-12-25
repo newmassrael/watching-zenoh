@@ -39,8 +39,9 @@
 #
 # Built with the pinned zenoh release's OWN toolchain, to avoid any
 # newer-rustc incompatibility; it must already be installed. Re-runs are
-# idempotent: a product the store holds is copied and nothing is built, and the
-# build is incremental in the store's target dir.
+# idempotent: a product the store holds is copied and nothing is built, and a
+# build that failed is gone on with in the store's target dir, which goes once
+# the product is published.
 
 set -euo pipefail
 

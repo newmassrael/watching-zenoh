@@ -23,7 +23,9 @@
 //! then claims something else. A claim is written as an anchor, a backticked upstream path, `@`
 //! and a backticked needle, which holds when the path exists at the pin and the needle occurs in
 //! that file; a needle that no longer occurs is red. The form is declared, not inferred: a guess at
-//! which backtick is load-bearing would grade text nobody wrote as a citation.
+//! which backtick is load-bearing would grade text nobody wrote as a citation. Where a claim stands
+//! on an order, `THEN` and another backticked needle follow the anchor, as often as the order has
+//! steps: in the block the anchor's needle opens, each must come after the one before it.
 //!
 //! Every occurrence of an upstream path lands in exactly one bucket, and the scan refuses what it
 //! cannot place rather than skipping it: anchored (resolved on both halves, or red), line-form
@@ -119,10 +121,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
+use serde_json::{json, Value};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::{Outside, LOCATION};
 use wz_corpus::{py, Corpus, SourceFile, Tracer};
 
+use crate::counts::{OfFile, Parts};
 use crate::gate::{
     prog, Context, Found, Gate, Moved, Origin, Reads, Report, Tallies, Tally, NO_BASE,
 };
@@ -419,6 +423,55 @@ pub static ANCHOR_CITE: LazyLock<Form> = LazyLock::new(|| {
         RS,
     )
 });
+
+/// What may follow an anchor, once or more: `` THEN \`needle\` ``, which says that in the block the
+/// anchor's needle opens, this one comes after the one before it.
+static THEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(r"^{LEADER}THEN{LEADER}`([^`\n]{{1,200}})`"))
+        .expect("a pattern of this file")
+});
+
+/// The needles the THENs at the head of `text` name, in order.
+fn then_needles(mut text: &str) -> Vec<&str> {
+    let mut needles = Vec::new();
+    while let Some(found) = THEN.captures(text) {
+        let (Some(whole), Some(needle)) = (found.get(0), found.get(1)) else {
+            break;
+        };
+        needles.push(needle.as_str());
+        text = &text[whole.end()..];
+    }
+    needles
+}
+
+/// The first of `needles` that is out of its order in the block `opener` opens in `source`: the
+/// lines from the one that holds it to the brace that closes at that line's indentation. Each is
+/// looked for where it first occurs in the block, so a second occurrence further down cannot stand
+/// in for the order of the first.
+fn out_of_order<'a>(source: &str, opener: &str, needles: &[&'a str]) -> Option<&'a str> {
+    let first = *needles.first()?;
+    let Some(at) = source.find(opener) else {
+        return Some(first);
+    };
+    let line = source[..at].rfind('\n').map_or(0, |i| i + 1);
+    let indent: String = source[line..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let body = &source[at + opener.len()..];
+    let block = body
+        .find(&format!("\n{indent}}}"))
+        .map_or(body, |end| &body[..end]);
+    let mut last = None;
+    for needle in needles {
+        let found = block.find(needle);
+        if found.is_none() || found <= last {
+            return Some(needle);
+        }
+        last = found;
+    }
+    None
+}
 
 /// `BARE_CITE`: a path, neither anchored nor with a line.
 pub static BARE_CITE: LazyLock<Form> = LazyLock::new(|| {
@@ -1237,6 +1290,17 @@ fn scan_file(
                 line(),
                 format!("anchor `{needle}` does not occur in `{path}` at the pin"),
             ));
+        } else if let Some(late) =
+            out_of_order(&pin.text(path), needle, &then_needles(&text[m.end..]))
+        {
+            findings.push(Finding::new(
+                rel,
+                format!(
+                    "`{late}` does not come in the order the sentence says in the block \
+                     `{needle}` opens in `{path}` at the pin: upstream moved it, so what stands on \
+                     the order is to be read again"
+                ),
+            ));
         }
     }
     let rest = blank_spans(&text, &anchored);
@@ -1754,19 +1818,6 @@ pub fn zenoh_c_verdict(
     refusals
 }
 
-/// `scan_basenames`: the basename line citations whose file name is not in `names`.
-pub fn scan_basenames(files: &[Cited], names: &HashSet<String>) -> usize {
-    par_map(files, |file| {
-        BASENAME_LINE_CITE
-            .finditer(&file.text)
-            .iter()
-            .filter(|m| !names.contains(m.g(1)))
-            .count()
-    })
-    .into_iter()
-    .sum()
-}
-
 /// `pico_verdict`: the exit code and the refusals of the pico axis.
 pub fn pico_verdict(
     counts: &PicoCounts,
@@ -1805,6 +1856,24 @@ pub fn own_directory_names<S: AsRef<str>>(files: &[S]) -> HashSet<String> {
     own
 }
 
+/// The directories a file's rooted citations name below the roots, whichever tree it is in.
+fn rooted_dirs(file: &Cited) -> BTreeSet<String> {
+    let mut segs = BTreeSet::new();
+    for form in [&*BARE_CITE, &*LINE_CITE, &*ANCHOR_CITE] {
+        for m in form.finditer(&file.text) {
+            let comps = parts(m.g(1));
+            if let Some((_, dirs)) = comps.split_last() {
+                for seg in dirs {
+                    if !UPSTREAM_ROOTS.contains(seg) {
+                        segs.insert(seg.to_string());
+                    }
+                }
+            }
+        }
+    }
+    segs
+}
+
 /// `rootless_candidate_teachers`: each first segment a root-less citation could start with, and
 /// the files whose rooted citations teach it. `own_dirs` is [`own_directory_names`] of the
 /// tracked files.
@@ -1812,26 +1881,26 @@ pub fn rootless_candidate_teachers(
     files: &[Cited],
     own_dirs: &HashSet<String>,
 ) -> BTreeMap<String, Vec<String>> {
-    let per_file = par_map(files, |file| {
-        let mut segs = BTreeSet::new();
-        for form in [&*BARE_CITE, &*LINE_CITE, &*ANCHOR_CITE] {
-            for m in form.finditer(&file.text) {
-                let comps = parts(m.g(1));
-                if let Some((_, dirs)) = comps.split_last() {
-                    for seg in dirs {
-                        if !own_dirs.contains(*seg) && !UPSTREAM_ROOTS.contains(seg) {
-                            segs.insert(seg.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        segs
-    });
+    let per_file = par_map(files, rooted_dirs);
+    let taught = files.iter().zip(&per_file);
+    teachers(
+        taught.map(|(file, dirs)| (file.rel.as_str(), dirs)),
+        own_dirs,
+    )
+}
+
+/// The same, of each file by its path and its [`rooted_dirs`].
+fn teachers<'a>(
+    files: impl Iterator<Item = (&'a str, &'a BTreeSet<String>)>,
+    own_dirs: &HashSet<String>,
+) -> BTreeMap<String, Vec<String>> {
     let mut teachers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (file, segs) in files.iter().zip(per_file) {
-        for seg in segs {
-            teachers.entry(seg).or_default().insert(file.rel.clone());
+    for (rel, dirs) in files {
+        for seg in dirs.iter().filter(|seg| !own_dirs.contains(*seg)) {
+            teachers
+                .entry(seg.clone())
+                .or_default()
+                .insert(rel.to_string());
         }
     }
     teachers
@@ -1847,66 +1916,133 @@ pub fn rootless_candidates(files: &[Cited], own_dirs: &HashSet<String>) -> BTree
         .collect()
 }
 
-/// Per first segment, how many path-like tokens begin with it in each file.
-pub type ByFile = BTreeMap<String, BTreeMap<String, usize>>;
-
-/// `segment_occurrences_by_file`: a path marked `@ REMOVED` is excluded.
-pub fn segment_occurrences_by_file(files: &[Cited]) -> ByFile {
-    let per_file = par_map(files, |file| {
-        let text = GONE_CITE.blank(&file.text);
-        let mut segs: BTreeMap<String, usize> = BTreeMap::new();
-        for m in ANY_TOKEN.finditer(&text) {
-            *segs.entry(m.g(1).to_string()).or_default() += 1;
-        }
-        segs
-    });
-    let mut by_seg = ByFile::new();
-    for (file, segs) in files.iter().zip(per_file) {
-        for (seg, n) in segs {
-            *by_seg
-                .entry(seg)
-                .or_default()
-                .entry(file.rel.clone())
-                .or_default() += n;
-        }
-    }
-    by_seg
-}
-
 /// What a change does in place of writing a citation that has no anchor.
 const REWRITE: &str = "write the citation as `path` @ `needle`, the path with its root";
+
+/// What one file holds that a count of a tree is made of, whatever else the tree holds.
+#[derive(Debug, PartialEq)]
+struct Own {
+    /// How many citations have no anchor, by [`FORMS`].
+    forms: [usize; FORMS.len()],
+    /// The file names its basename line citations name.
+    basenames: BTreeMap<String, usize>,
+    /// `segment_occurrences_by_file`: how many path-like tokens begin with each segment, a path marked
+    /// `@ REMOVED` excluded.
+    tokens: BTreeMap<String, usize>,
+    /// [`rooted_dirs`].
+    dirs: BTreeSet<String>,
+}
+
+/// The forms of a citation with no anchor that a file is counted for by itself.
+const FORMS: [&str; 6] = [
+    "line-form",
+    "bare",
+    "root-less line-form",
+    "root-less bare",
+    "pico line-form",
+    "pico bare",
+];
+
+impl Own {
+    fn of(file: &Cited) -> Own {
+        let counts = scan_file(&file.rel, &file.text, None, None).counts;
+        let pico = scan_pico(std::slice::from_ref(file), None).0;
+        let named = |form: &Form, text: &str| {
+            let mut names = BTreeMap::new();
+            for m in form.finditer(text) {
+                *names.entry(m.g(1).to_string()).or_default() += 1;
+            }
+            names
+        };
+        Own {
+            forms: [
+                counts.line,
+                counts.bare,
+                counts.rootless_line,
+                counts.rootless_bare,
+                pico.line,
+                pico.bare,
+            ],
+            basenames: named(&BASENAME_LINE_CITE, &file.text),
+            tokens: named(&ANY_TOKEN, &GONE_CITE.blank(&file.text)),
+            dirs: rooted_dirs(file),
+        }
+    }
+}
+
+impl OfFile for Own {
+    fn kept(&self) -> Value {
+        json!([self.forms, self.basenames, self.tokens, self.dirs])
+    }
+
+    fn told(kept: &Value) -> Option<Own> {
+        let [forms, basenames, tokens, dirs] = kept.as_array()?.as_slice() else {
+            return None;
+        };
+        let number = |value: &Value| usize::try_from(value.as_u64()?).ok();
+        let numbers = |of: &Value| {
+            let of = of.as_object()?.iter();
+            of.map(|(name, n)| Some((name.clone(), number(n)?)))
+                .collect::<Option<_>>()
+        };
+        let forms: Option<Vec<usize>> = forms.as_array()?.iter().map(number).collect();
+        let dirs = dirs.as_array()?.iter();
+        Some(Own {
+            forms: forms?.try_into().ok()?,
+            basenames: numbers(basenames)?,
+            tokens: numbers(tokens)?,
+            dirs: dirs
+                .map(|dir| dir.as_str().map(String::from))
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+/// Each of `files` by its path, with what it holds.
+fn owned(files: &[Cited]) -> Vec<(String, Own)> {
+    let rels = files.iter().map(|file| file.rel.clone());
+    rels.zip(par_map(files, Own::of)).collect()
+}
 
 /// The counts of the zenoh-Rust forms over `files` that a landing does not raise, each file under
 /// its name: the citations with no anchor by their form, and for each candidate segment no
 /// declaration covers the root-less tokens under it. `own_dirs` is [`own_directory_names`] of the
 /// tracked files.
 pub fn tallies(files: &[Cited], own_dirs: &HashSet<String>) -> Tallies {
-    let scanned = par_map(files, |file| {
-        scan_file(&file.rel, &file.text, None, None).counts
-    });
-    let held = |of: fn(&Counts) -> usize| Tally {
-        held: files
-            .iter()
-            .zip(&scanned)
-            .filter(|(_, counts)| of(counts) > 0)
-            .map(|(file, counts)| (file.rel.clone(), of(counts)))
-            .collect(),
+    rust_tallies(&owned(files), own_dirs)
+}
+
+/// The files of which `of` counts any.
+fn held(files: &[(String, Own)], of: impl Fn(&Own) -> usize) -> BTreeMap<String, usize> {
+    let counted = files.iter().map(|(rel, own)| (rel.clone(), of(own)));
+    counted.filter(|(_, n)| *n > 0).collect()
+}
+
+/// The counts of the forms `FORMS[from..to]`.
+fn form_tallies(files: &[(String, Own)], from: usize, to: usize) -> Tallies {
+    let of = |at: usize| Tally {
+        held: held(files, |own| own.forms[at]),
         repair: REWRITE.to_string(),
     };
-    let mut out = Tallies::from([
-        ("line-form".to_string(), held(|c| c.line)),
-        ("bare".to_string(), held(|c| c.bare)),
-        ("root-less line-form".to_string(), held(|c| c.rootless_line)),
-        ("root-less bare".to_string(), held(|c| c.rootless_bare)),
-    ]);
-    let mut by_file = segment_occurrences_by_file(files);
-    for (seg, taught_by) in rootless_candidate_teachers(files, own_dirs) {
+    (from..to)
+        .map(|at| (FORMS[at].to_string(), of(at)))
+        .collect()
+}
+
+/// How many of [`FORMS`] are the zenoh-Rust ones.
+const RUST_FORMS: usize = 4;
+
+fn rust_tallies(files: &[(String, Own)], own_dirs: &HashSet<String>) -> Tallies {
+    let mut out = form_tallies(files, 0, RUST_FORMS);
+    let dirs = files.iter().map(|(rel, own)| (rel.as_str(), &own.dirs));
+    for (seg, taught_by) in teachers(dirs, own_dirs) {
         if ROOTLESS_SEGMENTS.contains(&seg.as_str()) {
             continue;
         }
-        let Some(held) = by_file.remove(&seg) else {
+        let held = held(files, |own| own.tokens.get(&seg).copied().unwrap_or(0));
+        if held.is_empty() {
             continue;
-        };
+        }
         let mut taught = taught_by[..taught_by.len().min(3)].join(", ");
         if taught_by.len() > 3 {
             taught.push_str(&format!(" and {} more", taught_by.len() - 3));
@@ -1919,6 +2055,31 @@ pub fn tallies(files: &[Cited], own_dirs: &HashSet<String>) -> Tallies {
         );
         out.insert(format!("root-less `{seg}`"), Tally { held, repair });
     }
+    out
+}
+
+/// Every count of a tree a landing does not raise: [`rust_tallies`], and those of the pico and basename
+/// axes, `names` being the file names of all it tracks. By the rules of this build, resolved against nothing: a
+/// root-less line past the end of its file is refused where the pin is read.
+fn tree_tallies(
+    files: &[(String, Own)],
+    own_dirs: &HashSet<String>,
+    names: &HashSet<String>,
+) -> Tallies {
+    let mut out = rust_tallies(files, own_dirs);
+    out.extend(form_tallies(files, RUST_FORMS, FORMS.len()));
+    let foreign = |own: &Own| {
+        let cited = own.basenames.iter();
+        cited
+            .filter(|(name, _)| !names.contains(*name))
+            .map(|(_, n)| n)
+            .sum()
+    };
+    let foreign = Tally {
+        held: held(files, foreign),
+        repair: REWRITE.to_string(),
+    };
+    out.insert("foreign basename line-form".to_string(), foreign);
     out
 }
 
@@ -1998,6 +2159,12 @@ fn listing(corpus: &Corpus) -> Vec<String> {
         .collect()
 }
 
+/// The file names of a listing's paths.
+fn file_names(listed: &[String]) -> HashSet<String> {
+    let name = |path: &String| path.rsplit('/').next().unwrap_or(path).to_string();
+    listed.iter().map(name).collect()
+}
+
 /// Whether `path` is in a subtree that is not this tree's prose.
 fn skipped(path: &str) -> bool {
     SKIP_PREFIXES.iter().any(|skip| path.starts_with(skip))
@@ -2042,10 +2209,7 @@ impl Tree {
     /// against `zenoh_c`.
     fn of_corpus(corpus: &Corpus, pico: PicoCheckout, zenoh_c: ZenohCCheckout) -> Tree {
         let listed = listing(corpus);
-        let names = listed
-            .iter()
-            .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
-            .collect();
+        let names = file_names(&listed);
         let files = unskipped(listed);
         let present: Vec<&SourceFile> = files.iter().filter_map(|f| corpus.file(f)).collect();
         let cited = corpus
@@ -2072,38 +2236,10 @@ impl Tree {
         }
     }
 
-    /// Every count of the tree a landing does not raise: [`tallies`], and those of the pico and
-    /// basename axes. By the rules of this build, resolved against nothing: a root-less line past the
-    /// end of its file is refused where the pin is read.
+    /// [`tree_tallies`] of the files read.
     fn tallies(&self) -> Tallies {
-        let of = |count: &(dyn Fn(&[Cited]) -> usize + Sync)| Tally {
-            held: self
-                .cited
-                .iter()
-                .zip(par_map(&self.cited, |file| {
-                    count(std::slice::from_ref(file))
-                }))
-                .filter(|(_, n)| *n > 0)
-                .map(|(file, n)| (file.rel.clone(), n))
-                .collect(),
-            repair: REWRITE.to_string(),
-        };
-        let mut out = tallies(&self.cited, &own_directory_names(&self.files));
-        out.extend([
-            (
-                "pico line-form".to_string(),
-                of(&|file| scan_pico(file, None).0.line),
-            ),
-            (
-                "pico bare".to_string(),
-                of(&|file| scan_pico(file, None).0.bare),
-            ),
-            (
-                "foreign basename line-form".to_string(),
-                of(&|file| scan_basenames(file, &self.names)),
-            ),
-        ]);
-        out
+        let own_dirs = own_directory_names(&self.files);
+        tree_tallies(&owned(&self.cited), &own_dirs, &self.names)
     }
 
     /// A tree of the files handed in, tracked in path order, with `runci` beside them untracked,
@@ -2959,8 +3095,13 @@ impl Gate for UpstreamCitationAnchor {
         Some(Ok(unsubjected(tree)))
     }
 
-    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
-        Some(Ok(Tree::form_of(tree).tallies()))
+    fn counts(&self, tree: &Corpus, parts: &Parts) -> Option<Result<Tallies, String>> {
+        let listed = listing(tree);
+        let names = file_names(&listed);
+        let files = unskipped(listed);
+        let of = |rel: &str, bytes: &[u8]| Cited::of_bytes(rel, bytes).map(|file| Own::of(&file));
+        let own = parts.of_files(tree, &files, of);
+        Some(Ok(tree_tallies(&own, &own_directory_names(&files), &names)))
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -4722,10 +4863,38 @@ mod tests {
         assert!(said[0].starts_with("no live line of"), "{said:?}");
     }
 
+    #[test]
+    fn what_a_file_holds_reads_back_as_it_was_kept() {
+        let n = Names::new();
+        let text = line_cite(1)
+            + &format!(
+                "// `{}` @ `fn f()`\n// {}\n// {}:3\n",
+                n.rooted_other, n.rl_other, "x.rs"
+            );
+        let own = Own::of(&Cited::new("docs/a.md", &text));
+        assert!(
+            own.forms[0] == 1
+                && !own.basenames.is_empty()
+                && !own.tokens.is_empty()
+                && !own.dirs.is_empty(),
+            "{own:?}"
+        );
+        // Red when a part of it is not kept, or is read back as another.
+        assert_eq!(Own::told(&own.kept()), Some(own));
+        // Red when a record of another shape is read as a file that holds nothing.
+        for bad in [
+            json!([]),
+            json!([[0], {}, {}, []]),
+            json!([[0, 0, 0, 0, 0, 0], {"a": "1"}, {}, []]),
+        ] {
+            assert_eq!(Own::told(&bad), None, "{bad}");
+        }
+    }
+
     /// Each count over `files` that is not zero, with what holds it.
     fn held(files: &[(&str, &str)]) -> Vec<(String, Vec<(String, usize)>)> {
         let tallies = GATE
-            .counts(&Corpus::in_memory(files.iter().copied()))
+            .counts(&Corpus::in_memory(files.iter().copied()), &Parts::none())
             .expect("the gate holds counts")
             .expect("the files read");
         let held = |tally: Tally| tally.held.into_iter().collect::<Vec<_>>();
@@ -4927,6 +5096,56 @@ mod tests {
             assert!(!whole.is_empty());
             assert_eq!(tokens, whole);
         }
+    }
+
+    #[test]
+    fn an_order_holds_in_the_block_its_anchor_opens() {
+        let source =
+            "    fn a() {\n        x();\n    }\n    fn b() {\n        if t {\n            \
+                      y();\n        }\n        x();\n        y();\n    }\n";
+        assert_eq!(out_of_order(source, "fn b()", &[]), None);
+        assert_eq!(out_of_order(source, "fn b()", &["y();", "x();"]), None);
+        // The second y after x is not the first.
+        assert_eq!(
+            out_of_order(source, "fn b()", &["x();", "y();"]),
+            Some("y();")
+        );
+        // What the next function holds is not in the block.
+        assert_eq!(
+            out_of_order(source, "fn a()", &["x();", "y();"]),
+            Some("y();")
+        );
+        assert_eq!(out_of_order(source, "fn c()", &["x();"]), Some("x();"));
+        assert_eq!(
+            out_of_order(source, "fn b()", &["x();", "x();"]),
+            Some("x();")
+        );
+    }
+
+    #[test]
+    fn a_scan_reads_the_order_that_follows_an_anchor() {
+        let dir = wz_corpus::scratch::TempDir::new("wz-upstream-citation-order-").unwrap();
+        let path = p(&["zenoh", "src", "order.rs"]);
+        let file = dir.path.join(&path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "fn start() {\n    bind();\n    dial();\n}\n").unwrap();
+        let pin = Pin::at(&dir.path.to_string_lossy(), &Tracer::default(), FIXTURES);
+        let found = |text: String| {
+            let (counts, findings) = scan(&[Cited::new("a.rs", &text)], Some(&pin), None);
+            assert_eq!((counts.anchored, counts.bare, counts.line), (1, 0, 0));
+            findings.len()
+        };
+        let anchor = format!("/// `{path}` @ `fn start() {{`");
+        assert_eq!(
+            found(format!("{anchor} THEN `bind();`\n/// THEN `dial();`\n")),
+            0
+        );
+        assert_eq!(
+            found(format!("{anchor} THEN `dial();`\n/// THEN `bind();`\n")),
+            1
+        );
+        // A THEN that follows something else is prose.
+        assert_eq!(found(format!("{anchor}, and THEN `gone();`\n")), 0);
     }
 
     #[test]
