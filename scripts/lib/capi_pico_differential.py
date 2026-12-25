@@ -140,6 +140,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+#: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
+#: each held to the other, so a change of either is judged before it lands.
+ARM_READS = {"--check": ("crates/**/*.rs", "deploy/capi-pico-differential/*", "deploy/wz-config.toml", "vendor/zenoh-pico")}
 REFERENCE = "deploy/capi-pico-differential/reference.json"
 FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
