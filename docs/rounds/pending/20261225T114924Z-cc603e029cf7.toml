@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The packages under conformance/ that link upstream's crates are linted now, by Layer E18. Each is a workspace of its own outside crates/, so no lane read them, and the lint found a comparison of wz's OptionExt that had been comparing the standard library with itself.
+'''
+changes = '''
+- scripts/run-ci.sh, Layer E18: a clippy leg for each of differential, differential-shm, differential-coop, patch-scenario and patch-control, every target, warnings denied
+- zenoh_core.rs: none_or calls the trait's is_none_or by its name; Option has a method of that name, which the call took in the trait's place
+- conformance/differential and differential-shm: formatted as the tree is, and off Layer 0's list of those that owe it
+- 19 test files: imports nothing uses, a helper nothing calls, a no-op waker of its own and the lints' other findings
+'''
+verification = '''
+- clippy of the five packages, all targets: exit 0 each, before the last merge of main
+- wz-family-differential, 12 of the files changed: 107 passed, 0 failed
+- wz-family-differential-shm: zenoh_codec_shm_core 15 and zenoh_codec_shm_messages 6 passed
+- zenoh_api_admin_get_beside_declarations: 5 passed, 2 ignored
+- zenoh_api_session: 24 passed, 1 failed. what_a_session_with_a_clock_publishes_carries_its_stamps: upstream's session delivered 11 of 12, the one missing its 70000 byte put under congestion Drop; wz's delivered 12
+- land_preflight.py --tip: rc 0
+- Not run: Layer E18 itself, and the files that only rustfmt changed
+'''
+carry = '''
+- zenoh_api_session, publications: the 70000 byte put is sent behind others under congestion Drop, so a busy host's transmit queue may drop it; the test is to wait for what it sent before
+'''
