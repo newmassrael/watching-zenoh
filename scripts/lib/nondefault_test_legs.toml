@@ -3805,9 +3805,12 @@
 # A peer's autoconnect (`scout-autoconnect`): it scouts the group, finds the peer that answers
 # and opens a face to it (`tests::scout_autoconnect`).
 "wz-capi-coop:tests::scout_autoconnect:::336ea781" = "wz-capi-coop|hook|tests::scout_autoconnect::|"
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 connectivity" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-answer" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-autoconnect" = ""
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 session-extqos" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 threads" = ""
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 transport-multilink" = ""
 
 # The clock and the start window of an open that scouts (`tests::scouting_clock`): the window held
 # on the session's clock, a session nobody reads yet stepped by its open until its link is up, and
