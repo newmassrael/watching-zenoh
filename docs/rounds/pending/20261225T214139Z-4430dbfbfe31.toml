@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A zenoh test listens where it says and not on the host's addresses
+
+The test of the regions scenario had each peer listen on the wildcard and dialled the locators
+the session named. A wildcard's locators are the addresses of the host's interfaces with the
+loopback left out, so in the stack a lane runs a test in, which has the loopback alone, a peer
+named no locator and the test failed; on a machine with an address it passed. Each peer now
+listens on two loopback addresses the test names, and the later peers dial both. Two links to one
+node is what the test is for: the second is refused and closed, and the open goes on.
+'''
+changes = '''
+- crates/wz-zenoh/src/api/session.rs: the peers of the regions test listen on two loopback
+- endpoints each, the test asserts the two locators, and the later peers dial all of them.
+'''
+verification = '''
+- cargo test -p zenoh in the features of the forms row c1-zenoh, the one test by name: 1 ran and
+- passed.
+- Mutation: the link registry asserts a second link is never refused. The test's process ends with
+- that panic. A mutation of the accept loop's own refusal left the test green, because the
+- registry refuses the link in the handshake, before the accept loop is asked.
+- cargo clippy -p zenoh --all-targets with -D warnings: the c1-zenoh features, advanced-host, and
+- all features.
+'''
+carry = '''
+- The regions test is compiled with the tokio engine and leaves with it.
+- Tests of wz-integration-tests that read the host's addresses are the next item.
+'''
