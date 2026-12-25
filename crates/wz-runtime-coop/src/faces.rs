@@ -2454,7 +2454,6 @@ impl<R: SiteRow> PlacedLink<R> {
 /// the place's facts as it lets go: what `f` answered, or [`Lend::Held`] while another holder
 /// has the place and [`Lend::Empty`] while it holds no link. The try and its let go are each one
 /// body for every act of a view and every lend of the link's session.
-#[cfg(wz_link_steps)]
 #[inline(always)]
 fn on_row_link<R: SiteRow, U>(row: &R, f: impl FnOnce(LentLink<'_, SessionOf<R>>) -> U) -> Lend<U> {
     match row.site().try_hold_send() {
@@ -2569,6 +2568,26 @@ pub fn hold_written<R: SiteRow>(row: &R, waits: bool) -> Lend<WrittenLink<'_, R:
     }
 }
 
+/// `f`, which may write on the link of `row`, on the parts its place lends ([`FaceSite::lend`]),
+/// the place of the face the link joined held before it as [`hold_written`] holds the two, each
+/// waited for. `None`, with `f` not run, while the row's place holds no parts.
+#[inline(always)]
+pub fn lend_written<R: SiteRow, U>(row: &R, mut f: impl FnMut(&mut R::Parts) -> U) -> Option<U> {
+    if !R::JOINS {
+        return row.site().lend(f);
+    }
+    let lent = after_face(row, true, |read| {
+        // No parts to lend is an answer too: nothing to run `f` on.
+        row.site()
+            .lend(|parts| read.stands().then(|| f(parts)))
+            .map_or(Some(None), |ran| ran.map(Some))
+    });
+    match lent {
+        Lend::Lent((ran, _face)) => ran,
+        Lend::Held | Lend::Empty => None,
+    }
+}
+
 /// `f`, which may write on the link placed from `row`, made on the link when its place is free now
 /// ([`hold_written`], waiting for nothing).
 #[inline(always)]
@@ -2576,6 +2595,9 @@ fn on_written_link<R: SiteRow, U>(
     row: &R,
     f: impl FnOnce(LentLink<'_, SessionOf<R>>) -> U,
 ) -> Lend<U> {
+    if !R::JOINS {
+        return on_row_link(row, f);
+    }
     match hold_written(row, false) {
         Lend::Lent(held) => held.link().map_or(Lend::Empty, |link| Lend::Lent(f(link))),
         Lend::Held => Lend::Held,
@@ -2659,6 +2681,9 @@ pub trait SiteRow {
     type Parts: WireParts;
     /// What the link's session is ended by.
     type End: LinkEnd;
+    /// Whether a link of a row may join another row's face whose place is a lock of its own: only
+    /// then may [`Self::face_site`] name one, and elsewhere a write asks for none.
+    const JOINS: bool = false;
 
     /// The place the link's parts lie in.
     fn site(&self) -> &FaceSite<Self::Kind, Self::Parts>;
@@ -2691,6 +2716,8 @@ pub trait PeerSite: PeerParts + Sized {
     type Parts: WireParts;
     /// What the link's session is ended by.
     type End: LinkEnd;
+    /// Whether a link may join another row's face ([`SiteRow::JOINS`]).
+    const JOINS: bool = false;
 
     /// The place the link's parts lie in, in `row`.
     fn site(row: &PeerRow<Self>) -> &FaceSite<Self::Kind, Self::Parts>;
@@ -2718,6 +2745,7 @@ impl<K: PeerSite> SiteRow for PeerRow<K> {
     type Kind = K::Kind;
     type Parts = K::Parts;
     type End = K::End;
+    const JOINS: bool = K::JOINS;
 
     #[inline(always)]
     fn site(&self) -> &FaceSite<K::Kind, K::Parts> {
@@ -9890,6 +9918,7 @@ mod tests {
         type Kind = K;
         type Parts = ApartParts;
         type End = Rc<HeldEnd>;
+        const JOINS: bool = true;
 
         fn site(&self) -> &FaceSite<K, ApartParts> {
             self.reads.set(self.reads.get() + 1);
@@ -10076,6 +10105,17 @@ mod tests {
             assert!(face.try_hold_for_placing().is_some(), "both let go of");
             assert!(site.try_hold_for_placing().is_some());
         }
+        let own = row().joining(&face);
+        let mut runs = 0;
+        let lent = lend_written(&own, |_| {
+            runs += 1;
+            face.try_hold_for_placing().is_none()
+        });
+        assert_eq!(
+            (lent, runs),
+            (Some(true), 1),
+            "a lend runs once, under the face's place too"
+        );
         let (tried, closing) = (row().joining(&face), row().joining(&face));
         // SAFETY: the row outlives every read of the link.
         let placed = unsafe { PlacedLink::new(&closing, None, None) };

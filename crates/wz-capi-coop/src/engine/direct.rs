@@ -97,8 +97,10 @@ use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
 use wz_session_core::session_tables::DeclaredRow;
 
-#[cfg(any(wz_plans, wz_face_places, wz_send_lock, wz_transmit_hold))]
+#[cfg(any(wz_plans, wz_transmit_hold))]
 use wz_runtime_coop::faces::hold_written;
+#[cfg(any(wz_face_places, wz_send_lock))]
+use wz_runtime_coop::faces::lend_written;
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(feature = "listen")]
@@ -18712,7 +18714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place alone, with nothing of the session's lock taken, as zenoh-pico's batch steps each
     /// peer's transport under its transmit lock alone: the rows a read walks
     /// (`PumpRows::walked_at`), each face's link whose session is established now, a link that joined
-    /// another row's face with that face's place held as well (`hold_written`). A group's row
+    /// another row's face with that face's place held as well (`lend_written`). A group's row
     /// is the groups' step's (`Self::on_group_rows`). Where `owes` is asked, the same hold has
     /// the link write what it owes its stack (`LentLink::write_owed_now`), and `owes` keeps
     /// whether a stack failed that write and which link, the first, still owes once its hold told it.
@@ -18731,35 +18733,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-            let Lend::Lent(mut held) = hold_written(face, true) else {
-                continue;
-            };
-            let Some(wire) = held
-                .tx()
-                .and_then(|tx| tx.wire())
-                .filter(|wire| wire.actions.is_established())
-            else {
-                continue;
-            };
-            if let Some(step) = step {
-                batch_link(&wire.actions, step, steps);
-            }
-            #[cfg(wz_window_waits)]
-            if let Some(owes) = owes.as_deref_mut() {
-                if held
-                    .link()
-                    .is_some_and(|link| link.write_owed_now().is_err())
-                {
-                    owes.failed = true;
+            let stepped = lend_written(face, |parts| {
+                #[cfg(wz_runtime_link_owes)]
+                let mark = face.site.facts().write_mark();
+                let stepped = parts
+                    .tx
+                    .wire()
+                    .filter(|wire| wire.actions.is_established())
+                    .map(|wire| {
+                        if let Some(step) = step {
+                            batch_link(&wire.actions, step, steps);
+                        }
+                    });
+                #[cfg(wz_window_waits)]
+                if let (Some(()), Some(owes)) = (stepped, owes.as_deref_mut()) {
+                    if parts
+                        .link()
+                        .is_some_and(|link| link.write_owed_now().is_err())
+                    {
+                        owes.failed = true;
+                    }
                 }
-                // What the link owes is told as the hold lets go.
-                drop(held);
+                #[cfg(wz_runtime_link_owes)]
+                face.site.tell_written(mark, parts);
+                stepped
+            });
+            #[cfg(wz_window_waits)]
+            if let (Some(Some(())), Some(owes)) = (stepped, owes.as_deref_mut()) {
                 let facts = face.site.facts();
                 if !owes.owing && facts.owes_write() {
                     owes.owing = true;
                     owes.on = facts.wait();
                 }
             }
+            #[cfg(not(wz_window_waits))]
+            let _ = stepped;
         }
     }
 
