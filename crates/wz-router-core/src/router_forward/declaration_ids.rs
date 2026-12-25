@@ -93,7 +93,11 @@ impl DeclarationIds {
                 HeldKind::Token => (Plane::Token, false),
             };
             self.last = self.last.max(held.id);
-            let given = self.given.entry((plane, held.keyexpr.clone()));
+            // One that went holds no key: its id alone is no other's.
+            let Some(key) = &held.keyexpr else {
+                continue;
+            };
+            let given = self.given.entry((plane, key.clone()));
             match given {
                 std::collections::hash_map::Entry::Occupied(mut given) => {
                     if complete {
@@ -106,7 +110,7 @@ impl DeclarationIds {
             }
             self.before.push(ToldBefore {
                 plane,
-                key: held.keyexpr.clone(),
+                key: key.clone(),
                 id: held.id,
                 complete,
                 claimed: false,
@@ -150,6 +154,7 @@ impl DeclarationIds {
     /// declared since: the entities that went before the router was told of them.
     pub(super) fn unclaimed(&mut self) -> Vec<HeldDeclaration> {
         let mut gone = Vec::new();
+        let given = &mut self.given;
         self.before.retain(|told| {
             if !told.claimed {
                 gone.push(HeldDeclaration {
@@ -161,19 +166,12 @@ impl DeclarationIds {
                         Plane::Token => HeldKind::Token,
                     },
                     id: told.id,
-                    keyexpr: told.key.clone(),
+                    keyexpr: Some(told.key.clone()),
                 });
+                given.remove(&(told.plane, told.key.clone()));
             }
             told.claimed
         });
-        for held in &gone {
-            let plane = match held.kind {
-                HeldKind::Subscriber => Plane::Subscriber,
-                HeldKind::Queryable { .. } => Plane::Queryable,
-                HeldKind::Token => Plane::Token,
-            };
-            self.given.remove(&(plane, held.keyexpr.clone()));
-        }
         gone
     }
 }

@@ -16,8 +16,9 @@
 //! - a query the session has out is answered to the session still, through its local face
 //!   ([`FaceRouter::take_over_query`]), and no query the router sends takes its number.
 //!
-//! The order is the caller's: the face is taken over ([`FaceRouter::take_over`]), the node's
-//! entities are hosted, and then the face is settled.
+//! The order is the caller's: the face is taken over ([`FaceRouter::take_over`]), the router goes
+//! on from what its peer was told ([`FaceRouter::go_on_from`]) under the one hold in which the
+//! session tells it no more, the node's entities are hosted, and then the face is settled.
 
 use super::*;
 use crate::router_inbound::RouterInbound as _;
@@ -44,14 +45,14 @@ pub struct HeldDeclaration {
     pub kind: HeldKind,
     /// The id it was declared under.
     pub id: u64,
-    /// Its key, whole.
-    pub keyexpr: String,
+    /// Its key, whole; `None` for one the node declares no more, whose end the peer is owed.
+    pub keyexpr: Option<String>,
 }
 
 /// What the peer of a face taken over holds of the node, as the node's session told it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeldByPeer {
-    /// The entities it was told and not told the end of.
+    /// The entities it was told and not told the end of, those that went since among them.
     pub declared: Vec<HeldDeclaration>,
     /// The ids of the interests it was asked and not told the end of.
     pub asked: Vec<u64>,
@@ -72,6 +73,15 @@ pub struct AskedBefore {
     pub faces: Vec<FaceId>,
 }
 
+/// How a face comes to the router.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Coming {
+    /// Its link came up: its peer is told what the node holds and the end of it.
+    New,
+    /// Its link was up before the router was made ([`FaceRouter::take_over`]).
+    TakenOver,
+}
+
 /// `message`, the withdrawal of an entity, as the withdrawal of `id` in its place. `None` for a
 /// message that withdraws no entity.
 pub(super) fn withdrawal_under(message: &NetworkMessage, id: u64) -> Option<NetworkMessage> {
@@ -90,15 +100,23 @@ pub(super) fn withdrawal_under(message: &NetworkMessage, id: u64) -> Option<Netw
 
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Hold the face `id`, whose link was up before this router was made, from now on:
-    /// [`register`](crate::router_inbound::RouterInbound::register) of a face whose peer holds
-    /// `held` of the node already. What its peer declared is handed over after it
-    /// ([`adopt`](crate::router_inbound::RouterInbound::adopt)), and it is settled once the node's
-    /// entities are hosted ([`Self::settle`]).
-    pub fn take_over(&self, id: FaceId, face: &F, held: &HeldByPeer) {
+    /// [`register`](crate::router_inbound::RouterInbound::register) of a face whose peer was told
+    /// of the node by its session, so it is told nothing of the end of the node's initial
+    /// declarations, which is left to [`Self::settle`]. What its peer declared is handed over after
+    /// it ([`adopt`](crate::router_inbound::RouterInbound::adopt)). Called before the router hosts
+    /// anything of the node.
+    pub fn take_over(&self, id: FaceId, face: &F) {
+        self.enrol(id, face, Coming::TakenOver);
+    }
+
+    /// Go on, on the face `id` taken over, from `held`, what its peer holds of the node: called
+    /// where nothing more is told it by the session, and before the node's entities are hosted.
+    /// Sends nothing.
+    pub fn go_on_from(&self, id: FaceId, held: &HeldByPeer) {
         let asked = held.asked.iter().copied().max().unwrap_or(0);
         self.interest_ids
             .fetch_max(asked, std::sync::atomic::Ordering::Relaxed);
-        self.enrol(id, face, Some(held));
+        self.on_tables().take_told(id, held);
         L::with(&self.pending, |pending| {
             pending.go_on_from(id, held.last_query);
         });
@@ -128,9 +146,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self.on_tables().settle(id, held);
     }
 
-    /// [`register`](crate::router_inbound::RouterInbound::register) of the face `id`, `held` what
-    /// its peer holds of the node where the face is taken over.
-    pub(super) fn enrol(&self, id: FaceId, face: &F, held: Option<&HeldByPeer>) {
+    /// [`register`](crate::router_inbound::RouterInbound::register) of the face `id`, which comes
+    /// as `coming` says.
+    pub(super) fn enrol(&self, id: FaceId, face: &F, coming: Coming) {
         let mut on = self.on_tables_mut();
         // The accept loop mints every id once (`FaceId::mint`), so a face still held under this one
         // is gone, and leaves as any face does: its seat is no other's while a route names it.
@@ -139,7 +157,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             self.deregister(id);
             on = self.on_tables_mut();
         }
-        let moved_graph = on.register(id, face, held);
+        let moved_graph = on.register(id, face, coming);
         // A face that joined may be a gateway of a region, which moves what is advertised. It can
         // be one only through the link it adds to a mesh's graph, the filter's one input a face
         // moves (`GatewayView` reads the graphs, and every holder's change of what it holds is
@@ -161,9 +179,8 @@ impl<
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
-    /// Keep on the face `id`, which has just registered, the ids its peer was told the node's
-    /// entities under, before anything is sent to it.
-    pub(super) fn take_told(&self, id: FaceId, held: &HeldByPeer) {
+    /// Keep on the face `id` the ids its peer was told the node's entities under.
+    fn take_told(&self, id: FaceId, held: &HeldByPeer) {
         if let Some(state) = self.tables.faces.get(&id) {
             L::with(&state.runtime.declaration_ids, |ids| {
                 ids.told_before(&held.declared);
@@ -180,11 +197,12 @@ impl<
             return;
         };
         let form = self.declare_form();
+        let went = held.declared.iter().filter(|told| told.keyexpr.is_none());
         for HeldDeclaration {
             kind,
             id: of,
             keyexpr,
-        } in gone
+        } in went.cloned().chain(gone)
         {
             let withdrawal = match kind {
                 HeldKind::Subscriber => LentDeclaration::UndeclareSubscriber { id: of, key: None },
@@ -194,7 +212,10 @@ impl<
                 HeldKind::Token => LentDeclaration::UndeclareToken { id: of, key: None },
             };
             if let Some(message) = keyless_declaration(form, &withdrawal) {
-                self.send_one_to_face_about(id, message, &keyexpr);
+                match keyexpr {
+                    Some(keyexpr) => self.send_one_to_face_about(id, message, &keyexpr),
+                    None => self.send_one_to_face(id, message),
+                }
             }
         }
         for asked in &held.asked {

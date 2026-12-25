@@ -16763,10 +16763,10 @@ impl<
     /// ([`reconcile_token_advertisements`](Self::reconcile_token_advertisements)). A client's
     /// face, or any face without a routing identity, adds no link.
     ///
-    /// `held` is what the peer of a face that was up before the router was made holds of the
-    /// node, told by its session (`taken_over`): the face is told nothing of it again, and the end
-    /// of its initial declarations is left to [`settle`](Self::settle).
-    fn register(&mut self, id: FaceId, actions: &F, held: Option<&HeldByPeer>) -> bool
+    /// A face taken over from the node's session (`taken_over`) is not told the end of its initial
+    /// declarations, which its peer may hold already: [`settle`](Self::settle) tells it where it
+    /// is owed.
+    fn register(&mut self, id: FaceId, actions: &F, coming: taken_over::Coming) -> bool
     where
         T: std::ops::DerefMut,
     {
@@ -16829,9 +16829,6 @@ impl<
             },
             |place, marks| FaceRuntime::new(place, tier, actions.clone(), marks),
         );
-        if let Some(held) = held {
-            self.take_told(id, held);
-        }
         self.shed_registry.add(id, actions.clone());
         let graph_done = self.now_us();
         // Self gained a routing link in this tier's net (its link-state changed):
@@ -16847,7 +16844,7 @@ impl<
         }
         let flood_done = self.now_us();
         self.replay_declarations_to_new_face(id, tier);
-        if held.is_none() {
+        if coming == taken_over::Coming::New {
             self.end_initial_declarations(id, tier);
         }
         // The publishers, queriers and liveliness subscribers the node already has ask the router
@@ -17964,7 +17961,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
     type Engine = L;
 
     fn register(&self, id: FaceId, face: &F) {
-        self.enrol(id, face, None);
+        self.enrol(id, face, taken_over::Coming::New);
     }
 
     /// The face leaves, and nothing is sent to it once this has returned

@@ -72,7 +72,7 @@ fn held(kind: HeldKind, id: u64, keyexpr: &str) -> HeldDeclaration {
     HeldDeclaration {
         kind,
         id,
-        keyexpr: keyexpr.to_owned(),
+        keyexpr: Some(keyexpr.to_owned()),
     }
 }
 
@@ -80,7 +80,8 @@ fn held(kind: HeldKind, id: u64, keyexpr: &str) -> HeldDeclaration {
 fn node_over(before: &HeldByPeer) -> (RouterForwarder, Arc<RecordingLinkDriver>) {
     let node = RouterForwarder::peer(zid(0x05));
     let (peer, sink) = face(zid(0xAA), WIRE_PEER);
-    node.take_over(PEER, &peer, before);
+    node.take_over(PEER, &peer);
+    node.go_on_from(PEER, before);
     (node, sink)
 }
 
@@ -211,9 +212,30 @@ fn what_went_before_it_was_hosted_is_withdrawn_and_the_end_owed_is_told_last() {
     assert_eq!(said(&sink), ["sub 6", "unsub 3", "untoken 5", "end"]);
 }
 
+/// What the node declared no more before the router was made, and the peer is owed the end of
+/// still, is withdrawn by the id the session told it under, which no declaration of the router
+/// takes, one of the same key among them. Turned red by a settle that passes over one with no key
+/// (`OnTables::settle`), or by an id of one given again (`DeclarationIds::told_before`).
+#[test]
+fn what_went_and_is_owed_its_end_is_withdrawn_by_the_id_it_had() {
+    let before = HeldByPeer {
+        declared: vec![HeldDeclaration {
+            kind: HeldKind::Subscriber,
+            id: 4,
+            keyexpr: None,
+        }],
+        ended: true,
+        ..HeldByPeer::default()
+    };
+    let (node, sink) = node_over(&before);
+    node.host_subscriber(9, "demo/again", Box::new(|_| {}));
+    node.settle(PEER, &before);
+    assert_eq!(said(&sink), ["sub 5", "unsub 4"]);
+}
+
 /// The interests the session asked a router end as the face is settled, and the node's own is
 /// asked under an id that is none of theirs. Turned red by a settle that ends none, or by ids
-/// minted from 1 again (`FaceRouter::take_over`).
+/// minted from 1 again (`FaceRouter::go_on_from`).
 #[test]
 fn the_interests_the_session_asked_end_and_the_nodes_own_take_no_id_of_theirs() {
     let node = RouterForwarder::peer(zid(0x05));
@@ -223,7 +245,8 @@ fn the_interests_the_session_asked_end_and_the_nodes_own_take_no_id_of_theirs() 
         ended: true,
         ..HeldByPeer::default()
     };
-    node.take_over(PEER, &router, &before);
+    node.take_over(PEER, &router);
+    node.go_on_from(PEER, &before);
     node.declare_local_interest(1, "demo/asked", false);
     node.settle(PEER, &before);
     assert_eq!(said(&sink), ["interest 42", "interest 40", "interest 41"]);
@@ -243,8 +266,10 @@ fn a_query_the_session_has_out_is_answered_to_it_and_keeps_its_number() {
     };
     let (a, _) = face(zid(0xAA), WIRE_PEER);
     let (b, sink_b) = face(zid(0xBB), WIRE_PEER);
-    node.take_over(FaceId(0), &a, &before);
-    node.take_over(FaceId(1), &b, &before);
+    for (id, face) in [(FaceId(0), &a), (FaceId(1), &b)] {
+        node.take_over(id, face);
+        node.go_on_from(id, &before);
+    }
     let told = Arc::new(std::sync::Mutex::new(Vec::new()));
     let kept = told.clone();
     node.attach_local_face(Arc::new(move |event| kept.lock().unwrap().push(event)));
