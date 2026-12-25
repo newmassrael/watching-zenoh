@@ -35,8 +35,9 @@ The static gates (Layer C0) are judged whole at every turn of a set of their own
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
 landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the static gates with what each reads (C0wv), the
 programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), the suite's upper
-testers above every library, zenoh-c among them (C1ut), and upstream's own tests over that engine (Z8c), whose hosted night
-has no hour of its own.
+testers above every library, zenoh-c among them (C1ut), upstream's own tests over that engine (Z8c), whose hosted night
+has no hour of its own, and the two shards of Layer C1 that its run leaves out: the tests of `zenoh` and `zenoh-ext` (C1zen)
+and those of `wz-capture` (C1cap), which the change run alone judged.
 The forms' set (`--plan`) compiles and runs no test, so whether main compiles waits for no leg; the legs' (`--plan-legs`) are
 those of the lanes of `LEG_LANES` and the parts of those of `WAITING_LANES`. Each of the two judges:
 
@@ -142,7 +143,7 @@ SETS = (GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates"}
 #: The lanes a set of their own judges.
-LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c")
+LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c", "C1zen", "C1cap")
 #: What a unit of such a lane leaves beside its answer, by lane: a pass of Z8c says that no file of the suite did less than
 #: its row, and how many tests of each passed stands in the report alone.
 LEFT = {"Z8c": ["target/z8-suite-coop/report.tsv"]}
