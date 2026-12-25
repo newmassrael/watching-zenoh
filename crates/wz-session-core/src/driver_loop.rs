@@ -2272,8 +2272,9 @@ impl Default for AskRoom {
 
 /// Where a walk leaves the record it read last for a host that takes one as what it asks
 /// ([`EventSink::ask_place`]): a Request, a Response or a ResponseFinal. What is said of it lies
-/// here, for the walk alone, and the record in the room the place is made over. At most one lies there: the walk hands it before it reads on, or
-/// ends after it, and the face's read hands it before it takes more.
+/// here, for the walk alone, and the record in the room the place is made over. At most one lies
+/// there: the walk hands it before it reads on, or ends after it, and the face's read hands it
+/// before it takes more.
 pub struct AskPlace {
     #[cfg(wz_asked_requests)]
     room: core::ptr::NonNull<AskRoom>,
@@ -2352,8 +2353,10 @@ impl AskPlace {
     /// Leave `record` as what it asks. Whether it is to be handed now, under its read: where the
     /// caller hands it at once (`leaves` being false), where it is handed by its view, as a
     /// publication is, and where its key is a member's literal, which is lent for the hand alone.
+    // Out of line: what a record asks is read into the room by a frame that has returned before the
+    // program is called, and by one body for every kind left.
     #[cfg(wz_asked_requests)]
-    #[inline(always)]
+    #[inline(never)]
     fn leave<'a, 'f>(&mut self, record: InPlaceRecord<'a, 'f>, kept: bool, leaves: bool) -> bool {
         #[cfg(not(feature = "session-unicast"))]
         let _ = kept;

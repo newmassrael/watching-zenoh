@@ -216,21 +216,22 @@ impl<'f> ReplyAsk<'f> {
     where
         'f: 'r,
     {
-        match resolve_viewed_parts_held_over(
+        let (keyexpr, held) = match resolve_viewed_parts_held_over(
             &self.key,
             spaces,
             None::<&OwnSpace<'_, OS>>,
             (&mut room.composed).into(),
         ) {
-            Ok(Some((keyexpr, held))) => Ok(Some(LentReply(self.named(keyexpr, held)))),
+            Ok(Some(named)) => named,
             // An error reply is not about a key: a node that expires a query it forwarded
             // (upstream's routing does) sends its `Timeout` with no key expression at all, and
             // the error is what the asker is waiting on. It is delivered with none, as the owned
             // path delivers it.
-            Ok(None) if self.kind == ReplyKind::Err => Ok(Some(LentReply(self.named("", None)))),
-            Ok(None) => Ok(None),
-            Err(KeyexprPastBound) => not_lent(),
-        }
+            Ok(None) if self.kind == ReplyKind::Err => ("", None),
+            Ok(None) => return Ok(None),
+            Err(KeyexprPastBound) => return not_lent(),
+        };
+        Ok(Some(LentReply(self.named(keyexpr, held))))
     }
 
     /// The reply with its key owned: what one whose key is past the bounded buffer is delivered as
