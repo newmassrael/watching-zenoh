@@ -2135,7 +2135,7 @@ when = ["crates/wz-integration-tests/tests/**"]
 cache = true
 
 # THE TESTS OWED A LEG (scripts/lib/leg_filter_gate.py, "Who answers for one"): docs/test-legs/owed.toml
-# names each test only a feature build compiles that no leg runs, read from the sources of the tree the
+# names each test that no leg runs, read from the sources of the tree the
 # landing made, and no item writes it. It refuses no candidate: whether an item leaves a test without a
 # leg is asked of the item before it is submitted, and what two items make together is a row. The rows
 # another landing wrote merge by row where an item's branch holds an older table, and it is written whole.
@@ -2190,6 +2190,7 @@ inputs = [
     "scripts/lib/tool_memory.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/zenohd_recipe.py",
+    "tools/wz-verify/wz-verify/src/gates/nostd_workspace_members.rs",
     "third-party/*/Cargo.toml",
 ]
 outputs = ["docs/test-legs/owed.toml"]

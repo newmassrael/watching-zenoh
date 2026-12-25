@@ -59,7 +59,7 @@ fn opening_a_tap_either_works_or_says_it_needs_privilege() {
 /// it: a packet without one is refused by the read. Turned red by a tap that asks no timestamp, or
 /// that loses the packet's bytes.
 #[test]
-#[ignore = "needs CAP_NET_RAW"]
+#[ignore = "needs CAP_NET_RAW; Layer C1bs runs it"]
 fn a_real_tap_reads_a_packet_with_a_kernel_timestamp() {
     // The read ends: the probe is sent once the tap is open, and the kernel copies a packet to every
     // tap of the loopback interface before the send returns.
@@ -81,7 +81,7 @@ fn a_real_tap_reads_a_packet_with_a_kernel_timestamp() {
 /// red by counters read in the wrong order, or by a count of the packets dropped that leaves out
 /// what the buffer still holds.
 #[test]
-#[ignore = "needs CAP_NET_RAW"]
+#[ignore = "needs CAP_NET_RAW; Layer C1bs runs it"]
 fn a_tap_that_fell_behind_says_what_the_kernel_dropped() {
     // Each read ends: it asks for a packet the kernel's own count says is in the tap's buffer.
     let _alone = loopback();
