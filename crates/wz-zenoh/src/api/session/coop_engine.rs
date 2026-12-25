@@ -297,8 +297,12 @@ type LeaseTurns = LeaseTask;
 /// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). So as many callbacks run at once as the
 /// runtime has workers, whatever the host's CPUs (`commons/zenoh-runtime/src/lib.rs` @
 /// `#[param(worker_threads = 2)]`, which `ZENOH_RUNTIME` names otherwise), each on one of them,
-/// and any two links' callbacks may be the two. On Windows, where the reactor cannot wait on the
-/// stack's handles, the owners are the pool's threads, as many as its default width.
+/// and any two links' callbacks may be the two. A callback that blocks for what another link brings
+/// takes neither: its owner is marked, and its worker's place given to another thread
+/// (`api::handlers::callback`'s `wait_for`), until the wait would take the last owner of the pool,
+/// which is refused by name; a pool named one owner wide refuses every one. On Windows, where the
+/// reactor cannot wait on the stack's handles, the owners are the pool's threads, as many as its
+/// default width.
 #[cfg(unix)]
 fn team_on_the_receive_runtime() {
     static DRIVEN: std::sync::Once = std::sync::Once::new();

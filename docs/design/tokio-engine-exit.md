@@ -242,7 +242,7 @@ yet are built by step T0, before any engine code moves.
 |---|---|---|---|---|
 | 1 | the QoS extension | `transport-qos`, `session-extqos` (`wz-runtime-tokio/Cargo.toml:835`, `:841`), named by `wz-capi-c` (`:451`) and `wz-zenoh` (`:162`) | `wz-runtime-coop/Cargo.toml:363` | `wz-capi-coop` names it nowhere; the negotiation and the priorities on a face row |
 | 2 | TLS | rustls (`src/lib.rs:2078`, `wz-runtime-tokio/Cargo.toml:1023`) and the certificate door (`tls-identity-make`, `:1030`; `wz-capi-c/Cargo.toml:252`) | Mbed TLS (`wz-capi-coop/Cargo.toml:633`, `wz-capi-pico/Cargo.toml:1414`) | zenoh-c's TLS keys on the cooperative channel, and the certificate door |
-| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:60-72`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:657-696`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build |
+| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:60-72`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:657-696`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build; `wz-zenoh`'s blocking wait inside a callback is done on it (3.8, after its table) |
 | 4 | the multicast group | `multicast_glue.rs` (7,141 lines, `lib.rs:1658`), `multicast-transport` (`wz-capi-core/Cargo.toml:258`) | `group` (`wz-capi-coop/Cargo.toml:587`), `group-host` (`:599`), `multicast-declarations` (`:621`) | U5-4 and U5-6 (`docs/design/advanced-group-kinds.md:467`, `:469`) |
 | 5 | the admin space of a router and of the Rust API (`@/<zid>/...`, read and write) | `lib.rs:750`, `adminspace-core` (`wz-runtime-tokio/Cargo.toml:278`), `adminspace-write` (`:559`), named by `wz-zenoh` (`:172` list) and `wz-rest` | pico's admin space (`wz-capi-pico/Cargo.toml:801`) and the MCU's (`wz-session-mcu`'s `adminspace-core`, `adminspace-fixed`), both over the neutral `wz-admin` | the router's rows; the write half is taken (`wz-capi-coop`'s `admin_space::config`, which zenoh-c's cooperative open declares) |
 | 6 | the advanced subscriber's Rust door | `src/advanced_subscriber.rs` (5,570 lines, `lib.rs:2428`) | `advanced` (`wz-capi-coop/Cargo.toml:245`), with `wz-ext-pubsub`'s engine host | the host bound to the core, U1 P2 (`docs/design/one-session-core.md:538`) |
@@ -392,10 +392,11 @@ changes: a get's row, a declaration's answer, the dial face's open, a close. The
 need no executor of wz's: they are executor-agnostic. The driver holds no rule.
 
 D4 of `docs/zenoh-api-on-the-engine.md:111-121` requires that a blocking wait inside a callback does not
-deadlock. With the partitioned pool of decision 4 the wait holds its own partition's thread, so it is
-met when the reply arrives on a face of another partition. A wait whose reply can only arrive on its
-own partition, and every wait in a build with one reader, is refused with a named error, as D4
-already requires.
+deadlock. With the partitioned pool of decision 4 the wait marks its owner blocked, whose other faces
+the other owners take, so it is met when the reply arrives on any other link. A get whose reply can
+only arrive on the callback's own link ends at its timeout, as upstream's does. A wait that would
+leave no owner, or no shared receive buffer, to read with, and every wait in a build with one
+reader, is refused with a named error, as D4 already requires.
 
 T7 started on form B: `wz-zenoh`'s `engine-coop` opened a session with the read task and the
 keep-alive thread `wz-capi-coop` runs beside it, and the API's futures are completed by callbacks
@@ -441,9 +442,9 @@ Its contract:
   delivery made from a thread that drives a single-threaded runtime (queue it to the receive
   runtime) is not applied in a turn: it would start the receive runtime's threads for a program
   that asked for none.
-- **D4.** A wait that blocks inside a callback (a receive, an iteration over a get's replies) is
-  refused by name, by the guard the read task's form has: only the turn the callback is inside
-  could end the wait.
+- **D4.** A wait that blocks inside a callback (a receive, an iteration over a get's replies) gives
+  what has arrived, and with nothing arrived is refused by name: only the turn the callback is
+  inside could end the wait.
 - **What is not refused.** A wait that blocks outside a callback on the thread the driver's task
   needs (the one thread of a single-threaded runtime): its reply can only come from a turn that
   thread cannot make. No executor can tell a task that blocks; the async forms (`recv_async`,
@@ -1174,8 +1175,9 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 
 A callback that waits inside the cooperative arm is not a row of this table: it is section 1.3,
 row 3 (the per-face drive, carried by the bounded callback pool of section 6, decision 4), one
-piece of work for both C ABIs and `wz-zenoh`. Today one read task calls every callback, and a
-wait inside a callback is refused (`refuse_a_wait_in_a_callback`). Upstream calls callbacks on
+piece of work for both C ABIs and `wz-zenoh`. It is done on `wz-zenoh`
+(`coop_engine`, `callback-waits`), and what a wait inside a callback answers is listed after the
+three conditions below. Upstream calls callbacks on
 two receive workers (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). Its
 query timeout runs on another runtime, and it answers its own queryables on the caller's thread.
 Agreed with the owners of 4.1 and 4.4, the pool's readers are taken from the owner pool of 4.4
@@ -1196,6 +1198,28 @@ reads with `READ_TEAM` readers on the leaders' seat. Three conditions hold:
   detached (`undeclare_entity_detached`), and `wait_callbacks` waits on the entity's sync group.
   The test is `an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks`.
   Its control waits with `wait_callbacks`.
+
+What a blocking receive inside a callback answers (`wait_for`, `wz_capi_coop::mark_wait_in_callback`):
+
+- What has arrived is given at once, wherever the call is made.
+- With nothing arrived, a callback on an owner of the pool marks that owner and waits. The other
+  owners take its other faces, and the worker of the receive runtime it runs on is replaced
+  (`tokio::task::block_in_place`), so more callbacks may wait at once than upstream's two workers.
+- A get whose replies only the callback's own link brings ends at its timeout with the timeout reply.
+  Upstream's does the same, because its timeout runs on another runtime than its receive
+  (`zenoh/src/api/session.rs` @
+  `tracing::debug!("Timeout on query {}! Send error and close.", qid);`). It does not hang.
+- A wait that would block the last owner is refused by name with how many may wait. So a pool of
+  one owner refuses every one.
+- A wait that would hold the last receive buffer the session's links share is refused the same way.
+  The number is the build's limit, one less than its buffers. Upstream's callbacks past its two
+  workers would all wait for their timeouts.
+- A callback in a turn no owner makes (a driver of the program's, the keep-alives', the seat's of a
+  link whose reading stopped for room) is refused by name.
+
+A get goes to the peers that may answer it (`get-asks-answerers`), as upstream's route does
+(`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`). Asked of every face, it
+would wait for the Final of the peer whose own callback is waiting, until its timeout.
 
 A get's deadline does not wait for the read either. The keep-alive turn beside the read ends
 every get whose deadline has passed (`lease_turn`, as upstream's
@@ -1662,8 +1686,9 @@ to it.
      per-face drive held its own face only (`docs/parallel-faces-design.md:60-72`). The contract test
      (`docs/parallel-faces-design.md` section 6: two peers' first callbacks wait for each other) holds on the cooperative build only when those peers are in two partitions;
      T4 restates the test to the partitioned contract in the commit that builds the pool.
-   - D4's blocking wait inside a callback is met when the reply arrives on another partition and
-     refused with a named error otherwise (2.3).
+   - D4's blocking wait inside a callback is met when the reply arrives on another link, and ends at
+     the get's timeout when only the callback's own link could bring it. It is refused with a named
+     error where it would take the last owner or the last shared receive buffer (3.8).
    - Width (2026-12-07): max(the CPUs, 2) where nothing is named, a named width as it is, because
      upstream's receive runtime has two workers on any host, one CPU included; read-team presets only,
      an MCU's and pico's have no pool.
