@@ -429,6 +429,7 @@
 "C1d :: wz-session-core|src/lib.rs|slot_map::tests::the_walk_names_the_last_nameable_slot_and_walks_past_the_next" = "replaced by slot_map::tests::the_walk_names_the_last_slot_a_table_makes"
 "C1d :: wz-session-core|src/lib.rs|sn::tests::a_senders_numbers_are_taken_on_its_channel_and_start_at_the_origin" = "replaced by sn::tests::a_places_numbers_are_taken_on_their_channel_and_start_at_the_origin"
 "C1det :: wz-capi-coop|src/lib.rs|tests::direct_receive::a_unit_that_calls_nothing_of_the_program_is_read_on_from" = "replaced by tests::direct_receive::every_unit_is_read_on_from_whatever_it_called"
+"C1det :: wz-capi-coop|src/lib.rs|tests::plain_put::a_plain_publish_of_a_publisher_is_written_from_its_plan" = "a put with options is written by its key, and one a take kept from its plan: tests::plain_put::a_write_that_brings_a_body_is_sent_from_its_plan"
 "C1det :: wz-capi-coop|src/lib.rs|tests::sim::a_named_seed_that_does_not_read_refuses_the_list" = "is wz-host-test-support's seeds::tests, in Layer C1"
 "C1det :: wz-capi-coop|src/lib.rs|tests::sim::a_run_takes_the_fixed_seeds_and_then_the_ones_it_names" = "is wz-host-test-support's seeds::tests, in Layer C1"
 "C1e :: wz-session-core|src/lib.rs|handed::tests::the_faces_up_are_read_once_for_each_change_of_the_links" = "replaced by handed::tests::the_faces_up_are_kept_until_the_count_of_the_links_changes_moves"

@@ -10562,12 +10562,11 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
     assert!(row(listed).keep_plan(named));
     let planned = row(listed).planned_put("built/rig").expect("planned");
     assert_eq!(planned.key().wire(), named.wire());
-    assert_eq!(Some(planned.head()), head(listed));
 }
 
 /// A plain way is planned only for its key named by its head's declaration alone, and its put is
-/// read back for that key alone, its bytes wherever they lie, named by that declaration and written
-/// from the way's head, until the plan is forgotten. A put on another key leaves the plan standing.
+/// read back for that key alone, its bytes wherever they lie, named by that declaration, until the
+/// plan is forgotten. A put on another key leaves the plan standing.
 /// A way stated again is planned again. Turned red by a plan kept for a key the head does not name
 /// (the literal, or a key past the declaration), by a plan read for another key or once forgotten
 /// (`WriteFilterRow::forget_plan`), by a key told apart by its place, by a put on another key that
@@ -10616,7 +10615,6 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
         planned.key().wire(),
         WireKey::Id(MappedId::new(declared.id).unwrap())
     );
-    assert_eq!(Some(planned.head()), row.plain().and_then(|way| way.head));
     assert!(row.planned_put("demo/x/y").is_none(), "another key");
     let elsewhere = *b"demo/x";
     let elsewhere = core::str::from_utf8(&elsewhere).unwrap();

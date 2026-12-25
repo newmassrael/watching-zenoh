@@ -44,9 +44,9 @@ pub(in crate::engine) struct PutBody<'a> {
     pub(in crate::engine) meta: PushMetadata<'a>,
     pub(in crate::engine) send: wz_session_core::session_actions::SendAs,
     /// The Put's head the plain way of the publisher's write filter wrote at its declare, read with
-    /// the filter's answer (`Session::decide_put`): a plain put is written from it on each link
-    /// that names the key by the head's declaration, and no leg looks the filter's row up again
-    /// for it. `None` for a publish no publisher made, or a way that keeps no head.
+    /// the filter's answer (`Session::decide_put`): the plan the take keeps is made of it
+    /// (`Session::keep_plan`). `None` for a publish no publisher made, or a way that keeps no head.
+    #[cfg(wz_prepared_puts)]
     pub(in crate::engine) head: Option<lent_push::PutHead>,
     /// The buffer the payload lies in ([`PutOn::shm`]).
     pub(in crate::engine) shm: InShm<'a>,
@@ -311,15 +311,15 @@ impl<'a> PutOn<'a> {
     }
 
     /// The record of this put, which its take decided to send on `key` from `facts`: `head` the
-    /// Put's head its plain way wrote, `planned` the plan it is written from while that stands,
-    /// where no put is kept (`HeldPuts`), and `plans` whether it plans its way
+    /// Put's head its plain way wrote, where a take keeps a put (`HeldPuts`), `planned` the plan
+    /// that names its key while it stands, where none does, and `plans` whether it plans its way
     /// (`Session::decide_put`).
     #[inline(always)]
     pub(in crate::engine) fn decided(
         &self,
         key: PutKey<'a>,
         facts: PutFacts<'a>,
-        head: Option<lent_push::PutHead>,
+        #[cfg(wz_prepared_puts)] head: Option<lent_push::PutHead>,
         planned: Option<wz_session_core::session_tables::PlannedPut<'a>>,
         plans: bool,
     ) -> Decided<'a> {
@@ -360,6 +360,7 @@ impl<'a> PutOn<'a> {
                     kind,
                     meta,
                     send,
+                    #[cfg(wz_prepared_puts)]
                     head,
                     shm: self.shm,
                     #[cfg(not(wz_face_places))]
@@ -555,7 +556,7 @@ pub(in crate::engine) struct LinkLeg<'a> {
     pub(in crate::engine) named: NamedKey<'a>,
     /// Whether every link names the key as `named` does, by the head's declaration alone, which
     /// a put's plan found standing (`Session::put_leg`): no link is
-    /// asked how it names the key, and each is sent the head.
+    /// asked how it names the key.
     pub(in crate::engine) planned: bool,
     /// The caller's report of the put's sends, link by link, which each face's send of the leg
     /// settles by the face's place (`ReportedLegs::settle_on`); `None` for a put that states none.
@@ -758,9 +759,9 @@ impl LinkLeg<'_> {
 
     /// The key the link of `actions` names the put by and the parts its Push is written from.
     /// Each link names the key as its own key-wire form says; a planned put's key was named on
-    /// every link when it was planned. Which form the link writes the Push in (from the head, as a
-    /// plain Put, as a publication with its fields) is its session's to read from the parts, into
-    /// the slot its link lends, unless the session or the build leaves it to the owned send.
+    /// every link when it was planned. Which form the link writes the Push in (as a plain Put, as a
+    /// publication with its fields) is its session's to read from the parts, into the slot its link
+    /// lends, unless the session or the build leaves it to the owned send.
     pub(in crate::engine) fn push_on<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
         &'k self,
         actions: &LinkActions<C, D>,
@@ -777,7 +778,6 @@ impl LinkLeg<'_> {
             kind: self.put.kind,
             value: wz_session_core::byte_run::RunRef::of(self.put.payload),
             meta: &self.put.meta,
-            head: self.put.head,
         };
         (key, parts)
     }
@@ -1272,7 +1272,8 @@ impl LinkLeg<'_> {
             kind: _,
             meta: _,
             send,
-            head: _,
+            #[cfg(wz_prepared_puts)]
+                head: _,
             shm,
             #[cfg(not(wz_face_places))]
                 reach: _,
@@ -1312,7 +1313,7 @@ impl LinkLeg<'_> {
             failed,
             fate,
             #[cfg(test)]
-            planned: fate == LegFate::Took && parts.takes_head(key),
+            planned: false,
         }
     }
 }
@@ -4776,9 +4777,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 kind: record.body.kind,
                 value: wz_session_core::byte_run::RunRef::of(record.body.payload),
                 meta,
-                head: record.body.head,
             };
-            let Some(head) = parts.kept_head(planned) else {
+            let kept = record
+                .body
+                .head
+                .and_then(|head| parts.kept_head(planned, head));
+            let Some(head) = kept else {
                 return;
             };
             let bodied = Self::carries_body(core, put);
@@ -5052,10 +5056,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &'p Publication<'p>,
     ) -> Option<LinkLeg<'p>> {
         // The key as the session's tables name it, by the declaration the ABI named it by while
-        // that declaration stands, and whole otherwise. A plain put of a publisher, with options
-        // or none, is written from the head its plain way wrote, which the put's decision read:
-        // each link's send takes the head where the link names the key by the head's declaration
-        // and the put is a plain Put carrying the head's QoS, and the parts otherwise.
+        // that declaration stands, and whole otherwise.
         // One leg goes to every face, so the key goes whole while a face was not told the
         // declaration (`Replays::names_everywhere`), and the put waits for no replay.
         let declared = put.wire.get().declared();
@@ -5499,6 +5500,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             kind: opts.kind,
                             meta,
                             send,
+                            #[cfg(wz_prepared_puts)]
                             head: None,
                             shm: InShm::default(),
                             reach,
@@ -6202,7 +6204,14 @@ mod put_record_tests {
         opts.attachment = Some(b"at");
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Options(&opts));
-        let decided = put.decided(key(), PutFacts::Options(&opts), None, None, false);
+        let decided = put.decided(
+            key(),
+            PutFacts::Options(&opts),
+            #[cfg(wz_prepared_puts)]
+            None,
+            None,
+            false,
+        );
         let body = &decided.put.body;
         let meta = opts.push_metadata();
         assert_eq!(body.kind, SampleKind::Del);
@@ -6217,6 +6226,7 @@ mod put_record_tests {
             }
         );
         assert_eq!(decided.put.keyexpr, "a/b");
+        #[cfg(wz_prepared_puts)]
         assert!(body.head.is_none());
         #[cfg(not(wz_prepared_puts))]
         assert!(decided.planned.is_none());
@@ -6236,7 +6246,14 @@ mod put_record_tests {
         };
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Plain(params));
-        let decided = put.decided(key(), PutFacts::Plain(params), None, None, true);
+        let decided = put.decided(
+            key(),
+            PutFacts::Plain(params),
+            #[cfg(wz_prepared_puts)]
+            None,
+            None,
+            true,
+        );
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Put);
         assert_eq!(body.meta.qos, params.qos);
@@ -6274,7 +6291,14 @@ mod put_record_tests {
             ..WriteOwn::NONE
         };
         let put = put_on(&wire, PutBy::Bare(facts, own));
-        let decided = put.decided(key(), PutFacts::Plain(params), None, None, true);
+        let decided = put.decided(
+            key(),
+            PutFacts::Plain(params),
+            #[cfg(wz_prepared_puts)]
+            None,
+            None,
+            true,
+        );
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Del);
         assert_eq!(body.meta.qos, params.qos);

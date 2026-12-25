@@ -1234,8 +1234,8 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
 }
 
 /// A publisher's bare put on a session that holds the dictionary goes the plain way: where its one
-/// link is stated `declared`, which names the key by the session's declaration, the put is written
-/// from the head and, once planned, from the plan; where it is stated `literal`, the put is written
+/// link is stated `declared`, which names the key by the session's declaration, the put is planned,
+/// and one a take kept is written from the head; where it is stated `literal`, the put is written
 /// from its parts, the whole key on that link, and is never planned. The client, which holds no
 /// dictionary, hears every put either way. Turned red by a session with the dictionary that answers
 /// the bare put `NotPlain`, by a plan never taken over a link that names the
@@ -1305,7 +1305,11 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
                 listener.takes.planned.load(SeqCst) - heads,
             );
             if by_head {
-                assert_eq!(heads, 4, "a declared link is sent every put from the head");
+                let kept = if cfg!(wz_prepared_puts) { 3 } else { 0 };
+                assert_eq!(
+                    heads, kept,
+                    "a declared link is sent every kept put from the head"
+                );
                 assert!(plans >= 1, "and a put after the first from the plan");
             } else {
                 assert_eq!(heads, 0, "a literal link is sent the put's parts");
