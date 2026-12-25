@@ -9498,6 +9498,69 @@
       "carry_forward_bullets": [
         "A message a ceiling took before any walk read it may have declared an id again; the older name then stays in effect, for the messages after it. Within one packet, a reference before its rebinding reads the later binding. Each fold holds its own history, so a census holds four; sharing one is the next step, and it is where declarations can be read as a ceiling takes their rows."
       ]
+    },
+    "Round 7727": {
+      "decision_summary": "A lane read as one that worked when every leg of it had declined, once its legs ran side by side: the ledger prints a heading over what each leg wrote, a declined one too, and the reading of a lane's own output counted that heading as work. The heading is now set aside like the ledger's other words of a leg, in the reading and in the port that audits it.",
+      "changes_bullets": [
+        "scripts/lib/lane_decline_read.py: the heading a ledger sets over what a leg wrote is no evidence of work; two cases, a declined leg and a worked one under a heading",
+        "tools/wz-verify/wz-verify/src/gates/lane_decline_read.rs: the same reading and the same two cases",
+        "tools/wz-verify/retired-scripts.tsv: the digest of the script after the change"
+      ],
+      "verification_bullets": [
+        "lane_decline_read.py --selftest: OK, 14 classification fixtures, exit 0",
+        "cargo test of wz-verify, filter lane_decline_read: 8 passed, 0 failed; clippy of wz-verify, all targets: exit 0",
+        "the static gates and the four gates of tools/wz-verify a lane runs: exit 0",
+        "the preflight of the tip onto main: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the leg ledger's own selftest (runci_legs_runtime) was not run by the lane that made this; the gates' next turn after the landing judges it"
+      ]
+    },
+    "Round 7728": {
+      "decision_summary": "Two lanes no turn after a landing had answered are asked first in the set of the rest. The upstream suite had no record of a pass and the upstream C library's lane had failed in each hosted night that ran it, and a turn that is overtaken stops handing out work, so a lane late in the order was not reached. Each lane of that list now carries why it stands there.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: REST_FIRST and NIGHT_LEAVES hold a reason for each lane; Z and C1cc come first in the rest; Z states the target directory and the ports it shares"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest: 229 cases, exit 0",
+        "the static gates and the four gates of tools/wz-verify a lane runs: exit 0",
+        "the preflight of the tip onto main: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no turn has run with this order yet: the first turn of the rest after the landing says what Z and C1cc answer",
+        "a lane leaves the list once it has answered"
+      ]
+    },
+    "Round 7729": {
+      "decision_summary": "A session that writes a key and watches it judged each declaration it received five times over: twice for its watches, twice for the filter, and once more against its own subscribers, each a walk of two texts that were often one text. Each is asked once now and equal keys are told by one compare. In the extension profile with many threads two cells go under the reference and four stay over it with less to pay. Not every cell gained: in the table read, cells already won stand 13 to 58 instructions higher. The base commit of these steps, read at three of them, says where from: the steps add 10, in the writing of the verdicts and in the session that hears a subscriber alone, and the other 36 to 58 are a change of main those steps were not built on yet, which the merged tip holds. In the default build two cells' L1 verdicts slipped, one from undecided to lost and one from won to undecided, and those are not separated. The smallest image pays 176 bytes for the compare, owed back by the relation, which reads the shape of a key in two copies.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables.rs, crates/wz-capi-coop/src/engine.rs: a filter's verdict that moved by a peer's declaration alone is written from the answer of the session's own entities it stood by, and none is walked again",
+        "crates/wz-capi-coop/src/engine/decl_watch.rs, crates/wz-session-core/src/decl_watch.rs: a declaration heard is judged once for the watches of declarations; a watch keeps what its key's text is",
+        "crates/wz-keyexpr-match/src/lib.rs: the relation of two keys knows a key equal to the other byte for byte by one compare",
+        "crates/wz-session-core/src/declare/remote.rs, subscriber.rs, queryable.rs: the walk that lent the arena's key of each declaration held (iter_declared_held) is deleted",
+        "docs/size/steps/session-declares.md, deploy/size-steps: the measured cells, the images and the rows of the three steps"
+      ],
+      "verification_bullets": [
+        "On c2ab61ccddd: cargo test --lib of the areas changed, wz-session-core ran 368 in the declaring form with lent sending alone and 592 with every feature, wz-capi-coop ran 50 in the default and 145 with every feature; none failed",
+        "On c2ab61ccddd: clippy with warnings denied, wz-keyexpr-match and wz-session-core each in the default and with every feature, exit 0; wz-capi-coop, the builds with no default feature and wz-capture were still running as this was written",
+        "On c2ab61ccddd: the static gates, and the landing preflight onto f913658f9bc, exit 0",
+        "Size of c2ab61ccddd against its merge base: nostd +176, pdef -80, memory +0 in both; api -80 and the DLL -128 were read at c456c6239e2 and not yet at this tip",
+        "Instructions of fcc958ef089 against ac6e2f17681, before the merge of main, twenty link orders, extension profile with many threads, the session that declares: decl/sbw 9,943 to 7,359, decl/sbm 10,607 to 8,420, decl/qbw 7,232 to 5,775, decl/wsu 3,912 to 2,572, undecl/sbw 8,800 to 7,304, undecl/sbm 9,105 to 8,249; the merged tip is not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "nostd 176 bytes: the relation of two keys reads a key's shape in one body (SD-2)",
+        "the writing of the verdicts, 70 to 80 instructions with these steps where main's own change of it reads 55: read the merged tip, and above 65 the two changes overlap",
+        "the L1 of undecl/key s2 and decl/tok s1 in the default build slipped a verdict each, not attributed"
+      ]
     }
   },
   "inventory_entries": {
