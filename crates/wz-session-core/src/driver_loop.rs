@@ -2384,14 +2384,13 @@ impl AskPlace {
                 ..left.record
             };
             #[cfg(feature = "session-unicast")]
-            let kept = sink.keeps_requests() && left.kept;
-            #[cfg(not(feature = "session-unicast"))]
-            let kept = false;
-            if kept {
+            if sink.keeps_requests() && left.kept {
                 sink.kept_request(record);
             } else {
                 sink.record(record);
             }
+            #[cfg(not(feature = "session-unicast"))]
+            sink.record(record);
             self.let_go();
         }
         #[cfg(not(wz_asked_requests))]
