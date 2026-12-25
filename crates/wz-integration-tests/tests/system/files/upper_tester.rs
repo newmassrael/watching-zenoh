@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What an upper tester of the conformance suite answers to every service primitive, one row a
-//! request: done, or refused with the reason it names. A primitive that is done is held to what a
+//! request: done, or refused with the reason it names, as `conformance/suite/upper-testers.toml`
+//! states of it. A primitive that is done is held to what a
 //! node on the other end of the session saw of it, or to what the upper tester said it saw of that
 //! node.
 //!
@@ -25,6 +26,7 @@ use std::time::Duration;
 
 use sce_forge_runtime::codec::SceCursor;
 use sce_forge_runtime::portable::{Heap, SceString};
+use wz_conformance_suite::upper::UpperTesterFile;
 use wz_conformance_ut::executor::{text, Bytes, Confirm, Lower, Text, Upper, TMP_VERSION};
 use wz_conformance_ut::tmp::tmp_compound::TmpCompound;
 use wz_conformance_ut::tmp::tmp_ind_query::TmpIndQueryPayload;
@@ -480,6 +482,12 @@ impl Rows<'_> {
         self.made.push((what, said));
     }
 
+    /// Keeps the indication `what` as a row: one was read and held to what was sent.
+    fn indicated(&mut self, what: &'static str) {
+        println!("{} | {what} | Ok", self.of);
+        self.made.push((what, "Ok".to_owned()));
+    }
+
     /// Asks for `request` and keeps its answer as the row `what`.
     fn ask(
         &mut self,
@@ -493,17 +501,16 @@ impl Rows<'_> {
     }
 }
 
-/// Asks every service primitive of the upper tester `program`, which is above `implementation` and
-/// calls it through `abi`, and holds the answers to `expected`, row by row. `of` names the build in
-/// what is printed. The answers, a line a row, are handed back for a test that has two of them.
-pub fn holds(
-    of: &str,
-    program: &Path,
-    (implementation, abi): (&str, Option<&str>),
-    expected: &[(&str, &str)],
-) -> Vec<String> {
-    let seen = every_primitive(of, UpperTester::started(program, implementation, abi));
-    for ((what, said), (held_what, held)) in seen.iter().zip(expected) {
+/// Asks everything of the upper tester `program`, and holds its answers, row by row, to those the
+/// suite's file states of the tester `of`. The answers, a line a row, are handed back for a test
+/// that has two of them.
+pub fn holds(of: &str, program: &Path) -> Vec<String> {
+    let file = UpperTesterFile::committed().expect("the suite's file of the upper testers");
+    let tester = file.tester(of).expect("a tester the suite's file names");
+    let expected = file.rows_of(tester);
+    let upper = UpperTester::started(program, &tester.implementation, tester.abi.as_deref());
+    let seen = every_primitive(of, upper);
+    for ((what, said), (held_what, held)) in seen.iter().zip(&expected) {
         assert_eq!(what, held_what);
         // A handle's number is the run's, so a handle nothing has is held by the result alone.
         let same = said == held || (*held == "UnknownHandle" && said.starts_with(held));
@@ -525,7 +532,7 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
     let (_router_keeper, router_at) = kept_address();
     rows.ask(
         &mut upper,
-        "SESSION-OPEN router",
+        "SESSION-OPEN router listen-on",
         // Its own address: a router that is given none may open one written down.
         open(
             TmpReqSessionOpenSessionMode::Router,
@@ -848,6 +855,7 @@ fn subscriptions(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &
     let delete = upper.sample(subscriber);
     assert_eq!(delete.sample_kind, TmpIndSampleSampleKind::Delete);
     assert_eq!(delete.keyexpr.as_str(), "node/put");
+    rows.indicated("SAMPLE");
 
     rows.ask(
         upper,
@@ -932,6 +940,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
         ]
     });
     assert_eq!(refused, ["error 7"]);
+    rows.indicated("QUERY");
     rows.ask(
         upper,
         "QUERYABLE-UNDECLARE",
@@ -967,6 +976,8 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
     };
     assert_eq!((error.is_error, &error.keyexpr), (true, &None));
     assert_eq!(error.payload.as_slice(), b"refused");
+    rows.indicated("REPLY");
+    rows.indicated("REPLY-END");
 }
 
 fn tokens(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) {

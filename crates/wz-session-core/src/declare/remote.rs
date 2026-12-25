@@ -27,7 +27,7 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::decl_sink::BorrowedDecl;
-use crate::decl_sink::{DeclObserverPair, DeclSink, DeclView, UndeclSink};
+use crate::decl_sink::{DeclObserverPair, DeclSink, DeclView, OwnDeclSink, UndeclSink};
 #[cfg(all(feature = "session-matching", feature = "alloc"))]
 use crate::declare::matching::MatchingWatchList;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
@@ -1237,6 +1237,8 @@ pub struct RemoteDeclTable<
     /// The observer lists (`on_decl` and `on_undecl`, install and fire), the one pair every
     /// remote-declaration table composes.
     observers: DeclObserverPair<D, U, P>,
+    /// The observer of the table's holder, told ahead of the installed ones.
+    own: D::Own,
     /// The matching listeners (pico `Z_FEATURE_MATCHING`): re-evaluated against the peer's rows on
     /// every change, each watch's sink fired on a verdict flip.
     ///
@@ -1257,6 +1259,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> Default
     fn default() -> Self {
         Self {
             observers: DeclObserverPair::default(),
+            own: D::Own::default(),
             #[cfg(all(feature = "session-matching", feature = "alloc"))]
             matching_watches: MatchingWatchList::new(),
             #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
@@ -1270,8 +1273,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> Default
 pub const REMOTE_DECL_TABLE_LINES: usize = crate::decl_sink::DECL_OBSERVER_LINES;
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`): the watchers are a
-// `DeclObserverPair` of it (`ZeroEmpty`); the matching watches a `MatchingWatchList` of none
-// (`ZeroEmpty`) or no field at all. Nothing drops a value, every list holding none.
+// `DeclObserverPair` of it (`ZeroEmpty`); the holder's own observer is `ZeroEmpty`
+// (`OwnDeclSink`); the matching watches a `MatchingWatchList` of none (`ZeroEmpty`) or no field
+// at all. Nothing drops a value, every list holding none.
 unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: MatchingReport>
     crate::bounded::ZeroEmpty for RemoteDeclTable<D, U, P, M>
 {
@@ -1308,6 +1312,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// ([`crate::decl_sink::DeclObserverPair::limit_to`]).
     pub fn limit_observers_to(&mut self, quota: crate::limits::MaxDeclObserversHeld) {
         self.observers.limit_to(quota);
+    }
+
+    /// The holder's own observer ([`DeclSink::Own`]), to set what it does.
+    pub fn own_observer_mut(&mut self) -> &mut D::Own {
+        &mut self.own
     }
 
     /// Install a [`DeclSink`] observer; duplicates are allowed and fire in registration order.
@@ -1437,8 +1446,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         self.matching_watches.len()
     }
 
-    /// Hand each installed `on_decl` observer the borrowed [`DeclView`]; the count fired.
+    /// Hand the holder's own observer, then each installed `on_decl` observer, the borrowed
+    /// [`DeclView`]; the count of the installed ones fired.
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
+        self.own.on_declared(view);
         self.observers.fire_declared(view)
     }
 
@@ -1541,10 +1552,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             (DeclKind::Queryable, DeclareVariant::CodecZenohDeclQueryable(decl)) => (
                 decl.id,
                 &decl.keyexpr.body,
-                crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
-                    decl.extensions.as_option(),
-                ))
-                .complete,
+                decl.extensions.as_option().is_some() && states_complete(decl),
             ),
             (DeclKind::Subscriber, DeclareVariant::CodecZenohUndeclSubscriber(undecl)) => {
                 return self.apply_undeclared(kind, peer, keys, undecl.id, reads);
@@ -1648,7 +1656,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         }
         // The key as the row just bound keeps it, so a holder that reads it past the call holds
         // its block rather than copy it.
-        if self.on_decl_len() != 0 {
+        if <D::Own as OwnDeclSink>::TOLD || self.on_decl_len() != 0 {
             let view = BorrowedDecl {
                 id,
                 keyexpr: resolved,
@@ -1807,6 +1815,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     }
 }
 
+/// Whether `decl`, a queryable's declaration that carries a chain, says it answers the whole of its
+/// key: `false` where the chain states nothing of it, as where there is no chain.
+// Out of line: the walk of the chain ends before the declaration is bound, whose calls its place
+// would stand under for every kind.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[inline(never)]
+fn states_complete(decl: &wz_codecs::decl_queryable::DeclQueryableView<'_>) -> bool {
+    crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
+        decl.extensions.as_option(),
+    ))
+    .complete
+}
+
 /// What the session reads of a peer's declarations, which a dispatch reads each row it moves
 /// against: its own half of every matching verdict (`local`), and its write filters (`watches`, what
 /// a dispatch answers by).
@@ -1961,6 +1982,86 @@ mod tests {
     use wz_session_core_test_support::*;
 
     type Table = RemoteDeclTable<BoxedDeclSink, BoxedUndeclSink>;
+
+    /// The holder's own observer is told each declaration the rows hold ahead of the installed
+    /// observers, and takes no row of theirs: a list of its whole bound installs beside it and
+    /// counts itself alone. One installed in no list tells it as well, and a declaration of
+    /// another kind tells neither. Turned red by a table that tells its own observer only where
+    /// one is installed (`RemoteDeclTable::apply_declared`), or after them.
+    #[test]
+    fn the_holders_own_observer_is_told_first_and_takes_no_installed_row() {
+        std::thread_local! {
+            static TOLD: core::cell::RefCell<Vec<(&'static str, String)>> =
+                const { core::cell::RefCell::new(Vec::new()) };
+        }
+        fn note(who: &'static str, decl: &dyn DeclView) {
+            TOLD.with_borrow_mut(|told| told.push((who, decl.keyexpr().to_string())));
+        }
+
+        #[derive(Default)]
+        struct Holder {
+            told: u32,
+        }
+        crate::zero_empty!(Holder { told });
+        impl OwnDeclSink for Holder {
+            const TOLD: bool = true;
+
+            fn on_declared(&mut self, decl: &dyn DeclView) {
+                self.told += 1;
+                note("own", decl);
+            }
+        }
+
+        struct Installed;
+        impl DeclSink for Installed {
+            type Own = Holder;
+
+            fn on_declared(&mut self, decl: &dyn DeclView) {
+                note("installed", decl);
+            }
+        }
+
+        let mut table = RemoteDeclTable::<Installed, BoxedUndeclSink>::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let keys = &<Profile as Storage>::Keys::default();
+        let mut declare = |table: &mut RemoteDeclTable<Installed, BoxedUndeclSink>, id, key| {
+            table.dispatch_declare_with_local(
+                DeclKind::Subscriber,
+                &mut peer,
+                keys,
+                &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, 0, Some(key))),
+                &HashMap::new(),
+                LocalMatch::new(&|_| false),
+            );
+        };
+        declare(&mut table, 1, "home/a");
+        assert_eq!(table.own_observer_mut().told, 1, "told with none installed");
+        for _ in 0..crate::caps::MAX_DECL_OBSERVERS {
+            table
+                .on_declared_sink(Installed)
+                .expect("the whole list is the installed observers'");
+        }
+        assert_eq!(table.on_decl_len(), crate::caps::MAX_DECL_OBSERVERS);
+        TOLD.take();
+        declare(&mut table, 2, "home/b");
+        let told = TOLD.take();
+        assert_eq!(told.len(), 1 + crate::caps::MAX_DECL_OBSERVERS);
+        assert!(told.iter().all(|(_, key)| key == "home/b"));
+        assert_eq!(
+            told.iter().position(|(who, _)| *who == "own"),
+            Some(0),
+            "the holder's own first"
+        );
+        table.dispatch_declare_with_local(
+            DeclKind::Subscriber,
+            &mut RemoteDeclPeer::<Profile>::default(),
+            keys,
+            &DeclareOwnedVariant::CodecZenohDeclQueryable(decl_queryable(3, 0, Some("home/c"))),
+            &HashMap::new(),
+            LocalMatch::new(&|_| false),
+        );
+        assert_eq!(TOLD.take(), [], "a queryable is nothing to this table");
+    }
 
     /// One table body serves both kinds, and the kind passed is what decides which declarations
     /// it takes: a subscriber's declaration is nothing to a queryable table and the other way
