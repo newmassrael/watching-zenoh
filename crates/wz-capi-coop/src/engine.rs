@@ -4795,6 +4795,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.take_hold(|lock| lock.lock())
     }
 
+    /// [`Self::lock`] for a read that changes nothing ([`Self::read_live`]), its take in the
+    /// reader's own body: on one thread it is a test and a store, less than the call of the lock's
+    /// one body. A take that finds the lock held goes to that body, as every other does.
+    #[cfg(all(
+        not(feature = "threads"),
+        any(
+            feature = "link-facts",
+            all(feature = "link-sets", feature = "liveliness")
+        )
+    ))]
+    #[inline(always)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
+    fn lock_to_read(&self) -> CoreGuard<'_, L, C, Abi> {
+        self.take_hold(|lock| lock.try_lock().unwrap_or_else(|| lock.lock()))
+    }
+
     /// [`Self::lock`] as one call at the site, for a site off the paths a message takes (an open,
     /// a close, an undeclaration's wait).
     ///
@@ -18495,7 +18511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn live(&self) -> Option<LiveCore<'_, L, C, Abi>> {
-        self.live_held()
+        self.live_held::<false>()
     }
 
     /// What `decide` comes to under one hold of the session's lock, nothing of its faces held: the
@@ -18532,19 +18548,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn read_live<R>(&self, read: impl FnOnce(&EngineState<L, C, Abi>) -> R) -> Option<R> {
-        let held = self.live_held()?.into_guard();
+        let held = self.live_held::<true>()?.into_guard();
         let said = read(&held.0);
         held.let_go_read();
         Some(said)
     }
 
-    /// What [`Self::live`] and [`Self::live_to_send`] each are one body of.
+    /// What [`Self::live`], [`Self::live_to_send`] and [`Self::read_live`] each are one body of,
+    /// the last with `READS`.
     #[inline(always)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
-    fn live_held(&self) -> Option<LiveCore<'_, L, C, Abi>> {
+    fn live_held<const READS: bool>(&self) -> Option<LiveCore<'_, L, C, Abi>> {
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
+        #[cfg(all(
+            not(feature = "threads"),
+            any(
+                feature = "link-facts",
+                all(feature = "link-sets", feature = "liveliness")
+            )
+        ))]
+        let guard = if READS {
+            self.lock_to_read()
+        } else {
+            self.lock()
+        };
+        #[cfg(not(all(
+            not(feature = "threads"),
+            any(
+                feature = "link-facts",
+                all(feature = "link-sets", feature = "liveliness")
+            )
+        )))]
         let guard = self.lock();
         #[cfg(test)]
         self.takes.core.fetch_add(1, Ordering::Relaxed);
@@ -18597,7 +18633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_lock)]
         {
             let send = self.send_held();
-            let mut core = self.live_held()?;
+            let mut core = self.live_held::<false>()?;
             core.send = core::mem::ManuallyDrop::new(Some(send));
             Some(core)
         }

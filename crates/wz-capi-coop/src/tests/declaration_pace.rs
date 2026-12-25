@@ -559,10 +559,11 @@ fn a_token_asked_again_is_read_anew_once_its_link_moves() {
         );
         let told = state();
         assert_eq!(state(), told, "seed {seed:#x}: asked again");
+        // Kept where the faces' set is one word, which is all the room of a row holds.
         #[cfg(all(not(wz_told_at_once), target_pointer_width = "64"))]
         assert_eq!(
             engine.token_note(last),
-            Some(told.told),
+            (crate::arena::FACE_SLOT_WORDS == 1).then_some(told.told),
             "seed {seed:#x}: CONTROL: the row keeps the answer"
         );
 
