@@ -11,7 +11,7 @@ use wz_session_core::atomic_tx::{LegRoom, Rooms};
 use wz_session_core::byte_run::RunRef;
 use wz_session_core::publish_options::{WriteBody, WriteOwn};
 #[cfg(wz_prepared_puts)]
-use wz_session_core::session_actions::KeptPut;
+use wz_session_core::session_actions::{HeadPut, KeptPut};
 #[cfg(any(wz_prepared_group_puts, wz_promises))]
 use wz_session_core::session_tables::Presence;
 
@@ -582,8 +582,8 @@ const _: () = assert!(
 /// link never hands the put back for an owned send.
 #[cfg(wz_prepared_puts)]
 #[inline(always)]
-fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    put: &KeptPut<'_>,
+fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink, B>(
+    put: &KeptPut<'_, B>,
     actions: &LinkActions<C, D>,
     how: FaceSend,
 ) -> LegSent {
@@ -602,19 +602,25 @@ fn send_kept_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
+/// What the legs of a kept put read beside it (`KeptPut::beside`): its caller's report of its
+/// sends, as `LinkLeg::report`.
+#[cfg(all(wz_prepared_puts, wz_write_reports))]
+type KeptReport<'l> = Option<&'l link_report::ReportedLegs<'l>>;
+#[cfg(all(wz_prepared_puts, not(wz_write_reports)))]
+type KeptReport<'l> = core::marker::PhantomData<&'l ()>;
+
 /// The leg each face of a put is sent: a take's, which each link writes as its parts say, or a
 /// kept put's, the one message made of what its take kept.
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum Leg<'l, 'a> {
     Taken(&'l LinkLeg<'a>),
     #[cfg(wz_prepared_puts)]
-    Kept(
-        &'l KeptPut<'a>,
-        /// The caller's report of the put's sends, as `LinkLeg::report`.
-        #[cfg(wz_write_reports)]
-        Option<&'l link_report::ReportedLegs<'l>>,
-    ),
+    Kept(&'l KeptPut<'a, KeptReport<'l>>),
 }
+
+/// A leg is handed down in two registers.
+const _: () =
+    assert!(core::mem::size_of::<Leg<'static, 'static>>() <= 2 * core::mem::size_of::<usize>());
 
 impl<'l, 'a> Leg<'l, 'a> {
     /// Send the leg over the link of `actions`, as `how` says it is sent
@@ -635,7 +641,7 @@ impl<'l, 'a> Leg<'l, 'a> {
         let sent = match self {
             Self::Taken(leg) => leg.send_as(actions, how),
             #[cfg(wz_prepared_puts)]
-            Self::Kept(put, ..) => send_kept_on(put, actions, how),
+            Self::Kept(put) => send_kept_on(put, actions, how),
         };
         if let Some(named) = named {
             actions.set_chain_sender(named);
@@ -650,7 +656,7 @@ impl<'l, 'a> Leg<'l, 'a> {
         match self {
             Self::Taken(leg) => leg.report,
             #[cfg(wz_prepared_puts)]
-            Self::Kept(_, report) => report,
+            Self::Kept(put) => put.beside,
         }
     }
 }
@@ -805,7 +811,7 @@ impl LinkLeg<'_> {
             Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
             Some(Ok(Probed::Chain)) => (Err(FanoutError::RetriedChain), None),
             Some(Err(error)) => (
-                leg_failure(Err(error), actions.fails_unsent()).map_or(Ok(0), Err),
+                leg_failure(error, actions.fails_unsent()).map_or(Ok(0), Err),
                 None,
             ),
             None => self.offer_owned(actions, key, ask),
@@ -839,7 +845,7 @@ impl LinkLeg<'_> {
             Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
             Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
             Err(Unsent::Failed(error)) => (
-                leg_failure(Err(error), actions.fails_unsent()).map_or(Ok(0), Err),
+                leg_failure(error, actions.fails_unsent()).map_or(Ok(0), Err),
                 None,
             ),
         }
@@ -961,7 +967,7 @@ impl LinkLeg<'_> {
             // Read as the send to this face would read it: a link that cannot send takes no part,
             // and a Push no link could carry ends the publish.
             Err(error) => {
-                leg_failure(Err(error), actions.fails_unsent()).map_or(Ok(LegRoom::Absent), Err)
+                leg_failure(error, actions.fails_unsent()).map_or(Ok(LegRoom::Absent), Err)
             }
         }
     }
@@ -998,8 +1004,7 @@ impl LinkLeg<'_> {
             // Read as the send to this face would read it: a link that cannot send takes no part,
             // and any other refusal ends the publish.
             Err(error) => {
-                return leg_failure(Err(error), actions.fails_unsent())
-                    .map_or(Ok(LegRoom::Absent), Err)
+                return leg_failure(error, actions.fails_unsent()).map_or(Ok(LegRoom::Absent), Err)
             }
         };
         let promised = actions
@@ -1241,7 +1246,7 @@ impl LinkLeg<'_> {
                 Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
                 Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
                 Err(Unsent::Failed(error)) => (
-                    leg_failure(Err(error), actions.fails_unsent()).map_or(Ok(0), Err),
+                    leg_failure(error, actions.fails_unsent()).map_or(Ok(0), Err),
                     None,
                 ),
             },
@@ -2399,35 +2404,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Lend `send` the leg each face a write goes to is sent, as `kept` keeps it: the head its take
-    /// kept, on the key that head names, and riding by its own `way` where the write states one
-    /// (`Self::own_way`), on the payload and the body the write brings. `None`, with nothing sent,
-    /// for a put of the groups, which keeps no head.
+    /// What a write sent as `kept` keeps it is made of: the head its take kept, the key that head
+    /// names, and how it rides, by its own `way` where the write states one (`Self::own_way`).
+    /// `None` for a put of the groups, which keeps no head.
     ///
     /// # Safety
     /// As for `Kept::named`: the filter stands across its entity's put.
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
-    unsafe fn lend_kept<R>(
-        (payload, body): (RunRef<'_>, Option<&WriteBody<'_>>),
-        kept: Kept,
+    unsafe fn kept_parts<'k>(
+        kept: &Kept,
         way: Option<PlainPutParams>,
-        send: impl FnOnce(Leg<'_, '_>) -> R,
-    ) -> Option<R> {
+    ) -> Option<(
+        NamedKey<'k>,
+        lent_push::KeptHead,
+        wz_session_core::session_actions::SendAs,
+    )> {
         // SAFETY: the caller's contract.
         let named = unsafe { kept.named() }?;
         let head = kept.head()?;
-        let (head, rides) = match way {
-            None => (head, kept.send()),
-            Some(way) => (head.riding(way.qos)?, way.send()),
-        };
-        Some(KeptPut::lend(named, head, payload, body, rides, |put| {
-            send(Leg::Kept(
-                put,
-                #[cfg(wz_write_reports)]
-                None,
-            ))
-        }))
+        Some(match way {
+            None => (named, head, kept.send()),
+            Some(way) => (named, head.riding(way.qos)?, way.send()),
+        })
     }
 
     /// `put`'s legs sent as a take kept them (`HeldPuts`), with nothing of the session taken but the
@@ -2477,22 +2476,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let kept = self.prepared.read(filter, own.body.is_some())?;
-        let reached = *kept.reached();
+        let reached = kept.reached();
         #[cfg(wz_kept_asks)]
-        let mut reached = reached;
+        let mut narrowed = None;
         let way = Self::own_way(own.levels)?;
         let droppable = self.kept_drops(&kept, way);
         // SAFETY: the filter stands across its entity's put, as a take's read of its key relies on
         // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs.
-        let sent = unsafe {
-            Self::lend_kept((payload, own.body), kept, way, |leg| {
-                // Asked once nothing is left that would hand the write to a take, which notes its
-                // report anew.
-                #[cfg(wz_kept_asks)]
-                let leg = self.ask_of_kept(leg, asked, &mut reached)?;
-                Some(self.send_prepared(leg, &reached, droppable))
-            })
-        }??;
+        let (named, head, rides) = unsafe { Self::kept_parts(&kept, way) }?;
+        // Asked once nothing is left that would hand the write to a take, which notes its report
+        // anew.
+        #[cfg(wz_kept_asks)]
+        let reached = self.ask_of_kept(asked, reached, &mut narrowed)?;
+        let report = Self::kept_report(
+            #[cfg(wz_kept_asks)]
+            asked,
+        );
+        let put = HeadPut::of(head, payload);
+        let whole = put.saying(own.body);
+        let put = KeptPut::of(named, &put, &whole, rides, report);
+        let sent = self.send_prepared(Leg::Kept(&put), reached, droppable);
         #[cfg(test)]
         {
             #[cfg(feature = "std")]
@@ -2502,30 +2505,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(sent)
     }
 
-    /// `leg`, a kept put's, with what the write asks of the faces `reached` made of them: the set
-    /// narrowed to those it names and each noted in its report, which the leg then settles
-    /// (`Session::narrow_kept`). `leg` as it is for a write that asks nothing; `None`, with nothing
-    /// noted, where the take is to answer.
+    /// The faces a write sent from its plan goes to: those `reached`, where it asks nothing of
+    /// them, and else a copy of them in `narrowed`, brought down to those it names and each noted in
+    /// its report, which its legs then settle (`Session::narrow_kept`). `None`, with nothing noted,
+    /// where the take is to answer.
     #[cfg(wz_kept_asks)]
     #[inline(always)]
-    fn ask_of_kept<'l, 'a>(
+    fn ask_of_kept<'r>(
         &self,
-        leg: Leg<'l, 'a>,
-        asked: Option<&'l direct::KeptAsks<'l>>,
-        reached: &mut DroppedOn,
-    ) -> Option<Leg<'l, 'a>> {
+        asked: Option<&direct::KeptAsks<'_>>,
+        reached: &'r DroppedOn,
+        narrowed: &'r mut Option<DroppedOn>,
+    ) -> Option<&'r DroppedOn> {
         let Some(asked) = asked else {
-            return Some(leg);
+            return Some(reached);
         };
-        if !self.narrow_kept(asked, reached) {
-            return None;
-        }
+        let narrowed = narrowed.insert(*reached);
+        self.narrow_kept(asked, narrowed).then_some(&*narrowed)
+    }
+
+    /// What the legs of a write sent from its plan read beside it: the report it asks, if any.
+    #[cfg(wz_prepared_puts)]
+    #[inline(always)]
+    fn kept_report<'l>(
+        #[cfg(wz_kept_asks)] asked: Option<&'l direct::KeptAsks<'l>>,
+    ) -> KeptReport<'l> {
         #[cfg(wz_kept_reports)]
-        let leg = match leg {
-            Leg::Kept(put, _) => Leg::Kept(put, asked.report()),
-            taken => taken,
-        };
-        Some(leg)
+        {
+            asked.and_then(direct::KeptAsks::report)
+        }
+        #[cfg(not(wz_kept_reports))]
+        {
+            #[cfg(wz_kept_asks)]
+            let _ = asked;
+            KeptReport::default()
+        }
     }
 
     /// The legs of a prepared put (`Self::put_prepared`) where each face's leg is sent apart: each
@@ -2606,9 +2620,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // One forgotten since the mark was read lets the lock go, and a take sends the put.
         let kept = self.prepared.read(row, own.body.is_some())?;
-        let reached = *kept.reached();
+        let reached = kept.reached();
         #[cfg(wz_kept_asks)]
-        let mut reached = reached;
+        let mut narrowed = None;
         // Kept since the lock was waited for or tried, by a put of other levels: a take sends this
         // one, by the levels it reads.
         let way = Self::own_way(own.levels)?;
@@ -2617,14 +2631,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         // SAFETY: the filter stands across its entity's put (`Self::row_key`).
-        let sent = unsafe {
-            Self::lend_kept((payload, own.body), kept, way, |leg| {
-                // As where each face's leg is sent apart.
-                #[cfg(wz_kept_asks)]
-                let leg = self.ask_of_kept(leg, asked, &mut reached)?;
-                Some(self.put_by_passes(leg, &reached, &wait, send))
-            })
-        }??;
+        let (named, head, rides) = unsafe { Self::kept_parts(&kept, way) }?;
+        // As where each face's leg is sent apart.
+        #[cfg(wz_kept_asks)]
+        let reached = self.ask_of_kept(asked, reached, &mut narrowed)?;
+        let report = Self::kept_report(
+            #[cfg(wz_kept_asks)]
+            asked,
+        );
+        let put = HeadPut::of(head, payload);
+        let whole = put.saying(own.body);
+        let put = KeptPut::of(named, &put, &whole, rides, report);
+        let sent = self.put_by_passes(Leg::Kept(&put), reached, &wait, send);
         #[cfg(test)]
         {
             #[cfg(feature = "std")]
@@ -6031,40 +6049,36 @@ fn spent_after(told: Result<usize, FanoutError>) -> FanoutError {
         .unwrap_or(FanoutError::RetrySpent)
 }
 
-/// What one send's failure means for a publish, `fails` being whether the session answers a write
+/// What `error`, the failure of one send, means for a publish, `fails` being whether the session answers a write
 /// its link failed (`SessionLinkActions::fails_unsent`): a link that is not there, or whose writer
 /// went, fails it there (`FanoutError::LinkLost`) and is skipped elsewhere, a link that is up but
 /// took nothing within the deadline fails it, and anything else is a message no link could have
 /// carried; `None` where it fails none, small enough to come back in a register.
-fn leg_failure(result: Result<(), SendWireError>, fails: bool) -> Option<FanoutError> {
+fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
     // A link that lent no slot for the frame refused it before a byte left. Read as a link that is
     // down, as its publish error reads it, a blocking put would be answered as sent and never
     // reach the peer; it is a send that failed, as the refusal of a declaration is.
     #[cfg(feature = "tx-lend-only")]
-    if let Err(SendWireError::LinkRefused(wz_session_core::link::LinkDropCause::NoTxSlot)) = result
-    {
+    if error == SendWireError::LinkRefused(wz_session_core::link::LinkDropCause::NoTxSlot) {
         return Some(FanoutError::ExceedsCapacity);
     }
     // Read before the publish error, which folds a gate's refusal into the same unavailability.
     #[cfg(feature = "tx-lend-only")]
-    if let Err(SendWireError::LinkRefused(wz_session_core::link::LinkDropCause::WriterGone)) =
-        result
-    {
+    if error == SendWireError::LinkRefused(wz_session_core::link::LinkDropCause::WriterGone) {
         return fails.then_some(FanoutError::LinkLost);
     }
-    if fails && result == Err(SendWireError::TransportUnavailable) {
+    if fails && error == SendWireError::TransportUnavailable {
         return Some(FanoutError::LinkLost);
     }
-    match result.map_err(PublishError::from) {
-        Ok(()) => None,
-        Err(PublishError::TransportUnavailable | PublishError::RequiresUnicast) => None,
+    match PublishError::from(error) {
+        PublishError::TransportUnavailable | PublishError::RequiresUnicast => None,
         // The link's queue profile dropped the put behind a held conduit and says so: the other
         // links are still sent it, and the publish is answered as dropped.
-        Err(PublishError::HeldConduit) => Some(FanoutError::HeldConduit),
+        PublishError::HeldConduit => Some(FanoutError::HeldConduit),
         // The policy kept the session through the expiry and the message is dropped: read as a
         // link that is down, the put would be answered as sent and never reach the peer.
-        Err(PublishError::Expired) => Some(FanoutError::Expired),
-        Err(_) => Some(FanoutError::ExceedsCapacity),
+        PublishError::Expired => Some(FanoutError::Expired),
+        _ => Some(FanoutError::ExceedsCapacity),
     }
 }
 
@@ -6075,7 +6089,10 @@ fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
     sent: Result<(), SendWireError>,
 ) -> (Option<FanoutError>, LegFate) {
     let fate = LegFate::of(&sent);
-    (leg_failure(sent, actions.fails_unsent()), fate)
+    let failed = sent
+        .err()
+        .and_then(|error| leg_failure(error, actions.fails_unsent()));
+    (failed, fate)
 }
 
 /// The key a put names on the link of `actions`: as the link names any key (`key_on_link`), then
@@ -6299,8 +6316,8 @@ mod leg_failure_tests {
     /// refused. Red if a link that is down reads as one that took the leg.
     #[test]
     fn a_link_that_is_down_took_nothing_though_the_publish_skips_it() {
-        let down = Err(SendWireError::TransportUnavailable);
-        assert_eq!(LegFate::of(&down), LegFate::TookNothing);
+        let down = SendWireError::TransportUnavailable;
+        assert_eq!(LegFate::of(&Err(down)), LegFate::TookNothing);
         assert_eq!(
             leg_failure(down, false),
             None,
@@ -6323,39 +6340,28 @@ mod leg_failure_tests {
         use wz_session_core::link::LinkDropCause;
         for fails in [false, true] {
             assert_eq!(
-                leg_failure(
-                    Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot)),
-                    fails
-                ),
+                leg_failure(SendWireError::LinkRefused(LinkDropCause::NoTxSlot), fails),
                 Some(FanoutError::ExceedsCapacity)
             );
         }
         assert_eq!(
-            leg_failure(
-                Err(SendWireError::LinkRefused(LinkDropCause::WriterGone)),
-                false
-            ),
+            leg_failure(SendWireError::LinkRefused(LinkDropCause::WriterGone), false),
             None,
             "CONTROL: a link whose writer is gone is down, and skipped"
         );
         assert_eq!(
-            leg_failure(
-                Err(SendWireError::LinkRefused(LinkDropCause::WriterGone)),
-                true
-            ),
+            leg_failure(SendWireError::LinkRefused(LinkDropCause::WriterGone), true),
             Some(FanoutError::LinkLost),
             "a session that answers a failed write is told its writer went"
         );
     }
 
-    /// A sent frame is no failure of the publish, and a link that is not there none of a session
-    /// that does not answer a failed write: a peer's, or one under `send-without-link = accept`.
+    /// A link that is not there is no failure of the publish of a session that does not answer a
+    /// failed write: a peer's, or one under `send-without-link = accept`.
     #[test]
-    fn a_sent_frame_and_a_link_that_is_down_are_no_failure() {
-        assert_eq!(leg_failure(Ok(()), false), None);
-        assert_eq!(leg_failure(Ok(()), true), None);
+    fn a_link_that_is_down_is_no_failure() {
         assert_eq!(
-            leg_failure(Err(SendWireError::TransportUnavailable), false),
+            leg_failure(SendWireError::TransportUnavailable, false),
             None
         );
     }
@@ -6369,16 +6375,16 @@ mod leg_failure_tests {
     fn a_link_that_is_not_there_fails_the_publish_of_a_session_that_answers_it() {
         use wz_capi_port::FanoutError;
         assert_eq!(
-            leg_failure(Err(SendWireError::TransportUnavailable), true),
+            leg_failure(SendWireError::TransportUnavailable, true),
             Some(FanoutError::LinkLost)
         );
         assert_eq!(
-            leg_failure(Err(SendWireError::UnsupportedVariant), true),
+            leg_failure(SendWireError::UnsupportedVariant, true),
             None,
             "CONTROL: a send the link cannot carry as stated is skipped"
         );
         assert_ne!(
-            leg_failure(Err(SendWireError::EgressRefused), true),
+            leg_failure(SendWireError::EgressRefused, true),
             Some(FanoutError::LinkLost),
             "CONTROL: a gate's refusal is no lost link"
         );
@@ -6391,7 +6397,7 @@ mod leg_failure_tests {
     fn a_message_expired_on_a_link_that_is_up_fails_the_publish() {
         for fails in [false, true] {
             assert_eq!(
-                leg_failure(Err(SendWireError::Expired), fails),
+                leg_failure(SendWireError::Expired, fails),
                 Some(wz_capi_port::FanoutError::Expired)
             );
         }
