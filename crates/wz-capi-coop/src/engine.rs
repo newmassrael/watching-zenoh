@@ -8726,6 +8726,20 @@ struct SaidApart<'a> {
 }
 
 impl UpFacts {
+    /// Whether the link's peer and this session meet as the peer hat's two north-bound peers: no
+    /// peer's does in a build that ends no initial declarations and so knows none ended.
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    fn meets_as_peers(&self) -> bool {
+        #[cfg(any(wz_initial_final, feature = "link-facts"))]
+        {
+            self.peer_hat == Some(true)
+        }
+        #[cfg(not(any(wz_initial_final, feature = "link-facts")))]
+        {
+            false
+        }
+    }
+
     /// What `actions`, a link's whose handshake completed and whose queries are answered under
     /// `generation`, say of its peer, through whichever handle on them the caller holds. What the
     /// link said of itself beside them is written in `apart`, the face's, which keeps nothing of
@@ -12947,7 +12961,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(wz_reaches, all(test, feature = "std")))]
     #[inline(always)]
     fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
-        let goes = reach.face(&face.row);
+        let goes = reach.face(&face.row, || {
+            FaceRec::facts(face).is_some_and(UpFacts::meets_as_peers)
+        });
         #[cfg(wz_reach_asks_peer)]
         let goes = goes && (!reach.asks_peer() || self.reaches_node(reach, face));
         goes
@@ -19351,9 +19367,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// What the faces a write of `row`'s entity goes to must have declared on `keyexpr`, the row's
-    /// key: what the filter counts under `write-filter-scope = link`, nothing under the other
-    /// scopes and for a filter its entity lifted
+    /// What a write on `keyexpr` that `plane` receives asks the faces' peers
+    /// ([`FilterMatch::under`]), `holds` whether a write filter of its entity's holds it back. A
+    /// node that is no peer meets none as the peer hat does, so `peer-told` asks nothing of its
+    /// faces, which its writes go to as under `session`.
+    #[inline(always)]
+    #[cfg(wz_filter_matches)]
+    fn match_on<'k>(
+        core: &EngineState<L, C, Abi>,
+        plane: Plane,
+        keyexpr: &'k str,
+        holds: bool,
+    ) -> Option<FilterMatch<'k>> {
+        let scope = core.engine.policy.write_filter_scope();
+        FilterMatch::under(scope, plane, keyexpr, holds).filter(|matching| {
+            !matching.asks_peer_hat() || core.engine.config.whatami == WhatAmI::Peer
+        })
+    }
+
+    /// What a write of `row`'s entity on `keyexpr`, the row's key, asks the faces' peers
+    /// (`Self::match_on`): under `link` nothing for a filter its entity lifted
     /// (`wz_capi_port::SessionApi::lift_write_filter`).
     #[inline(always)]
     #[cfg(wz_filter_matches)]
@@ -19364,12 +19397,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         >,
         keyexpr: &'k str,
     ) -> Option<FilterMatch<'k>> {
-        FilterMatch::under(
-            core.engine.policy.write_filter_scope(),
-            row.plane(),
-            keyexpr,
-        )
-        .filter(|_| row.holds_writes())
+        Self::match_on(core, row.plane(), keyexpr, row.holds_writes())
     }
 
     /// The one node write filter `filter`'s row is addressed to
@@ -22749,11 +22777,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut links = wz_capi_port::FilterLinks::default();
         Self::each_link_in(core, &mut |up, link| match up {
             link_sets::LinkUp::Face { face, .. } => {
-                let row = &face.row;
-                let goes_on = goes && reach.face(row);
-                #[cfg(wz_reach_asks_peer)]
-                let goes_on = goes_on && (!reach.asks_peer() || core.reaches_node(&reach, face));
-                links.note(link.slot(), counted && declared.declared_on(row), goes_on);
+                let goes_on = goes && core.reaches_face(&reach, face);
+                links.note(
+                    link.slot(),
+                    counted && declared.declared_on(&face.row),
+                    goes_on,
+                );
             }
             #[cfg(feature = "group")]
             link_sets::LinkUp::Group {
