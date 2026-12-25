@@ -120,6 +120,171 @@ fn a_peers_key_declaration_marks_nothing_written() {
     );
 }
 
+/// A peer's token moves no row its write filters' verdicts are read off, so its declaration and its
+/// undeclaration mark the faces' tables written no more than a key's do, and no verdict is judged
+/// again for them, though the token stands on a filter's own key. The CONTROL is the subscriber on
+/// that key after them, which is the one write and the one judging counted. Turned red by a token's
+/// record answered as a move of what the session reads (`dispatch_declare_view_with_local`).
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_peers_token_marks_nothing_written_and_judges_no_filter_again() {
+    let moved = moved_by([
+        Command::DeclareToken(8, SECOND),
+        Command::DeclareToken(9, "demo/let-go/elsewhere"),
+        Command::UndeclareToken(8),
+        Command::UndeclareToken(9),
+    ]);
+    assert_eq!(
+        moved,
+        (1, 1),
+        "(tables marked written, verdicts judged) by the subscriber on the filter's key alone"
+    );
+}
+
+/// What reads a peer's declarations stays right across its tokens: a filter's verdict, a matching
+/// listener and a liveliness subscriber on one key each hear of their own kind alone, a token
+/// before and beside a subscriber opening and closing nothing, and the subscriber's coming and going
+/// told after tokens as it is without them. The CONTROL is each kind's own declaration, which
+/// moves its reader. Turned red by a token counted as a subscriber or a queryable, or by one that
+/// keeps the declaration after it from being read.
+#[cfg(all(feature = "liveliness", feature = "push"))]
+#[test]
+fn what_reads_a_peers_declarations_stays_right_across_its_tokens() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{ListenerAsk, LivelinessSink};
+    use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+
+    const KEY: &str = "demo/let-go/first";
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip(sim.config());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let into = heard.clone();
+    engine
+        .declare_entity_on_wire(
+            "demo/let-go/**",
+            WireKey::literal(),
+            None,
+            ListenerAsk::liveliness_subscriber(
+                false,
+                LivelinessSink::shared(move |sample| into.lock().unwrap().push(sample.kind)),
+            ),
+        )
+        .expect("the engine has liveliness");
+    let filter = |plane| {
+        engine
+            .declare_write_filter(
+                plane,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let publisher = filter(FilterPlane::Subscribers);
+    #[cfg(feature = "query")]
+    let querier = filter(FilterPlane::Queryables {
+        complete_required: false,
+    });
+    #[cfg(feature = "key-matching-listener")]
+    let matched = {
+        let matched = Arc::new(Mutex::new(Vec::new()));
+        let into = matched.clone();
+        engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                KEY,
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    into.lock().unwrap().push(matching)
+                }),
+                false,
+            )
+            .expect("a session with rows left declares");
+        matched
+    };
+    let asked = 2 + usize::from(cfg!(feature = "query"));
+    sim.reads_until(&engine, "the router to read every Interest", || {
+        router.seen(|s| s.interests) >= asked
+    });
+
+    // A token's coming is heard, and opens neither filter.
+    let tokens = |count: usize, what: &str| {
+        sim.reads_until(&engine, what, || heard.lock().unwrap().len() == count);
+    };
+    router.send(Command::DeclareToken(1, KEY));
+    tokens(1, "the token to be heard");
+    assert!(engine.write_filter_holds_back(publisher));
+    #[cfg(feature = "query")]
+    assert!(engine.write_filter_holds_back(querier));
+
+    // A subscriber beside it opens the publisher's, and the token's going closes nothing.
+    router.send(Command::DeclareSubscriber(2, KEY));
+    sim.reads_until(
+        &engine,
+        "CONTROL: the subscriber to open the filter",
+        || !engine.write_filter_holds_back(publisher),
+    );
+    router.send(Command::UndeclareToken(1));
+    tokens(2, "the token's going to be heard");
+    assert!(!engine.write_filter_holds_back(publisher));
+    #[cfg(feature = "query")]
+    assert!(engine.write_filter_holds_back(querier));
+
+    // The queryables' plane, opened after a token and closed with one standing.
+    #[cfg(feature = "key-matching-listener")]
+    {
+        router.send(Command::DeclareQueryable(3, KEY, true));
+        #[cfg(feature = "query")]
+        sim.reads_until(&engine, "CONTROL: the queryable to open its filter", || {
+            !engine.write_filter_holds_back(querier)
+        });
+        router.send(Command::DeclareToken(4, KEY));
+        tokens(3, "a second token to be heard");
+        #[cfg(feature = "query")]
+        assert!(!engine.write_filter_holds_back(querier));
+        router.send(Command::UndeclareQueryable(3));
+        router.send(Command::UndeclareToken(4));
+        tokens(4, "the second token's going to be heard");
+        #[cfg(feature = "query")]
+        assert!(engine.write_filter_holds_back(querier));
+        assert!(!engine.write_filter_holds_back(publisher));
+    }
+
+    // The subscriber's going closes the publisher's filter, a token standing.
+    let stood = heard.lock().unwrap().len();
+    router.send(Command::DeclareToken(5, KEY));
+    tokens(stood + 1, "the last token to be heard");
+    router.send(Command::PushThenUndeclareSubscriber(2, KEY, b"v"));
+    sim.reads_until(&engine, "CONTROL: the filter to close", || {
+        engine.write_filter_holds_back(publisher)
+    });
+    #[cfg(feature = "key-matching-listener")]
+    assert_eq!(
+        *matched.lock().unwrap(),
+        [true, false],
+        "the listener is told the subscriber's coming and going alone"
+    );
+    let heard = heard.lock().unwrap();
+    assert!(
+        heard.iter().enumerate().all(|(at, kind)| {
+            *kind
+                == if at % 2 == 0 {
+                    LivelinessSampleKind::Put
+                } else {
+                    LivelinessSampleKind::Delete
+                }
+        }),
+        "each token came and went, in order: {heard:?}"
+    );
+}
+
 /// The key of the filter whose opening is the barrier before `writes_marked_with` counts.
 const FIRST: &str = "demo/let-go/first";
 /// The key of the filter whose opening ends what `writes_marked_with` counts.
@@ -128,6 +293,11 @@ const SECOND: &str = "demo/let-go/second";
 /// How often the faces' tables are marked written while a session with a write filter on
 /// [`FIRST`], open, and one on [`SECOND`] reads `declared` and then a subscriber on [`SECOND`].
 fn writes_marked_with(declared: impl IntoIterator<Item = Command>) -> u64 {
+    moved_by(declared).0
+}
+
+/// [`writes_marked_with`], and how often the filters' verdicts were judged meanwhile.
+fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
@@ -156,7 +326,7 @@ fn writes_marked_with(declared: impl IntoIterator<Item = Command>) -> u64 {
     sim.steps_until(&engine, 0, "the first filter to open", || {
         !engine.write_filter_active(first)
     });
-    let before = engine.faces_written();
+    let before = (engine.faces_written(), engine.verdict_writes());
     for command in declared {
         router.send(command);
     }
@@ -164,5 +334,8 @@ fn writes_marked_with(declared: impl IntoIterator<Item = Command>) -> u64 {
     sim.steps_until(&engine, 0, "the second filter to open", || {
         !engine.write_filter_active(second)
     });
-    engine.faces_written() - before
+    (
+        engine.faces_written() - before.0,
+        engine.verdict_writes() - before.1,
+    )
 }

@@ -57,6 +57,7 @@
 "C1bd locator :: wz-session-core|src/lib.rs|locator::tests::named_ip_cuts_address_at_the_metadata_separator" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|locator::tests::named_quic_with_rel_zero_selects_the_datagram_link" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|locator::tests::no_config_tail_leaves_iface_none" = ""
+"C1bd locator :: wz-session-core|src/lib.rs|locator::tests::no_print_of_a_locator_holds_its_key" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|locator::tests::parse_any_classifies_dns_name_as_named" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|locator::tests::parse_any_classifies_named_for_every_ip_proto" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|locator::tests::parse_any_classifies_quic_dns_name_as_named" = ""

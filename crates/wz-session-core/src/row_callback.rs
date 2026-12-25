@@ -687,6 +687,16 @@ pub enum ListenerKind {
     Aggregate,
 }
 
+impl ListenerKind {
+    /// Whether a write filter's verdict reads the session's rows of this kind: the subscribers a
+    /// write may reach at home, and the queryables a query may. It reads no token, no liveliness
+    /// subscriber and no matching listener, and an aggregate's row stands for subscribers that are
+    /// read themselves.
+    pub const fn judges_writes(self) -> bool {
+        matches!(self, Self::Samples | Self::Queries)
+    }
+}
+
 impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
     /// The row's kind.
     pub fn kind(&self) -> ListenerKind {
