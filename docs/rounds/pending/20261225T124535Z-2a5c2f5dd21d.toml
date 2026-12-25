@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz-capi-coop engine/replay.rs: owed_where_not_lent, a test's reader, has the cfg of the module that calls it
+A reader that one test uses was compiled in every form that tells its faces apart, while the test that calls it stands in a module of fewer forms. The other forms, the default one among them, refused the crate's tests for a method nobody calls.
+
+The reader now carries the caller's cfg. It stays beside the engine, since it reads items the engine keeps to itself.
+'''
+changes = '''
+- wz-capi-coop engine/replay.rs: owed_where_not_lent is compiled where tests::congestion::stalled_link is
+'''
+verification = '''
+- cargo check --tests of wz-capi-coop, exit 0 in each: the default form, the form of leg ee1e8921 with link-dtls, all features
+- before the change the default form and the ee1e8921 form failed to compile its tests
+- not run: clippy, the tests themselves, the gates, the layers
+'''
+carry = '''
+- none
+'''
