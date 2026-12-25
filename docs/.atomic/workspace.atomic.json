@@ -9788,6 +9788,27 @@
       "carry_forward_bullets": [
         "The instructions of an open from a second document are to be measured"
       ]
+    },
+    "Round 7741": {
+      "decision_summary": "A liveliness subscriber declared on a set of links hears the tokens its own session declares and retracts, whatever its set names. The walk that hands an own token asked each row whether its links admit the face the token came over, and an own token came over none, so a restricted row heard no token of its own session. A message of the session's own already reached such a row. A peer's token over a face the set does not name stays unheard.",
+      "changes_bullets": [
+        "crates/wz-session-core: PinnedFanOut::own says a token's walk is of the session's own, and FanReach::hears asks no link of such a token; the mark exists with link-sets alone",
+        "crates/wz-capi-coop: Session::hand_own_token walks as own, for a token declared and one retracted",
+        "tests: the restricted row's unit test takes an own token and a peer's unnamed one, and a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set asserts the retractions too"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, all features: the test of a token on a set failed on main at 0f496031e18 (nothing heard, three keys expected); with the change 61 tests named token passed, that one among them",
+        "wz-session-core, all features, session_tables::tests: 310 passed",
+        "clippy, all targets, warnings denied: exit 0 for wz-session-core and wz-capi-coop, each by default and with all features, and for wz-capi-coop with link-sets, liveliness and liveliness-get",
+        "land_preflight.py --tip: rc 0",
+        "Not run: the other forms the change reaches, and Layer E"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A get addressed to a set and a session that became a node were not read for the same question."
+      ]
     }
   },
   "inventory_entries": {
