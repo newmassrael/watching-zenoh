@@ -12,6 +12,8 @@
 //! the dissector's reading reds here rather than on a capture. The test lives in this crate
 //! because the core never names the method (`scripts/lib/layer_direction_gate.py`).
 
+use wz_test_panics as _;
+
 use wz_auth::usrpwd::UsrPwdMethod;
 use wz_codecs::whatami::WhatAmI;
 use wz_session_core::auth_dispatch::AuthDispatch;

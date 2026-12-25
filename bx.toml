@@ -1458,6 +1458,7 @@ inputs = [
     "crates/wz-switchboard-example/sources/**",
     "crates/wz-switchboard-example/wz-switchboard.yaml",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
@@ -1491,7 +1492,9 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 #
 # `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
 # libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
-# list of documents, is not among them.
+# list of documents, is not among them. cargo opens the crate those crates' tests link too, which no
+# generator is built from, so it is declared here and in regen-codegen; it has no dependency, which keeps
+# the crates of tests, and what moves with them, out (derive_outputs_gate.py, `cargo_findings`).
 [actions.sce-codegen]
 run = "bash scripts/build-sce.sh --product products/sce-codegen"
 inputs = [
@@ -1523,6 +1526,7 @@ inputs = [
     "crates/wz-session-core/src/keyexpr_canon/pass.rs",
     "crates/wz-switchboard-codegen/**",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "rust-toolchain.toml",
     "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
@@ -2309,7 +2313,6 @@ inputs = [
     "crates/wz-codegen-build/Cargo.toml",
     "crates/wz-switchboard-codegen/Cargo.toml",
     "crates/wz-switchboard-schema/Cargo.toml",
-    "third-party/*/Cargo.toml",
     "vendor/sce/.cargo/config.toml",
     "vendor/sce/Cargo.toml",
     "vendor/sce/*/Cargo.toml",

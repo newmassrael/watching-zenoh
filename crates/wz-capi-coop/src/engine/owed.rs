@@ -171,7 +171,11 @@ const WAITS: MarkWord = 256;
 /// The bit of a face's mark set while the read of its link left the last fragment of a Request too
 /// long to keep in the stream (`parked::too_long`). No bit in a build that rejoins none so long.
 #[cfg(wz_owes_answers)]
-const LONG: usize = (wz_session_core::caps::REJOINS_PAST_A_STORE as usize) << 9;
+const LONG: Option<MarkWord> = if caps::REJOINS_PAST_A_STORE {
+    Some(512)
+} else {
+    None
+};
 /// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
 /// its read owes, and the Request it left in the link's stream.
 const LINKS_OWN: MarkWord = {
@@ -179,7 +183,10 @@ const LINKS_OWN: MarkWord = {
     #[cfg(feature = "interest-answer")]
     let own = own | ANSWER;
     #[cfg(wz_owes_answers)]
-    let own = own | LONG;
+    let own = match LONG {
+        Some(long) => own | long,
+        None => own,
+    };
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
@@ -202,7 +209,7 @@ const OWES: usize = FINAL | REPLIES | ROW;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = 9 + wz_session_core::caps::REJOINS_PAST_A_STORE as u32;
+const HEAD_SHIFT: u32 = 9 + LONG.is_some() as u32;
 #[cfg(wz_owes_answers)]
 const TAIL_SHIFT: u32 = HEAD_SHIFT + 3;
 /// The bits of one place's count.
@@ -225,7 +232,7 @@ const DROPS_SHIFT: u32 = READY_SHIFT + REFUSED_FINALS as u32;
 const _: () = {
     assert!(RING_BITS + 1 == 2 * REFUSED_FINALS);
     assert!(
-        (WAITS | LONG) >> HEAD_SHIFT == 0
+        (WAITS | LINKS_OWN) >> HEAD_SHIFT == 0
             && TAIL_SHIFT >= HEAD_SHIFT + 3
             && READY_SHIFT >= TAIL_SHIFT + 3
     );
@@ -313,7 +320,7 @@ impl Debts {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn leaves_long(self) -> bool {
-        self.0 & LONG != 0
+        LONG.is_some_and(|long| self.0 & long != 0)
     }
 
     /// Whether the face was owed changes of the declarations ([`OwesMark::owes_told`]).
@@ -416,10 +423,13 @@ impl OwesMark {
     /// it: by the read, at each such fragment it comes to.
     #[cfg(wz_owes_answers)]
     pub(super) fn tell_long(&self, left: bool) {
+        let Some(long) = LONG else {
+            return;
+        };
         if left {
-            self.note(LONG);
+            self.note(long);
         } else if self.word().leaves_long() {
-            self.take(LONG);
+            self.take(long);
         }
     }
 

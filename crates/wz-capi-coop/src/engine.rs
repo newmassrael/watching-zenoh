@@ -233,9 +233,10 @@ use wz_session_core::policy_binding::OutsideDomain;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::{
-    CookieKey, HeldDrop, KeepAliveConf, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
+    CookieKey, HeldDrop, KeepAliveConf, LentInitParams, LinkRxConf, SessionZid, TxQueueConf,
     ZidError, ZID_MAX,
 };
+use wz_session_core::session_settings::{LentLimits, LentPolicy, SettingsRoom};
 use wz_session_core::session_timeouts::SessionTimeouts;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::SharedKeyIds;
@@ -978,7 +979,9 @@ pub struct CoopConfig {
     pub node: Option<NodeAsk>,
     /// The node the session becomes as the first link to a remote south of it comes up (a peer's
     /// first client, `docs/design/node-on-first-client.md`), and is from then on: until then it
-    /// routes between none of its faces and holds nothing of a router. `None` for a session
+    /// routes between none of its faces and has its router tell none of them anything: a session
+    /// that listens makes it as it opens, so that becoming a node takes none of the heap for it, and
+    /// one that only dials, which no client reaches, makes none. `None` for a session
     /// that is what [`Self::node`] says for its life, and always in a build without `router`.
     pub node_at_south: Option<NodeAsk>,
     /// The unicast transport every link of the session offers in its handshake, `None` for the
@@ -3460,6 +3463,10 @@ pub struct Session<
     /// query is kept (`Self::close_held`).
     #[cfg(feature = "held-close")]
     close_until_ms: AtomicU64,
+    /// The policies and the limits the session runs under, one of each: written by the open and
+    /// never after, outside the session's lock, so each link's kernel reads them here
+    /// (`EngineHalf::policy`, `EngineHalf::limits` and the rows' own are holds of them).
+    settings: SettingsRoom,
     /// The verdict of each of the session's write filters, and (`ways`) where a dropped put is
     /// handed to the next holder each filter's plain way, which every hold that moved what they are
     /// read off writes as it lets go (`Declarations::publish_verdicts`) and every put reads with
@@ -8205,9 +8212,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// session's rows (`endpoints`).
     config: CoopConfig,
     /// The session limits the ABI resolved for the session, which its tables are held to, read
-    /// here: only a value that owns limits of its own (a link's parameters, a group's) takes a
-    /// copy.
-    limits: SessionLimits,
+    /// where the session keeps them (`Session::settings`), as each link's kernel reads them: only
+    /// a value that owns limits of its own (a group's parameters) takes a copy.
+    limits: LentLimits,
     /// How long a group lost once joined waits to be joined again, read of the config's
     /// `multicast-reopen-interval-ms` once at the open, as the unicast redial is
     /// (`CoopConfig::redial_ms`): each join reads it here, not the limits.
@@ -8223,9 +8230,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// source of its own (`router_role`).
     #[cfg(feature = "router")]
     router_keys: wz_router_core::hash::RemoteKeyHasher,
-    /// The policies the session runs under, as its open was handed them: every link's session
-    /// is given them, and the replay and the admission of a second link follow them.
-    policy: SessionPolicy,
+    /// The policies the session runs under, as its open was handed them, read where the session
+    /// keeps them, as `limits` is: every link's session reads them there too, and the replay and
+    /// the admission of a second link follow them.
+    policy: LentPolicy,
     /// The catalogue of the session's closed key set, which the ABI hands before the open
     /// ([`Session::hold_key_set`]); written once, so a gate that borrows it never sees it move.
     #[cfg(feature = "key-set-closed")]
@@ -8420,6 +8428,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// told stands still from the hold that reads it to the one that sets the router.
     #[cfg(feature = "router")]
     hushed: bool,
+    /// The router of the node the session becomes at its first link to a remote south of it, made
+    /// as the session opens (`Session::ports_bound`) and holding no face until then: `None`
+    /// for a session that becomes none, and once the router is the session's.
+    #[cfg(feature = "router")]
+    role_ahead: Option<router_role::RouterRole<L, C, Abi>>,
     /// What the router answered for the keys of the session's write filters, which they read in
     /// place of the faces' peers once the router speaks for the session (`Declarations::peers`): `None`
     /// until a router is made.
@@ -14895,13 +14908,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn link_params<'p>(
         &self,
         cookie_signing_key: CookieKey,
-        place: ValuePlace<'p, SessionInitParams>,
-    ) -> ValueWritten<'p, SessionInitParams> {
+        place: ValuePlace<'p, LentInitParams>,
+    ) -> ValueWritten<'p, LentInitParams> {
         // The parameters the tokio engine gives a session (`wz-capi-core`'s `init_params`), with a
-        // cookie key of its own per attempt. Written field by field: a value of them is the policy
-        // and the limits on this frame, copied from the session and again to the place.
-        let write = |at: *mut SessionInitParams| {
-            wz_session_core::write_fields!(at, SessionInitParams {
+        // cookie key of its own per attempt. Written field by field, so no value of them is on this
+        // frame.
+        let write = |at: *mut LentInitParams| {
+            wz_session_core::write_fields!(at, LentInitParams {
                 whatami: self.config.whatami,
                 zid: self.transport.wire_zid,
                 seq_num_res: self.config.sn_resolution,
@@ -14917,8 +14930,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 tx_queue: self.config.tx_queue,
                 link_rx: self.config.link_rx,
                 policy: self.policy,
-                // The snapshot the registry's tables were held to: the open decides it from the
-                // config alone.
+                // Those the registry's tables were held to: the session has one of each.
                 limits: self.limits,
                 cookie_signing_key: cookie_signing_key,
                 #[cfg(feature = "region-name")]
@@ -16085,6 +16097,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.hushed).write(false);
             #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.role_ahead).write(None);
+            #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.routed_matches).write(None);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
@@ -16115,15 +16129,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             input.keep();
             #[cfg(feature = "time-base")]
             drop((*at).engine.config.clock_moves.take());
-            let limits_at = addr_of_mut!((*at).engine.limits);
-            if !cfg!(wz_open_ahead) || !core::ptr::eq(limits, limits_at) {
-                limits_at.write(*limits);
-            }
+            // The settings lie in the engine, where they stay for as long as the session's block
+            // does, past every row and the state that hold them.
+            let settings_at = NonNull::new_unchecked(addr_of_mut!((*engine_at.as_ptr()).settings));
+            addr_of_mut!((*at).engine.limits).write(SettingsRoom::keep_limits(settings_at, limits));
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.router_keys).write(router_keys);
-            addr_of_mut!((*at).engine.policy).write(*policy);
+            addr_of_mut!((*at).engine.policy).write(SettingsRoom::keep_policy(settings_at, policy));
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).engine.key_set).write(None);
             #[cfg(feature = "link-sets")]
@@ -16332,6 +16346,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             router_tick_us: _,
                         #[cfg(feature = "router")]
                             hushed: _,
+                        #[cfg(feature = "router")]
+                            role_ahead: _,
                         #[cfg(feature = "router")]
                             routed_matches: _,
                         #[cfg(feature = "scout-answer")]
@@ -16842,6 +16858,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 lock: _,
                 #[cfg(feature = "threads")]
                     changed: _,
+                settings: _,
                 verdicts: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                     ways: _,
@@ -17704,7 +17721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn policy_in_force(&self) -> Option<(Option<ReplayPacing>, SessionPolicy)> {
         self.live()
-            .map(|core| (core.0.replay_pacing, core.0.engine.policy))
+            .map(|core| (core.0.replay_pacing, *core.0.engine.policy))
     }
 
     /// How often the session's read path read its clock since the open, under the session's lock
@@ -28068,7 +28085,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What holds handles of the state goes before it, which the fields' own drop reaches
         // first: the router, whose faces are handles on the rows; the rows; the reader's waker.
         #[cfg(feature = "router")]
-        drop(self.router.take());
+        drop((self.router.take(), self.dropping().engine.role_ahead.take()));
         // Each face's place is its row's locked part, so the faces go before the rows they lie in.
         self.dropping().faces.let_go_all();
         // A group's session writes its due in a word of its row, which must outlive it

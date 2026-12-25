@@ -22,6 +22,9 @@
 #![allow(non_camel_case_types)]
 #![allow(non_upper_case_globals)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::ffi::{c_char, c_void};
 
 /// FreeRTOS `BaseType_t` — `long` on the ARMv7-M port (32-bit).

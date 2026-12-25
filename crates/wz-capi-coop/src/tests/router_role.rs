@@ -59,7 +59,7 @@ fn hub_config() -> crate::tests::Stated {
 }
 
 /// What a node states where a document states nothing of it.
-fn node_ask() -> crate::NodeAsk {
+pub(super) fn node_ask() -> crate::NodeAsk {
     crate::NodeAsk {
         south: wz_session_core::region_partition::SouthPartition::Auto,
         timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
@@ -5412,6 +5412,60 @@ mod node_autoconnect {
                 (2, 2, 2),
                 "the node and B hold one face to each other beside their faces to A"
             );
+        });
+    }
+
+    /// A node whose port another socket held at its open, bound by the engine a while later
+    /// (`listen-in-background`), is named where the port is reached in the list it gives the peer
+    /// that dials it there, A, which passes it on to B, whose dial then reaches the node. The
+    /// CONTROL is the open, which leaves the node no port. Turned red by a router told its node's
+    /// ports at the open alone (`Session::advertise_ports`).
+    #[cfg(feature = "listen-in-background")]
+    #[test]
+    fn a_peer_dials_the_node_at_a_port_bound_after_its_open() {
+        use wz_runtime_coop::stream_link::{StreamDial, StreamListen};
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let holder = super::super::sim::SimTcpDial::on(host(3))
+                .listen(SocketAddr::new(host(3), 0))
+                .unwrap_or_else(|_| panic!("the host has a port free"));
+            let at = holder.local();
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xc3),
+                    gossip: Some(crate::GossipAsk::of(dials_nobody())),
+                    node: Some(node_ask()),
+                    persistence: crate::OpenPersistence {
+                        listen: wz_session_core::link_life::OpenRetry::For { ms: 60_000 },
+                        listen_required: false,
+                        ..Default::default()
+                    },
+                    ..config
+                })
+                .listen(vec![format!("tcp/{at}")]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_listen_in_background(wz_session_core::policy::ListenInBackground::On)
+                .expect("a build carrying listen-in-background admits it");
+            let node = sim
+                .open_ip_keyed(host(3), config, policy, crate::OpenKeyIds::none())
+                .expect("the open goes on without the port");
+            assert!(crate::tests::listened(&node).is_empty(), "CONTROL");
+            let p = sim.hand(node);
+            drop(holder);
+            // The first wait before the port is listened on again.
+            sim.advance_ms(100);
+            sim.turns_until("the port to be bound", || {
+                crate::tests::listened(&p).len() == 1
+            });
+            let (a, a_at) = peer(&sim, 2, 0xa1, Some(&format!("tcp/{at}")), shipped(), false);
+            let (b, _) = peer(&sim, 4, 0xb2, Some(&a_at), shipped(), false);
+            sim.turns_until("B to dial the node", || {
+                p.faces_up() >= 2 && b.faces_up() >= 2
+            });
+            sim.turns_to_rest();
+            assert_eq!((a.faces_up(), p.faces_up(), b.faces_up()), (2, 2, 2));
         });
     }
 }

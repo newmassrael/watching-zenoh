@@ -59,6 +59,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 /// The version of the stamp's own format, written as `schema`.
 pub const SCHEMA: u32 = 1;
 

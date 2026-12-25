@@ -397,8 +397,7 @@ impl Tree<'_> {
             format!("{rel}/")
         };
         self.corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{prefix}**")])
             .filter(|f| f.path().starts_with(&prefix))
             .collect()
     }

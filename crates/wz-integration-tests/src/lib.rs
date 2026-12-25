@@ -13,6 +13,9 @@
 //! bind → child-spawn → bind-confirmed window so concurrent tests in
 //! the same `cargo test` invocation cannot pick the same port.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod bounded;
 pub mod owned_probe;
 pub mod sent_in_fragments;

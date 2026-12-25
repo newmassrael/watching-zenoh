@@ -912,33 +912,33 @@ def call_sites(texts: Iterable[str], name: str) -> list[tuple[str | None, list[s
     sites: list[tuple[str | None, list[str]]] = []
     for text in texts:
         body = executed(text)
-        if not pattern.search(body):
+        if name not in body or not pattern.search(body):
             continue
         defs = inner_defs(body)
-        strings = _stringed(body)
-        at = 0
-        for line in body.split("\n"):
-            for m in pattern.finditer(line):
-                before, after = line[:m.start()], line[m.end():]
-                if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", before):
-                    continue
-                if strings[at + m.start()]:
-                    continue
-                said = re.match(r"[^;&|)<>]*", after).group(0)
-                if after[len(said):len(said) + 1] in ("<", ">") and after[len(said):]:
-                    # `f a 2>&1`: the digit is the redirection's descriptor, no word of the call.
-                    said = re.sub(r"(?:^|(?<=\s))\d+$", "", said)
-                words = _shell_words(said)
-                if words is None:
-                    return None
-                where = at + m.start()
-                if defs is None:
-                    holder = defined_name(text)
-                else:
-                    inside = [d for d in defs if d[1] <= where < d[2]]
-                    holder = max(inside, key=lambda d: d[1])[0] if inside else None
-                sites.append((holder, words))
-            at += len(line) + 1
+        strings = _STRINGED.take(body, lambda: _stringed(body))
+        for m in pattern.finditer(body):
+            where = m.start()
+            if strings[where]:
+                continue
+            nl = body.find("\n", m.end())
+            before, after = body[body.rfind("\n", 0, where) + 1:where], body[m.end():len(body) if nl < 0 else nl]
+            if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", before):
+                continue
+            said = re.match(r"[^;&|)<>]*", after).group(0)
+            if after[len(said):len(said) + 1] in ("<", ">") and after[len(said):]:
+                # `f a 2>&1`: the digit is the redirection's descriptor, no word of the call.
+                said = re.sub(r"(?:^|(?<=\s))\d+$", "", said)
+            words = _shell_words(said)
+            if words is None:
+                return None
+            if defs is None:
+                holder = defined_name(text)
+            else:
+                # The functions are in order of their start and nest whole: the last begun before it that has not
+                # ended is the innermost.
+                begun = bisect.bisect_right(defs, where, key=lambda d: d[1])
+                holder = next((defs[k][0] for k in range(begun - 1, -1, -1) if where < defs[k][2]), None)
+            sites.append((holder, words))
     return sites
 
 
@@ -1177,6 +1177,11 @@ def _quoted(body: str) -> bytes:
 _SAYS = re.compile(r"(?<![\w./$-])(?:echo|printf)(?![\w./-])")
 #: What a line holds before a word that starts a command.
 _SAYS_AT = re.compile(r"(?:^|[;&|{]|(?<!\$)\(|\b(?:then|do|else))\s*$")
+
+
+#: `_stringed` of the executed texts asked last: every function of a lane's scripts is asked for its calls in each of
+#: them, and the walk of a text's characters costs more than all that is asked of it.
+_STRINGED = git_tree.Bounded(32 << 20, lambda body, mask: len(body) * (1 if body.isascii() else 2) + len(mask))
 
 
 def _stringed(body: str) -> bytes:
@@ -8785,7 +8790,28 @@ def _may_run_windows(job: dict, matrix: dict[str, list[str]] | None) -> bool:
     return False
 
 
-def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analysis, dict]:
+@functools.lru_cache(maxsize=16)
+def _yaml_read(text: str) -> object:
+    """A workflow's or an action's document, held for the jobs of it asked after one another, which only read it."""
+    import yaml
+
+    return yaml.safe_load(text) or {}
+
+
+class _JobReach(NamedTuple):
+    """What the steps of a job reach (`_job_reach`), before what its builds read is listed."""
+    r: _Reach
+    opaque: tuple[str, ...]
+    entry: JobDecl | None
+    definition: dict
+
+
+def _job_opaque(ctx: Ctx, lane_id: str, declared: bool = True) -> list[str]:
+    """What of job `lane_id` this reader cannot read (`_job_analysis`'s `opaque`), the files it reads not listed."""
+    return sorted(set(_job_reach(ctx, lane_id, declared).opaque))
+
+
+def _job_reach(ctx: Ctx, lane_id: str, declared: bool = True) -> _JobReach:
     """What job `lane_id` (`JOB_UNIT`) runs and reads at this tree, and its definition: each step's
     text read as a lane's texts are (`_walk`), with the expressions the runner puts in
     (`_put_expressions`); each local action's directory and, for a composite one, its steps; the
@@ -8803,7 +8829,7 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
     if text is None:
         raise NoJob(f"{path} is not in the tree of {tree.commit[:12]}")
     try:
-        doc = yaml.safe_load(text) or {}
+        doc = _yaml_read(text)
     except yaml.YAMLError as err:
         raise DigestError(f"{path} at {tree.commit[:12]} does not parse: {err}") from err
     job = (doc.get("jobs") or {}).get(job_id) if isinstance(doc, dict) else None
@@ -8872,7 +8898,7 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
                 if action in seen:
                     continue
                 try:
-                    spec = yaml.safe_load(tree.text(found) or "") or {}
+                    spec = _yaml_read(tree.text(found) or "")
                 except yaml.YAMLError as err:
                     opaque.append(f"{found} does not parse: {err}")
                     continue
@@ -8909,6 +8935,15 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
             r.build(root, key, lane_graph.EVERY_FEATURE)
     if r.unresolved and entry is None:
         opaque.extend(_unread(ctx, r))
+    return _JobReach(r, tuple(opaque), entry, definition)
+
+
+def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analysis, dict]:
+    """What job `lane_id` runs and reads at this tree, and its definition: what its steps reach (`_job_reach`),
+    and the files of the packages they build."""
+    r, opaque, entry, definition = _job_reach(ctx, lane_id, declared)
+    tree = ctx.tree
+    gitlinks = tree.gitlinks()
     files, links = set(r.files), dict(r.links)
     for d in r.named_dirs:
         for p in tree.under(d):
@@ -9026,16 +9061,16 @@ def job_findings(root: Path, rev: str, units: Iterable[str]) -> list[str]:
     decls, found = job_decls(ctx.tree.text(JOB_DECL))
     units = sorted(set(units))
     for unit in units:
-        rec = record(root, rev, unit)
-        if rec["opaque"]:
-            found.append(f"JOBREADS {unit}: {'; '.join(rec['opaque'])}: a red of it is one no change of the "
+        opaque = _job_opaque(ctx, unit)
+        if opaque:
+            found.append(f"JOBREADS {unit}: {'; '.join(opaque)}: a red of it is one no change of the "
                          f"tree clears; make each step one this reader reads (what a cargo call it cannot "
                          f"read builds may be declared in {JOB_DECL})")
     for job, entry in sorted(decls.items()):
         unit = job_unit(*job.split(":", 1))
         if unit not in units:
             found.append(f"JOBREADS {JOB_DECL}: the entry {job} names no job a row of the ledger holds; take it out")
-        elif not _job_analysis(ctx, unit, declared=False)[0].opaque:
+        elif not _job_opaque(ctx, unit, declared=False):
             found.append(f"JOBREADS {JOB_DECL}: the reader reads job {job} whole without its entry; take it out")
     return found
 
@@ -9046,11 +9081,11 @@ def _row_findings(ctx: Ctx, job: str) -> dict[str, str]:
     unit = job_unit(*job.split(":", 1))
     found: dict[str, str] = {}
     try:
-        opaque = _job_analysis(ctx, unit)[0].opaque
+        opaque = _job_opaque(ctx, unit)
         if opaque:
             found["opaque"] = (f"job {job} cannot be read {'with' if decl else 'without'} "
                                f"{'the' if decl else 'an'} entry: {'; '.join(opaque)}")
-        if decl and not _job_analysis(ctx, unit, declared=False)[0].opaque:
+        if decl and not _job_opaque(ctx, unit, declared=False):
             found["needless"] = f"the reader reads job {job} whole without its entry; take it out"
     except NoJob as err:
         if decl:

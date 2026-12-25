@@ -5,6 +5,9 @@
 //! it is handed and never lets go of it. A kept query is owed its answer, so no reply and no Final
 //! goes back, and only the asker's own timeout ends its get.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 

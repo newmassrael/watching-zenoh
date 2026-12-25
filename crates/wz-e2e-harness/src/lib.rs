@@ -13,6 +13,9 @@
 //!
 //! See this crate's `Cargo.toml` for why the shared session does not widen what each binary pins.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::mem::MaybeUninit;
 use std::io;
 use std::net::Ipv4Addr;
