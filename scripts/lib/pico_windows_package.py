@@ -9405,6 +9405,17 @@ def selftest_notes(directory: pathlib.Path) -> pathlib.Path:
     return directory
 
 
+def undecoded_pipes(source: str) -> list[int]:
+    """The lines of the Python text `source` that read a pipe as text and state no encoding: such a
+    pipe is decoded with the host's code page, which on a Windows runner is not the UTF-8 the tools
+    write."""
+    return [node.lineno for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("run", "check_output", "Popen")
+            and any(k.arg in ("text", "universal_newlines") for k in node.keywords)
+            and not any(k.arg == "encoding" for k in node.keywords)]
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -9412,6 +9423,12 @@ def selftest() -> int:
         if not condition:
             failures.append(label)
 
+    expect("a pipe read as text with no encoding is found by its line, and one with an encoding, or of bytes, is not",
+           undecoded_pipes("import subprocess as s\ns.run(['a'], text=True)\ns.run(['a'])\n"
+                           "s.run(['a'], text=True, encoding='utf-8')\n") == [2])
+    # First, while the selftest holds nothing else: the tree of this file is the most it holds at once.
+    undecoded = undecoded_pipes(pathlib.Path(__file__).read_text(encoding="utf-8"))
+    expect(f"every pipe this script reads as text states its encoding (lines {undecoded})", not undecoded)
     expect("a limit and a policy in the environment are named, nothing else is",
            stated_in_environment({"WZ_LIMIT_A": "1", "WZ_POLICY_B": "on", "WZ_ARTIFACT_ROOT": "/x", "PATH": "p"})
            == ["WZ_LIMIT_A", "WZ_POLICY_B"])
@@ -13840,16 +13857,6 @@ def selftest() -> int:
            == [str((EXAMPLES_DIR / "config_file.json5").resolve())])
     expect("an example that states no file is handed none",
            stated_files(EXAMPLES_DIR / "periodic_step.c") == [])
-
-    # A pipe read as text without a stated encoding is decoded with the host's code page, which on a
-    # Windows runner is not the UTF-8 the tools write: every read of a tool here names its encoding.
-    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
-    undecoded = [node.lineno for node in ast.walk(tree)
-                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                 and node.func.attr in ("run", "check_output", "Popen")
-                 and any(k.arg in ("text", "universal_newlines") for k in node.keywords)
-                 and not any(k.arg == "encoding" for k in node.keywords)]
-    expect(f"every pipe this script reads as text states its encoding (lines {undecoded})", not undecoded)
 
     # The path budget: the model is no shorter than the log the hosted runner could not create, it
     # refuses the target directory that log was under, it holds the package action's target directory
