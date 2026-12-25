@@ -404,6 +404,49 @@ By what the instructions do **M**, ours against the reference's:
 The first two rows are 32,656 of the call's 36,882. Its largest function is 1,562, so no one body
 closes the cell.
 
+### 7.4 The config an open reads, read once (OC)
+
+A single-threaded open of a second session spends 23,676 in `open/prepare` where the reference
+spends 10,713 **M** (336046410e4). The config's part of it is the same few values looked for and read
+again by each body that asks: fourteen lookups of a key and thirteen steps of a walk over the rows
+cost 921 **M** (7b92df0fe0d, two sessions), and most of those lookups are of keys the config does not
+hold. The scheme of one locator is read by the kind of the session, by the endpoint's judging and by
+the program's transport. The reading's answer is gathered in a frame and then moved to its place.
+
+| step | what | off, instructions **E** | what it deletes |
+|---|---|---:|---|
+| OC-1 | a word of the config's table says each key a value was written under, so a key not held is answered without a walk; the counts of rows and text share the word beside it | 700 | the walk of the rows in each body that looks a key up; the walk for the keys of an open's persistence and of TLS |
+| OC-2 | the reading's answer is built where the open keeps it | 110 | the move of the answer to its place |
+| OC-3a | the reading of the endpoints says whether each is a `tcp/` one it takes, and an open over a program's transport reads no locator again where each is | 300 | nothing yet: the second reading stays for every other config |
+| OC-3b | the row of a locator says its scheme and where its address ends; the locators to dial are counted once | 300 | the scheme's reading in the kind's guess and the transport's, the count of the walk |
+| OC-4 | a text the caller hands is told ASCII a word at a time, and is UTF-8 with no second reading | 340 | nothing: a text of other bytes is read as before |
+| OC-5a | the carrier of a link is read without its whole statement, which an open asked of each link | 85 | the statement built and copied for one member of it |
+| OC-5b | the stated id and the persistence answer at once where nothing states them | 375 | the searches of what is not stated |
+| OC-6 | the statements beside the keys answer one bit where a config states none, in the reading and as the config goes | 350 | a question and a drop for each statement |
+| OC-7 | the values of a config are lists, one for each of zenoh-pico's sixteen buckets, from the value inserted last back; a replaced value's row is written again where it is | 260 | OC-1's word of the keys, the walk back over every row (`rows_to_last`), the walk's own search of a bucket, the copy of the rows after a replaced one |
+
+- The bit of OC-6 is set by the one way to change those statements, so none can be stated and then
+  passed over.
+- What does not move: what is refused, its code and its order, all at the open and none at an insert;
+  a value of another key of a locator's bucket is still read as a locator, as zenoh-pico reads it; the
+  place `zp_config_get` lends stays while other keys are written.
+- OC-7 answers what OC-1 left: a set bit of its word said only that a row may hold the key, so a key
+  that was held still paid the walk, and the walk was a body beside the ones it was taken out of. A
+  bucket's head answers both, and the order a key is read in is its list's and not the rows'. A row is
+  8 bytes and not 12, so a config of 32 rows is 116 bytes smaller.
+
+These steps do not win `open/call` of s2 under the release's profile. It reads 142,485 to the
+reference's 28,174 **M** (336046410e4, single-threaded, the reference's batch at 2,048), and 36,421 of
+it are outside the prepare: 26,544 of the start, and 9,877 of the call's last turn, which tells the
+scene's three declarations. With the prepare at nothing the cell is still lost.
+
+Built, OC-1: nostd -80, pdef -112, api -240, ship -96, static RAM 0 **M** (4eb19d380ae on
+65e96b64604). Of its 700 it took 258 off the prepare of a second session, single-threaded, and 250
+where several threads call **M** (d3999379911): the walk of a held key, a body of its own, gave 264
+back.
+
+Built, OC-3a, OC-4, OC-5a and OC-7: neither their images nor their instructions are measured whole.
+
 ## 8. The steps
 
 Each is one landing with its tests; the deltas of the images go to the step's file.

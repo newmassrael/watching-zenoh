@@ -4070,6 +4070,75 @@ mod egress_gate {
         }
     }
 
+    /// A put sent under a group's promised room is kept by its sender while the link has no room for
+    /// the rest of its chain, and cut by the send its sender makes as it comes back no more: both
+    /// answer that it found no room, nothing of it leaves twice, the cut tells the members to let go of
+    /// what they hold of it, and the group stays open for the next sender. CONTROL: a sender behind the kept chain is promised nothing. Turned red by a cut
+    /// that keeps the chain, or by a group's put answered as a peer's, whose blocking expiry closes
+    /// the link (`DispatchStage::past_group`).
+    #[cfg(all(wz_chain_to_end, wz_group_promises))]
+    #[test]
+    fn a_groups_promised_put_is_cut_once_its_sender_comes_no_more_and_closes_nothing() {
+        use crate::session_actions::{Probed, PushParts, PushPromise};
+
+        const LONG: &[u8] = &[0x5a; 200_000];
+        let meta = crate::metadata::PushMetadata::default();
+        let key = NamedKey::literal("lab/open/a").expect("a key");
+        let parts_of = |value: &'static [u8]| PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: crate::byte_run::RunRef::of(value),
+            meta: &meta,
+        };
+        let (actions, link) = established_bundle();
+        link.promises_one.store(true, Ordering::SeqCst);
+        actions.set_chain_sender(7);
+        let Some(Ok(PushPromise::Held(mut room))) =
+            actions.promise_push(key, parts_of(LONG), SEND, EgressAsk::Admission)
+        else {
+            panic!("the link promises the put its first frame");
+        };
+        room.on_group(false);
+        link.full.store(true, Ordering::SeqCst);
+        for pass in ["begun", "gone on with"] {
+            assert_eq!(
+                actions.send_promised_push(key, parts_of(LONG), &mut room),
+                Some(Ok(Probed::NoRoom)),
+                "{pass}"
+            );
+            assert_eq!(written(&link), 1, "{pass}: the first frame, once");
+        }
+        let promised_behind = || {
+            actions.set_chain_sender(8);
+            let promised = matches!(
+                actions.promise_push(key, parts_of(b"v"), SEND, EgressAsk::Admission),
+                Some(Ok(PushPromise::Held(_)))
+            );
+            actions.set_chain_sender(7);
+            promised
+        };
+        assert!(!promised_behind(), "CONTROL: the chain is kept");
+
+        room.on_group(true);
+        assert_eq!(
+            actions.send_promised_push(key, parts_of(LONG), &mut room),
+            Some(Ok(Probed::NoRoom)),
+            "cut"
+        );
+        let left = link.frames.lock().expect("no write panicked").clone();
+        assert_eq!(
+            left.len(),
+            2,
+            "the first frame, and the stop of a cut chain"
+        );
+        assert!(left[1].len() < 16, "the stop carries nothing of the put");
+        assert!(promised_behind(), "nothing of the chain is kept");
+        assert_eq!(
+            link.closed.load(Ordering::SeqCst),
+            0,
+            "the group stays open"
+        );
+    }
+
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
     /// send write the message as the same send of a message that carried that QoS would.
     #[cfg(wz_egress_qos)]

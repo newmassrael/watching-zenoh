@@ -311,6 +311,17 @@ fn main() {
         println!("cargo:rustc-cfg=wz_chain_to_end");
     }
 
+    // Whether a send made under promised room may be a message of the group its link sends to
+    // (`FramesRoom::on_group`): a build whose links promise room, in one that sends to groups.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_promises)");
+    if on("CARGO_FEATURE_ROOM_PROMISES")
+        && on("CARGO_FEATURE_SESSION_MULTICAST")
+        && on("CARGO_FEATURE_CODEC_PUSH")
+        && on("CARGO_FEATURE_ALLOC")
+    {
+        println!("cargo:rustc-cfg=wz_group_promises");
+    }
+
     // Whether a link's send place keeps a batch its link had no room to begin
     // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
     // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).

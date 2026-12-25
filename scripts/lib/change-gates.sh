@@ -152,7 +152,8 @@ REGISTER
     _wz_change_expect "its place is named" "$out" "  - docs/run.md:1: "
     rm docs/run.md
 
-    printf 'SUBJECT = "docs/design.md"\n' >scripts/lib/new_gate.py
+    # A module with no `__main__` block is no program, and no lane is asked to run it.
+    printf 'SUBJECT = "docs/design.md"\n\nif __name__ == "__main__":\n    pass\n' >scripts/lib/new_gate.py
     _wz_change_asked
     _wz_change_expect "RED: a new gate no lane runs refuses the commit" "$out" "1|"
     _wz_change_expect "its module is named" "$out" "  - \`new_gate.py\` is fed by what a round changes"
