@@ -57,7 +57,7 @@ use crate::entity_handle::{handle_at, BlockWord, EntityHandle};
 use crate::prelude::*;
 #[cfg(wz_publisher_record)]
 use crate::refusal::{refusal_code, Door};
-use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED};
+use crate::result::{ZResult, Z_ERR_SESSION_CLOSED};
 use crate::session::{EngineHold, PicoSessionHandle, RowAsk};
 
 /// This session's own role: pico's `zn->_mode`, kept in the handle at open
@@ -220,8 +220,8 @@ pub(crate) unsafe fn filtered_at<'a>(block: *const core::ffi::c_void) -> Option<
 
 /// `body` run on the write filter of the publisher or the querier whose block is `block`, on its
 /// session's engine held for the call: what a matching door reads the status of and declares a
-/// listener on. On `Z_ERR_NULL` for a null pointer or a null block, and `Z_ERR_SESSION_CLOSED` once
-/// its session is gone.
+/// listener on. On `Z_ERR_NULL` for a null pointer, `Z_EINVAL` for a null block, and
+/// `Z_ERR_SESSION_CLOSED` once its session is gone.
 ///
 /// # Safety
 /// As [`filtered_at`]'s, for the call.
@@ -231,7 +231,7 @@ pub(crate) unsafe fn with_filter<R>(
 ) -> R {
     // SAFETY: the caller's.
     let Some(handle) = (unsafe { filtered_at(block) }) else {
-        return body(Err(Z_ERR_NULL));
+        return body(Err(crate::abi::vacant_code(block, crate::result::Z_EINVAL)));
     };
     match handle.engine() {
         Some(engine) => body(Ok(handle.entity().filter_on(&engine))),

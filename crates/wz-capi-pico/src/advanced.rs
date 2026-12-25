@@ -2550,7 +2550,7 @@ unsafe fn with_advanced_publisher_filter<R>(
 ) -> R {
     // SAFETY: the caller's.
     match unsafe { reach_block::<AdvPubState>(pub_.cast()) } {
-        Reached::Vacant => body(Err(crate::result::Z_ERR_NULL)),
+        Reached::Vacant => body(Err(crate::abi::vacant_code(pub_, crate::result::Z_EINVAL))),
         Reached::Gone => body(Err(Z_ERR_SESSION_CLOSED)),
         // SAFETY: the engine held keeps the state's place standing for the call.
         Reached::Live(state, engine) => body(Ok(unsafe { &(*state).publisher }.filter_on(&engine))),

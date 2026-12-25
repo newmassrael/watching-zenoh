@@ -709,7 +709,7 @@ const CHAIN: usize = 1 << (usize::BITS - 1);
 const STANDING: usize = 1 << (usize::BITS - 2);
 
 /// The most bytes a payload counts beside its marks, more than any object has. A longer length is
-/// refused where one is given, for want of room: kept, its high bits would read as the marks.
+/// refused where one is given: kept, its high bits would read as the marks.
 const LEN_MAX: usize = !(CHAIN | STANDING);
 
 /// The bytes of a table's count word, after which its pieces lie.
@@ -1875,6 +1875,18 @@ unsafe fn refuse_owned(dst: *mut z_owned_bytes_t) -> ZResult {
     Z_ERR_NULL
 }
 
+/// Refuse a length past [`LEN_MAX`]: `Z_EINVAL`, and `dst` left null as [`refuse_owned`] leaves it.
+///
+/// # Safety
+/// As [`refuse_owned`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn refuse_length(dst: *mut z_owned_bytes_t) -> ZResult {
+    // SAFETY: the caller's.
+    let _ = unsafe { refuse_owned(dst) };
+    crate::result::Z_EINVAL
+}
+
 /// Fill `dst` with a payload holding each of `parts` one after another
 /// ([`ByteBuf::copy_of_parts`]). `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there
 /// was no room for its bytes.
@@ -2207,7 +2219,10 @@ unsafe fn slice_from(
         // and an alias are already of the form a slice or a string keeps, one piece from the start
         // of a block of its own.
         let made = match (mode.makes, mode.copies) {
-            (Makes::Bytes | Makes::Slice | Makes::String, _) if len > LEN_MAX => Err(NoRoom),
+            (Makes::Bytes | Makes::Slice | Makes::String, _) if len > LEN_MAX => {
+                // SAFETY: the caller's: `out` is not null, so writable as the value made.
+                return unsafe { refuse_length(out.cast()) };
+            }
             (makes @ (Makes::Bytes | Makes::Slice | Makes::String), true) => {
                 // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
                 let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
@@ -2362,7 +2377,7 @@ pub(crate) unsafe fn bytes_from_static_buf(
     };
     if len > LEN_MAX {
         // SAFETY: as above.
-        return unsafe { store_bytes(bytes, Err(NoRoom)) };
+        return unsafe { refuse_length(bytes) };
     }
     // SAFETY: the caller's, both of the place and of the bytes. The tag word is cleared, as an owned
     // payload's is, and the payload lies in the words before it.
@@ -5280,6 +5295,8 @@ mod slice_from_tests {
     /// Turned red by a length kept with its high bits read as the payload's marks.
     #[test]
     fn a_length_past_what_a_payload_counts_is_refused() {
+        use crate::platform::z_bytes_from_buf;
+
         unsafe extern "C" fn let_go(_data: *mut c_void, context: *mut c_void) {
             // SAFETY: the test hands its own counter.
             unsafe { *context.cast::<usize>() += 1 };
@@ -5292,7 +5309,7 @@ mod slice_from_tests {
             let context = core::ptr::from_mut(&mut gone).cast::<c_void>();
             let mut bytes = z_owned_bytes_t::null_value();
             let mut slice = z_owned_slice_t::null_value();
-            let refused = Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            let refused = crate::result::Z_EINVAL;
             // SAFETY: each place is this frame's; no door reads a buffer it refuses the length of.
             unsafe {
                 assert_eq!(
