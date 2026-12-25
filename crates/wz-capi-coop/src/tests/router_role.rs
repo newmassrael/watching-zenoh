@@ -5346,6 +5346,8 @@ mod node_autoconnect {
             assert!(crate::tests::listened(&node).is_empty(), "CONTROL");
             let p = sim.hand(node);
             drop(holder);
+            // The first wait before the port is listened on again.
+            sim.advance_ms(100);
             sim.turns_until("the port to be bound", || {
                 crate::tests::listened(&p).len() == 1
             });
