@@ -668,7 +668,7 @@ async fn wz_to_wz_over_serial_pty_fragments_and_reassembles_oversize_put() {
 // `DialedLink::Serial` from a connected pair, which proves the serial
 // TRANSPORT and says nothing about whether a `serial/...` LISTEN STRING reaches
 // it. Until this round it did not: `bind_locator`'s `AnyLocator::Serial` arm was
-// a typed `Unsupported`, so `accept_serial` had no production caller and the
+// a typed `Unsupported`, so the serial accept had no production caller and the
 // only way to a serial acceptor was to build the link by hand — which is exactly
 // what the tests above, and the pico interop witness, did.
 //
@@ -841,7 +841,7 @@ async fn serial_listen_binds_without_opening_the_device_and_addresses_by_tty() {
 
 /// The accept RETURNS before the peer has said anything — the deferral clause.
 ///
-/// THE DISCRIMINATOR is the silent peer. `accept_serial` (open + Responder
+/// THE DISCRIMINATOR is the silent peer. An accept that does both (open + Responder
 /// handshake in one call) is the obvious way to wire this arm, and it would HANG
 /// here: the Responder half blocks until it reads `INIT`. So the assertion is not
 /// "the accept works" but "the accept completes with a peer that has written

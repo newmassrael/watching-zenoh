@@ -1099,8 +1099,7 @@ getrandom = "0.2"
 # unconditional list here: a dependency that names a capability unconditionally makes it every
 # ABI's, however slim the ABI asks to be.
 # R311y539 — `scouting-active` is selected HERE, not only by the C-ABI crates,
-# because the scouting DRIVE moved into this crate (`scouting::run_scout`): both
-# ABIs' `z_scout` is a shim over one implementation, and the module names
+# because a node's own scouting is this crate's (`scouting_node`), and the module names
 # `wz_runtime_tokio::scouting_glue` directly, so its absence is a COMPILE error
 # rather than a silent no-op. Selecting it here also means `cargo test -p
 # wz-capi-core` alone builds, which feature UNIFICATION would otherwise hide —
