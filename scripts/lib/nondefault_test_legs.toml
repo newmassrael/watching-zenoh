@@ -11380,14 +11380,14 @@
 # (`files::secure_links`): two sessions meet over each, and material that cannot make a channel
 # refuses the open; with them the words of a PEM error and the place each link's sockets have
 # (`coop_engine::links`). Its own leg, so the module's wide legs do not build rustls and quinn.
-"zenoh:links:::17453042" = "zenoh|hook|links::|"
-"zenoh:links:::17453042 -default" = ""
-"zenoh:links:::17453042 engine-coop" = ""
-"zenoh:links:::17453042 transport_quic" = ""
-"zenoh:links:::17453042 transport_tcp" = ""
-"zenoh:links:::17453042 transport_tls" = ""
-"zenoh:links:::17453042 transport_udp" = ""
-"zenoh:links:::17453042 unstable" = ""
+"zenoh:links:::1b663ecf" = "zenoh|hook|links::|"
+"zenoh:links:::1b663ecf -default" = ""
+"zenoh:links:::1b663ecf engine-coop" = ""
+"zenoh:links:::1b663ecf transport_quic" = ""
+"zenoh:links:::1b663ecf transport_tcp" = ""
+"zenoh:links:::1b663ecf transport_tls" = ""
+"zenoh:links:::1b663ecf transport_udp" = ""
+"zenoh:links:::1b663ecf unstable" = ""
 
 # The cooperative engine's ws/, serial/, unixpipe/ and unixsock-stream/ links beside the host's IP
 # sockets (`files::links`): a put crosses each both ways, and a unixpipe listener's FIFO is made
