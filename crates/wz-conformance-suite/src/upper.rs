@@ -19,6 +19,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::answer::RUST_API;
 use crate::ats::{selection_of, AtsFile};
 use crate::structure::{Configuration, End, LinkKind, Purpose, Role, Structure};
 use crate::{
@@ -189,8 +190,9 @@ pub fn openings(configuration: &Configuration) -> Vec<String> {
     out
 }
 
-/// The PICS answers the suite has of the library of `tester`, in its default build; none where it
-/// has none.
+/// The PICS answers the suite has of the library of `tester`; none where it has none. A C library
+/// is answered in its default build, and the crate of the Rust API in the build its upper tester
+/// links, since a crate has none but its caller's.
 ///
 /// Refused: an answer file the suite has not, and answers that do not answer the proforma.
 pub fn pics_of(
@@ -202,7 +204,12 @@ pub fn pics_of(
     };
     if of.file == WZ_ANSWERS_FILE {
         let abi = of.abi.as_deref().unwrap_or_default();
-        let statement = Statement::defaults(&Catalogue::committed()?, abi);
+        let catalogue = Catalogue::committed()?;
+        let statement = if abi == RUST_API {
+            Statement::of_rust_upper_tester(&catalogue)?
+        } else {
+            Statement::defaults(&catalogue, abi)
+        };
         return answer(&suite.pics, &AnswerFile::committed_wz()?, &statement).map(Some);
     }
     let cited = CitedAnswers::committed()?;
@@ -825,8 +832,18 @@ mod tests {
             Standing::Unselected(vec!["T-ROLE-ROUTER".into()])
         );
         assert_eq!(
-            standing_of(&count, "TP-REQ-1", "wz-zenoh"),
+            standing_of(&count, "TP-REQ-1", "zenoh-pico-reference"),
             Standing::Unanswered
+        );
+        assert_eq!(standing_of(&count, "TP-REQ-1", "wz-zenoh"), Standing::Runs);
+        assert_eq!(
+            standing_of(&count, "TP-ROUTE-1", "wz-zenoh"),
+            Standing::Runs
+        );
+        assert_eq!(
+            standing_of(&count, "TP-JOIN-1", "wz-zenoh"),
+            Standing::Unselected(vec!["T-MCAST".into()]),
+            "the build the upper tester links has no multicast link"
         );
         let mute = count_of(&edited(
             r#"    { asks = "GET target consolidation query-timeout payload", said = { every = "Ok" } },
