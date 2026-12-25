@@ -343,6 +343,15 @@ impl<'f, 'a> Linker<'f, 'a> {
         (self.msgs, self.enums, options)
     }
 
+    /// The names of the schema, taken out of a linker that is done linking: what is left answers no
+    /// name, and goes to [`Self::into_types`].
+    pub fn take_names(&mut self) -> LinkedNames {
+        LinkedNames {
+            files: self.files.iter().map(|f| String::from(f.name)).collect(),
+            symbols: mem::take(&mut self.symbols),
+        }
+    }
+
     /// The linker of `files`, the names known to be distinct and `count` of the files from
     /// `first` read, each with what it imports.
     #[inline(never)]
@@ -370,6 +379,66 @@ impl<'f, 'a> Linker<'f, 'a> {
             linker.load(file, &mut chain)?;
         }
         Ok(linker)
+    }
+}
+
+/// What a linked schema answers by name, held once the linker that borrows the files is gone:
+/// which message a caller names, and which file a problem is in.
+#[derive(Debug)]
+pub struct LinkedNames {
+    /// The files' names, by the index a message's `file` holds.
+    files: Vec<String>,
+    symbols: SortedVecMap<String, Symbol>,
+}
+
+impl LinkedNames {
+    /// The name of the file at `file`; empty for an index the schema has no file at.
+    pub fn name_of(&self, file: usize) -> &str {
+        self.files.get(file).map_or("", String::as_str)
+    }
+
+    /// [`Linker::root_message`], of the linker these names were taken from.
+    pub fn root_message(&self, name: &str, root_file: usize) -> Result<usize, ProtoDiagnostic> {
+        root_called(&self.symbols, name, self.name_of(root_file))
+    }
+}
+
+/// The index of the message `name` of a schema whose root file is `here`, which a refusal blames.
+fn root_called(
+    symbols: &SortedVecMap<String, Symbol>,
+    name: &str,
+    here: &str,
+) -> Result<usize, ProtoDiagnostic> {
+    match symbols.get(name).copied() {
+        Some(Symbol {
+            kind: Kind::Message(idx),
+            ..
+        }) => Ok(idx),
+        Some(Symbol { kind, .. }) => Err(ProtoDiagnostic::in_file(
+            here,
+            sentence![
+                "`",
+                name,
+                "` is ",
+                match kind {
+                    Kind::Enum(_) => "an enum",
+                    Kind::Package => "a package",
+                    Kind::Service => "a service",
+                    Kind::Field | Kind::Oneof | Kind::EnumValue => "a member of a message or enum",
+                    Kind::Message(_) => "a message",
+                },
+                ", not a message"
+            ],
+        )),
+        None => Err(ProtoDiagnostic::in_file(
+            here,
+            sentence![
+                "the message `",
+                name,
+                "` is not defined in this file or in the files it imports (the name is the \
+                 full name, package included)"
+            ],
+        )),
     }
 }
 
@@ -1009,39 +1078,7 @@ impl<'a> Linker<'_, 'a> {
     // ---- the root and the expansion --------------------------------------
 
     pub fn root_message(&self, name: &str, root_file: usize) -> Result<usize, ProtoDiagnostic> {
-        let here = self.name_of(root_file);
-        match self.find(name) {
-            Some(Symbol {
-                kind: Kind::Message(idx),
-                ..
-            }) => Ok(idx),
-            Some(Symbol { kind, .. }) => Err(ProtoDiagnostic::in_file(
-                here,
-                sentence![
-                    "`",
-                    name,
-                    "` is ",
-                    match kind {
-                        Kind::Enum(_) => "an enum",
-                        Kind::Package => "a package",
-                        Kind::Service => "a service",
-                        Kind::Field | Kind::Oneof | Kind::EnumValue =>
-                            "a member of a message or enum",
-                        Kind::Message(_) => "a message",
-                    },
-                    ", not a message"
-                ],
-            )),
-            None => Err(ProtoDiagnostic::in_file(
-                here,
-                sentence![
-                    "the message `",
-                    name,
-                    "` is not defined in this file or in the files it imports (the name is the \
-                     full name, package included)"
-                ],
-            )),
-        }
+        root_called(&self.symbols, name, self.name_of(root_file))
     }
 
     /// The messages the expansion from `root` visits, each once, in the order

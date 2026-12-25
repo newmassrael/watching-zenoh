@@ -65,7 +65,7 @@ use crate::proto_types::{
 const WIRE_VARINT: u64 = 0;
 const WIRE_I64: u64 = 1;
 /// The wire type of a length-delimited value: a string, bytes, a message or a packed run.
-pub const WIRE_LEN: u64 = 2;
+const WIRE_LEN: u64 = 2;
 const WIRE_I32: u64 = 5;
 
 /// One value as the wire carries it, before its tag.
