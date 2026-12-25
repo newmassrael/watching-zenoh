@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A reply whose Reply carried an extension that is not mandatory was refused by a session of the pico interface, which followed zenoh-pico: its reader of a Reply's own chain refuses every entry and never reads the mandatory bit. The bit is there to say which extensions a reader may pass, every other message is read so on both sides, and zenoh and zenoh-c hand the reply on. The policy reply-ext-chain is now read-past unless stated, so the reply is handed on by every interface of wz.
+'''
+changes = '''
+- the policy reply-ext-chain is read-past by default; refuse stays a value of a build with the capability zenoh-session-rules, and a build without it holds read-past alone
+- the table of answers has the row z_get 0 scene-reply-with-an-extension, a defect of zenoh-pico's switched by the policy
+- the two-library test of a Reply's extension holds the pico interface to what zenoh-c did, and waits past the second zenoh-pico leaves between two looks at its listener
+- docs/upstream-parity.md has the row
+'''
+verification = '''
+- wz-session-core --lib by name (chain, policy, the Reply and Response rows): 35 and 199 passed in the default form, 224 and 223 with every feature
+- wz-integration-tests reply_ext_chain_twice_and_diff against the real libraries: 2 passed; its first run failed on zenoh-pico's arm at the InitAck, which the longer wait repaired
+- wz-ap-demo, wz-capi-c, wz-capi-pico: the named tests of the opening policies, 1, 1 and 4 passed
+- clippy of the five crates touched, wz-session-core with every feature too, rc 0; no other form was run
+- 14 static gates, 4 of wz-verify and land_preflight --tip, rc 0
+'''
+carry = '''
+- retiring the policy with refuse's body waits on the owner's word, as a named policy goes away
+'''
