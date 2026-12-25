@@ -13403,6 +13403,40 @@
         "The records of the log are handed once the run has ended; they are handed as they are written once the runtime of the test profile has a sink for them",
         "A cancelled run ends by letting the run's instant go through its timers to the guard; the runtime's own stop replaces that, and watch.rs goes with it"
       ]
+    },
+    "Round 7375": {
+      "decision_summary": "A test file that moves out of an upstream-named file keeps the notice of the file its statement names, with its year. The lane that resolves citations makes the zenoh-c source tree itself, as the other lanes that read it do, so a machine without one is not a red of the tree.",
+      "changes_bullets": [
+        "The copyright line of crates/wz-zenoh-ext/tests/entities/advanced_subscriber.rs says 2022, that of crates/wz-zenoh-ext/tests/entities/liveliness.rs and of crates/wz-zenoh/tests/system/files/router_rules.rs says 2024, each read from the file of the pinned release it derives from. In Layer Z of scripts/run-ci.sh the leg that makes the zenoh-c fixture moves from the declared commander test to before the upstream citation gate, which waits for it."
+      ],
+      "verification_bullets": [
+        "The 341 Rust files of the zenoh family name 345 upstream files; read against the sources of the pinned release, three lacked the copyright line of theirs before the change and none does after it. The 49 zenoh-c anchors read against the pinned source tree are all found there. Both were read by hand from the files, not by the gates resolving arm, which was not run. The family notice gate passes without that arm. The landing preflight of the tip refuses nothing. cargo check of host-slot-node passes in its default form and with tls, with tls and control, and with multicast. Layer Z itself was not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7376": {
+      "decision_summary": "A gate's kept verdict stands while what its READS name does. Five gates named the whole tree though they read a few directories of it, so every landing made them again: script_exercise_census, workflow_cache_save_gate, workflow_cache_budget_gate, workflow_preamble_gate and soft_job_gate. Each now lists only the directories it reads and declares those, so a landing that touches none of them keeps its verdict.\n\nroot_relative_exclusion_lint stays over the whole tree: its population is every python file, wherever one is added.",
+      "changes_bullets": [
+        "script_exercise_census reads .github, scripts and bx.toml; workflow_cache_save_gate .github and scripts; workflow_cache_budget_gate .github",
+        "workflow_preamble_gate reads .github/workflows; soft_job_gate that and deploy/soft_jobs.json"
+      ],
+      "verification_bullets": [
+        "The holds of the five and of round_fed_gate_reach on the merged tip: 55 tests passed, each run's reads within its READS, every run exits 0",
+        "clippy of wz-verify, all targets: clean; the static gates run by hand exit 0",
+        "land_preflight --tip exits 0, every gate judged",
+        "Not run: Layer C0, Layer C0wv"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other gates that declare the whole tree and read less of it are still made again at each landing"
+      ]
     }
   },
   "inventory_entries": {
