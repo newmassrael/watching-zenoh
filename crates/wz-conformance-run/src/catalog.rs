@@ -597,6 +597,8 @@ pub(crate) mod tests {
                 "TP-DECL-2",
                 "TP-DECL-3",
                 "TP-DECL-4",
+                "TP-DECL-5",
+                "TP-DECL-6",
                 "TP-REQ-1",
                 "TP-REQ-2",
                 "TP-INT-1",

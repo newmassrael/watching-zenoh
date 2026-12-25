@@ -160,19 +160,19 @@ enum Fault {
     LeavesLink,
     /// It answers a Close with none, which it need not.
     EndsUnsaid,
-    /// It names an undeclared subscriber by no key expression, which it need not.
+    /// It names an undeclared entity by no key expression, which it need not.
     UndeclaresById,
-    /// It names an undeclared subscriber by the key expression that names no key.
+    /// It names an undeclared entity by the key expression that names no key.
     UndeclaresEmptyKey,
-    /// It undeclares another subscriber than its user did.
+    /// It undeclares another entity than its user did.
     UndeclaresOther,
-    /// It undeclares a subscriber with the key expression of another.
+    /// It undeclares an entity with the key expression of another.
     UndeclaresOtherKey,
-    /// It undeclares a subscriber and does not say so.
+    /// It undeclares an entity and does not say so.
     UndeclaresUnsaid,
-    /// It undeclares every subscriber it has.
+    /// It undeclares every entity it has.
     UndeclaresAll,
-    /// It gives every subscriber the id of its first.
+    /// It gives every entity the id of its first.
     RepeatsId,
     /// It goes on with a subscriber that was undeclared.
     KeepsUndeclared,
@@ -209,8 +209,8 @@ struct Implementation {
     handle: u8,
     /// Whether it listens, and the lower tester opens the session.
     listens: bool,
-    /// Its subscribers.
-    subscribers: Vec<Subscriber>,
+    /// Its subscribers, queryables and tokens.
+    entities: Vec<Entity>,
     /// The key expression of each subscriber it made before its peer opened the session.
     before: Vec<String>,
     /// The sequence number of the last Frame or Fragment it sent.
@@ -234,14 +234,19 @@ struct Implementation {
     closed: bool,
 }
 
-/// A subscriber of the made implementation.
-struct Subscriber {
+/// A subscriber, a queryable or a token of the made implementation.
+struct Entity {
     handle: u8,
+    /// The id of its declaration's kind, after which comes that of its undeclaration.
+    kind: u8,
     /// The id it declared it under.
     id: u8,
     key: String,
 }
 
+const SUBSCRIBER: u8 = 0x02;
+const QUERYABLE: u8 = 0x04;
+const TOKEN: u8 = 0x06;
 const ZID: [u8; 4] = [1, 2, 3, 4];
 /// The resolutions and the batch size of the InitSyn: 32 bits each, and 2048.
 const SIZES: [u8; 3] = [0x0a, 0x00, 0x08];
@@ -548,9 +553,9 @@ impl Implementation {
         let (keyexpr, of) = (text("keyexpr"), text("payload"));
         let (subscriber, kind) = (text("subscriber"), text("sample_kind"));
         let matching: Vec<u8> = self
-            .subscribers
+            .entities
             .iter()
-            .filter(|of| self.matches(&of.key, key))
+            .filter(|of| of.kind == SUBSCRIBER && self.matches(&of.key, key))
             .map(|of| of.handle)
             .collect();
         let key = text(key);
@@ -627,27 +632,22 @@ impl Implementation {
             }
         } else if holds("SUBSCRIBER_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            let made = self.makes(now, number);
-            let id = match self.fault {
-                Fault::RepeatsId => 1,
-                _ => u8::try_from(self.subscribers.len()).unwrap() + 1,
-            };
-            if self.listens {
-                self.before.push(keyexpr.clone());
-            } else if made && self.fault != Fault::SendsNothing {
-                let (flags, key) = self.names(now, &keyexpr);
-                self.frames(now, &[&[0x1e, 0x02 | flags, id], &key[..]].concat());
-            }
-            self.subscribers.push(Subscriber {
-                handle: self.handle,
-                id,
-                key: keyexpr,
-            });
+            self.declares(now, number, SUBSCRIBER, keyexpr);
+        } else if holds("QUERYABLE_DECLARE") {
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            self.declares(now, number, QUERYABLE, keyexpr);
+        } else if holds("TOKEN_DECLARE") {
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            self.declares(now, number, TOKEN, keyexpr);
         } else if holds("SUBSCRIBER_UNDECLARE") {
             self.undeclares(after("subscriber").unwrap()[0], now);
             self.confirms(now, number, 0);
-        } else if holds("QUERYABLE_DECLARE") {
-            self.makes(now, number);
+        } else if holds("QUERYABLE_UNDECLARE") {
+            self.undeclares(after("queryable").unwrap()[0], now);
+            self.confirms(now, number, 0);
+        } else if holds("TOKEN_UNDECLARE") {
+            self.undeclares(after("token").unwrap()[0], now);
+            self.confirms(now, number, 0);
         } else if holds("PUBLISHER_DECLARE") {
             if self.makes(now, number) {
                 // Its Interest, current and future, in the subscribers on the key expression.
@@ -721,34 +721,60 @@ impl Implementation {
         }
     }
 
-    /// Undeclares the subscriber of the handle `handle`.
+    /// Declares an entity of the kind `kind` on `keyexpr`, which the command `number` asked for.
+    fn declares(&mut self, now: Instant, number: u8, kind: u8, keyexpr: String) {
+        let made = self.makes(now, number);
+        let id = match self.fault {
+            Fault::RepeatsId => 1,
+            _ => u8::try_from(self.entities.len()).unwrap() + 1,
+        };
+        if self.listens {
+            self.before.push(keyexpr.clone());
+        } else if made && self.fault != Fault::SendsNothing {
+            let (flags, key) = self.names(now, &keyexpr);
+            self.frames(now, &[&[0x1e, kind | flags, id], &key[..]].concat());
+        }
+        self.entities.push(Entity {
+            handle: self.handle,
+            kind,
+            id,
+            key: keyexpr,
+        });
+    }
+
+    /// Undeclares the entity of the handle `handle`.
     fn undeclares(&mut self, handle: u8, now: Instant) {
-        let its = |of: &Subscriber| of.handle == handle;
-        let at = self.subscribers.iter().position(its).expect("a subscriber");
-        let other = self.subscribers.iter().find(|of| !its(of));
-        let (its_id, its_key) = (self.subscribers[at].id, &self.subscribers[at].key);
+        let its = |of: &Entity| of.handle == handle;
+        let at = self.entities.iter().position(its).expect("an entity");
+        let other = self.entities.iter().find(|of| !its(of));
+        let (its_id, its_key) = (self.entities[at].id, &self.entities[at].key);
         let (id, key) = match (self.fault, other) {
             (Fault::UndeclaresOther, Some(other)) => (other.id, its_key),
             (Fault::UndeclaresOtherKey, Some(other)) => (its_id, &other.key),
             _ => (its_id, its_key),
         };
+        let undoes = self.entities[at].kind + 1;
         // The wire expression extension, whose body is the flag N, no scope and the text.
         let length = u8::try_from(key.len()).unwrap() + 2;
-        let keyed = [&[0x1e, 0x83, id, 0x5f, length, 0x01, 0], key.as_bytes()].concat();
-        let ids: Vec<u8> = self.subscribers.iter().map(|of| of.id).collect();
+        let keyed = [
+            &[0x1e, 0x80 | undoes, id, 0x5f, length, 0x01, 0],
+            key.as_bytes(),
+        ]
+        .concat();
+        let ids: Vec<u8> = self.entities.iter().map(|of| of.id).collect();
         if self.fault != Fault::KeepsUndeclared {
-            self.subscribers.remove(at);
+            self.entities.remove(at);
         }
         match self.fault {
             Fault::UndeclaresUnsaid => {}
-            Fault::UndeclaresById => self.frames(now, &[0x1e, 0x03, id]),
+            Fault::UndeclaresById => self.frames(now, &[0x1e, undoes, id]),
             // The flag M, no scope and no text.
             Fault::UndeclaresEmptyKey => {
-                self.frames(now, &[0x1e, 0x83, id, 0x5f, 0x02, 0x02, 0]);
+                self.frames(now, &[0x1e, 0x80 | undoes, id, 0x5f, 0x02, 0x02, 0]);
             }
             Fault::UndeclaresAll => {
                 for id in ids {
-                    self.frames(now, &[0x1e, 0x03, id]);
+                    self.frames(now, &[0x1e, undoes, id]);
                 }
             }
             _ => self.frames(now, &keyed),
@@ -1101,7 +1127,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         sent: Vec::new(),
         handle: 0,
         listens: false,
-        subscribers: Vec::new(),
+        entities: Vec::new(),
         before: Vec::new(),
         numbered: 0,
         peer_takes: 0,
@@ -1499,6 +1525,46 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::UndeclaresUnsaid, Verdict::Pass),
             (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-DECL-5",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::UndeclaresById, Verdict::Pass),
+            (Fault::UndeclaresEmptyKey, Verdict::Pass),
+            (Fault::UndeclaresOther, Verdict::Fail),
+            (Fault::UndeclaresOtherKey, Verdict::Fail),
+            (Fault::UndeclaresUnsaid, Verdict::Fail),
+            (Fault::UndeclaresAll, Verdict::Fail),
+            (Fault::RepeatsId, Verdict::Fail),
+            (Fault::NamesOther, Verdict::Inconclusive),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::SendsNothing, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-DECL-6",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::UndeclaresById, Verdict::Pass),
+            (Fault::UndeclaresEmptyKey, Verdict::Pass),
+            (Fault::UndeclaresOther, Verdict::Fail),
+            (Fault::UndeclaresOtherKey, Verdict::Fail),
+            (Fault::UndeclaresUnsaid, Verdict::Fail),
+            (Fault::UndeclaresAll, Verdict::Fail),
+            (Fault::RepeatsId, Verdict::Fail),
+            (Fault::NamesOther, Verdict::Inconclusive),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::SendsNothing, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],
