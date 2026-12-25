@@ -7926,6 +7926,25 @@
         "The program's batch window (Session::step_face_windows) still holds each row's own place as it writes a joined link; the lane joined-link-place-1226 moves it to the same door.",
         "The KeepAlive a program asks for (Session::write_leg) on a joined link does the same, and is mended in the same lane."
       ]
+    },
+    "Round 7653": {
+      "decision_summary": "Two branches on a policy's value read it by the build's domain where they branch, which the gate of folded reads asks of each: a scout's ask socket folds its loopback in the function that matches it, and a link's key form is judged inside the hold that reads it. The gate's table loses the row of a file the tree no longer holds. It gains none.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/scout.rs: `loopback_set` folds the value it matches; its caller hands the value on as it is, and its test asks each value the build's domain holds",
+        "crates/wz-session-core/src/session_actions.rs: `keeps_together` compares the link's key form in the closure that reads it, by the accessor that folds it",
+        "deploy/policy_fold_ratchet.json: the row of crates/wz-runtime-tokio/src/session/offload.rs is out"
+      ],
+      "verification_bullets": [
+        "cargo clippy -D warnings, all targets, passes on both crates by default and in the form that builds each branch; the scout's loopback test and 12 tests of retraction naming pass there",
+        "The no_std image is unchanged: flash +0, RAM +0",
+        "The gate's own judgment of the tree was not run here; the branches were found by a reading written from its rules"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Six sites of that table still branch on a value the build's domain does not fold; this change does not touch them"
+      ]
     }
   },
   "inventory_entries": {
