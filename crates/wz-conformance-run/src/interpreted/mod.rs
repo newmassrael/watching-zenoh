@@ -285,21 +285,35 @@ impl Setting {
     }
 
     /// The adapter control port of the link on the system port `link`: the one the component of
-    /// that link has, if it has one.
-    fn control_of(&self, link: &str) -> Option<AdapterControl> {
+    /// that link has, if it has one. A component of two links is refused one, which would not say
+    /// which link it is of.
+    fn control_of(&self, link: &str) -> Result<Option<AdapterControl>, String> {
         let mappings = &self.configuration.mappings;
-        let (held, _) = mappings.iter().find(|(_, port)| port == link)?;
-        let is_control = |id: &str| {
-            let port = self.ports.iter().find(|(port, _)| port == id);
-            port.is_some_and(|(_, of)| of.takes == [control::LINK_CLOSED])
+        let Some((held, _)) = mappings.iter().find(|(_, port)| port == link) else {
+            return Ok(None);
         };
-        let of_component = mappings
-            .iter()
-            .filter(|(end, _)| end.component == held.component);
-        let mut controls = of_component.filter(|(_, port)| is_control(port));
-        controls
-            .next()
-            .map(|(_, port)| control::control(port.clone()))
+        let taking = |message: &str| -> Vec<&String> {
+            let of_component = mappings
+                .iter()
+                .filter(|(end, _)| end.component == held.component);
+            let ports = of_component.map(|(_, port)| port);
+            ports
+                .filter(|id| {
+                    let port = self.ports.iter().find(|(port, _)| port == *id);
+                    port.is_some_and(|(_, of)| of.takes == [message])
+                })
+                .collect()
+        };
+        match taking(control::LINK_CLOSED)[..] {
+            [] => Ok(None),
+            [port] if taking(&self.inbound(link)?).len() == 1 => {
+                Ok(Some(control::control(port.clone())))
+            }
+            _ => Err(format!(
+                "{} has not one link for one adapter control port",
+                held.component
+            )),
+        }
     }
 }
 
@@ -322,7 +336,7 @@ pub(crate) fn executable(prepared: &Prepared) -> Result<Executable, String> {
             end: link.end,
             place: link.place.clone(),
             inbound: setting.inbound(&link.name)?,
-            control: setting.control_of(&link.name),
+            control: setting.control_of(&link.name)?,
         })
     });
     let links = links.collect::<Result<_, String>>()?;

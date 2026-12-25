@@ -1196,23 +1196,31 @@ fn a_run_asks_the_upper_tester_to_reset_before_it_ends() {
 /// `crate::execute` holds a send that has no link yet against the test system.
 #[test]
 fn a_case_sends_on_a_link_it_does_not_dial_once_something_arrived_on_it() {
+    let mut sent_on = 0;
     for (id, faults) in VERDICTS {
-        if prepared(id).links()[0].end == ComponentEnd::Dials {
-            continue;
-        }
+        let prepared = prepared(id);
+        let links = prepared.links().iter();
+        let accepted = links.filter(|link| link.end == ComponentEnd::Accepts);
+        // A component names its port as the configuration names the link's.
+        let accepted: Vec<&str> = accepted.map(|link| link.name.as_str()).collect();
         for (fault, _) in *faults {
             let result = run(id, *fault);
-            let first = result
-                .records
-                .iter()
-                .find_map(|record| match &record.event {
-                    TestLogEvent::MessageSent { port, .. } if port == "link" => Some(false),
-                    TestLogEvent::MessageDetected { port, .. } if port == "link" => Some(true),
-                    _ => None,
-                });
-            assert_ne!(first, Some(false), "{id} {fault:?}");
+            for link in &accepted {
+                let mut heard = false;
+                for record in &result.records {
+                    match &record.event {
+                        TestLogEvent::MessageDetected { port, .. } if port == link => heard = true,
+                        TestLogEvent::MessageSent { port, .. } if port == link => {
+                            assert!(heard, "{id} {fault:?}: {link}");
+                            sent_on += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
+    assert!(sent_on > 0, "a case sends on a link it accepts");
 }
 
 #[test]
@@ -1224,6 +1232,28 @@ fn a_link_has_the_control_port_of_its_component() {
     };
     assert_eq!(control("TP-BATCH-1").as_deref(), Some("ac"));
     assert_eq!(control("TP-SN-1"), None);
+}
+
+#[test]
+fn a_control_port_that_does_not_say_its_link_is_refused() {
+    const PATH: &str = "ats/configurations/tp_batch_1_configuration.scxml";
+    let (_, committed) = DOCUMENTS.iter().find(|(path, _)| *path == PATH).unwrap();
+    // The component has one port more, of the type `of`.
+    let beside = |of: &str| {
+        let port = r#"<sce:system-port id="ac" type="AcPort"/>"#;
+        let map = r#"<sce:map component="mtc" port="ac" system-port="ac"/>"#;
+        assert!(committed.contains(port) && committed.contains(map));
+        let other = format!(r#"{port}<sce:system-port id="other" type="{of}"/>"#);
+        let mapped = format!(r#"{map}<sce:map component="mtc" port="other" system-port="other"/>"#);
+        let text = committed.replace(port, &other).replace(map, &mapped);
+        let source = Source::parse(PATH, text.leak(), "test-configuration").unwrap();
+        Setting::read(&source).unwrap().control_of("link")
+    };
+    for of in ["AcPort", "WirePort"] {
+        let refused = beside(of).err().expect("a refusal");
+        assert!(refused.contains("not one link"), "{of}: {refused}");
+    }
+    assert!(beside("TmpPort").unwrap().is_some());
 }
 
 #[test]
