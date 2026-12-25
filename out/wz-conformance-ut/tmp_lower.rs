@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 33315145abc24e695b277944d3b2d2312e68e4b811b631dab40b5fcf360369a1
+// source-hash: ee8d80a9ee44355f045ffa5a57163c4efef3cd898d1c4caf428abdae18692583
 // source: tmp_lower.scxml
 // SCE-MAP: tmp_lower.scxml:11 :: _forge_body
 
@@ -353,6 +353,7 @@ fn decode_record_tmp_req_session_open(c: &mut SceCursor<'_>) -> Result<tmp_req_s
     let mut held_session_mode: Option<tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode> = None;
     let mut held_connect_to: Option<::sce_forge_runtime::codec::SceString<255, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_listen_on: Option<::sce_forge_runtime::codec::SceString<255, ::sce_forge_runtime::portable::Inline>> = None;
+    let mut held_max_message_size: Option<u64> = None;
     for _ in 0..count {
         match cbor::read_text(c, None)? {
             "session_mode" => {
@@ -376,6 +377,13 @@ fn decode_record_tmp_req_session_open(c: &mut SceCursor<'_>) -> Result<tmp_req_s
                 }
                 held_listen_on = Some(::sce_forge_runtime::codec::SceString::<255, ::sce_forge_runtime::portable::Inline>::from_text(cbor::read_text(c, Some(255))?)?);
             }
+            "max_message_size" => {
+                // A key given twice is not one map entry.
+                if held_max_message_size.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_max_message_size = Some(cbor::read_uint(c)?);
+            }
             _ => cbor::skip(c)?,
         }
     }
@@ -383,6 +391,7 @@ fn decode_record_tmp_req_session_open(c: &mut SceCursor<'_>) -> Result<tmp_req_s
         session_mode: held_session_mode.ok_or(CodecError::CborRequiredKeyMissing)?,
         connect_to: held_connect_to,
         listen_on: held_listen_on,
+        max_message_size: held_max_message_size,
     })
 }
 
@@ -396,6 +405,9 @@ fn encode_record_tmp_req_session_open<S: SceSink + ?Sized>(w: &mut S, record: &t
     if record.listen_on.is_some() {
         count += 1;
     }
+    if record.max_message_size.is_some() {
+        count += 1;
+    }
     cbor::write_map_head(w, count)?;
     if let Some(value) = &record.listen_on {
         cbor::write_text(w, "listen_on")?;
@@ -407,6 +419,10 @@ fn encode_record_tmp_req_session_open<S: SceSink + ?Sized>(w: &mut S, record: &t
     }
     cbor::write_text(w, "session_mode")?;
     cbor::write_uint(w, u64::from(record.session_mode.to_underlying()))?;
+    if let Some(value) = &record.max_message_size {
+        cbor::write_text(w, "max_message_size")?;
+        cbor::write_uint(w, *value)?;
+    }
     Ok(())
 }
 
