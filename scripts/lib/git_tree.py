@@ -41,6 +41,9 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
     object_dirs_env(w, reads)  the variables of any such scope: git writes in `w`, reads `reads` after
     scope_check(tree)          the scope rule held over the scripts of `tree`: a write of an object no
                                ref names outside a scope is a finding (`SCOPE_ALLOWED` the reasoned)
+    top_of(root), common_dir_of(root)
+                               the checkout's top directory, and the git directory its clone's worktrees
+                               share, each asked of git once in a process
     links_beside(top, tree)    `tree` made a work tree of links to the checkout at `top`, where a
                                git run writes what it writes where it runs (a driver's files)
     checkout_apart(root, commit, at)
@@ -288,9 +291,25 @@ def links_beside(top: Path, tree: Path) -> None:
             (tree / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
 
 
+@functools.lru_cache(maxsize=None)
+def _placed(at: str, *asked: str) -> Path:
+    """What git says of where the checkout holding `at` is, asked once: it does not move while a process reads it."""
+    return Path(os.fsdecode(git(Path(at), "rev-parse", "--path-format=absolute", *asked)).strip())
+
+
+def top_of(root: Path) -> Path:
+    """The top directory of the checkout `root` is in."""
+    return _placed(os.path.abspath(root), "--show-toplevel")
+
+
+def common_dir_of(root: Path) -> Path:
+    """The git directory the worktrees of `root`'s clone share."""
+    return _placed(os.path.abspath(root), "--git-common-dir")
+
+
 def held_submodules(root: Path, at: Path) -> list[tuple[Path, Path]]:
     """Each submodule of the checkout `at` that the checkout at `root` holds the files of, with those."""
-    top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel")).strip())
+    top = top_of(root)
     links = [line.partition("\t")[2] for line in os.fsdecode(git(at, "ls-files", "-s", "-z")).split("\0")
              if line.startswith("160000 ")]
     return [(at / path, top / path) for path in links if (top / path).is_dir() and any(os.scandir(top / path))]
@@ -315,7 +334,7 @@ def checkout_apart(root: Path, commit: str, at: Path) -> None:
     an index and an object store of its own. What a program run there asks git of the refs, the configuration or
     what the clone keeps is the clone's; no variable of the environment says where the objects are, so none of a
     gate's own programs loses them; and what is written there goes with the directory."""
-    common = Path(os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+    common = common_dir_of(root)
     objects = os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")).strip()
     of = at / ".git"
     for sub in ("info", "pack"):
