@@ -384,7 +384,7 @@ impl Node {
 
     /// Take the driver of this session, which the world turns no more: what is sent to it stays
     /// unread, and what its driver does for it is not done. The driver is dropped before the node.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "unstable"))]
     pub(crate) fn turned_no_more(&self) -> SessionDriver {
         let mut state = self.world.state();
         let at = state
