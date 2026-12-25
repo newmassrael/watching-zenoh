@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open that states a connect timeout ends when that time has passed, whatever dial is under way. The time was read only between the rounds of an open's dials, so an endpoint that answered nothing held the open for its own open timeout past the stated one, and a list of them for each in turn. zenoh cuts its whole connect at that time, and zenoh-pico documents the same and does not keep it, so both dialects now do. A dial is given the smaller of its own time and what is left of the stated one. An open tried once, one without end, a redial after a loss and the dial of a node a lookup found are as they were.
+'''
+changes = '''
+- The deadline of a dial, of its handshake and of each address of its host is no later than the end of the open's stated retry.
+- An endpoint not yet dialled when that time is over is not dialled, and the open ends.
+- A face added beside the session's own once that time is over has none of it, where it was given one full try.
+- With a stated time shorter than the first endpoint's own, an open whose first endpoint is silent no longer reaches the second, as in zenoh.
+- No clock, timer or allocation is added: the deadline is computed where it already was, in one body the reports of a dial share.
+'''
+verification = '''
+- In the simulated world an open of 30 ms over silent endpoints, each with 50 ms of its own, ends at 30 ms in both dialects; before, one endpoint took 50 ms and two took 100 ms.
+- The controls hold an open tried once and one without end to each endpoint's own time, as before.
+- Turned red by a deadline that reads the dial's own time alone and by a walk that dials past the stated time, both run on the final shape.
+- The flash of the nostd, api and pdef images grows by 128, 160 and 144 bytes and their RAM by none.
+- Clippy is clean on the changed crates and the landing preflight refuses nothing.
+'''
+carry = '''
+- A peer that mixes endpoints tried once with endpoints connected behind its open waits for the first by their count of open timeouts, not by the stated connect timeout; read, not run.
+'''
