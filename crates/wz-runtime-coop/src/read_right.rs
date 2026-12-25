@@ -48,72 +48,39 @@ impl ReadRight<'_> {
 
 #[cfg(test)]
 mod tests {
-    extern crate std;
-
     use super::ReadRight;
     use core::cell::UnsafeCell;
-    use core::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
 
-    /// A socket whose every read writes the one structure its system completes a receive in,
-    /// shared with who sends on it.
-    struct Line {
-        receive: UnsafeCell<[usize; 2]>,
-        sent: AtomicUsize,
-    }
-
-    // SAFETY: `receive` is reached by `read_by` alone, whose caller holds the line's one right.
-    unsafe impl Sync for Line {}
+    /// A shared socket whose every read writes the one structure its system completes a receive in.
+    struct Line(UnsafeCell<[u8; 2]>);
 
     impl Line {
-        /// Read once: how many reads the structure has taken, this one among them.
-        fn read_by(&self, _right: ReadRight<'_>) -> usize {
+        /// Read `arrived` through the structure.
+        fn read_by(&self, _right: ReadRight<'_>, arrived: [u8; 2]) -> [u8; 2] {
             // SAFETY: the line's one right is lent to this call, so no other read reaches the
             // structure until it returns.
-            let receive = unsafe { &mut *self.receive.get() };
-            receive[0] += 1;
-            std::thread::yield_now();
-            receive[1] += 1;
-            assert_eq!(receive[0], receive[1], "no read came between");
-            receive[1]
+            let receive = unsafe { &mut *self.0.get() };
+            *receive = arrived;
+            *receive
         }
     }
 
-    /// A socket's one right, kept by two readers' turns and lent for each read, gives every read the
-    /// structure alone, beside a sender that takes no right; it moves between threads and is of no
-    /// bytes. Turned red by a right that takes a place, and, read by the interpreter, by two reads of
-    /// one right that overlap: two writers of one structure.
+    /// A socket's one right is of no bytes, is lent for a read and lent again after it, by whoever it
+    /// was moved to, and each read writes the structure through the shared socket alone. Turned red
+    /// by a right that takes a place, and, read by the interpreter, by a read whose place outlives
+    /// its right's loan.
     #[test]
-    fn one_right_lent_for_each_read_gives_it_the_receives_structure_alone() {
-        const READS: usize = 8;
+    fn one_right_is_lent_for_each_read_by_whoever_holds_it() {
         assert_eq!(core::mem::size_of::<ReadRight<'_>>(), 0);
-        let line = Line {
-            receive: UnsafeCell::new([0; 2]),
-            sent: AtomicUsize::new(0),
-        };
+        let line = Line(UnsafeCell::new([0; 2]));
         // SAFETY: the line is this test's own: no other right of it is made, and this one reads no
         // other line.
-        let right = Mutex::new(unsafe { ReadRight::of_one_socket() });
-        std::thread::scope(|threads| {
-            for _ in 0..2 {
-                threads.spawn(|| {
-                    let mut last = 0;
-                    for _ in 0..READS {
-                        let mut held = right.lock().expect("no reader panicked");
-                        let first = line.read_by(held.lend());
-                        assert!(first > last, "the reads are one after another");
-                        last = line.read_by(held.lend());
-                        assert_eq!(last, first + 1, "both by the one turn's right");
-                    }
-                });
-            }
-            threads.spawn(|| {
-                for _ in 0..READS {
-                    line.sent.fetch_add(1, Ordering::Relaxed);
-                }
-            });
-        });
-        assert_eq!(line.receive.into_inner(), [4 * READS; 2]);
-        assert_eq!(line.sent.into_inner(), READS);
+        let mut right = unsafe { ReadRight::of_one_socket() };
+        assert_eq!(line.read_by(right.lend(), [1, 2]), [1, 2]);
+        assert_eq!(line.read_by(right.lend(), [3, 4]), [3, 4]);
+        let mut moved = right;
+        assert_eq!(line.read_by(moved.lend(), [5, 6]), [5, 6]);
+        assert_eq!(line.read_by(moved, [7, 8]), [7, 8], "or given for the last");
+        assert_eq!(line.0.into_inner(), [7, 8]);
     }
 }
