@@ -2862,11 +2862,11 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// general way.
     #[cfg(feature = "alloc")]
     plain: Cell<Option<PlainWay>>,
-    /// Whether the plain way was found written from its head on every link ([`Self::keep_plan`]):
-    /// a put is written from it with nothing asked again until its sender forgets it
+    /// The id every link was found to name the filter's key by, whole ([`Self::keep_plan`]): a put
+    /// of the plain way is named by it with no link asked again until its sender forgets it
     /// ([`Self::forget_plan`]).
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    planned: Cell<bool>,
+    planned: Cell<Option<crate::wire_key::MappedId>>,
     /// The faces its Interest was told to, and its going while one of them is owed the Interest's end.
     told: RowTold,
 }
@@ -2972,18 +2972,13 @@ enum FilterNumber {
     Quiet,
 }
 
-/// How a write of a write filter's entity that brings nothing of its own is sent the plain way:
-/// the head the facts it is sent from write. The facts are not kept here: the row's facts word
-/// keeps the levels they are read off ([`WriteFilterRow::plain_params`]). Nor is the declaration
-/// that names the entity's key: the entity names it on every write (its wire key), and the row
-/// holds it (`WriteFilterRow::own`).
+/// How a write of a write filter's entity that brings nothing of its own is sent the plain way.
+/// The facts it is sent from are not kept here: the row's facts word keeps the levels they are
+/// read off ([`WriteFilterRow::plain_params`]). Nor is how its key is named, which is each link's
+/// to say (`WriteFilterRow::keep_plan`).
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug)]
 pub struct PlainWay {
-    /// The Put's bytes up to its payload's length, written once here for the declaration that
-    /// names the entity's key and the QoS: `None` for a key no declaration names by an id.
-    #[cfg(feature = "codec-push")]
-    pub head: Option<crate::lent_push::PutHead>,
     /// Whether the entity's writes carry more after their key than a payload: the encoding it was
     /// declared with, or what the declaring ABI says of it. Its door hands that as the write's
     /// body, so a write that brings none is not one of the way.
@@ -2992,43 +2987,17 @@ pub struct PlainWay {
 
 #[cfg(feature = "alloc")]
 impl PlainWay {
-    /// The way a write of an entity on `key` is sent the plain way with `levels`, named by the
-    /// declaration `named`: the one making of a way, whether the entity's declaration keeps it as
-    /// its row is put ([`SessionTables::declare`]) or its entity states it again
-    /// ([`SessionTables::keep_write_filter_plain`]). `None` in a build that sends no plain Put
-    /// ([`QosLevels::plain_params`]). Out of line: the declaration's one body would otherwise make
-    /// the way inline, beside every other kind it declares.
-    #[inline(never)]
-    fn of(levels: QosLevels, named: KeyexprRef, key: &str, bodied: bool) -> Option<Self> {
-        let params = levels.plain_params()?;
-        // A key named by no declaration is named by its id in the build's key table on a link
-        // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
-        // written for that id here, once, so a put planned for links that all name it so reads the
-        // table no more. The key whole has no head, so a link that names it whole is sent the
-        // plain Put, as without the table.
-        #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
-        let named = match named.id {
-            0 => KeyexprRef::by_id(crate::static_key_ids::BUILT.id_of(key).unwrap_or(0)),
-            _ => named,
-        };
-        #[cfg(not(all(feature = "static-key-ids", feature = "codec-push")))]
-        let _ = key;
-        // A build with no Push codec writes no head, and reads nothing of the declaration.
-        #[cfg(not(feature = "codec-push"))]
-        let _ = (named, params);
-        Some(Self {
-            #[cfg(feature = "codec-push")]
-            head: crate::lent_push::PutHead::new(
-                named.id,
-                params.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
-            ),
-            bodied,
-        })
+    /// The way a write of an entity is sent the plain way with `levels`: the one making of a way,
+    /// whether the entity's declaration keeps it as its row is put ([`SessionTables::declare`]) or
+    /// its entity states it again ([`SessionTables::keep_write_filter_plain`]). `None` in a build
+    /// that sends no plain Put ([`QosLevels::plain_params`]).
+    fn of(levels: QosLevels, bodied: bool) -> Option<Self> {
+        levels.plain_params().map(|_| Self { bodied })
     }
 }
 
 /// A plain put of a write filter's way as its plan holds it ([`WriteFilterRow::planned_put`]):
-/// the filter's key named by the declaration of the way's head alone, and the facts it is sent from.
+/// the filter's key as every link names it, by an id alone, and the facts it is sent from.
 /// Made by the row alone, from a plan it checked.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[derive(Clone, Copy, Debug)]
@@ -3039,8 +3008,8 @@ pub struct PlannedPut<'r> {
 
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 impl<'r> PlannedPut<'r> {
-    /// The filter's key, named by the declaration the head was written for, on the text the
-    /// sender gave ([`WriteFilterRow::planned_put`]).
+    /// The filter's key as every link names it, on the text the sender gave
+    /// ([`WriteFilterRow::planned_put`]).
     pub fn key(&self) -> crate::named_key::NamedKey<'r> {
         self.key
     }
@@ -3170,12 +3139,6 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.reserved_listeners.get()
     }
 
-    /// How many of the matching listeners reserved for it are yet to be declared.
-    #[cfg(feature = "filter-listeners")]
-    fn listeners_owed(&self) -> u16 {
-        self.reserved_listeners().saturating_sub(self.listeners)
-    }
-
     /// The declaration the row holds that its key is named by, `None` when it holds none: what a
     /// program asking for the entity's key is lent beside the key's text.
     pub fn own(&self) -> Option<KeyexprHandle> {
@@ -3281,9 +3244,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// the plan does.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     pub fn planned_put<'k>(&self, key: &'k str) -> Option<PlannedPut<'k>> {
-        if !self.planned.get() {
-            return None;
-        }
+        let id = self.planned.get()?;
         // By its place first: a publisher puts on the text its row lent it at its declaration,
         // so its bytes are compared only for a key the caller holds elsewhere.
         let own = self.key.as_str();
@@ -3291,16 +3252,15 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         if !same {
             return None;
         }
-        let head = self.plain.get()?.head?;
         Some(PlannedPut {
-            key: crate::named_key::NamedKey::by_head(key, &head)?,
-            params: self.words.facts.levels().plain_params()?,
+            key: crate::named_key::NamedKey::by_id(key, id)?,
+            params: self.plain_params()?,
         })
     }
 
-    /// Plan the plain way, `named` being the key a put of the way was sent on as the session
-    /// names it: kept when that is the filter's key named by the way's head's declaration alone,
-    /// and dropped when it is the filter's key named otherwise. A put on another key says nothing
+    /// Plan the plain way, `named` being the key a put of the way was sent on as every link names
+    /// it: kept when that is the filter's key named whole by an id, and dropped when it is the
+    /// filter's key named otherwise. A put on another key says nothing
     /// of the way, so a plan standing for the filter's key stands on. The sender answers for the
     /// rest a plan stands for (its links, and what the filter's answer and the put's way are read
     /// from), and forgets the plan as one of them moves ([`Self::forget_plan`]). Whether the plan
@@ -3311,18 +3271,21 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             return false;
         }
         // A plan is of a write of the payload alone, which an entity whose writes carry more makes
-        // none of.
-        let way = self.plain.get().filter(|way| !way.bodied);
-        let head = way.and_then(|way| way.head);
-        let holds = head.is_some_and(|head| head.names(named.wire()));
-        self.planned.set(holds);
-        holds
+        // none of, and one sent from it goes to every face, which a write addressed to one node
+        // does not.
+        let plans = self.node().is_none() && self.plain.get().is_some_and(|way| !way.bodied);
+        let id = match named.wire() {
+            crate::wire_key::WireKey::Id(id) if plans => Some(id),
+            _ => None,
+        };
+        self.planned.set(id);
+        id.is_some()
     }
 
     /// Forget the plan, if one stands: what it was made for moved, and the next put plans again.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     pub fn forget_plan(&self) {
-        self.planned.set(false);
+        self.planned.set(None);
     }
 }
 
@@ -4845,13 +4808,15 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 /// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
 /// own, one type for every caller of the engine so the key step is one body whichever asks it.
 pub trait KeyIdRule {
-    /// Whether a declaration may take `id`.
-    fn admits(&self, id: ExprId) -> bool;
+    /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
+    /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
+    /// do from 1 on.
+    fn next_from(&self, from: ExprId) -> Option<ExprId>;
 }
 
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
-    fn admits(&self, id: ExprId) -> bool {
-        self(id)
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+        (from..=ExprId::MAX).find(|id| self(*id))
     }
 }
 
@@ -4869,6 +4834,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The next key expression id to try: 0 is tried as 1, so tables of all zero bytes mint 1
     /// first.
     next_expr: ExprId,
+    /// Whether an id from `next_expr` on may have been minted already: the count went past the last
+    /// id, or was set back ([`Self::expr_ids_from`]). Until then no row holds the next one.
+    exprs_reused: bool,
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
@@ -4992,10 +4960,9 @@ fn includes(superset: &str, subset: &str) -> bool {
 /// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
 /// on, whether the session's own entities and the peers' count, the schema of its entity's
 /// encoding, and what its row keeps of the entity from its put: its id (`0` for none), its word,
-/// the timeout of a querier's gets and the one node its writes are addressed to, and the
-/// declaration that names its key where a write of it that brings nothing of its own is sent
-/// plain (`None` for the general way), the way made of the word's levels as the row is written
-/// ([`PlainWay::of`]).
+/// the timeout of a querier's gets and the one node its writes are addressed to, and whether a
+/// write of it that brings nothing of its own is sent plain, the way made of the word's levels as
+/// the row is written ([`PlainWay::of`]).
 struct FilterAsk<'a> {
     plane: Plane,
     key: &'a str,
@@ -5008,7 +4975,7 @@ struct FilterAsk<'a> {
     #[cfg(feature = "publish-statements")]
     node: Option<SessionZid>,
     #[cfg(feature = "alloc")]
-    plain: Option<KeyexprRef>,
+    plain: bool,
 }
 
 /// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
@@ -5335,6 +5302,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: EntityIds::default(),
             generation_floor: 0,
             next_expr: 1,
+            exprs_reused: false,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
             // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
@@ -6190,18 +6158,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
     /// of the build's table, which every node holds declared already; `None` when every id is one
-    /// of those.
+    /// of those. The rows are searched for the id only once ids are minted again: two keys share
+    /// none before then.
     fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
-        for _ in 0..=usize::from(ExprId::MAX) {
-            let id = self.next_expr.max(1);
-            self.next_expr = id.wrapping_add(1);
-            #[cfg(feature = "static-key-ids")]
-            if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
-                continue;
+        let first = self.next_expr.max(1);
+        // From the count to the last id, then the ids below it.
+        for (from, last) in [(first, ExprId::MAX), (1, first.saturating_sub(1))] {
+            let mut from = from;
+            while let Some(id) = usable.next_from(from).filter(|id| *id <= last) {
+                self.next_expr = id.wrapping_add(1);
+                // The last id is none the count went past yet: no row holds it but where one below
+                // was minted again.
+                let reused = self.exprs_reused;
+                self.exprs_reused = reused || self.next_expr == 0;
+                #[cfg(feature = "static-key-ids")]
+                let listed = crate::static_key_ids::BUILT.slot_of_id(id).is_some();
+                #[cfg(not(feature = "static-key-ids"))]
+                let listed = false;
+                if !listed && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
+                    return Some(id);
+                }
+                if id == last {
+                    break;
+                }
+                from = self.next_expr;
             }
-            if usable.admits(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
-                return Some(id);
-            }
+            // Past the last id, whether the count took it or `usable` refused all up to it.
+            self.exprs_reused = true;
         }
         None
     }
@@ -6237,6 +6220,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Mint key expression ids from `next` on, past the last to 1 as every mint goes on: for a
     /// test that reaches the wrap of the space without spending it.
     pub fn expr_ids_from(&mut self, next: ExprId) {
+        self.exprs_reused |= next < self.next_expr;
         self.next_expr = next;
     }
 
@@ -6535,7 +6519,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "publish-statements")]
                     node: None,
                     #[cfg(feature = "alloc")]
-                    plain: None,
+                    plain: false,
                 };
                 return self
                     .put_entity_filter(
@@ -7149,7 +7133,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "publish-statements")]
             node: None,
             #[cfg(feature = "alloc")]
-            plain: None,
+            plain: false,
         };
         self.put_filter(
             filter,
@@ -7190,7 +7174,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "publish-statements")]
             node: None,
             #[cfg(feature = "alloc")]
-            plain: None,
+            plain: false,
         };
         let form = KeyForm {
             prefix: own.map(|own| own.handle),
@@ -7304,14 +7288,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // SAFETY: a filter's slot is one of the write filters' table.
         let vacant = unsafe { vacant.retyped::<kind::WriteFilter, WriteFilterRow<P::Key>>() };
         #[cfg(feature = "alloc")]
-        let plain = plain.and_then(|named| {
-            PlainWay::of(
-                QosLevels::of_bits(word),
-                named,
-                key.as_str(),
-                FilterFacts::encoding_in(word).is_some(),
-            )
-        });
+        let plain = plain
+            .then(|| {
+                let bodied = FilterFacts::encoding_in(word).is_some();
+                PlainWay::of(QosLevels::of_bits(word), bodied)
+            })
+            .flatten();
         let (handle, row) = vacant.insert(WriteFilterRow {
             plane,
             named: match number {
@@ -7350,7 +7332,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "alloc")]
             plain: Cell::new(plain),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
-            planned: Cell::new(false),
+            planned: Cell::new(None),
             told: RowTold::default(),
         });
         let loan = row.words.loan();
@@ -7373,14 +7355,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<MatchingListenerHandle, RegisterError> {
         let filter = row.filter;
         #[cfg(feature = "filter-listeners")]
-        {
-            let owed = self
-                .kept_write_filter(filter)
-                .map_or(0, WriteFilterRow::listeners_owed);
-            if let Err(why) = self.listeners_fit(filter, 1, owed.saturating_sub(1)) {
-                *left = Some(TakenRow::Matching(row.callback));
-                return Err(why);
-            }
+        if let Err(why) = self.listeners_fit(filter, None) {
+            *left = Some(TakenRow::Matching(row.callback));
+            return Err(why);
         }
         // Tables that keep no write filter keep no listener of one.
         let row = match <F::FilterPresence as Presence>::called(row) {
@@ -7679,7 +7656,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The verdict of write filter `row` as the session reads itself by `judging` and its peers by
     /// `peers`: whether it holds a write back, by the reach its row keeps and by each half of a
     /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
-    /// wants what its key carries. A filter no peer's declarations judge holds nothing back, nor
+    /// wants what its key carries, which none is asked of a filter addressed to one node. A filter no peer's declarations judge holds nothing back, nor
     /// does one addressed to no node while a filter of the session was left unasked.
     pub fn judge_filter(
         &self,
@@ -7697,6 +7674,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         crate::filter_verdicts::RowVerdict {
             holds_back: answer.is_some_and(|answer| !answer.by_row),
             wanted_here: judging.own_subscribers
+                && row.node().is_none()
                 && crate::pubsub::LocalSubscribers::has_local_matching(self, row.key()),
             shut_own: answer.is_some_and(|answer| !answer.own),
             shut_peers: answer.is_some_and(|answer| !answer.peers),
@@ -7736,7 +7714,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "alloc")]
         row.plain.set(None);
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
-        row.planned.set(false);
+        row.planned.set(None);
         true
     }
 
@@ -7795,41 +7773,38 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let row = self
             .kept_write_filter(filter)
             .ok_or(RegisterError::OwnerGone)?;
-        self.listeners_fit(filter, 0, count.saturating_sub(row.listeners))?;
+        self.listeners_fit(filter, Some(count))?;
         row.reserved_listeners.set(count);
         Ok(())
     }
 
-    /// Whether the bound of the matching listeners holds those that stand, `more` beside them,
-    /// and those reserved and yet to be declared: `owed` for write filter `filter`, and each
-    /// other filter's.
+    /// Whether the bound of the matching listeners holds what every write filter needs of it, the
+    /// listeners declared on it or those reserved for it, whichever are more: `filter` with
+    /// `reserved` reserved, or with one more declared on it where that is `None`. Read off the
+    /// filters alone, as each counts the listeners that stand on it and none stands on no filter.
+    /// The tables hold `filter`, as the callers looked it up.
     #[cfg(feature = "filter-listeners")]
     fn listeners_fit(
         &self,
         filter: WriteFilterHandle,
-        more: usize,
-        owed: u16,
+        reserved: Option<u16>,
     ) -> Result<(), RegisterError> {
-        if !Self::keeps(ListenerKind::Matching) {
-            return Err(RegisterError::TableFull);
+        let filters = self.kept_write_filters().ok_or(RegisterError::TableFull)?;
+        let mut needed = 0usize;
+        for (handle, row) in filters.iter() {
+            let mut stand = usize::from(row.listeners);
+            let mut kept = row.reserved_listeners();
+            if handle == filter {
+                match reserved {
+                    Some(count) => kept = count,
+                    None => stand = stand.saturating_add(1),
+                }
+            }
+            needed = needed.saturating_add(stand.max(usize::from(kept)));
         }
-        let stand = self
-            .entity_rows()
-            .filter(|(_, row)| row.callback.kind() == ListenerKind::Matching)
-            .count();
-        let others = self.kept_write_filters().map_or(0, |filters| {
-            filters
-                .iter()
-                .filter(|(handle, _)| *handle != filter)
-                .fold(0, |sum: usize, (_, row)| {
-                    sum.saturating_add(usize::from(row.listeners_owed()))
-                })
-        });
-        let needed = stand
-            .saturating_add(more)
-            .saturating_add(usize::from(owed))
-            .saturating_add(others);
-        if needed > self.subscriber_bounds.of_kind(ListenerKind::Matching) {
+        if !Self::keeps(ListenerKind::Matching)
+            || needed > self.subscriber_bounds.of_kind(ListenerKind::Matching)
+        {
             return Err(RegisterError::TableFull);
         }
         Ok(())
@@ -7853,14 +7828,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Keep how a write of write filter `filter`'s entity that brings nothing of its own is sent
     /// the plain way, `None` for the general way: the levels it is sent with, kept in the row's
-    /// facts word, and the head they write for the declaration naming its key, which only its id
-    /// is read of. A filter the tables do not hold keeps nothing.
+    /// facts word. A filter the tables do not hold keeps nothing.
     #[cfg(feature = "alloc")]
-    pub fn keep_write_filter_plain(
-        &self,
-        filter: WriteFilterHandle,
-        plain: Option<(QosLevels, KeyexprRef)>,
-    ) {
+    pub fn keep_write_filter_plain(&self, filter: WriteFilterHandle, plain: Option<QosLevels>) {
         self.set_write_filter_plain(filter, plain, false);
     }
 
@@ -7870,7 +7840,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn set_write_filter_plain(
         &self,
         filter: WriteFilterHandle,
-        plain: Option<(QosLevels, KeyexprRef)>,
+        plain: Option<QosLevels>,
         bodied: bool,
     ) {
         let Some(row) = self
@@ -7881,21 +7851,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // A way stated again is planned again.
         #[cfg(feature = "codec-push")]
-        row.planned.set(false);
-        // A write addressed to one node is never sent the plain way, which writes to every face.
-        let plain = plain.filter(|_| row.node().is_none());
-        if let Some((levels, _)) = plain {
+        row.planned.set(None);
+        if let Some(levels) = plain {
             row.words.facts.keep_levels(levels);
         }
-        row.plain.set(
-            plain.and_then(|(levels, named)| PlainWay::of(levels, named, row.key.as_str(), bodied)),
-        );
+        row.plain
+            .set(plain.and_then(|levels| PlainWay::of(levels, bodied)));
     }
 
     /// Keep the plain way of write filter `filter`'s entity again as its declaration kept it, from
     /// the levels its facts word holds now: what a change of the entity's levels ends with, so the
-    /// next write that brings nothing of its own is planned with the new ones. The way is named by
-    /// the declaration the row holds; a row that holds none keeps none, as one declared so.
+    /// next write that brings nothing of its own is planned with the new ones. A row that holds no
+    /// declaration of its key keeps none, as one declared so.
     /// `bodied` says whether the entity's writes carry more than their payload by now
     /// ([`PlainWay::bodied`]).
     #[cfg(feature = "alloc")]
@@ -7906,11 +7873,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return;
         };
-        let named = row
-            .own
-            .and_then(|own| self.keyexprs().declared(own))
-            .map(|declared| KeyexprRef::by_id(declared.id()));
-        let plain = named.map(|named| (row.words.facts.levels(), named));
+        let named = row.own.and_then(|own| self.keyexprs().declared(own));
+        let plain = named.map(|_| row.words.facts.levels());
         self.set_write_filter_plain(filter, plain, bodied);
     }
 
@@ -8676,6 +8640,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         whole
     }
 
+    /// The call `begin` begins on the one row a peer's message heard through `face` reaches, where the
+    /// plan of its key, `read` in this hold of the tables ([`Self::read_plan`]), names no other row and
+    /// the key gate asks nothing of it: what [`Self::pin`] makes for such a key, with no walk and no room
+    /// for calls. `None` for every other key, whose calls the pin finds, and where that row does not hear
+    /// the message or begins no call.
+    pub fn begin_alone<C>(
+        &self,
+        read: &Option<Planned>,
+        face: FaceLink,
+        begin: impl FnOnce(&SubscriberCallback<F>) -> Option<C>,
+    ) -> Option<C> {
+        const {
+            assert!(row_may_lie_in::<P>(SubscriberCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
+        }
+        if !<P::PlanPresence as Presence>::KEPT || !self.key_gate_open() {
+            return None;
+        }
+        let read = <KeyPlans as Presence>::read(read.as_ref()?);
+        debug_assert_eq!(read.at, self.plan_count(), "read in this hold");
+        let mut at = read.rows.only()?;
+        let (_, row) = self.next_entity(&mut at)?;
+        if !(FanReach::Samples { remote: true }).hears(face, row) {
+            return None;
+        }
+        begin(&row.callback)
+    }
+
     /// What `reach`'s walk reads of each row ([`Self::walk_rows`]), which the walk keeps for its
     /// next pin; `None` where it reaches no row. A peer's message is put to the key gate once, at
     /// its walk's first pin ([`Self::fan_admitted`]); a query reaches none in tables that keep no
@@ -9024,7 +9015,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The next row of the one table of entities at or after `cursor`, the cursor moved past it,
     /// in one call ([`SlotMap::next_from_in`]).
-    fn next_entity(&self, cursor: &mut usize) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
+    pub fn next_entity(&self, cursor: &mut usize) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
         #[cfg(test)]
         plans::WALKED.with(|count| count.set(count.get() + 1));
         self.subscribers
@@ -9428,7 +9419,7 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
-// first, a zero expression id is minted as 1, the declarations' rules of zero are each policy's
+// first, a zero expression id is minted as 1 and none is minted again, the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero

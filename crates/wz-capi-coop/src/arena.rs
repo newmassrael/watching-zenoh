@@ -1261,7 +1261,39 @@ pub(crate) struct LaidOpen<'p> {
     pub(crate) handles: usize,
     /// What the session's limits count of its own declarations.
     pub(crate) counts: LentCounts<'p>,
+    /// What the plan is read again from.
+    #[cfg(wz_rows_held)]
+    pub(crate) from: PlanAgain<&'p LaidConfig>,
 }
+
+/// What the plan of an open session is read again from: the report of its memory asks the rows its
+/// open reserved by (`Session::memory_rows`), which the session keeps no copy of.
+#[cfg(wz_rows_held)]
+#[derive(Clone, Copy)]
+pub(crate) enum PlanAgain<F> {
+    /// The plan of a region of the build's, where the region keeps it.
+    Region(&'static OpenRows),
+    /// What the open laid its rows out from, which lays out the same ones again.
+    Config(F),
+}
+
+#[cfg(wz_rows_held)]
+impl<F: Copy> PlanAgain<&F> {
+    /// This, as the session keeps it past the open.
+    pub(crate) fn kept(self) -> PlanAgain<F> {
+        match self {
+            Self::Region(plan) => PlanAgain::Region(plan),
+            Self::Config(from) => PlanAgain::Config(*from),
+        }
+    }
+}
+
+/// What an open that walks its config lays its rows out from; nothing in a build whose every open is
+/// by a region.
+#[cfg(all(wz_rows_held, any(feature = "runtime-plan", test)))]
+pub(crate) type LaidConfig = LaidFrom;
+#[cfg(all(wz_rows_held, not(any(feature = "runtime-plan", test))))]
+pub(crate) type LaidConfig = core::convert::Infallible;
 
 impl ShapeRegion {
     /// The region of a session of `shape` under `limits`, the places `holds` names laid out before and
@@ -1306,6 +1338,8 @@ impl ShapeRegion {
             plan: self.plan(),
             handles: self.handles(),
             counts: LentCounts::BUILD,
+            #[cfg(wz_rows_held)]
+            from: PlanAgain::Region(self.plan()),
         }
     }
 
@@ -2843,12 +2877,6 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     pub fn rows(&self) -> impl Iterator<Item = ArenaRow> + '_ {
         self.rows.in_place(self.len as usize)
-    }
-
-    /// The list the plan keeps of its rows, and how many of them it laid out.
-    #[cfg(wz_rows_held)]
-    pub(crate) const fn listed(&self) -> (&ListedRows<ROWS>, usize) {
-        (&self.rows, self.len as usize)
     }
 
     /// The bytes the arena reserves: the head's and the body's, each the sum of its rows' spans,

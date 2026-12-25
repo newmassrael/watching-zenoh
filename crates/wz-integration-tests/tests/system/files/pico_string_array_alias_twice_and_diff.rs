@@ -3,27 +3,7 @@
 
 //! §5.27 `api-compat-pico` — does `z_string_array_push_by_alias` ALIAS?
 //!
-//! ## A divergence that was recorded, argued, and never measured
-//!
-//! wz's pico ABI copied in BOTH push spellings, and the export's own doc called
-//! that a structural necessity: the state owned `items: Vec<String>` and lent
-//! views pointing into them, so an aliased entry had nowhere to live. The debt
-//! ledger carried it as a named divergence for rounds.
-//!
-//! Two things were wrong with leaving it there, and they pointed opposite ways.
-//! The structural ARGUMENT had expired — the sibling zenoh-c ABI implemented
-//! real aliasing at R311y568 with one extra indirection per entry, and the same
-//! move works here. But the DIVERGENCE itself was never measured: "upstream
-//! aliases" was read off the function's name, not off the library.
-//!
-//! Measuring it reversed the item. Upstream copies too, so wz was already
-//! correct and the ledger had carried a gap that did not exist; had the
-//! "expired argument" been acted on alone, this round would have introduced the
-//! divergence it set out to close. The indirection was still worth keeping —
-//! see the last section — but for a different defect than the one it was
-//! reached for.
-//!
-//! ## The discriminator, and what it MEASURED
+//! ## The discriminator
 //!
 //! An alias and a copy are indistinguishable on every read path — `len`, `get`,
 //! `is_empty` all answer identically. They differ on exactly one question: does
@@ -31,33 +11,34 @@
 //! identity, and corroborates with the consequence (mutate the source buffer
 //! afterwards and see whether the array moves).
 //!
-//! The answer from the real `libzenohpico.so` is that **`_by_alias` COPIES**.
-//! Upstream builds an alias `_z_string_t` and hands it to
-//! `_z_string_svec_append(a, &str, true)`, whose last argument deep-copies. So
-//! wz was never diverging here — the ledger item was read off the function's
-//! NAME. wz keeps copying, and this leg is what makes that a measured claim
-//! rather than a coincidence.
+//! It asks twice, once after the aliasing push alone and once after a push that
+//! finds the array full, because the two libraries part between them:
 //!
-//! The SIBLING zenoh-c ABI answers the other way, measured by the same
-//! technique in `zenoh_c_pure_function_oracle` (`array.alias_is_source_buffer=1`
-//! on both arms). A third dialect split, alongside keyexpr and encoding.
+//! * the header says the string is pushed by alias, and on both libraries the
+//!   first entry is the caller's bytes;
+//! * zenoh-pico's array then moves its strings to a wider row, and its move of
+//!   an aliased one copies the bytes (`vendor/zenoh-pico/src/collections/slice.c`
+//!   @ `z_result_t _z_slice_move(_z_slice_t *dst, _z_slice_t *src) {`), so how
+//!   many strings the program pushed decides whether it reads the program's
+//!   bytes or a copy. That is a zenoh-pico defect (cell
+//!   `z_string_array_push_by_alias 0 scene-grown`), not followed: wz's entry is
+//!   an alias whatever is pushed after it.
 //!
 //! ## Why this cannot be a vacuous pass
 //!
-//! "Neither push aliases" is also what a probe blind to aliasing would report.
-//! So the probe first proves it can SEE one: the `z_view_string_t` it hands to
-//! the push aliases the caller's buffer, and the same pointer-identity
-//! comparison detects that (`view.is_caller_buffer=1`, asserted on BOTH arms).
+//! A probe blind to aliasing would answer 0 everywhere. So the probe first
+//! proves it can SEE one: the `z_view_string_t` it hands to the push aliases
+//! the caller's buffer, and the same pointer-identity comparison detects that
+//! (`view.is_caller_buffer=1`, asserted on BOTH arms). The entry pushed by copy
+//! is its other side: 0 on both.
 //!
 //! ## What this leg deliberately does NOT probe
 //!
-//! POINTER STABILITY across a growing push. wz boxes each entry, so a pointer
-//! `z_string_array_get` handed out stays valid after a reallocating push;
-//! upstream's `_z_string_svec_t` stores entries inline and the same program
-//! reads freed memory there. That is a wz SUPERSET, and putting it in a shared
-//! probe would red the diff for a difference that is not a defect — it belongs
-//! in a wz-side test, which is where the sibling ABI keeps its copy of the same
-//! claim.
+//! POINTER STABILITY across a growing push. wz keeps each entry in a block of
+//! its own, so a pointer `z_string_array_get` handed out stays valid after a
+//! reallocating push; upstream's `_z_string_svec_t` stores entries inline and
+//! the same program reads freed memory there. That belongs in a wz-side test,
+//! which `string_array.rs` has.
 
 use std::path::Path;
 use std::process::Command;
@@ -67,7 +48,7 @@ use wz_integration_tests::common::{
     compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
     zenoh_pico_shared_library,
 };
-use wz_integration_tests::two_libraries::lines_agree;
+use wz_integration_tests::two_libraries::{each_its_own, lines_agree, Answer, JudgedCell};
 
 /// The probe.
 ///
@@ -118,6 +99,11 @@ int main(void) {
     size_t n1 = z_string_array_push_by_alias(z_string_array_loan_mut(&arr),
                                              z_view_string_loan(&alias_view));
     printf("push_by_alias.len=%zu\n", n1);
+    {
+        const z_loaned_string_t *first = z_string_array_get(z_string_array_loan(&arr), 0);
+        printf("alone.alias.is_caller_buffer=%d\n", (int)(z_string_data(first) == alias_buf));
+    }
+    /* The array holds one string and has room for one, so this push widens it. */
     size_t n2 = z_string_array_push_by_copy(z_string_array_loan_mut(&arr),
                                             z_view_string_loan(&copy_view));
     printf("push_by_copy.len=%zu\n", n2);
@@ -136,7 +122,7 @@ int main(void) {
     {
         const z_loaned_string_t *a0 = z_string_array_get(z_string_array_loan(&arr), 0);
         const z_loaned_string_t *c0 = z_string_array_get(z_string_array_loan(&arr), 1);
-        printf("alias.is_caller_buffer=%d\n", (int)(z_string_data(a0) == alias_buf));
+        printf("grown.alias.is_caller_buffer=%d\n", (int)(z_string_data(a0) == alias_buf));
         printf("copy.is_caller_buffer=%d\n", (int)(z_string_data(c0) == copy_buf));
     }
 
@@ -213,13 +199,20 @@ fn run_both_arms() -> (String, String) {
     (wz_stdout, ref_stdout)
 }
 
-/// THE GATE: wz's two push spellings behave as the real library's do.
+/// THE GATE: a string pushed by alias is the program's own on both libraries,
+/// and stays it on wz where zenoh-pico's array copies it as it grows (cell
+/// `z_string_array_push_by_alias 0 scene-grown`). Every other line of the probe
+/// is the same on both.
+///
+/// Turned red by an aliasing push that copies on wz (`entry_of` keeping a copy
+/// for `Kept::Alias`), and by a zenoh-pico whose array grows without copying,
+/// which ends the difference.
 ///
 /// `partial`: the string-array push pair, not the whole ABI.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
-fn string_array_push_spellings_on_wz_capi_pico_match_real_libzenohpico() {
+fn a_string_pushed_by_alias_stays_the_programs_where_zenoh_pico_copies_it_to_grow() {
     zenoh_pico_shared_library();
     let (wz_stdout, ref_stdout) = run_both_arms();
 
@@ -232,15 +225,9 @@ fn string_array_push_spellings_on_wz_capi_pico_match_real_libzenohpico() {
         ref_stdout.lines().count()
     );
 
-    // THE PROBE'S POSITIVE CONTROL, and the reason its answer is a measurement
-    // rather than a tautology.
-    //
-    // Both arms report that NEITHER push produces an aliasing entry. On its own
-    // that is exactly what a probe blind to aliasing would report, so the leg
-    // first shows it can SEE one: the `z_view_string_t` handed to the push is
-    // itself an alias of the caller's buffer, and the same pointer-identity
-    // comparison detects it. A probe that returned 0 everywhere would fail
-    // here.
+    // THE PROBE'S POSITIVE CONTROL: the `z_view_string_t` handed to the push is
+    // itself an alias of the caller's buffer, and the pointer-identity
+    // comparison the entries are judged by detects it.
     for (arm, stdout) in [("wz", &wz_stdout), ("reference", &ref_stdout)] {
         assert_eq!(
             line_value(stdout, "view.is_caller_buffer"),
@@ -251,28 +238,48 @@ fn string_array_push_spellings_on_wz_capi_pico_match_real_libzenohpico() {
         );
     }
 
-    // What the reference ACTUALLY answers, stated here so a future change to
-    // upstream shows up as this assertion rather than as a silent agreement.
-    // R311y570 measured it: pico's `_by_alias` copies, despite the name and
-    // despite this tree having recorded the opposite as a wz divergence for
-    // rounds. The SIBLING zenoh-c ABI really does alias — the two ABIs differ,
-    // which is why each is measured against its own library.
-    assert_eq!(
-        line_value(&ref_stdout, "alias.is_caller_buffer"),
-        "0",
-        "the real libzenohpico now ALIASES in `z_string_array_push_by_alias`, \
-         which it did not when R311y570 measured it. wz copies to match, so this \
-         is now a real divergence and `wz-capi-pico` must follow.\n{ref_stdout}"
-    );
-    assert_eq!(
-        line_value(&ref_stdout, "after.copy"),
-        "SAME",
-        "the reference's COPY entry moved when its source buffer was mutated, \
-         which means the probe is measuring the buffer rather than the push"
-    );
+    // The two lines the libraries part on, each with wz's answer and zenoh-pico's.
+    let parted = [
+        ("grown.alias.is_caller_buffer", "1", "0"),
+        ("after.alias", "XAME", "SAME"),
+    ];
+    for (key, on_wz, on_reference) in parted {
+        each_its_own(
+            &[JudgedCell::named(
+                "z_string_array_push_by_alias 0 scene-grown",
+            )],
+            Answer {
+                said: line_value(&ref_stdout, key),
+                own: on_reference.to_owned(),
+            },
+            Answer {
+                said: line_value(&wz_stdout, key),
+                own: on_wz.to_owned(),
+            },
+        );
+    }
+    for (key, value) in [
+        ("alone.alias.is_caller_buffer", "1"),
+        ("copy.is_caller_buffer", "0"),
+        ("after.copy", "SAME"),
+    ] {
+        assert_eq!(line_value(&ref_stdout, key), value, "{key}\n{ref_stdout}");
+    }
 
-    let wz: Vec<&str> = wz_stdout.lines().collect();
-    let reference: Vec<&str> = ref_stdout.lines().collect();
+    let shared = |stdout: &str| -> Vec<String> {
+        stdout
+            .lines()
+            .filter(|line| {
+                !parted
+                    .iter()
+                    .any(|(key, ..)| line.starts_with(&format!("{key}=")))
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let (wz, reference) = (shared(&wz_stdout), shared(&ref_stdout));
+    let wz: Vec<&str> = wz.iter().map(String::as_str).collect();
+    let reference: Vec<&str> = reference.iter().map(String::as_str).collect();
     lines_agree(&wz, &reference);
 }
 

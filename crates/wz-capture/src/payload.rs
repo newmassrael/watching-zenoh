@@ -2285,11 +2285,13 @@ impl PayloadFold {
         self.spaces.fix_key_ids(bindings);
     }
 
-    /// Give the key ids this fold knows to one that begins again over the same
-    /// lists ([`Self::know`]).
+    /// The key ids this fold knows, for one that begins over the same lists
+    /// ([`Self::know`]), which `moves` says the places of now.
     #[cfg(feature = "dissect")]
-    pub(crate) fn into_known(self) -> crate::agg::KeyexprSpaces {
-        self.spaces
+    pub(crate) fn known(&self, moves: &crate::list_moves::ListMoves) -> crate::agg::KeyexprSpaces {
+        let mut known = self.spaces.clone();
+        known.relist(moves);
+        known
     }
 
     /// Begin knowing the ids `known` declares, each from the packet that declared

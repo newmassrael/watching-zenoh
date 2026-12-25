@@ -1266,7 +1266,8 @@ _runci_leg() {
 # read stream goes into a file the reader follows, not a pipe: a process the leg leaves behind
 # with it open neither keeps the leg waiting nor dies writing to a pipe nobody reads; where both
 # streams go to one place they share one file, so their order is the order written. The command is
-# given none of the descriptors the ledger holds its own streams on. Returns the
+# given none of the descriptors the ledger holds its own streams on. A command that ends this shell
+# ends the reader too, by `--shell`: the reader holds the run's log. Returns the
 # command's status, and sets `_RUNCI_LEG_READ` to `over` for a leg past its budget (the reader's
 # status 3, `leg_output.OVER`), `unread` for one whose output the reader did not pass, else empty.
 #   _runci_leg_read <lane> <leg> <stdout read: 0|1> <stderr read: 0|1> <command...>
@@ -1293,7 +1294,7 @@ _runci_leg_read() {
         return "$_rl_rrc"
     fi
     _rl_rhow=(--follow --lane "$_rl_rlane" --leg "$_rl_rleg" --budget "$_RUNCI_LEGS_BUDGET"
-              --done "$_rl_rdir/done")
+              --done "$_rl_rdir/done" --shell "$BASHPID")
     if [[ -n "${_RUNCI_LANE_DIAGNOSTICS:-}" ]]; then
         _rl_rhow+=(--diagnostics "$_RUNCI_LANE_DIAGNOSTICS")
     fi
@@ -1535,6 +1536,11 @@ _runci_legs_run_held() {
                 break
             fi
             _rl_leg="${_RUNCI_LEGS_HELD[_rl_shown]}"
+            # Its words stand under its name: the legs shown before it ended long ago, so their
+            # lines of the ledger do not part what they wrote from what this one did.
+            if [[ -s "$_rl_dir/$_rl_shown.out" || ! "$_rl_word" =~ ^(0|absent:.*|after:.*)$ ]]; then
+                echo "  ${_rl_lane} leg ${_rl_leg} wrote:" >&"$_RUNCI_LEGS_OUT"
+            fi
             if [[ -s "$_rl_dir/$_rl_shown.out" ]]; then
                 cat "$_rl_dir/$_rl_shown.out" >&"$_RUNCI_LEGS_OUT"
             fi
@@ -1866,6 +1872,9 @@ _runci_legs_selftest() {
     _rl_expect "one skipped is said there too" "runci legs skipped: FX after-red" "$_rl_out"
     _rl_expect "and one whose call sends its streams elsewhere" "runci legs passed: FX quiet" "$_rl_out"
     _rl_out="$(grep -v '^runci legs [a-z]*: FX [a-z-]*$' <<<"$_rl_out")"
+    _rl_expect "what a leg wrote stands under its name" $'  FX leg quick wrote:\nsecond\n  FX leg red wrote:\n  FX FAIL: leg red' "$_rl_out"
+    _rl_refuse "one that wrote nothing and passed has no such line" "leg quiet wrote" "$_rl_out"
+    _rl_out="$(grep -v '^  FX leg [a-z-]* wrote:$' <<<"$_rl_out")"
     _rl_expect "legs at a width are shown in the order declared, a slow one first" \
         $'first\nsecond\n  FX FAIL: leg red exited 1\n  FX leg after-red skipped: depends on red\n  FX leg after-skip skipped: depends on after-red\nthird\n' \
         "$_rl_out"
@@ -4429,6 +4438,7 @@ layer_c0_test_discipline() {
     _runci_leg nondefault_records --after nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --check
     # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
     # workspace, whose build scripts rustc compiles and runs.
+    _runci_leg first_error.selftest -- python3 scripts/lib/first_error.py --selftest
     _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
@@ -20982,6 +20992,8 @@ layer_e_ap_demo_round_trip() {
         # zenoh-c ABI library (`wz_capi_c_cdylib`), which this job does not build; Layer C1cc runs them.
         # `pico_initial_interest`, the module whose dialler links the real zenoh-c: this job makes no
         # such fixture, and Layer C1cc, whose job does, runs its one row count-guarded.
+        # `every_library_` and `one_call_builds_every_upper_tester`: they build the conformance suite's
+        # upper testers above zenoh-c too, which Layer C1ut has and this one has not.
         # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
         # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
         # the tokio run is deleted, and the two forms read one verdict, the same demo against the
@@ -21000,7 +21012,8 @@ layer_e_ap_demo_round_trip() {
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
             --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
             --skip the_default_library_exports_no_door --skip listener_redial \
-            --skip on_the_original --skip pico_initial_interest 2>&1 | tee /dev/stderr)" || return 1
+            --skip on_the_original --skip pico_initial_interest \
+            --skip every_library_ --skip one_call_builds_every_upper_tester 2>&1 | tee /dev/stderr)" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
             echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
@@ -28703,10 +28716,10 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_peer_ends_its_push_to_a_router_as_its_original_does_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests handshake_cookie_twice_and_diff
-    _runci_leg a-listener-admits-another-cookie-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a listener admits another cookie as its original does" \
+    _runci_leg another-cookie-opens-a-session-on-zenoh-pico-alone --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc another cookie opens a session on zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_listener_admits_another_cookie_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
     _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is kept or lost as its original does" \
         cargo test -p wz-integration-tests \
@@ -29080,46 +29093,6 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc"
-    # The conformance suite's upper tester on the two libraries, each held to the answers
-    # conformance/suite/upper-testers.toml states for it and wz's to the real library's.
-    wz_test_args wz-integration-tests conformance_upper_tester_on_zenoh_c
-    _runci_leg upper-tester-on-zenoh-c-and-on-wz --after capi-c.oracle-coop -- _runci_guarded_test \
-        "C1cc each_primitive_on_zenoh_c_and_on_wz" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}each_primitive_on_zenoh_c_and_on_wz"
-    # The one call that builds every upper tester of the suite and says where each is, which a test
-    # system reads: here, where both of upstream's C libraries are at hand.
-    wz_test_args wz-integration-tests upper_tester_programs
-    _runci_leg upper-tester-programs --after upper-tester-on-zenoh-c-and-on-wz -- _runci_guarded_test \
-        "C1cc one_call_builds_every_upper_tester_and_says_where_it_is" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --exact "${WZ_TEST_PREFIX}one_call_builds_every_upper_tester_and_says_where_it_is"
-    # The suite's test cases over a link, on wz's libraries and on upstream's, each verdict held to
-    # the table of its test. A test enters a network of its own, and the file's `netns` token keeps
-    # Layer E's sweep off it.
-    wz_test_args wz-integration-tests conformance_cases_netns
-    _runci_leg conformance-cases --after upper-tester-programs -- _runci_guarded_test \
-        "C1cc the conformance suite's test cases" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    # The suite's PICS answers held to the Init, the Open and the Join each of those programs sends.
-    wz_test_args wz-integration-tests conformance_answers_on_the_wire
-    _runci_leg pics-answers-on-the-wire --after upper-tester-programs -- _runci_guarded_test \
-        "C1cc every_library_states_on_the_wire_what_its_pics_answers" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --exact "${WZ_TEST_PREFIX}every_library_states_on_the_wire_what_its_pics_answers"
-    # The longest message each rejoins from fragments, which no message states: one of that length is
-    # delivered and one a byte longer is lost.
-    wz_test_args wz-integration-tests conformance_answers_on_the_wire
-    _runci_leg longest-message-rejoined --after pics-answers-on-the-wire -- _runci_guarded_test \
-        "C1cc every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --exact "${WZ_TEST_PREFIX}every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them
@@ -29131,6 +29104,63 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc"
+    _runci_legs_close
+}
+
+# ─── Layer C1ut — the conformance suite's upper testers, zenoh-c's among them ───
+#
+# The programs a test system drives, one above each library of conformance/suite/upper-testers.toml:
+# wz's and upstream's, in Rust, over the pico C ABI and over the zenoh-c ABI. Every leg needs the real
+# zenoh-c and wz's library in its arm, which Layer E's job does not have, and none needs what the rest of
+# Layer C1cc does (the shared-memory zenohd, the size tables, valgrind). So the lane is one of its own,
+# short enough for the postsubmit tier to ask after a landing (`postsubmit_forms.LANES`).
+layer_c1ut_upper_testers() {
+    _runci_zenoh_c_fixture || return 1
+    # The build of the pico C library, and the engine of the zenoh-c ABI's, that the legs link.
+    local -x WZ_PICO_LIBRARY_FORM=default
+    local -x WZ_CAPI_C_ENGINE=coop
+    _runci_legs_open C1ut || return 1
+    _runci_leg capi-c.oracle-coop -- _runci_build_capi_c_for_oracle C1ut coop
+    # The conformance suite's upper tester on the two libraries, each held to the answers
+    # conformance/suite/upper-testers.toml states for it and wz's to the real library's.
+    wz_test_args wz-integration-tests conformance_upper_tester_on_zenoh_c
+    _runci_leg upper-tester-on-zenoh-c-and-on-wz --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1ut each_primitive_on_zenoh_c_and_on_wz" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}each_primitive_on_zenoh_c_and_on_wz"
+    # The one call that builds every upper tester of the suite and says where each is, which a test
+    # system reads: here, where both of upstream's C libraries are at hand.
+    wz_test_args wz-integration-tests upper_tester_programs
+    _runci_leg upper-tester-programs --after upper-tester-on-zenoh-c-and-on-wz -- _runci_guarded_test \
+        "C1ut one_call_builds_every_upper_tester_and_says_where_it_is" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}one_call_builds_every_upper_tester_and_says_where_it_is"
+    # The suite's test cases over a link, on wz's libraries and on upstream's, each verdict held to
+    # the table of its test. A test enters a network of its own, and the file's `netns` token keeps
+    # Layer E's sweep off it.
+    wz_test_args wz-integration-tests conformance_cases_netns
+    _runci_leg conformance-cases --after upper-tester-programs -- _runci_guarded_test \
+        "C1ut the conformance suite's test cases" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
+    # The suite's PICS answers held to the Init, the Open and the Join each of those programs sends.
+    wz_test_args wz-integration-tests conformance_answers_on_the_wire
+    _runci_leg pics-answers-on-the-wire --after upper-tester-programs -- _runci_guarded_test \
+        "C1ut every_library_states_on_the_wire_what_its_pics_answers" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}every_library_states_on_the_wire_what_its_pics_answers"
+    # The longest message each rejoins from fragments, which no message states: one of that length is
+    # delivered and one a byte longer is lost.
+    wz_test_args wz-integration-tests conformance_answers_on_the_wire
+    _runci_leg longest-message-rejoined --after pics-answers-on-the-wire -- _runci_guarded_test \
+        "C1ut every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer"
     _runci_legs_close
 }
 
@@ -31378,6 +31408,7 @@ run_layer L layer_l_lockfile_freshness || overall=1
 run_layer C1bp layer_c1bp_plugin_dynamic_loading || overall=1
 run_layer C1bv layer_c1bv_dynamic_volume_loading || overall=1
 run_layer C1cc layer_c1cc_api_compat_c || overall=1
+run_layer C1ut layer_c1ut_upper_testers || overall=1
 run_layer C1ce layer_c1ce_api_compat_c_unstable_oracle || overall=1
 run_layer C1cd layer_c1cd_api_compat_c_attachment || overall=1
 run_layer C1cq layer_c1cq_capi_c_on_the_coop_engine || overall=1

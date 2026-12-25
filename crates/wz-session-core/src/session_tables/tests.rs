@@ -1440,11 +1440,76 @@ fn key_expression_ids_minted_from_the_last_wrap_and_skip_one_still_declared() {
     );
 }
 
+/// The rows are searched for an id only once ids are minted again: a declaration before the count
+/// went past the last id makes one lookup of the rows, of its key, and each after it one more, of
+/// its id, the last id itself made without. Turned red by a mint that searches the rows for an id no
+/// declaration ever took, or stops searching once the count went round.
+#[test]
+fn a_key_expression_ids_rows_are_searched_only_once_ids_are_minted_again() {
+    let mut tables = of_build::<Calls>();
+    let mut declares =
+        |key: &str| crate::slot_map::finds::of(|| tables.declare_keyexpr(key).expect("room").id);
+    let (first, id) = declares("a");
+    assert_eq!(id, 1);
+    let (second, id) = declares("b");
+    assert_eq!((second, id), (first, 2), "however many rows there are");
+    tables.expr_ids_from(ExprId::MAX);
+    let mut declares =
+        |key: &str| crate::slot_map::finds::of(|| tables.declare_keyexpr(key).expect("room").id);
+    assert_eq!(declares("c"), (first, ExprId::MAX), "the last id is new");
+    // 1 and 2 are still declared: three ids are looked for.
+    assert_eq!(declares("d"), (first + 3, 3));
+    assert_eq!(declares("e"), (first + 1, 4), "every id from here on");
+}
+
+/// A rule that refuses the ids up to `held` and those from `end` on, and counts how often it is
+/// asked.
+struct HeldIds<'a> {
+    held: ExprId,
+    end: ExprId,
+    asked: &'a core::cell::Cell<usize>,
+}
+
+impl KeyIdRule for HeldIds<'_> {
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+        self.asked.set(self.asked.get() + 1);
+        Some(from.max(self.held + 1)).filter(|id| *id < self.end)
+    }
+}
+
+/// Ids a rule refuses in a row are passed by one question to it, and a rule that refuses every id
+/// up to the last sends the count round as the last id does: from there on the rows are searched,
+/// so an id still declared is not minted twice. Turned red by a mint that asks for each id, or one
+/// that leaves `exprs_reused` unset where the rule and not the count passed the last id.
+#[test]
+fn ids_refused_in_a_row_are_passed_at_once_and_past_the_last_the_rows_are_searched() {
+    let asked = core::cell::Cell::new(0);
+    let mut tables = of_build::<Calls>();
+    let declare = |tables: &mut SessionTables<Calls, _>, key: &str| {
+        asked.set(0);
+        let rule = HeldIds {
+            held: 24,
+            end: 60_000,
+            asked: &asked,
+        };
+        let id = tables
+            .declare_keyexpr_where(key, false, rule)
+            .map(|declared| declared.id);
+        (asked.get(), id)
+    };
+    assert_eq!(declare(&mut tables, "a"), (1, Ok(25)));
+    assert_eq!(declare(&mut tables, "b"), (1, Ok(26)));
+    tables.expr_ids_from(60_000);
+    // None is left from the count on, then 25 and 26 are declared.
+    assert_eq!(declare(&mut tables, "c"), (4, Ok(27)));
+    assert_eq!(declare(&mut tables, "d"), (1, Ok(28)));
+}
+
 #[test]
 fn a_key_expression_id_skips_one_still_declared() {
     let mut tables = of_build::<Calls>();
     let one = tables.declare_keyexpr("a").unwrap();
-    tables.next_expr = one.id;
+    tables.expr_ids_from(one.id);
     let two = tables.declare_keyexpr("b").unwrap();
     assert_ne!(two.id, one.id);
     assert_ne!(two.id, 0);
@@ -1689,6 +1754,52 @@ fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
     let mut fan = PinnedFanOut::new("a/b", None);
     assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
     assert_eq!(read() - before, 1, "two rows needed them");
+}
+
+/// The call of a message whose key one row alone hears is begun off the key's plan, and is the one a pin
+/// begins; a key of no row or of several begins none, nor does one whose row hears no peer or takes no
+/// message, and a key named by its text. Turned red by a row begun by its plan alone
+/// (`FanReach::hears`), and by the first of several begun.
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
+#[test]
+fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
+    let mut tables = latched_tables();
+    for (n, key, origin) in [
+        (1, "one", Locality::Any),
+        (2, "two/*", Locality::Remote),
+        (3, "two/b", Locality::Any),
+        (4, "own", Locality::SessionLocal),
+    ] {
+        tables
+            .declare_subscriber(key, origin, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    tables
+        .declare_queryable("asked", Locality::Any, true, KeyForm::default(), latched(5))
+        .unwrap();
+    let alone = |tables: &LatchedTables, key: &str| {
+        let planned = tables.read_plan(key, &KeyPlan::default());
+        let call = tables.begin_alone(&planned, PEER_LINK, |row| row.begin())?;
+        let n = call.call();
+        assert!(!ended(call), "a live row's call");
+        Some(n)
+    };
+    for (key, one, pinned) in [
+        ("one", Some(1), std::vec![1]),
+        ("two/a", Some(2), std::vec![2]),
+        ("two/b", None, std::vec![2, 3]),
+        ("own", None, std::vec![]),
+        ("asked", None, std::vec![]),
+        ("none", None, std::vec![]),
+    ] {
+        assert_eq!(alone(&tables, key), one, "{key}");
+        let planned = tables.read_plan(key, &KeyPlan::default());
+        let mut fan = PinnedFanOut::of_peer(key, None, planned).through(PEER_LINK);
+        assert_eq!(pinned_in_turn(&mut tables, &mut fan), pinned, "{key}");
+    }
+    assert!(tables
+        .begin_alone(&None, PEER_LINK, |row| row.begin())
+        .is_none());
 }
 
 /// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
@@ -2912,17 +3023,15 @@ fn a_puts_way_is_read_off_its_filters_word() {
     };
     tables.keep_write_filter_plain(
         to_peers,
-        Some((
-            crate::publish_options::QosLevels::of_plain(&way(Locality::Remote)),
-            KeyexprRef::by_id(0),
-        )),
+        Some(crate::publish_options::QosLevels::of_plain(&way(
+            Locality::Remote,
+        ))),
     );
     tables.keep_write_filter_plain(
         to_all,
-        Some((
-            crate::publish_options::QosLevels::of_plain(&way(Locality::Any)),
-            KeyexprRef::by_id(0),
-        )),
+        Some(crate::publish_options::QosLevels::of_plain(&way(
+            Locality::Any,
+        ))),
     );
     let publish = |tables: &Tables, holds_back: bool, wanted_here: bool| {
         verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
@@ -2994,44 +3103,46 @@ fn a_puts_way_is_read_off_its_filters_word() {
     );
 }
 
-/// A plain put of a write filter addressed to one node is not plain, whatever it brings, as the
-/// plain way writes to every face; a put by options goes. Turned red by a word that does not keep
-/// the row's node (`FilterVerdicts::publish`).
-#[cfg(all(feature = "alloc", feature = "publish-statements"))]
+/// A plain put of a write filter addressed to one node is plain where a subscriber of the session
+/// wants its key too, as none is handed that node's writes; the CONTROL, one addressed to none, is
+/// not. A put by options goes either way. Turned red by a verdict that counts the session's own
+/// subscribers for an addressed row (`SessionTables::judge_filter`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "publish-statements",
+    feature = "carries-local-subscriber"
+))]
 #[test]
-fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
-    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
+fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_here() {
+    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay};
     let mut tables = of_build::<Calls>();
     let verdicts = FilterVerdicts::new();
-    let filter = tables
+    subscribe(&mut tables, "demo/one", Locality::Any, 7);
+    let every = tables
         .declare_write_filter(Plane::Subscribers, "demo/one", false)
         .unwrap()
         .handle;
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-        RowVerdict::default()
-    });
-    assert_eq!(
-        verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
-        Some(PutWay::Goes),
-        "CONTROL: every node"
-    );
     let node = SessionZid::new(&[0xc7]).expect("a zid");
-    let filter = addressed(&mut tables, "demo/one", Locality::Remote, node);
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-        RowVerdict::default()
+    let one = addressed(&mut tables, "demo/one", Locality::Remote, node);
+    let judging = FilterJudging {
+        judged: false,
+        unasked: false,
+        own_subscribers: true,
+        own_queryables: false,
+    };
+    verdicts.publish(tables.kept_write_filter_rows(), |row, _| {
+        tables.judge_filter(row, judging, &NoPeers)
     });
-    assert_eq!(
-        verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
-        Some(PutWay::NotPlain)
-    );
-    assert_eq!(
-        verdicts.way(filter, PutBrings::Nothing),
-        Some(PutWay::NotPlain)
-    );
-    assert_eq!(
-        verdicts.way(filter, PutBrings::Options(Locality::Any)),
-        Some(PutWay::Goes)
-    );
+    for (filter, plain) in [(every, PutWay::NotPlain), (one, PutWay::Goes)] {
+        assert_eq!(
+            verdicts.way(filter, PutBrings::Facts(Locality::Any)),
+            Some(plain)
+        );
+        assert_eq!(
+            verdicts.way(filter, PutBrings::Options(Locality::Any)),
+            Some(PutWay::Goes)
+        );
+    }
 }
 
 /// Every subscriber, queryable and write filter, declared or undeclared, moves the declared epoch
@@ -3469,10 +3580,7 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
         };
         tables.keep_write_filter_plain(
             filter,
-            Some((
-                crate::publish_options::QosLevels::of_plain(&way),
-                KeyexprRef::by_id(0),
-            )),
+            Some(crate::publish_options::QosLevels::of_plain(&way)),
         );
         assert!(tables
             .write_filters()
@@ -9253,9 +9361,10 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
 /// one by its declaration under its own key once, at the first subscriber that meets it, and its
 /// retraction after the last that met it went; a declaration its frame had no room for is held
 /// untold, for the next subscriber to tell. A subscriber neither meets is asked for by none. The
-/// CONTROL is a subscriber off both keys. Turned red by an aggregated declaration told again for
-/// each subscriber, held as told when it was not, retracted while one still meets it, or a plain
-/// Interest not asking.
+/// CONTROL is a subscriber off both keys. What the peer holds is read back so: a subscriber itself
+/// where the plain one asks for it, and the aggregated declaration while it stands. Turned red by an
+/// aggregated declaration told again for each subscriber, held as told when it was not, retracted
+/// while one still meets it, or a plain Interest not asking.
 #[cfg(all(
     feature = "alloc",
     feature = "declare-subscriber",
@@ -9290,6 +9399,15 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
         );
     }
     assert_eq!(peer.interest_count(&keys,), 2, "both are kept");
+    let aggregates = |peer: &SubscriberPeer| {
+        let mut held = Vec::new();
+        peer.each_aggregate_told(&keys, &mut |id, key| {
+            held.push((id, std::string::String::from(key)));
+        });
+        held
+    };
+    assert!(!peer.tells_itself(&keys, "b/x"), "CONTROL: asked by none");
+    assert!(peer.tells_itself(&keys, "a/b/c"), "the plain one asks");
     let mut told = Vec::new();
     let mut declare = |peer: &mut SubscriberPeer, key: &str, room: bool| {
         let plain = peer.ask_declared(&keys, key, &mut |id, at| {
@@ -9305,12 +9423,18 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     );
     let untold = declare(&mut peer, "a/b", false);
     assert_eq!(untold.1.len(), 1, "the aggregated one is asked to be told");
+    assert_eq!(
+        aggregates(&peer),
+        Vec::new(),
+        "what had no room is not held"
+    );
     let first = declare(&mut peer, "a/b", true);
     assert_eq!(first.1, untold.1, "what had no room is told by the next");
     assert!(first.0, "the plain Interest asks for it");
     assert_eq!(first.1.len(), 1, "the aggregated one is told once");
     let (aggregate_id, key) = first.1[0].clone();
     assert_eq!(key, "a/*", "under its own key");
+    assert_eq!(aggregates(&peer), first.1, "and is held from then on");
     assert_eq!(
         declare(&mut peer, "a/c", true),
         (true, Vec::new()),
@@ -9338,6 +9462,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
         true
     }));
     assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
+    assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
 }
 
 /// Tables told to keep no peer's Interest (the `interest-future` policy off) answer a subscriber
@@ -10677,133 +10802,17 @@ fn a_planes_write_filters_are_held_to_its_own_bound() {
     );
 }
 
-/// A plain way kept on a write filter carries the Put's head for the declaration that names its
-/// key, written for the QoS the way is sent with, and none for the whole key. Turned red by a way
-/// that keeps no head, or one written for another id or another QoS byte than the way's.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
-#[test]
-fn a_plain_way_carries_the_head_of_its_declaration() {
-    use crate::lent_push::PutHead;
-    use crate::publish_options::PlainPutParams;
-    use crate::sample::QosLevel;
-    let mut tables = of_build::<Calls>();
-    let declared = tables.declare_keyexpr("demo/x").unwrap();
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "demo/x", false)
-        .unwrap()
-        .handle;
-    let head = |tables: &Tables| {
-        tables
-            .write_filters()
-            .get(filter)
-            .and_then(|row| row.plain())
-            .expect("a way kept")
-            .head
-    };
-    let riding = QosLevel::from_raw(0x1a);
-    for qos in [None, Some(riding)] {
-        let params = PlainPutParams {
-            destination: Locality::Any,
-            qos,
-            send: crate::publish_options::SendAs {
-                reliable: true,
-                express: false,
-                priority: crate::qos::Priority::DEFAULT,
-            },
-        };
-        tables.keep_write_filter_plain(
-            filter,
-            Some((
-                crate::publish_options::QosLevels::of_plain(&params),
-                KeyexprRef::by_id(declared.id),
-            )),
-        );
-        assert_eq!(
-            head(&tables),
-            PutHead::new(declared.id, qos.unwrap_or(QosLevel::DEFAULT)),
-            "the head of the declaration, qos {qos:?}"
-        );
-        assert!(head(&tables).is_some(), "a declared id has a head");
-        tables.keep_write_filter_plain(
-            filter,
-            Some((
-                crate::publish_options::QosLevels::of_plain(&params),
-                KeyexprRef::by_id(0),
-            )),
-        );
-        assert_eq!(head(&tables), None, "the whole key has none");
-    }
-}
-
-/// A plain way on a key the build's table lists, named by no declaration, carries the head of
-/// the key's id there, written when the way is kept, and is planned by the key as a link whose
-/// peer holds the table names it, by that id, so its put is read back with no read of the table;
-/// the key as the session names it, whole, plans nothing. A key the table does not list still has
-/// no head. Turned red by a way on a key of the table that keeps no head, or by a head that the
-/// key as such a link names it does not match.
-#[cfg(all(feature = "static-key-ids", feature = "alloc", feature = "codec-push"))]
-#[test]
-fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
-    use crate::lent_push::PutHead;
-    use crate::publish_options::PlainPutParams;
-    use crate::sample::QosLevel;
-    use crate::wire_key::{MappedId, WireKey};
-    let mut tables = of_build::<Calls>();
-    let mut declare = |key| {
-        tables
-            .declare_write_filter(Plane::Subscribers, key, false)
-            .unwrap()
-            .handle
-    };
-    // `static_key_ids/fixture.json` lists `built/rig` under 60996.
-    let (listed, other) = (declare("built/rig"), declare("demo/x"));
-    let params = PlainPutParams {
-        destination: Locality::Any,
-        qos: None,
-        send: crate::publish_options::SendAs {
-            reliable: true,
-            express: false,
-            priority: crate::qos::Priority::DEFAULT,
-        },
-    };
-    for filter in [listed, other] {
-        tables.keep_write_filter_plain(
-            filter,
-            Some((
-                crate::publish_options::QosLevels::of_plain(&params),
-                KeyexprRef::by_id(0),
-            )),
-        );
-    }
-    let row = |filter| tables.write_filters().get(filter).expect("declared");
-    let head = |filter| row(filter).plain().expect("a way kept").head;
-    assert_eq!(head(listed), PutHead::new(60_996, QosLevel::DEFAULT));
-    assert_eq!(head(other), None, "a key the table does not list has none");
-    let whole = tables
-        .named_at("built/rig", KeyexprRef::by_id(0))
-        .expect("a key");
-    assert_eq!(
-        Some(whole),
-        crate::named_key::NamedKey::literal("built/rig")
-    );
-    assert!(!row(listed).keep_plan(whole), "the key whole plans nothing");
-    let named = crate::named_key::NamedKey::by_key_table("built/rig").expect("listed");
-    assert_eq!(named.wire(), WireKey::Id(MappedId::new(60_996).unwrap()));
-    assert!(row(listed).keep_plan(named));
-    let planned = row(listed).planned_put("built/rig").expect("planned");
-    assert_eq!(planned.key().wire(), named.wire());
-}
-
-/// A plain way is planned only for its key named by its head's declaration alone, and its put is
-/// read back for that key alone, its bytes wherever they lie, named by that declaration, until the
-/// plan is forgotten. A put on another key leaves the plan standing.
-/// A way stated again is planned again. Turned red by a plan kept for a key the head does not name
-/// (the literal, or a key past the declaration), by a plan read for another key or once forgotten
+/// A plain way is planned only for its key named whole by an id, whichever id that is, and its put
+/// is read back for that key alone, its bytes wherever they lie, named by that id, until the plan
+/// is forgotten. A put on another key leaves the plan standing. A way stated again is planned
+/// again. Turned red by a plan kept for a key no id names whole (the literal, or a key past the
+/// declaration), by one that names the key by another id than the links did, by a plan read for
+/// another key or once forgotten
 /// (`WriteFilterRow::forget_plan`), by a key told apart by its place, by a put on another key that
 /// drops the plan, or by a way stated again that keeps its plan.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
-fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
+fn a_plain_way_is_planned_for_its_key_by_an_id_alone_until_forgotten() {
     use crate::named_key::NamedKey;
     use crate::publish_options::PlainPutParams;
     use crate::wire_key::{MappedId, WireKey};
@@ -10825,13 +10834,13 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
     let at = KeyexprRef::by_id(declared.id);
     tables.keep_write_filter_plain(
         filter,
-        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+        Some(crate::publish_options::QosLevels::of_plain(&params)),
     );
     let row = tables.write_filters().get(filter).unwrap();
     assert!(row.planned_put("demo/x").is_none(), "no plan yet");
     assert!(
         !row.keep_plan(NamedKey::literal("demo/x").unwrap()),
-        "the literal is not the key the head names"
+        "no id names the literal"
     );
     assert!(row.planned_put("demo/x").is_none());
     let past = tables.named_at("demo/x/y", at).expect("a key");
@@ -10867,10 +10876,14 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
         row.planned_put("demo/x").is_none(),
         "a forgotten plan is not taken"
     );
+    let shared = NamedKey::by_id("demo/x", MappedId::new(60_996).unwrap()).expect("a key");
+    assert!(row.keep_plan(shared), "an id no declaration of the row's");
+    let planned = row.planned_put("demo/x").expect("planned");
+    assert_eq!(planned.key().wire(), shared.wire());
     assert!(row.keep_plan(named), "planned again");
     tables.keep_write_filter_plain(
         filter,
-        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+        Some(crate::publish_options::QosLevels::of_plain(&params)),
     );
     let row = tables.write_filters().get(filter).unwrap();
     assert!(
@@ -10881,9 +10894,8 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
 
 /// A key is named at the row of the declaration its holder names as by the declaration's id; a row
 /// that no longer holds the id is passed over for the search by id, and a retracted declaration
-/// names nothing. A plain way is kept whatever declaration its holder gives, which the way keeps
-/// nothing of but the head it writes, and the general way keeps none. Turned red by a read at a row
-/// that holds another declaration, or by a way refused for the row its holder gave.
+/// names nothing. A plain way is kept once stated, and the general way keeps none. Turned red by a
+/// read at a row that holds another declaration.
 #[cfg(feature = "alloc")]
 #[test]
 fn a_key_is_named_at_its_declarations_row() {
@@ -10921,24 +10933,12 @@ fn a_key_is_named_at_its_declarations_row() {
         id: declared.id,
         row: Some(other.handle),
     };
-    for key in [
-        KeyexprRef::by_id(declared.id),
-        at,
-        stale,
-        KeyexprRef::by_id(0),
-        KeyexprRef::by_id(99),
-    ] {
-        tables.keep_write_filter_plain(
-            filter,
-            Some((crate::publish_options::QosLevels::of_plain(&params), key)),
-        );
-        // A build with no Push codec sends no plain Put, so it keeps no way.
-        assert_eq!(
-            way(&tables).is_some(),
-            cfg!(feature = "codec-push"),
-            "a way kept for {key:?}"
-        );
-    }
+    tables.keep_write_filter_plain(
+        filter,
+        Some(crate::publish_options::QosLevels::of_plain(&params)),
+    );
+    // A build with no Push codec sends no plain Put, so it keeps no way.
+    assert_eq!(way(&tables).is_some(), cfg!(feature = "codec-push"));
     tables.keep_write_filter_plain(filter, None);
     assert!(way(&tables).is_none(), "the general way");
 
@@ -10972,10 +10972,7 @@ fn a_key_is_named_at_its_declarations_row() {
     let _ = tables.undeclare_write_filter(filter, |_, _| {});
     tables.keep_write_filter_plain(
         filter,
-        Some((
-            crate::publish_options::QosLevels::of_plain(&params),
-            KeyexprRef::by_id(other.id),
-        )),
+        Some(crate::publish_options::QosLevels::of_plain(&params)),
     );
     assert!(way(&tables).is_none());
 }
@@ -12147,15 +12144,22 @@ fn a_closed_key_set_drops_from_the_fan_out_what_the_peers_row_does_not_allow() {
 
 /// A message on a planned key the closed set refuses delivers nothing and is counted, each one,
 /// until the gate is replaced, after which the key reaches the row its plan names. Reading the
-/// plan counts no refusal. Turned red by a planned message not put to the gate, or a refusal not
-/// counted.
+/// plan counts no refusal, and the call of its one row is not begun past the gate. Turned red by a
+/// planned message not put to the gate, a gate passed by (`SessionTables::begin_alone`), or a refusal
+/// not counted.
 #[cfg(feature = "key-set-closed")]
 #[test]
 fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes() {
     use crate::key_catalogue::tests::TABLE;
     let mut tables = gated_tables(KeyGate::closed(&TABLE));
     let plan = KeyPlan::default();
-    let _ = tables.read_plan("a/c", &plan);
+    // The call begun on the plan's one row, where the build reads a plan: none past the gate.
+    let alone = |tables: &LatchedTables| {
+        let read = tables.read_plan("a/c", &plan);
+        let call = tables.begin_alone(&read, PEER_LINK, |row| row.begin());
+        call.map(|call| (call.call(), ended(call)))
+    };
+    assert_eq!(alone(&tables), None, "the pin asks the gate");
     assert_eq!(
         tables.key_gate_refused().total,
         0,
@@ -12169,6 +12173,8 @@ fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes(
         assert_eq!(tables.key_gate_refused().outside_set, n, "message {n}");
     }
     tables.set_key_gate(KeyGate::open());
+    let planned = cfg!(feature = "rx-key-plans");
+    assert_eq!(alone(&tables), planned.then_some((3, false)));
     assert!(
         latched_planned(&mut tables, "a/c", &plan).contains(&3),
         "the open gate lets the key reach its row"
@@ -13381,7 +13387,7 @@ fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
         | 7 << FilterFacts::ENCODING_AT;
     let row = tables.write_filters().get(filter).unwrap();
     row.filter_facts().word().store(above, Ordering::Relaxed);
-    tables.keep_write_filter_plain(filter, Some((levels, KeyexprRef::by_id(0))));
+    tables.keep_write_filter_plain(filter, Some(levels));
     let word = row.filter_facts().word().load(Ordering::Relaxed);
     assert_eq!(word & !QosLevels::MASK, above, "the ABI's bits");
     assert_eq!(row.filter_facts().levels(), levels, "levels");
@@ -13530,6 +13536,53 @@ fn a_filters_reserved_listeners_are_taken_by_no_other() {
     assert_eq!(
         tables.reserve_matching_listeners(kept, 1),
         Err(RegisterError::OwnerGone)
+    );
+}
+
+/// A filter needs of the bound the listeners that stand on it or those reserved for it, whichever are
+/// more, and one that went needs none and is given none: a declaration on it is refused as its owner
+/// is gone, the callback handed back, whatever room there is.
+///
+/// # Control
+///
+/// A bound that counted what is reserved beside what stands past it reds `past its own`; one that
+/// read what is reserved alone reds `two stand`; a declaration that reads no filter reds `gone`.
+#[cfg(feature = "filter-listeners")]
+#[test]
+fn a_filters_reserved_listeners_or_those_that_stand_are_its_need() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        matching_listeners: 3,
+        ..rows()
+    });
+    let mut filter = |key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let (kept, plain) = (filter("k"), filter("p"));
+    assert_eq!(tables.reserve_matching_listeners(kept, 1), Ok(()));
+    let first = tables.declare_matching_listener(kept, 1).unwrap();
+    let past = tables.declare_matching_listener(kept, 2).unwrap();
+    tables
+        .declare_matching_listener(plain, 3)
+        .expect("past its own");
+    let refused = tables.declare_matching_listener(plain, 4).unwrap_err();
+    assert_eq!(
+        (refused.why, handed(refused.callback)),
+        (RegisterError::TableFull, 4),
+        "two stand"
+    );
+    for listener in [first, past] {
+        assert!(tables.undeclare_matching_listener(listener).is_some());
+    }
+    let _ = tables.undeclare_filter_alone(kept);
+    let refused = tables.declare_matching_listener(kept, 5).unwrap_err();
+    assert_eq!(
+        (refused.why, handed(refused.callback)),
+        (RegisterError::OwnerGone, 5),
+        "gone"
     );
 }
 
@@ -14468,17 +14521,18 @@ fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
     );
 }
 
-/// A write filter addressed to one node keeps no plain way, neither from its put nor one stated
-/// after, as the plain way writes to every face; a filter addressed to none keeps it. Turned red
-/// by a put that keeps the way of an addressed filter (`SessionTables::declare`), or by a way kept
-/// after it (`SessionTables::keep_write_filter_plain`). A build with no Push codec keeps no way.
+/// A write filter addressed to one node keeps its plain way as one addressed to none does, from its
+/// put and stated after, but no plan, whose put goes to every face. Turned red by a declaration
+/// or a statement that asks the node of a way (`SessionTables::keep_write_filter_plain`), or a plan
+/// kept for an addressed filter (`WriteFilterRow::keep_plan`). A build with no Push codec keeps no
+/// way.
 #[cfg(all(
     feature = "publish-statements",
     feature = "alloc",
     feature = "codec-push"
 ))]
 #[test]
-fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
+fn a_write_filter_addressed_to_one_node_keeps_its_plain_way_and_no_plan() {
     use crate::publish_options::PlainPutParams;
     let mut tables = of_build::<Calls>();
     let params = PlainPutParams {
@@ -14512,29 +14566,31 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
         )
         .expect("a filter with room");
         let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
-        (handle, made)
+        handle
     };
     let node = SessionZid::new(&[0xc7]).expect("a zid");
-    let (every, first) = declare(None);
-    let (filter, _) = declare(Some(node));
-    let own = own_of(&tables, &first);
-    let plain = |tables: &Tables, filter| tables.write_filters().get(filter).unwrap().plain();
-    assert!(
-        plain(&tables, every).is_some(),
-        "CONTROL: kept for every node"
-    );
-    assert!(plain(&tables, filter).is_none(), "not kept from its put");
-    tables.keep_write_filter_plain(filter, Some((levels, own)));
-    assert!(plain(&tables, filter).is_none(), "nor stated after");
+    let every = declare(None);
+    let filter = declare(Some(node));
+    let row = |tables: &Tables, filter, what: &str, plans: bool| {
+        let row = tables.write_filters().get(filter).unwrap();
+        assert!(row.plain().is_some(), "{what}");
+        let id = crate::wire_key::MappedId::new(5).expect("an id");
+        let named = crate::named_key::NamedKey::by_id("demo/x", id).expect("a key");
+        assert_eq!(row.keep_plan(named), plans, "{what}: a plan");
+        assert_eq!(row.planned_put("demo/x").is_some(), plans, "{what}: a plan");
+    };
+    row(&tables, every, "CONTROL: kept for every node", true);
+    row(&tables, filter, "kept from its put", false);
+    tables.keep_write_filter_plain(filter, None);
+    tables.keep_write_filter_plain(filter, Some(levels));
+    row(&tables, filter, "stated after", false);
 }
 
 /// A write filter's plain way let go of is stated again as its declaration kept it, from the
-/// levels the row's word holds by then: named by the declaration the row holds, with the head of
-/// the new QoS, and once the levels are what they were with the head it was declared with. A build
-/// with no QoS byte (`pubsub-qos`) writes one head for every level. A row that holds no declaration
-/// keeps none. Turned red by a way stated from other levels than the word's or named by another
-/// declaration (`SessionTables::state_write_filter_plain`), or one stated for a row that names its
-/// key whole. A build with no Push codec keeps no way.
+/// levels the row's word holds by then. A build with no QoS byte (`pubsub-qos`) states none for any
+/// level. A row that holds no declaration keeps none. Turned red by a way stated from other levels
+/// than the word's (`SessionTables::state_write_filter_plain`), or one stated for a row that names
+/// its key whole. A build with no Push codec keeps no way.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
 fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
@@ -14573,32 +14629,25 @@ fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
     )
     .expect("a filter with room");
     let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
-    let own = own_of(&tables, &made);
     let whole = tables
         .declare_write_filter(Plane::Subscribers, "demo/y", false)
         .unwrap()
         .handle;
     let row = tables.write_filters().get(filter).unwrap();
-    let head = || row.plain().map(|way| way.head.expect("a declared key"));
-    let kept = head().expect("CONTROL: the way of its declaration");
+    let kept = || row.plain().is_some();
+    assert!(kept(), "CONTROL: the way of its declaration");
     for levels in [changed, declared] {
         tables.keep_write_filter_plain(filter, None);
-        assert!(head().is_none(), "let go of");
+        assert!(!kept(), "let go of");
         row.filter_facts()
             .word()
             .store(levels.to_bits(), Ordering::Relaxed);
         tables.state_write_filter_plain(filter, false);
         let qos = levels.plain_params().and_then(|params| params.qos);
         assert_eq!(qos.is_some(), cfg!(feature = "pubsub-qos"), "{levels:?}");
-        let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
-        assert_eq!(
-            head(),
-            crate::lent_push::PutHead::new(own.id, qos),
-            "{levels:?}"
-        );
+        assert!(kept(), "{levels:?}");
         assert_eq!(row.plain_params(), levels.plain_params());
     }
-    assert_eq!(head(), Some(kept), "the way it was declared with again");
     tables.state_write_filter_plain(whole, false);
     assert!(
         tables.write_filters().get(whole).unwrap().plain().is_none(),
@@ -14641,9 +14690,8 @@ fn a_plain_way_says_whether_each_write_of_its_entity_carries_a_body() {
     let (encoded, bare) = (declare(Some(2)), declare(None));
     let row = |filter| tables.write_filters().get(filter).unwrap();
     let bodied = |filter| row(filter).plain().expect("a way kept").bodied;
-    let head = row(encoded).plain().and_then(|way| way.head);
-    let named = crate::named_key::NamedKey::by_head("demo/x", &head.expect("a declared key"))
-        .expect("named by its declaration");
+    let id = crate::wire_key::MappedId::new(7).unwrap();
+    let named = crate::named_key::NamedKey::by_id("demo/x", id).expect("named by an id");
     assert_eq!(
         (bodied(encoded), bodied(bare)),
         (true, false),
@@ -17121,11 +17169,11 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
 }
 
 /// A filter declared for its entity keeps, from its put, the entity's id, the levels and the
-/// timeout it was declared with in its facts and its plain way, its head written for the entity's own declaration, where that declaration names the key;
-/// on a key the caller named it keeps no way and no id, and asked none it keeps none. The
+/// timeout it was declared with in its facts and its plain way, where a declaration of its own
+/// names the key; on a key the caller named it keeps no way and no id, and asked none it keeps none. The
 /// declaration answers the words the key is lent in, the row's own, a subscriber's as a filter's.
-/// Turned red by facts left zero or holding another id, level or timeout, a way kept where no own declaration names
-/// the key, a head of another declaration, or a loan of other words (`SessionTables::declare`,
+/// Turned red by facts left zero or holding another id, level or timeout, a way kept where no own
+/// declaration names the key, or a loan of other words (`SessionTables::declare`,
 /// `SessionTables::put_filter`, `PlainWay::of`).
 #[cfg(feature = "alloc")]
 #[test]
@@ -17187,15 +17235,6 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
         row.plain().is_some(),
         cfg!(feature = "codec-push"),
         "a way kept from the put"
-    );
-    #[cfg(feature = "codec-push")]
-    assert_eq!(
-        row.plain().map(|way| way.head),
-        Some(crate::lent_push::PutHead::new(
-            mine.id,
-            crate::sample::QosLevel::DEFAULT
-        )),
-        "head"
     );
     assert_eq!(made.entity.loan, row.key_loan(), "loan");
 
@@ -17883,8 +17922,8 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
 /// One declaration looks for its key's declaration once, by the key, and for no row again: the
 /// entity's row is written of what that find answered and the peers are told it by what the
 /// declaration answers, as zenoh-pico finds a resource once on a declaration. A key declared for
-/// the first time asks besides whether another declaration holds the id it takes. Turned red by a
-/// second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
+/// the first time takes an id no declaration took before, and looks for none that holds it. Turned
+/// red by a second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
 /// telling (`SessionTables::tell_keyexpr`), or by a search for a key whose text the key arena holds
 /// for nothing.
 #[test]
@@ -17911,7 +17950,7 @@ fn a_declaration_finds_the_declaration_of_its_key_once() {
     let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     let (first, made, row) = finds_of(subscriber(1));
     assert!(made, "CONTROL: the first declares the key");
-    assert_eq!(first, by_key + 1, "the key, then the id it takes");
+    assert_eq!(first, by_key, "the key, and no row for the id it takes");
     let held = [
         ("a subscriber", subscriber(2)),
         (

@@ -191,7 +191,7 @@ A refusal writes nothing, and a background door writes no handle.
 | `own` | `NonWild` | `NonWild` | `Whole` | `Whole` |
 | `on_callers_key` (announced on the caller's key) | yes | no | no | no |
 | `retraction` (names the key) | `ByRole` | `ByRole` | `ById` (never) | `NamingKey` (always) |
-| `lends_key` (`z_*_keyexpr`) | yes | yes | yes | no |
+| lends its key (`z_*_keyexpr`; no fact of the table, a token has no such door) | yes | yes | yes | no |
 | `door` (where a refusal is answered) | `Entity` | `Entity` | `Entity` | `Token` |
 | `order` (options to `EntityOrder`) | `allowed_origin` | `complete`, `allowed_origin` | `history` | none |
 
@@ -218,9 +218,9 @@ Tests (`door::tests`), each with the change that turns it red:
 - `each_declaring_door_reads_its_own_kinds_rules`: a door row naming another kind's facts (seen red:
   the queryable door pointed at the subscriber's facts), a rule written as another kind's, or an
   announce rule read from a row other than the kind's own.
-- `each_kind_lends_its_key_by_its_own_facts`: a body that reads `lends_key` from the token's facts (the
-  lending kinds would lend none). The other direction is not visible there: the cooperative engine
-  answers a token's declaration with no key, so the token lends none whatever rule is read.
+- `each_kind_lends_its_key_by_its_own_facts`: a declaration that states no owner for its key's loan, or
+  a row given another entity's key. Every kind's row names the session as the owner, a token's too, whose
+  key no door lends.
 - `each_retraction_reads_the_role_only_where_its_kind_does`: a retraction rule that reads the role where
   its kind does not.
 

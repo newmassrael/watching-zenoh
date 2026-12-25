@@ -638,9 +638,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let _ = node;
                 // The row keeps the entity's facts and its plain way as it is put, under this
                 // take: the way only where the entity's own declaration names its key, whose head
-                // a plain Put writes, and to no one node: a put planned off the row
-                // (`WriteFilterRow::planned_put`) reaches every face, which would send one node's
-                // put to all of them.
+                // a plain Put writes.
                 let filter = FilterAsk {
                     plane,
                     key,
@@ -653,7 +651,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "publish-statements")]
                     node,
                     #[cfg(feature = "alloc")]
-                    plain: (plain && node.is_none() && own.id != 0).then_some(own),
+                    plain: plain && own.id != 0,
                 };
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.

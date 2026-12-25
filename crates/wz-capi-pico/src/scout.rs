@@ -822,10 +822,10 @@ pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
 /// The address and the interface a scout's `locator` names, read by the one reader of a `udp/`
 /// endpoint under the build's `endpoint-pair-rule`, as the session's links and groups are read
 /// (`wz_session_core::group_locator::read_udp_endpoint`), or `None` for one the reader refuses,
-/// the refusal named in the log. A refused locator is a scout that finds nobody, as zenoh-pico's scout that cannot open a link on its
-/// locator sends nothing and returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
-/// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`): its callers answer what zenoh-pico's
-/// answer for no Hello, never a code of their own.
+/// the refusal named in the log. `z_scout` answers it with `Z_ERR_CONFIG_LOCATOR_INVALID`; an
+/// open's lookup answers as zenoh-pico's, whose scout that cannot open a link on its locator
+/// returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
+/// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`).
 fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
     read_udp_endpoint(locator, PairRule::OF_THE_BUILD)
         .map_err(|refused| {
@@ -912,7 +912,9 @@ pub(crate) fn look_ask<'p>(
 /// The Scout names the id `Z_CONFIG_SESSION_ZID_KEY` states, and no asker when
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
 /// would refuse is refused here with the same `Z_EINVAL`, and so is a config key read for the
-/// `what` or the `timeout_ms` whose text is no number (`config_number`).
+/// `what` or the `timeout_ms` whose text is no number (`config_number`). A group locator no scout
+/// can ask on, one that is no `udp/` address, is refused with `Z_ERR_CONFIG_LOCATOR_INVALID`,
+/// nothing sent.
 ///
 /// The window's table of Hellos, which it reads each datagram into, lies in
 /// this call's frame (`WindowFrame`), where zenoh-pico keeps its Hellos on the
@@ -1092,11 +1094,10 @@ unsafe fn scout_for(
         Err(Unfit::Misaligned) => return crate::result::Z_EINVAL,
         Err(Unfit::Short) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
-    // zenoh-pico's `z_scout` answers `Z_OK` whatever its scout found, a scout whose locator opens
-    // no link included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`), and returns at
-    // once, its window never opened.
+    // A scout that asks nobody was not triggered, which is what the header has the code say;
+    // zenoh-pico's answers `Z_OK` for it: the cell `z_scout 0 scene-locator-it-cannot-ask-on`.
     let Some(scouting) = scouting_locator(locator) else {
-        return crate::result::Z_OK;
+        return crate::result::Z_ERR_CONFIG_LOCATOR_INVALID;
     };
     let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, &policy);
     let leaving = window::leaving(scouting.iface(), &policy);
@@ -1674,13 +1675,12 @@ mod tests {
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on finds nobody and answers `Z_OK`, as
-    /// zenoh-pico's `z_scout` answers whatever its scout found, one whose locator opens no link
-    /// included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`): the closure is never
-    /// called and its drop runs once. Turned red by a code zenoh-pico's `z_scout` never answers, a
-    /// refusal that skips the closure's drop, or one that scouts the default group instead.
+    /// `z_scout` with a group no UDP window can scout on answers `Z_ERR_CONFIG_LOCATOR_INVALID`:
+    /// the closure is never called and its drop runs once. Turned red by an answer of `Z_OK` for a
+    /// scout that asked nobody, a refusal that skips the closure's drop, or one that scouts the
+    /// default group instead.
     #[test]
-    fn a_scout_of_a_group_it_cannot_scout_on_finds_nobody() {
+    fn a_scout_of_a_group_it_cannot_scout_on_is_refused() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         struct Seen {
@@ -1721,7 +1721,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_OK);
+        assert_eq!(rc, crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,

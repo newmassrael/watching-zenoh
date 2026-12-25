@@ -149,7 +149,7 @@ import tempfile
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
+from decl_toml import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
 import size_register_gate as register_gate  # noqa: E402  the register: families, steps, pending records
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]

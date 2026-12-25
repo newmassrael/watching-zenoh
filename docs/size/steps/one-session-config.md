@@ -119,8 +119,10 @@ value and takes no room (`rooms_of`): no build grows by the lend.
    engine state's copy, and `link_params`'s writes of both. Bytes on that form, computed from the
    table: each link's row 664 to 16; the engine 664 to 680, the room and its two handles. No page
    goes by this step alone.
-2. The report of what a session holds lays its plan again when it is asked. Deleted:
-   `HeldMemory`, 720 bytes the open writes for a reader that may never come.
+2. The report of what a session holds reads its plan again when it is asked: from the region the
+   open took, or laid out from the config's shape under the session's own limits. The session keeps
+   which of the two (`arena::PlanAgain`). Deleted: `HeldMemory`, 720 bytes the open writes for a
+   reader that may never come; an open by a region now writes two words.
 
 Not built: a handle on the build's constant where an open states nothing apart from it. A session
 that states one value, as a reconnect policy, writes its room all the same, so it takes no byte off

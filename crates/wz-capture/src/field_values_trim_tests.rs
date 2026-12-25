@@ -109,6 +109,7 @@ impl Tap {
     }
 
     /// [`Self::ask`] of the records `selector` picks.
+    /// Each asker by its selector and paths.
     fn ask_of(
         &mut self,
         text: &str,
@@ -190,7 +191,7 @@ fn a_window_says_how_many_of_its_rows_went_before_the_cursor_reached_them() {
     }
     // Walked and not passed: the window ends at the second row of six.
     let first = tap.ask(&text, "1", 0, 2);
-    assert!(first.contains("\"rows_trimmed\":0}"), "{first}");
+    assert!(first.contains("\"rows_trimmed\":0,"), "{first}");
     assert_eq!(first.matches("\"seq\":").count(), 1, "{first}");
     // Four more take rows 1 to 4: 3 and 4 were walked, and are in the next window.
     for x in 5..9 {
@@ -198,7 +199,9 @@ fn a_window_says_how_many_of_its_rows_went_before_the_cursor_reached_them() {
     }
     let next = tap.ask(&text, "1", 2, 7);
     assert!(
-        next.contains("\"window\":{\"after_seq\":2,\"through_seq\":7,\"rows_trimmed\":2}"),
+        next.contains(
+            "\"window\":{\"after_seq\":2,\"through_seq\":7,\"rows_trimmed\":2,\"continued\":true}"
+        ),
         "{next}"
     );
     assert_eq!(next.matches("\"seq\":").count(), 3, "{next}");
@@ -208,7 +211,7 @@ fn a_window_says_how_many_of_its_rows_went_before_the_cursor_reached_them() {
         tap.pose(x);
     }
     let last = tap.ask(&text, "1", 7, 20);
-    assert!(last.contains("\"rows_trimmed\":7}"), "{last}");
+    assert!(last.contains("\"rows_trimmed\":7,"), "{last}");
     assert_eq!(last.matches("\"seq\":").count(), KEPT, "{last}");
     assert_eq!(tap.values.stats().restarts, 1);
 }
@@ -274,6 +277,78 @@ fn a_walk_begun_again_knows_the_keys_the_one_before_it_read() {
         KEPT - 2,
         "{again}"
     );
+}
+
+/// Two readers of one handle, each its own paths, selector and cursor, asked in
+/// turn at the ceiling: each message is folded once for each, and each window is
+/// what a walk of its own over everything held writes.
+#[test]
+fn readers_asked_in_turn_each_go_on_from_their_own_cursor() {
+    let text = declarations();
+    let readers = [("", "1"), ("key == demo/pose", "1\n3"), ("", "3")];
+    let mut tap = Tap::new();
+    assert_eq!(tap.values.set_capacity(readers.len()), 3);
+    tap.send(&declare_kexpr(7, "demo/pose"));
+    let mut cursors = [0u64; 3];
+    for step in 1..=30i64 {
+        tap.pose(step);
+        let through = tap.packets as u64;
+        for (at, (selector, paths)) in readers.iter().enumerate() {
+            // The second reads at every third step, so the others are ahead.
+            if at == 1 && step % 3 != 0 {
+                continue;
+            }
+            let window = (cursors[at], through);
+            let doc = tap.ask_of(&text, selector, paths, window);
+            // The first of each selector walks; the third is given a copy.
+            let went_on = cursors[at] > 0 || at == 2;
+            let said = alloc::format!("\"continued\":{went_on}}}");
+            assert!(doc.contains(&said), "step {step}, reader {at}: {doc}");
+            let rows = through - cursors[at] - u64::from(cursors[at] == 0);
+            assert_eq!(doc.matches("\"seq\":").count() as u64, rows, "{doc}");
+            assert!(!doc.contains("keyexpr_unresolved"), "{doc}");
+            cursors[at] = through;
+        }
+    }
+    let work = tap.values.stats();
+    assert_eq!(
+        work.restarts, 2,
+        "one walk begun for each selector: {work:?}"
+    );
+    assert_eq!(
+        work.messages_folded,
+        3 * tap.packets as u64 - 2,
+        "each message once for each reader, but for the two the copy was given"
+    );
+}
+
+/// With fewer walks than readers the one asked longest ago is given up, and its
+/// next call says it began again. The records are the same.
+#[test]
+fn a_reader_whose_walk_was_given_up_begins_again_and_says_so() {
+    let text = declarations();
+    let mut tap = Tap::new();
+    tap.send(&declare_kexpr(7, "demo/pose"));
+    tap.pose(1);
+    let said = |doc: &str| doc.contains("\"continued\":true}");
+    // One walk, the default: a reader ahead leaves nothing for the one behind.
+    assert!(!said(&tap.ask_of(&text, "", "1", (0, 2))));
+    tap.pose(2);
+    assert!(
+        said(&tap.ask_of(&text, "", "3", (3, 3))),
+        "another path list"
+    );
+    let behind = tap.ask_of(&text, "", "1", (2, 3));
+    assert!(!said(&behind), "{behind}");
+    assert_eq!(behind.matches("\"typed_value\":2,").count(), 1, "{behind}");
+    // Two, and a third reader takes the place of the one asked longest ago.
+    tap.values.set_capacity(2);
+    assert!(!said(&tap.ask_of(&text, "key == demo/pose", "1", (0, 3))));
+    assert!(said(&tap.ask_of(&text, "", "1", (3, 3))));
+    assert!(!said(&tap.ask_of(&text, "kind == put", "1", (0, 3))));
+    assert!(said(&tap.ask_of(&text, "", "1", (3, 3))));
+    let again = tap.ask_of(&text, "key == demo/pose", "1", (3, 3));
+    assert!(!said(&again), "{again}");
 }
 
 /// The rule for a piece of a described transfer: its message's first piece went

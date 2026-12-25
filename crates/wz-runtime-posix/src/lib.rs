@@ -310,6 +310,7 @@ pub(crate) fn hold_for(timeout_us: u64) -> (bool, u64) {
 /// monotonic clock (`wz_runtime_coop::udp_link::DatagramSocket::wait_to_send`).
 #[cfg(any(
     feature = "multicast-send-hold",
+    feature = "room-promises",
     all(feature = "raweth", not(feature = "session-slot"), target_os = "linux")
 ))]
 pub(crate) fn measured(wait: impl FnOnce() -> bool) -> (bool, u64) {

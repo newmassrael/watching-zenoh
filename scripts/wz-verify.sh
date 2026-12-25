@@ -85,8 +85,8 @@
 # them where they differ, which no ref names), which makes the binary once in the fleet; `local`
 # builds it here with cargo. Either is kept in the store.
 # Unset, it is `bx` where bx is on the machine and this call is neither inside a run bx placed
-# (BX_RUN_SLICE) nor that action itself (BX_ACTION), and `local` otherwise: a hosted runner, a
-# fleet run, the action. A placed binary that does not run here (a C library older than the one it
+# (BX_RUN_SLICE) nor an action of it (BX_ACTION), `none` in an action but the one that makes the
+# binary, and `local` otherwise: a hosted runner, a fleet run. A placed binary that does not run here (a C library older than the one it
 # was linked against) is refused by name and never kept; nothing falls back to a build here, which
 # is the cost WZ_TOOL_BUILD=local takes on knowingly. A checkout with no store builds here.
 # With `none` nothing is built or asked of the fleet: where no binary answers the call, it says so
@@ -94,7 +94,8 @@
 #
 # A run bx placed takes the binary bx laid in its copy at products/wz-verify, where the run's action
 # names that product among its inputs (`[actions.file-round]`): the landing makes it once, beside its
-# other derives, and no derive compiles. It is of the sources asked for or it is not taken.
+# other derives, and no derive compiles. It is of the sources asked for or it is not taken, and an
+# action given none is told so (`none`) and builds nothing.
 #
 # WZ_VERIFY_AS_OF names a commit whose binary may answer in place of a missing one: where this
 # checkout's is not kept and that commit's is, here or at the site, that one judges this tree, and its
@@ -873,7 +874,7 @@ tool_build() {
     case "${WZ_TOOL_BUILD:-}" in
     bx | local | none) printf '%s\n' "$WZ_TOOL_BUILD" ;;
     "")
-        if [[ -z "${BX_RUN_SLICE:-}" && -z "${BX_ACTION:-}" ]] && bx_bin >/dev/null; then
+        if [[ -z "${BX_RUN_SLICE:-}" ]] && bx_bin >/dev/null; then
             echo bx
         else
             echo local
@@ -918,6 +919,7 @@ if [[ "$mode" == product ]]; then
     build_to "$product_out"
     exit 0
 fi
+[[ -z "${BX_ACTION:-}" ]] || WZ_TOOL_BUILD="${WZ_TOOL_BUILD:-none}"
 # Marked as used before it is looked for, so no pruning takes it between the look and the start.
 [[ -z "$entry" ]] || touch -c -- "$entry"
 if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$entry" ]] &&
@@ -925,8 +927,8 @@ if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$
     exit 0
 fi
 if [[ "${WZ_TOOL_BUILD:-}" == none ]] && ! laid_binary && { [[ -z "$entry" ]] || ! of_sources "$entry"; }; then
-    echo "wz-verify.sh: no binary of this checkout's tools/wz-verify is kept and WZ_TOOL_BUILD=none makes none," \
-        "so \`$*\` was not asked" >&2
+    echo "wz-verify.sh: no binary of this checkout's tools/wz-verify is kept or laid at products/, and none is" \
+        "made here (WZ_TOOL_BUILD=none, or a run of bx's action ${BX_ACTION:-<none>}), so \`$*\` was not asked" >&2
     exit 2
 fi
 if [[ -z "$entry" ]]; then

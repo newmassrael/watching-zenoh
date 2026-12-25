@@ -1330,8 +1330,8 @@ session-unicast-accept = ["rx-push", "rx-response", "rx-control"]
 # (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`) and keeps what it negotiated in the
 # handshake's own frame. Without this feature every accept is held, as under
-# `handshake-cookie = fixed` or `unchecked`, `stateless` being held as `fixed`: the InitAck
-# carries the session's configured cookie, nothing is drawn or minted for it, the negotiated state
+# `handshake-cookie = drawn`, `fixed` or `unchecked`, `stateless` being held as `fixed`: the InitAck
+# carries what that value sends, nothing is minted for it, the negotiated state
 # stays in the accepting link's session until its OpenSyn, and the build links no cookie codec. It
 # means nothing without `session-unicast-accept` and does not bring it: on by default, and a crate
 # that takes this one without its defaults and accepts names it beside that role, as the pico
