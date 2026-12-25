@@ -1449,13 +1449,15 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
 
         // The startup get, after the live subscription, so a live sample that arrives during it
         // is held until the history is in.
-        if let Some(history) = history {
-            ask(
-                shared,
-                GetOn::History,
-                &GetParameters::history(shared.contract, history.sample_depth, history.max_age),
-                Finish::History,
-            );
+        // Refused out of the column's turn, it may have missed the word of room: asked once more
+        // in the turn, which that word waits for.
+        if history.is_some() && ask_owed_history(shared) {
+            if let Some((engine, row)) = shared.walker() {
+                in_turn(&engine, row, |shared| {
+                    // SAFETY: in the column's turn, no borrow of the state standing.
+                    unsafe { pay_history(shared) };
+                });
+            }
         }
 
         // The key every publisher of the subscriber is detected on, written once for the two
@@ -1677,7 +1679,8 @@ unsafe fn write_shared_part<E: SubscriberHost>(
                     hold,
                     host_out(place),
                     options.recovery.is_some(),
-                    usize::from(history.is_some()),
+                    // The startup get, counted as an owed one is taken up (`ask_owed_history`).
+                    if history.is_some() { 2 } else { 0 },
                     history
                         .as_ref()
                         .and_then(|h| h.sample_depth)
@@ -1772,7 +1775,8 @@ fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameter
 }
 
 /// Issue one get of `query` on `keyexpr`, feeding each reply to the machine and running `finish`
-/// when the get is over. MUST be called with the state lock released.
+/// when the get is over. Whether the engine refused it for want of a row and tells the machine once
+/// there is one ([`Entry::GetRoom`]). MUST be called with the state lock released.
 ///
 /// The get's callback is called with the subscriber's part, which the engine holds for the get
 /// its column owns, and carries `finish` as its tag ([`Finish::tag`]); the query names the part
@@ -1785,9 +1789,9 @@ fn issue_get<E: SubscriberHost>(
     keyexpr: &str,
     query: &QueryAsk<'_>,
     finish: Finish,
-) {
+) -> bool {
     let Some(engine) = E::upgrade(&shared.engine) else {
-        return;
+        return false;
     };
     let part = shared.place();
     // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
@@ -1795,7 +1799,7 @@ fn issue_get<E: SubscriberHost>(
     // from any thread, and takes no lock the engine holds as it calls.
     let callback =
         unsafe { ReplyOf::<E>::of_owner(on_reply::<E>, part, finish.tag(), end_get::<E>) };
-    let _ = engine.issue_get(
+    let asked = engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
@@ -1804,6 +1808,7 @@ fn issue_get<E: SubscriberHost>(
         None,
         callback,
     );
+    engine.tells_get_room() && matches!(asked, Err(Refusal::TableFull))
 }
 
 /// A get's finish, walked through the machine unless the subscriber is closing: at once for a get
@@ -1850,8 +1855,9 @@ enum GetOn<'a> {
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
 /// it is over. The one path every get of the subscriber takes, the selector and the key as data. A
-/// key too long to write is a get no session sends, and it is over before it starts. MUST be
-/// called with the state lock released.
+/// key too long to write is a get no session sends, and it is over before it starts. Whether it is
+/// one to ask again once there is room, as [`issue_get`] says. MUST be called with the state lock
+/// released.
 // Out of line: the recovery, the history and the late publishers' gets call this one body.
 #[inline(never)]
 fn ask<E: SubscriberHost>(
@@ -1859,7 +1865,7 @@ fn ask<E: SubscriberHost>(
     on: GetOn<'_>,
     parameters: &GetParameters,
     finish: Finish,
-) {
+) -> bool {
     // Written where this call keeps it, for the two keys the subscriber derives.
     let mut key = FixedKey::new();
     let keyexpr = match on {
@@ -1886,17 +1892,69 @@ fn ask<E: SubscriberHost>(
                 GetOn::Peer(peer) => links::addressed(query, peer),
                 _ => query,
             };
-            issue_get(shared, keyexpr, &query, finish);
+            issue_get(shared, keyexpr, &query, finish)
         }
-        Err(_) => finish_get(shared, finish),
+        Err(_) => {
+            finish_get(shared, finish);
+            false
+        }
     }
+}
+
+/// Ask for a history on the key `on` names, under the bounds of the subscriber's history: one the
+/// engine has no row for is owed ([`State::owe_history`]) until it has.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn ask_history<E: SubscriberHost>(shared: &Shared<E>, on: GetOn<'_>, finish: Finish) {
+    let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
+    if ask(shared, on, &parameters, finish) {
+        // The refused get's end ran within the ask, and this walk holds the column's turn, so
+        // nothing went on between that end and this.
+        // SAFETY: the caller's.
+        unsafe { decide(shared, State::owe_history) };
+    }
+}
+
+/// Ask for every publisher's history if it is owed and may be asked for now.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>) {
+    // SAFETY: the caller's.
+    if unsafe { decide(shared, State::takes_owed_history) } {
+        ask_owed_history(shared);
+    }
+}
+
+/// Ask for every publisher's history, counted twice as [`State::takes_owed_history`] counts it: the
+/// count that is not the get's is given back once the get was taken, whose end may have run
+/// already, and stays the debt's where it was refused. Whether it was. Asked in the column's turn or,
+/// as the startup get, out of it, so the state is reached through the column alone.
+// Out of line: the startup get and an owed one are this one body.
+#[inline(never)]
+fn ask_owed_history<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+    let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
+    if !ask(shared, GetOn::History, &parameters, Finish::History) {
+        finish_get(shared, Finish::History);
+        return false;
+    }
+    if let Some((engine, row)) = shared.walker() {
+        in_turn(&engine, row, |shared| {
+            // SAFETY: in the column's turn, no borrow of the state standing, as none stands across
+            // the ask this follows.
+            unsafe { decide(shared, State::owed_history_refused) };
+        });
+    }
+    true
 }
 
 /// A late publisher's liveliness token, walked: on a `Put`, open a slot for the detected publisher
 /// and ask its history get; on a `Delete`, only mark it gone. The token's key is read once, by
 /// the one reader of the `@adv` key ([`parse_heartbeat_source`]), and a key it refuses asks
 /// nothing; the get goes to the source's cache for a numbered publisher and to the token's own key
-/// otherwise, which the walk is lent for as long as it runs.
+/// otherwise, which the walk is lent for as long as it runs. A publisher no row is left for has its
+/// history asked for with every other's ([`State::owe_history`]).
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -1919,7 +1977,13 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
                 return None;
             }
             let finish = match &key {
-                Some(key) => state.late_source(key, now).map(Finish::Source),
+                Some(key) => {
+                    let row = state.late_source(key, now);
+                    if row.is_none() {
+                        state.owe_history();
+                    }
+                    row.map(Finish::Source)
+                }
                 None => {
                     // Counted globally, since there is no source to count it against.
                     state.open_global_history_slot();
@@ -1931,14 +1995,15 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
         })
     };
     let Some(finish) = finish else {
-        return;
+        // SAFETY: the caller's.
+        return unsafe { pay_history(shared) };
     };
-    let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
     let on = match &key {
         Some(SourceKey::Sequenced(source)) => GetOn::Source(source.zid(), source.eid()),
         _ => GetOn::Token(token.keyexpr),
     };
-    ask(shared, on, &parameters, finish);
+    // SAFETY: the caller's.
+    unsafe { ask_history(shared, on, finish) };
 }
 
 /// Mark the publisher `source` alive or gone, as its liveliness token says, for the sweep that
@@ -1962,7 +2027,8 @@ fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
 #[inline(never)]
 fn ask_recovery<E: SubscriberHost>(shared: &Shared<E>, request: RecoveryRequest) {
     let parameters = GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
-    ask(
+    // A hole whose get found no row is given up at that get's end and told as a miss.
+    let _ = ask(
         shared,
         GetOn::Source(request.source.zid(), request.source.eid()),
         &parameters,
@@ -2050,6 +2116,17 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::GetEnd { tag } => {
             // SAFETY: as above.
             let run = unsafe { decide(shared, |state| Finish::of_tag(tag).run(state)) };
+            // SAFETY: as above.
+            unsafe { hand_run(shared, run, None) };
+            // One owed while this get of every history was out is asked for now.
+            // SAFETY: as above.
+            unsafe { pay_history(shared) };
+        }
+        // SAFETY: as above.
+        Entry::GetRoom { last: false } => unsafe { pay_history(shared) },
+        Entry::GetRoom { last: true } => {
+            // SAFETY: as above.
+            let run = unsafe { decide(shared, State::owed_history_given_up) };
             // SAFETY: as above.
             unsafe { hand_run(shared, run, None) };
         }

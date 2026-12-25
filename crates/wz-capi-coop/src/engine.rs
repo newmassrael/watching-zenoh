@@ -316,6 +316,10 @@ pub use reach::{RowClaim, RowsRefused};
 mod ledger;
 use ledger::{Due, Ledger, Seen};
 
+// A subscriber's machine whose get found no row, told once there is one.
+#[cfg(all(feature = "advanced", feature = "query"))]
+mod get_room;
+
 // The registry of the session's transports its admin space's metrics leg is written from.
 #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
 mod face_stats;
@@ -8230,6 +8234,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     session_time: CoopTime<C>,
     /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
     ledger: Ledger,
+    /// Whether a column waits for a row of the table of gets.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    get_room: get_room::GetRoom,
     /// Why a look at a face's life ended the session, where one did: the reason the last endpoint
     /// came to no link, which the open answers (`Session::open_links`).
     ended_by: Option<OpenError>,
@@ -10227,6 +10234,41 @@ fn kept_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Eng
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 fn leg_deadline_us(now_us: u64, timeout_ms: u32) -> u64 {
     now_us.saturating_add(u64::from(timeout_ms) * 1000)
+}
+
+/// The earliest instant, in microseconds of the session's clock, at which something of its gets is
+/// due: the deadline of a standing get, a snapshot's among them, which the tables keep and answer
+/// with no walk, or the telling of the columns that wait for a get's row (`get_room`).
+#[cfg(feature = "query")]
+fn next_get_due<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+) -> Option<u64> {
+    let deadline_us = core.next_get_deadline();
+    #[cfg(feature = "advanced")]
+    let deadline_us = match (deadline_us, core.engine.get_room.due_us()) {
+        (Some(get), Some(room)) => Some(get.min(room)),
+        (get, room) => get.or(room),
+    };
+    deadline_us
+}
+
+#[cfg(all(feature = "advanced", feature = "query"))]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> EngineHalf<L, C, Abi> {
+    /// A column's get, which would have ended by `due_us`, found no row: its machine is told once
+    /// there is one, or by then.
+    #[cold]
+    #[inline(never)]
+    fn get_refused(&mut self, due_us: Option<u64>) {
+        self.get_room.refused(due_us);
+        self.ledger.owe_leg_due(self.get_room.due_us());
+    }
+
+    /// A get left the table: the bookkeeping tells the columns that wait for its row.
+    fn get_left(&mut self) {
+        if self.get_room.left() {
+            self.ledger.owe_leg_due(self.get_room.due_us());
+        }
+    }
 }
 
 /// What a get is asked by, beside its order: what its row takes as it is filled
@@ -13900,7 +13942,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let at_us = |due_ms: u64| due_ms.saturating_mul(1_000);
         let due_us = [
             #[cfg(feature = "query")]
-            self.next_get_deadline(),
+            next_get_due(self),
             self.replay_turn_ms().map(at_us),
             #[cfg(feature = "ticker")]
             self.engine.tickers.next_due_ms().map(at_us),
@@ -14032,10 +14074,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // carried the read of the replays' turns and the ledger's settle of its own.
     #[inline(never)]
     fn settle_ledger(&mut self) {
-        // The tables keep the earliest deadline of a standing get, a snapshot's among them, read
-        // with no walk.
         #[cfg(feature = "query")]
-        let gets_due_us = self.next_get_deadline().unwrap_or(u64::MAX);
+        let gets_due_us = next_get_due(self).unwrap_or(u64::MAX);
         // A face's own deadlines are its look's and its step's, which each read makes at them
         // (`direct`); the links owe the bookkeeping only the next turn of a replay a link owes
         // its peer, which only the bookkeeping takes. A face's due held here would be the one its
@@ -16162,6 +16202,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.retired_groups)
                 .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
             addr_of_mut!((*at).engine.ledger).write(ledger);
+            #[cfg(all(feature = "advanced", feature = "query"))]
+            addr_of_mut!((*at).engine.get_room).write(get_room::GetRoom::new());
             addr_of_mut!((*at).engine.ended_by).write(None);
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
             // No face is up at the open, whose links' generation is the first.
@@ -16281,6 +16323,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "link-loss-detail")]
                             declared_links_lost: _,
                         ledger: _,
+                        #[cfg(all(feature = "advanced", feature = "query"))]
+                            get_room: _,
                         ended_by: _,
                         #[cfg(all(test, any(feature = "listen", feature = "group")))]
                             due_readings: _,
@@ -20156,6 +20200,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
             let _owed = ended_walk.then(|| self.deliveries.owe());
             let after_calls = taken.callback.is_none();
+            #[cfg(feature = "advanced")]
+            if !after_calls {
+                core.0.engine.get_left();
+            }
             drop(core);
             // What it held, then its timeout, by the one body of every get's call, from its row
             // in hand or through the call begun where one of it ran.
@@ -20170,6 +20218,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.let_go_when_joined(joined, |tables| {
                     tables.release_get(taken.handle).map(get_callback::<Abi>)
                 });
+                #[cfg(feature = "advanced")]
+                self.note_get_left();
             }
             if !taken.more {
                 break;
@@ -20203,9 +20253,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::entity_call_ended`] for a call of a get's row.
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
+        #[cfg(feature = "advanced")]
+        let leaves = matches!(end, CallEnd::LetGo(_));
         self.call_ended(end, |tables, at| {
             tables.release_get_over(at).map(get_callback::<Abi>)
         });
+        #[cfg(feature = "advanced")]
+        if leaves {
+            self.note_get_left();
+        }
+    }
+
+    /// A get whose call outlived it left the table with that call's end, under a hold of its own
+    /// (`EngineHalf::get_left`).
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn note_get_left(&self) {
+        if let Some(mut core) = self.live() {
+            core.0.engine.get_left();
+        }
+    }
+
+    /// Tell every column of the session there is room for a get again, or, when `last`, that none
+    /// came by the refused gets' own deadline ([`wz_capi_port::column::Entry::GetRoom`]): each in
+    /// its turn, with no lock held, by the thread the bookkeeping leaves its calls to, which stands
+    /// inside no column's walk. One that asked no get in vain does nothing.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn tell_get_room(&self, last: bool) {
+        let mut cursor = 0;
+        loop {
+            let call = {
+                let Some(core) = self.live() else {
+                    return;
+                };
+                let tables = tables(&core.0.app);
+                loop {
+                    let Some((_, row)) = tables.next_entity(&mut cursor) else {
+                        return;
+                    };
+                    let entity = row.callback();
+                    let holds_column = entity.samples().is_some_and(|row| row.column().is_some());
+                    if let Some(call) = holds_column.then(|| entity.begin()).flatten() {
+                        break call;
+                    }
+                }
+            };
+            let call = EntityInHand::new(self, call);
+            if let Some(row) = call.row().samples() {
+                self.walk_turn(row, wz_capi_port::column::Entry::GetRoom { last });
+            }
+        }
     }
 
     /// The work of [`Self::entity_call_ended`] and its kin, `take` giving the row back by its place.
@@ -21469,7 +21569,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // callback stays where the issue holds it (`by`), dropped there with no lock held.
                 let slot = match tables_mut(&mut core.app).reserve_get(&ask) {
                     Ok(slot) => slot,
-                    Err(why) => return Err(Err(why.into())),
+                    Err(why) => {
+                        let why = Declined::from(why);
+                        #[cfg(feature = "advanced")]
+                        if hold.is_some() && matches!(why, Declined::TableFull) {
+                            core.engine.get_refused(due);
+                        }
+                        return Err(Err(why));
+                    }
                 };
                 let begun = slot.begun();
                 let get = begun.handle;
@@ -21491,6 +21598,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if asks_own {
                     own = query::OwnFinalHold::take(&self.plane, rid);
                     if own.is_none() {
+                        #[cfg(feature = "advanced")]
+                        if hold.is_some() {
+                            core.engine.get_refused(due);
+                        }
                         return Err(Err(Declined::TableFull));
                     }
                 }
@@ -26081,6 +26192,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
+    /// The session's [`SessionApi::tells_get_room`].
+    // By the bookkeeping, once a get left the table (`Self::tell_get_room`).
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    pub(crate) fn tells_get_room(&self) -> bool {
+        true
+    }
+
     /// The session's [`SessionApi::cancel_gets_of`].
     // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
     // left to its call's end is let go of by the session's walk of its tables.
@@ -27215,6 +27333,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn tells_get_ends(&self) -> bool {
         Session::tells_get_ends(self)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[inline(always)]
+    fn tells_get_room(&self) -> bool {
+        Session::tells_get_room(self)
     }
 
     #[cfg(feature = "query")]

@@ -213,6 +213,9 @@ const OWED_TOKENS: u8 = 1;
 const OWED_GETS: u8 = 2;
 const OWED_MATCHING: u8 = 4;
 const OWED_JOBS: u8 = 8;
+/// The columns to be told of room for a get, that came or that did not in time.
+#[cfg(all(feature = "advanced", feature = "query"))]
+const OWED_ROOM: [u8; 2] = [16, 32];
 
 /// The bits of a row's mark that name its owner, one past the owner's place; the run it was given in
 /// is above them.
@@ -435,6 +438,10 @@ impl Owners {
         if calls.matching {
             bits |= OWED_MATCHING;
         }
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if let Some(last) = calls.get_room {
+            bits |= OWED_ROOM[usize::from(last)];
+        }
         if calls.jobs_due_ms.is_some() {
             bits |= OWED_JOBS;
         }
@@ -456,6 +463,11 @@ impl Owners {
             lost_tokens: bits & OWED_TOKENS != 0,
             gets_ended: bits & OWED_GETS != 0,
             matching: bits & OWED_MATCHING != 0,
+            // Room that came is told before a wait that ended without it.
+            #[cfg(all(feature = "advanced", feature = "query"))]
+            get_room: [false, true]
+                .into_iter()
+                .find(|last| bits & OWED_ROOM[usize::from(*last)] != 0),
             jobs_due_ms: (bits & OWED_JOBS != 0)
                 .then(|| self.jobs_due_ms.swap(0, Ordering::AcqRel)),
         }
