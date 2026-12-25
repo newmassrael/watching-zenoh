@@ -12952,6 +12952,48 @@
         "A reason that says a person reads the output is taken at its word",
         "Five calls are read without the features of their build, and a test one of them alone would run is named as owed"
       ]
+    },
+    "Round 7355": {
+      "decision_summary": "Six test files of the tokio engine that opened host sockets or waited on the engine's loop are dropped, each test after its twin on the new engine or the session core went red on a planted defect; the storage manager keeps one test, now with no socket.",
+      "changes_bullets": [
+        "Dropped from wz-runtime-tokio tests/it: session_program_time, storage_aligner_convergence_e2e, storage_manager_hosts_a_storage_e2e, close_link_scope, pubkey_handshake_e2e, usrpwd_handshake_e2e, with their legs of C1y and C1z.",
+        "New in wz-session-core: five tests of the authentication methods over the handshake and two of the scope a close states; new in wz-auth: a table changed after the method was made is the one read.",
+        "Kept in wz-runtime-tokio as storage_manager_public_path, which opens no socket: the catalog names it the witness of the storage manager's atom.",
+        "removed.toml names the tests the records of the two layers list."
+      ],
+      "verification_bullets": [
+        "On 22641cf35c6, over main 42211affb4f: wz-session-core files::handshake 164 passed in the leg's form. On 707c481cced, the merge before it: wz-auth usrpwd 14 passed, storage_manager_public_path 1 passed with all features.",
+        "Defects planted on two branches that never land (tokio-it-4-mut-1225, tokio-it-4-mut2-1225): each twin went red.",
+        "Clippy with -D warnings, all targets, rc 0: wz-session-core default, all features and the handshake leg's form; wz-runtime-tokio default, all features and the storage manager's form; wz-auth default and all features.",
+        "Static gates rc 0; fact_owner_gate --entities is refused by the gate as an unknown argument (rc 2). The lanes were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other test files of wz-runtime-tokio tests/it that open host sockets are still to be dropped or moved the same way."
+      ]
+    },
+    "Round 7356": {
+      "decision_summary": "An open of an endpoint in zenoh's dialect is given one open timeout from its dial, as upstream's is. The cooperative engine gave the dial the timeout and the handshake the whole of it again once the link was up, so an endpoint that connected late and never answered held an open for up to twice what the config states. zenoh-pico counts its timeout from the link, and a session of its dialect keeps doing so.",
+      "changes_bullets": [
+        "A handshake in zenoh's dialect has what its dial left of the open timeout; one in zenoh-pico's dialect has the whole of it from its link, as before.",
+        "A peer's open waits for the endpoints it tries once no longer than one open timeout for each, where it waited two.",
+        "Which of the two counts is held only in a build with link-times; another build holds no word for it."
+      ],
+      "verification_bullets": [
+        "A new test in the simulated world gives up a zenoh open at 50 ms where the link comes at 30 ms, and a zenoh-pico open at 80 ms, for a peer and for a client.",
+        "New tests hold the link's life in both dialects and the dialect's own answer, and the plan's test holds the bound of the endpoints tried once.",
+        "With the old count put back, with the wait doubled again and with zenoh's count given to zenoh-pico, the tests that state each turn red.",
+        "Clippy is clean for wz-session-core, wz-capi-coop and wz-runtime-coop, two of the reached non-default forms among them.",
+        "The nostd, api and pdef images are the same size in flash and RAM, and the static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A host whose name resolves to several addresses gives each further address an open timeout of its own, where upstream bounds all of them by one and so never reaches the second after a silent first."
+      ]
     }
   },
   "inventory_entries": {
