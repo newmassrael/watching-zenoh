@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two lanes no turn after a landing had answered are asked first in the set of the rest. The upstream suite had no record of a pass and the upstream C library's lane had failed in each hosted night that ran it, and a turn that is overtaken stops handing out work, so a lane late in the order was not reached. Each lane of that list now carries why it stands there.
+'''
+changes = '''
+- scripts/lib/postsubmit_forms.py: REST_FIRST and NIGHT_LEAVES hold a reason for each lane; Z and C1cc come first in the rest; Z states the target directory and the ports it shares
+'''
+verification = '''
+- postsubmit_forms.py --selftest: 229 cases, exit 0
+- the static gates and the four gates of tools/wz-verify a lane runs: exit 0
+- the preflight of the tip onto main: exit 0
+'''
+carry = '''
+- no turn has run with this order yet: the first turn of the rest after the landing says what Z and C1cc answer
+- a lane leaves the list once it has answered
+'''
