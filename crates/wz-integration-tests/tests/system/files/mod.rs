@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 mod bsd_af_tcpdump_adjudicator;
+mod conformance_upper_tester_on_pico;
 mod ip_protocol_opinion_split;
 mod layer3_keyexpr_canon;
 mod one_dialled_peer;

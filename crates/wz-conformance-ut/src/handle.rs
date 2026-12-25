@@ -69,17 +69,19 @@ impl<E> Handles<E> {
         self.live.remove(&handle)
     }
 
-    /// Hands the entity of `handle` to `end`, which either ends it, and its handle is gone, or
-    /// hands it back with why not, and it stays under its handle; none when no entity has
-    /// `handle`.
+    /// Hands the entity of `handle` to `end`, which either ends it, or says why not. An entity it
+    /// hands back stays under its handle; the handle of one that is over is gone, ended well or
+    /// not. None when no entity has `handle`.
     pub fn end_with<T, F>(
         &mut self,
         handle: u64,
-        end: impl FnOnce(E) -> Result<T, (E, F)>,
+        end: impl FnOnce(E) -> Result<T, (Option<E>, F)>,
     ) -> Option<Result<T, F>> {
         let entity = self.live.remove(&handle)?;
-        Some(end(entity).map_err(|(entity, why)| {
-            self.live.insert(handle, entity);
+        Some(end(entity).map_err(|(kept, why)| {
+            if let Some(entity) = kept {
+                self.live.insert(handle, entity);
+            }
             why
         }))
     }
@@ -175,12 +177,27 @@ mod tests {
         let mut h = Handles::new();
         let n = h.give("publisher").unwrap();
         assert_eq!(
-            h.end_with(n, |e| Err::<(), _>((e, "refused"))),
+            h.end_with(n, |e| Err::<(), _>((Some(e), "refused"))),
             Some(Err("refused"))
         );
         assert_eq!(h.get(n), Some(&"publisher"));
-        assert_eq!(h.end_with(n, |_| Ok::<_, (&str, ())>(7)), Some(Ok(7)));
+        assert_eq!(
+            h.end_with(n, |_| Ok::<_, (Option<&str>, ())>(7)),
+            Some(Ok(7))
+        );
         assert_eq!(h.get(n), None);
-        assert_eq!(h.end_with(n, |_| Ok::<_, (&str, ())>(7)), None);
+        assert_eq!(h.end_with(n, |_| Ok::<_, (Option<&str>, ())>(7)), None);
+    }
+
+    #[test]
+    fn an_entity_that_is_over_though_its_ending_failed_has_no_handle() {
+        let mut h = Handles::new();
+        let n = h.give("subscriber").unwrap();
+        assert_eq!(
+            h.end_with(n, |_| Err::<(), _>((None, "link down"))),
+            Some(Err("link down"))
+        );
+        assert_eq!(h.get(n), None);
+        assert_eq!(h.give("next"), Ok(2), "its handle is not given again");
     }
 }
