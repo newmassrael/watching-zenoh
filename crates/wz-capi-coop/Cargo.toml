@@ -1935,8 +1935,9 @@ open-plan = [
 # without a session that takes faces, their registry is the region's.
 runtime-plan = []
 # A session states what its open took of memory, part by part (`Session::memory_rows`,
-# `src/held_memory.rs`): the engine keeps the bytes of its block and the rows of the plan the block
-# was laid out by, read by a C ABI's report alone (`wz-capi-pico/session-memory`), so a build without one keeps neither.
+# `src/held_memory.rs`): the engine keeps the bytes of its block and what the plan the block was laid
+# out by is read again from, read by a C ABI's report alone (`wz-capi-pico/session-memory`), so a
+# build without one keeps neither.
 memory-rows = []
 # A session whose tables are placed at its open commits its block in two steps (`build.rs`,
 # `wz_rows_late`): the state, the arena and the rows of each of the application's tables the open's

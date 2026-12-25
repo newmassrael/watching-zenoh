@@ -1427,7 +1427,7 @@ run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
-# xtask, over the products of the two actions below it). The landing queue derives it on every
+# programs of the three actions below it, laid in its copy; it compiles nothing). The landing queue derives it on every
 # candidate that changes what it reads, so a commit carries the sources alone and two branches never
 # meet in a generated file; one that does carry `out/**` and meets another's is settled by deriving
 # it again. A branch that wants the new code before that, to build against it, runs
@@ -1438,39 +1438,42 @@ memory = { floor_mb = 4096, want_mb = 4096 }
 # it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
 # before a landing, that the generator takes the item's documents. bx runs it in a copy that holds
 # the inputs alone and refuses a read they miss (`bx --action regen-codegen --learn` names it), so
-# the list is what the run reads and no more: the SCXML sources and the pinned SCE, the xtask and the
-# crates it compiles (with the one file of the session core the switchboard generator compiles),
-# the node deployment's capacities, the switchboards' documents, the test management protocol's
-# codec documents, the toolchain pin and the scripts the run sources. Nothing it compiles
+# the list is what the run reads and no more: the SCXML sources and the pinned SCE, what each laid
+# program is named by (the sources it is compiled from, scripts/build-xtask.sh), the node
+# deployment's capacities, the switchboards' documents, the test management protocol's codec
+# documents, the toolchain pin and the scripts the run sources. Nothing a program is compiled from
 # `include!`s `out/**`, so the outputs are no input.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
 inputs = [
-    ".cargo/**",
     ".gitmodules",
     "Cargo.toml",
     "conformance/suite/tmp/**",
     "crates/wz-ap-demo-app/sources/**",
     "crates/wz-ap-demo-app/wz-switchboard.yaml",
-    "crates/wz-codegen-build/**",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-codegen-build/src/**",
     "crates/wz-session-core/src/keyexpr_canon/pass.rs",
-    "crates/wz-switchboard-codegen/**",
+    "crates/wz-switchboard-codegen/Cargo.toml",
+    "crates/wz-switchboard-codegen/src/**",
     "crates/wz-switchboard-example/sources/**",
     "crates/wz-switchboard-example/wz-switchboard.yaml",
-    "crates/wz-switchboard-schema/**",
-    "crates/wz-test-panics/**",
+    "crates/wz-switchboard-schema/Cargo.toml",
+    "crates/wz-switchboard-schema/src/**",
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
     "products/codec-gen",
     "products/sce-codegen",
+    "products/xtask",
     "rust-toolchain.toml",
-    "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
+    "scripts/build-xtask.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "scripts/regen-codegen.sh",
     "sources/**",
@@ -1481,7 +1484,7 @@ outputs = ["out/**"]
 cache = true
 memory = { floor_mb = 2048, want_mb = 2048 }
 
-# THE TWO GENERATORS regen-codegen runs, each a product made once in the fleet for its inputs and laid
+# THE THREE PROGRAMS regen-codegen runs, each a product made once in the fleet for its inputs and laid
 # at products/<name> of the copy ("The products" in scripts/lib/sce-codegen-oracle.sh). Built inside
 # that run, once per machine and one after the other, they were 5 to 10 minutes of a landing after a
 # move of the SCE pin, and the memory their compile peaks at (12.6 GB) was reserved by every
@@ -1493,8 +1496,12 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 # `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
 # libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
 # list of documents, is not among them. cargo opens the crate those crates' tests link too, which no
-# generator is built from, so it is declared here and in regen-codegen; it has no dependency, which keeps
-# the crates of tests, and what moves with them, out (derive_outputs_gate.py, `cargo_findings`).
+# program is built from, so it is declared by both; it has no dependency, which keeps the crates of
+# tests, and what moves with them, out (derive_outputs_gate.py, `cargo_findings`).
+#
+# `xtask` is what writes the tree, compiled without SCE's library. It was compiled inside
+# regen-codegen: in an account that held none of its crates compiled, 734 and 846 s of a landing on
+# 2026-12-26, where the generation itself is under a minute.
 [actions.sce-codegen]
 run = "bash scripts/build-sce.sh --product products/sce-codegen"
 inputs = [
@@ -1504,8 +1511,7 @@ inputs = [
     "scripts/build-sce.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
-    "scripts/lib/build-evidence.sh",
-    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
 ]
@@ -1516,7 +1522,7 @@ network = "pinned"
 memory = { floor_mb = 14336, want_mb = 14336 }
 
 [actions.codec-gen]
-run = "bash scripts/build-codec-gen.sh --product products/codec-gen"
+run = "bash scripts/build-xtask.sh codec-gen --product products/codec-gen"
 inputs = [
     ".cargo/**",
     ".gitmodules",
@@ -1528,12 +1534,10 @@ inputs = [
     "crates/wz-switchboard-schema/**",
     "crates/wz-test-panics/**",
     "rust-toolchain.toml",
-    "scripts/build-codec-gen.sh",
-    "scripts/build-sce.sh",
+    "scripts/build-xtask.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
-    "scripts/lib/build-evidence.sh",
-    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
     "xtask/Cargo.lock",
@@ -1548,6 +1552,35 @@ cache = true
 reproducible = false
 network = "pinned"
 memory = { floor_mb = 14336, want_mb = 14336 }
+
+[actions.xtask]
+run = "bash scripts/build-xtask.sh xtask --product products/xtask"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "Cargo.toml",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-codegen-build/src/**",
+    "crates/wz-session-core/src/keyexpr_canon/pass.rs",
+    "crates/wz-switchboard-codegen/**",
+    "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
+    "rust-toolchain.toml",
+    "scripts/build-xtask.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/sce-codegen-store.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+    "xtask/Cargo.lock",
+    "xtask/Cargo.toml",
+    "xtask/src/**",
+]
+products = ["products/xtask"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 2048, want_mb = 2048 }
 
 # THE FEATURE MODELS the state machines are gated by (sources/features/, scripts/lib/sce_feature_model.py):
 # each is a function of its crate's `[features]`, so a commit that adds a feature carries the manifest
@@ -1595,6 +1628,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "sources/features/wz-session-core.scxml",
     "sources/session/proposed/transport.scxml",
@@ -1637,6 +1671,7 @@ inputs = [
     "scripts/lib/formal_units.py",
     "scripts/lib/plan_store.py",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
     "scripts/lib/vendored-oracle.sh",
@@ -1688,6 +1723,7 @@ inputs = [
     "scripts/lib/capi_c_wz_door_header.py",
     "scripts/lib/capi_headers.py",
     "scripts/lib/capi_library_build.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/drop_in_header_gate.py",
     "scripts/lib/elf_facts.py",
     "scripts/lib/gate_reason_claims.py",
@@ -1893,7 +1929,7 @@ inputs = [
     "scripts/lib/size_register_gate.py",
     "scripts/lib/size_image.py",
     "scripts/lib/pinned_cc.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -1921,7 +1957,7 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/opcount_ratchet.py",
     "scripts/host-bench/opcount_agree.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -1940,7 +1976,7 @@ inputs = [
     "deploy/counts/**",
     "scripts/lib/held_counts.py",
     "scripts/lib/tree_counts.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -1960,7 +1996,7 @@ inputs = [
     "deploy/hosted-read/**",
     "scripts/lib/hosted_artifacts.py",
     "scripts/lib/row_table.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -1989,7 +2025,7 @@ inputs = [
     "scripts/lib/size_register_gate.py",
     "scripts/lib/size_image.py",
     "scripts/lib/pinned_cc.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -2055,6 +2091,7 @@ inputs = [
     "scripts/lib/capi_library_build.py",
     "scripts/lib/census_shard_plan.py",
     "scripts/lib/changed_gate_selftests.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/elf_facts.py",
     "scripts/lib/ensure_zenohd_at_pin.py",
     "scripts/lib/gate_reason_claims.py",
@@ -2320,13 +2357,14 @@ inputs = [
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
+    "scripts/lib/bx_patterns.py",
     "scripts/lib/cargo_locks.py",
-    "scripts/lib/derived_merge.py",
-    "scripts/lib/git_tree.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/lock_resolve.py",
+    "scripts/lib/own_scratch.py",
     "scripts/lib/pinning_layout.py",
     "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
 ]
 outputs = [
     "conformance/differential-coop/Cargo.lock",
@@ -2376,13 +2414,14 @@ inputs = [
     "vendor/sce/rust-toolchain.toml",
     "xtask/Cargo.toml",
     "xtask/Cargo.lock",
+    "scripts/lib/bx_patterns.py",
     "scripts/lib/cargo_locks.py",
-    "scripts/lib/derived_merge.py",
-    "scripts/lib/git_tree.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/lock_resolve.py",
+    "scripts/lib/own_scratch.py",
     "scripts/lib/pinning_layout.py",
     "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
 ]
 outputs = ["xtask/Cargo.lock"]
 cache = true
@@ -2573,10 +2612,10 @@ priority = "measurement"
 # - wz-kit-lane: scripts/kit-lane.sh's default KIT_LANE_HOME, built under KIT_LANE_LOCK.
 # - .cache/watching-zenoh/oracles/sce-codegen: the sce-codegen builds of scripts/build-sce.sh, an
 #   entry per SCE source state, recipe and toolchain, each written by renames under a lock of its
-#   own ("The store" in scripts/lib/sce-codegen-oracle.sh). Unshared, every slot built the pin
+#   own ("The store" in scripts/lib/sce-codegen-store.sh). Unshared, every slot built the pin
 #   again, one core for most of an hour. This is the store's default place; a run that sets
 #   WZ_ORACLE_STORE or XDG_CACHE_HOME keeps it where those name.
-# - .cache/watching-zenoh/oracles/codec-gen: the codec generator of scripts/build-codec-gen.sh, kept
+# - .cache/watching-zenoh/oracles/{codec-gen,xtask}: the programs of scripts/build-xtask.sh, kept
 #   beside sce-codegen by the same rules. Unshared, every slot compiled SCE's library again in the
 #   landing's regeneration.
 # - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
@@ -2599,7 +2638,8 @@ priority = "measurement"
 #   renamed in whole, and keeping one prunes the store (32 entries of 32 MB, seven days). Unshared,
 #   a slot without it compiled the gates again inside the landing's filing of a round.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
-          ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
+          ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/oracles/xtask",
+          ".cache/watching-zenoh/rocksdb-engine",
           ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/oracles/zenohd",
           ".cache/watching-zenoh/plan-store", ".cache/wz-verify-store"]
 

@@ -1,7 +1,8 @@
 title = "the report of a session's memory reads its limits where they lie"
 design = "docs/size/steps/one-session-config.md"
 section = "5"
-status = "not-started"
+status = "branch"
+branch = "report-plan-1226"
 families = ["open-close"]
 cases = ["*"]
 owner = "alloc-open-1223"
@@ -9,3 +10,4 @@ owner = "alloc-open-1223"
 estimate = [0, 0]
 deletes = ["HeldMemory"]
 after = ["cfg-L1"]
+change = "Ibffad68a3254c44a9091bf845fdf3a113cf34139"

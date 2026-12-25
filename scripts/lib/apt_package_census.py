@@ -192,7 +192,7 @@ for _codec_package in ("libsnappy-dev", "liblz4-dev", "libzstd-dev", "zlib1g-dev
           # Layer C1ef checks wz-runtime-tokio's `rocksdb` feature, so its job restores the engine.
           "each-feature",
           "capi-c-arms", "e2e-demo", "e2e-demo-pico",
-          "e2e-router-scale",
+          "e2e-router-scale", "upper-testers",
           # Layer C1bf clippies every member at its largest feature sets, which turns
           # on wz-runtime-tokio's `rocksdb`, so its job restores the engine.
           "allfeat-clippy"])
@@ -362,6 +362,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -444,6 +445,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -520,6 +522,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -623,7 +626,7 @@ _add(
      "feature-gates-peel-2",
      "transport-modes", "isolated-crates", "analyzer-docs", "capi-c-arms",
      "e2e-demo",
-     "e2e-demo-pico", "e2e-router-scale", "dissect", "defaults-off", "gate-provenance"],
+     "e2e-demo-pico", "e2e-router-scale", "upper-testers", "dissect", "defaults-off", "gate-provenance"],
 )
 _add(
     "cmake",
@@ -759,6 +762,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
