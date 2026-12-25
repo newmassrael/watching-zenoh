@@ -154,13 +154,6 @@ unset legs_listed leg_name leg_row
 # census treats the name as claimed. Both readings come from this one table, so
 # "what we do not run" and "what we do not count" cannot drift apart.
 SKIPS=(
-    # A pinned OpenMetrics body. `transport-stats` adds four counters (tx_bytes,
-    # rx_bytes, wz_tx_batches, wz_rx_batches) that the pinned text does not
-    # carry, so the equality fails on a body that is CORRECT for the wider build.
-    # Not a defect and not a network risk -- the pin simply describes a narrower
-    # build than this leg makes.
-    "wz-runtime-tokio|session::tests::declare_adminspace_metrics_get_returns_openmetrics_text|\
-the pinned OpenMetrics text describes a build without transport-stats' four counters"
     # A session over the kernel's loopback vsock transport (`vsock_loopback`), which the machines of
     # the legs do not load: `bx --require module:vsock_loopback --command vsock-loopback` runs it.
     "wz-capi-c|files::links::a_client_reaches_a_peer_over_vsock|\

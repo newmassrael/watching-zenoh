@@ -8407,9 +8407,8 @@
 # `event-ring` joins for the snapshot service's test of the event log it is handed
 # (`resource_snapshot_host::tests`), which asks for that feature beside `resource-snapshot`;
 # the census of the hosted run of 549d294fa named it unclaimed.
-# `declarations-synced-event` and `remote-declaration-watch` join for the declaration
-# listener's synced event and the peer it names (`session::tests`, three tests); the census
-# of the hosted run of d7dc86a826 named all three unclaimed.
+# `declarations-synced-event` and `remote-declaration-watch` join for the declaration listener's
+# synced event and the peer it names.
 # Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the session's
 # tests of a retraction the declaring ABI hands a key judge `declared` here. `end-transport` of
@@ -8673,61 +8672,6 @@
 "wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf routing-router-hat" = ""
 "wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf tracing-instrument" = ""
 "wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf tracing-spans" = ""
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa" = "wz-runtime-tokio|hook|session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived|"
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa codec-declare" = ""
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa declarations-synced-event" = ""
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa declare-interest" = ""
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa declare-queryable" = ""
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa declare-subscriber" = ""
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa liveliness-token" = ""
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa remote-declaration-watch" = ""
-"wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa session-reconnect" = ""
-
-# The session's `held-replies-at-deadline` in a build whose domain allows `discard`
-# (`WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD=on`): the default build holds `deliver`
-# alone, so only this leg selects `discard` and judges a get whose deadline lets what it held go.
-# Scope `lane`: the environment builds the session core and every crate over it again; its
-# seconds are not measured on a build host yet.
-"wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb" = "wz-runtime-tokio|lane|session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says|"
-"wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb @env:WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD=on" = ""
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa" = "wz-runtime-tokio|hook|session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told|"
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa codec-declare" = ""
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa declarations-synced-event" = ""
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa declare-interest" = ""
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa declare-queryable" = ""
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa declare-subscriber" = ""
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa liveliness-token" = ""
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa remote-declaration-watch" = ""
-"wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa session-reconnect" = ""
-
-# The session's wait for stable declarations over a time base the program supplies
-# (`program-time`), by its path.
-"wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc" = "wz-runtime-tokio|hook|session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes|"
-"wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc program-time" = ""
-
-# The `declarations-synced-event` tests of the tokio session (`session/tests.rs`). The hosted and
-# the pc2 census both refused the tree with "wz-runtime-tokio has 1898 test(s) only a feature build
-# reaches; legs run 1893 and SKIPS excuses 2, leaving 3 claimed by NOTHING": each test is under a
-# `cfg(all(..))` that no row spelled, so no leg compiled them. The feature list is that
-# `cfg(all(..))` whole (the longest of the three, `liveliness-token` and `declare-queryable`
-# included, plus `remote-declaration-watch` for the third); a shorter list would compile fewer of
-# them and report the rest as a population of zero. The filters are the three full names because
-# the module has no narrower path: `session::tests::` would run every unit test of the session.
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa" = "wz-runtime-tokio|hook|session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final|"
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa codec-declare" = ""
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa declarations-synced-event" = ""
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa declare-interest" = ""
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa declare-queryable" = ""
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa declare-subscriber" = ""
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa liveliness-token" = ""
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa remote-declaration-watch" = ""
-"wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa session-reconnect" = ""
-
-# The routing spans of a half that several faces share (`tracing-spans`), opened once.
-"wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e" = "wz-runtime-tokio|hook|session::tests::the_faces_over_one_half_open_its_routing_spans_once|"
-"wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e declare-subscriber" = ""
-"wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e tracing-spans" = ""
-"wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e transport-multicast" = ""
 
 # R2721 — the AP binding for the same grammar's `open` verb. A SECOND row
 # rather than a widening of the one above, because the two do not share a

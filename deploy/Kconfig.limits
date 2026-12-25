@@ -1451,7 +1451,7 @@ config WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS
 	help
 	  How long, in milliseconds, a node waits for the peer's answer to an interest it
 	  sent before it counts the interest as unanswered and goes on. It bounds the
-	  wait of declarations_synced and wait_declarations_stable: a peer that never
+	  wait of declarations_synced: a peer that never
 	  answers an interest does not hold a node unsynced for ever. Under the lose-link
 	  value of declaration-sync-timeout it is also how long a peer's first sync may
 	  go with no declaration before its link is taken as lost. It is read whether or
@@ -1465,8 +1465,7 @@ config WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS
 	help
 	  How long, in milliseconds, a paced declaration replay waits between two of its
 	  turns, when the declaration-sync-pacing policy is on. The session keeps being
-	  served during the wait. Waiting for the declarations to be stable steps by it
-	  whether or not that policy is on. Must be at least 1. The default is that 1: no
+	  served during the wait. Must be at least 1. The default is that 1: no
 	  upstream paces its declarations, so the step is the shortest wait a clock that
 	  counts in milliseconds makes, the step the engines' own looks take.
 
