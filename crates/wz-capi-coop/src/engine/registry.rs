@@ -1564,8 +1564,8 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
 }
 
 /// The sink of the application layer's own matching watches, which this engine registers none
-/// in: its matching listeners are rows of the session's tables, read after the lock's turns
-/// (`SessionTables::next_matching_change`), so no value of it is ever made and its watch lists
+/// in: its matching listeners are rows of the session's tables, read as a hold judges their
+/// filters (`SessionTables::matching_moved`), so no value of it is ever made and its watch lists
 /// stay empty.
 pub(super) enum NoWatch {}
 

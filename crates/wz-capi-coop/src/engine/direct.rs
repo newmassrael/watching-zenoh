@@ -1391,13 +1391,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         held
     }
 
-    /// Let go of the hold the step is made under, and whether there was one: at the step's end,
+    /// Let go of the hold the step is made under, where there is one: as its take of units ends,
     /// for a wait in a group's receive, and for an arm that takes a send place before the
     /// session's lock, as every send on the place takes them, the step taking it again after it
-    /// (`Self::take_again`).
+    /// (`Self::take_again`). The matching statuses the hold moved are told here, with the session
+    /// free, before anything read after them is handed.
     #[cfg(feature = "threads")]
     fn let_go(&mut self) {
-        drop(self.take_held());
+        if let Some(held) = self.take_held() {
+            self.engine.tell_matching(held.let_go_telling());
+        }
     }
 
     /// The hold the step is made under, no longer one kept between two declarations
@@ -1460,8 +1463,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return;
         }
         self.tells_run(false);
-        drop(held);
+        let owed = held.let_go_telling();
         self.engine.end_gets(ended);
+        self.engine.tell_matching(owed);
     }
 
     /// See the build with threads: one without has no lock to keep.
@@ -10723,7 +10727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let core = &mut held.0;
             // The entries a wait keeps are the seat's, so its next pass is told to put them anew.
-            if core.engine.ledger.links_moved(core.seen().moves) {
+            if core.engine.ledger.links_moved(core.links_moves()) {
                 self.waits_moved.store(true, Ordering::Release);
             }
             self.serve_session(core, now_us)
@@ -12557,7 +12561,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Read before the service settles the count. A peer's declaration moves no link, so a
             // message that declares has the next wait put nothing anew; a connection taken below
             // may, and a port let go of with it.
-            if core.engine.ledger.links_moved(core.seen().moves) {
+            if core.engine.ledger.links_moved(core.links_moves()) {
                 own.links_moved();
             }
             #[cfg(feature = "scout-answer")]
@@ -12750,9 +12754,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's bookkeeping under its lock `core` at `now_us`, where the ledger says it is
     /// owed (its due came, a count it follows moved, or it was owed whatever the time): the gets
-    /// past their deadline ended, what the peers declared read against the matching listeners,
-    /// each face that stands by for a node another face holds looked at again, the ledger settled.
-    /// What the session owes once its lock is let go of (`SessionServed`).
+    /// past their deadline ended, each face that stands by for a node another face holds looked at
+    /// again, the ledger settled; and the matching listeners a hold left owed a telling, its thread
+    /// making none. What the session owes once its lock is let go of (`SessionServed`).
     #[cfg(any(feature = "listen", feature = "group"))]
     fn serve_session(&self, core: &mut EngineState<L, C, Abi>, now_us: u64) -> SessionServed {
         #[cfg(wz_joins_apart)]
@@ -12762,7 +12766,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the ledger is settled, which reads when it is next due.
         #[cfg(all(feature = "advanced", feature = "query"))]
         let get_room = core.engine.get_room.take(now_us);
-        let matching = self.serve_ledger(core, now_us);
+        self.serve_ledger(core, now_us);
         SessionServed {
             calls: SeatCalls {
                 #[cfg(feature = "liveliness")]
@@ -12771,7 +12775,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 gets_ended: self.ended_gets(core),
                 #[cfg(wz_owners)]
                 gets_ended: tables_mut(&mut core.app).leave_ended_gets(),
-                matching,
+                matching: core.matching.take_owed(),
                 #[cfg(all(feature = "advanced", feature = "query"))]
                 get_room,
                 jobs_due_ms: core.jobs_due_at(now_us),
@@ -12794,15 +12798,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The ledger's arm of the session's bookkeeping under its lock `core` at `now_us`, where the
     /// ledger says it is owed (its due came, a count it follows moved, or it was owed whatever the
-    /// time): the gets past their deadline ended, what the peers declared read against the matching
-    /// listeners, each face that stands by for a node another face holds looked at again, the
-    /// ledger settled. Whether a matching listener's verdict moved. One body for the session's own
-    /// entry (`Self::serve_session`) and the pass's where the dial role's face is the only face
+    /// time): the gets past their deadline ended, each face that stands by for a node another face
+    /// holds looked at again, the ledger settled. One body for the session's own entry (`Self::serve_session`) and the pass's where the dial role's face is the only face
     /// (`Self::pass_books`); each build calls it from one of them.
     #[inline(always)]
-    fn serve_ledger(&self, core: &mut EngineState<L, C, Abi>, now_us: u64) -> bool {
-        let mut matching = false;
-        if core.engine.ledger.owes(now_us, core.seen()) {
+    fn serve_ledger(&self, core: &mut EngineState<L, C, Abi>, now_us: u64) {
+        if core.engine.ledger.owes(now_us, core.links_moves()) {
             #[cfg(test)]
             core.engine.services.set(core.engine.services.get() + 1);
             #[cfg(all(test, any(feature = "listen", feature = "group")))]
@@ -12810,24 +12811,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A get the sweep timed out is handed out once the lock is let go of.
             #[cfg(feature = "query")]
             core.time_out_gets(now_us);
-            // What the peers declared moved only where a face's tables were written since the
-            // listeners were last read.
-            let written = core.matching.written();
-            if core.matching.moved(written) {
-                matching = self.read_matching_in_turn(core);
-            }
             #[cfg(feature = "listen")]
             self.wake_standing_by(core, now_us);
             core.settle_ledger();
         }
-        matching
-    }
-
-    /// [`Self::read_matching`] for a turn. Never inlined: most turns read no verdict, and the walk
-    /// inlined there costs each of them its frame and the registers it takes.
-    #[inline(never)]
-    fn read_matching_in_turn(&self, core: &EngineState<L, C, Abi>) -> bool {
-        self.read_matching(core)
     }
 
     /// The pass's own entry where the dial role's face is the only face (`Self::pump`,
@@ -12847,7 +12834,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the ledger is settled, which reads when it is next due.
         #[cfg(all(feature = "advanced", feature = "query"))]
         let get_room = core.engine.get_room.take(now_us);
-        let matching = self.serve_ledger(core, now_us);
+        self.serve_ledger(core, now_us);
+        let matching = core.matching.take_owed();
         let gets_ended = self.ended_gets(core);
         let jobs_due_ms = core.jobs_due_at(now_us);
         drop(held);
@@ -14116,7 +14104,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(held) = self.live() else {
                 return true;
             };
-            held.0.engine.ledger.owes(now_us, held.0.seen()) || held.0.jobs_due_at(now_us).is_some()
+            held.0.engine.ledger.owes(now_us, held.0.links_moves())
+                || held.0.matching.owed()
+                || held.0.jobs_due_at(now_us).is_some()
         }
     }
 

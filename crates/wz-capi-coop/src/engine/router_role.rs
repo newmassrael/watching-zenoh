@@ -1518,7 +1518,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         held.0.matching.wrote();
-        let changed = self.read_matching(&held.0);
+        let changed = self.matching_moved(&held.0);
         drop(held);
         self.tell_matching(changed);
     }

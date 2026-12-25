@@ -49,9 +49,8 @@ fn a_let_go_after_a_hold_that_moved_nothing_writes_nothing() {
     assert_eq!(engine.let_goes_written(BetweenLetGoes::Nothing), 0);
 }
 
-/// A write of the faces' peer tables moves what the verdicts and the due are read off, so the
-/// let-go after it writes both. Turned red by the verdicts' and the
-/// due's inputs leaving out the count of those writes.
+/// A write of the faces' peer tables moves what the verdicts are read off, so the let-go after it
+/// writes them. Turned red by the verdicts' inputs leaving out the count of those writes.
 #[test]
 fn a_let_go_after_the_faces_were_written_writes_again() {
     let sim = Sim::new(SEED);
@@ -72,8 +71,10 @@ fn a_let_go_asked_to_publish_writes_again() {
 
 /// An entity declared before the session's links come up moves what the verdicts are read off and
 /// nothing the session's own due is: the let-go of its declaration writes the verdicts once and
-/// reads no due. The CONTROL is a write of the faces' tables, which moves both. Turned red by a
-/// let-go that writes the due where the verdicts alone moved (`CoreGuard::letting_go`).
+/// reads no due, and so does that of a write of the faces' tables. The CONTROL is a matching
+/// listener left owed its telling, which is the session's due and no part of the verdicts. Turned
+/// red by a let-go that writes the due where the verdicts alone moved (`CoreGuard::letting_go`), or
+/// by a due that leaves out what a listener is owed (`Timing::due_unmoved`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
@@ -99,7 +100,15 @@ fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
     let after = written();
     assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
     assert_eq!(engine.let_goes_written(BetweenLetGoes::FacesWritten), 1);
-    assert_eq!(written().1 - after.1, 1, "CONTROL: a write that moves both");
+    let faces = written();
+    assert_eq!((faces.0 - after.0, faces.1 - after.1), (1, 0));
+    assert_eq!(engine.let_goes_written(BetweenLetGoes::ListenerOwed), 1);
+    let owed = written();
+    assert_eq!(
+        (owed.0 - faces.0, owed.1 - faces.1),
+        (0, 1),
+        "CONTROL: a move of the due alone"
+    );
 }
 
 /// A peer's declaration on a key no write filter of the session meets moves nothing the filters'
