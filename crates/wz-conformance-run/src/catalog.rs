@@ -566,7 +566,10 @@ pub(crate) mod tests {
                 "TP-INIT-3",
                 "TP-OPEN-1",
                 "TP-EXT-1",
-                "TP-EXT-2"
+                "TP-EXT-2",
+                "TP-SN-1",
+                "TP-FRAG-1",
+                "TP-KE-1",
             ]
         );
         for case in &listed {

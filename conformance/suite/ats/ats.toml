@@ -15,5 +15,8 @@
 format = "wz-conformance-ats"
 format_version = 2
 parts = []
-purposes = ["TP-INIT-1", "TP-INIT-2", "TP-INIT-3", "TP-OPEN-1", "TP-EXT-1", "TP-EXT-2"]
+purposes = [
+    "TP-INIT-1", "TP-INIT-2", "TP-INIT-3", "TP-OPEN-1", "TP-EXT-1", "TP-EXT-2", "TP-SN-1", "TP-FRAG-1",
+    "TP-KE-1",
+]
 guard = "60s"
