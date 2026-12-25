@@ -132,6 +132,13 @@ pub enum KeyIdsRefused {
         /// The entry's place in the order given.
         at: usize,
     },
+    /// The entry at `at` names a key longer than a message can state: `u16::MAX` bytes.
+    KeyTooLong {
+        /// The entry's place in the order given.
+        at: usize,
+        /// How many bytes the key is.
+        bytes: usize,
+    },
     /// Two entries name the same id.
     DuplicateId {
         /// The id named twice.
@@ -179,6 +186,12 @@ impl fmt::Display for KeyIdsRefused {
                 f,
                 "entry {at} of the key-id dictionary names id 0, which no key may have"
             ),
+            Self::KeyTooLong { at, bytes } => write!(
+                f,
+                "entry {at} of the key-id dictionary names a key of {bytes} bytes, more than the \
+                 {} a message can state",
+                u16::MAX
+            ),
             Self::DuplicateId { id } => {
                 write!(f, "the key-id dictionary names id {id} twice")
             }
@@ -223,6 +236,10 @@ pub(crate) enum Fault<'a> {
     ZeroId {
         at: usize,
     },
+    KeyTooLong {
+        at: usize,
+        bytes: usize,
+    },
     NotAKeyExpr {
         at: usize,
         key: &'a str,
@@ -242,6 +259,7 @@ impl<'a> Fault<'a> {
     fn refused(self) -> KeyIdsRefused {
         match self {
             Self::ZeroId { at } => KeyIdsRefused::ZeroId { at },
+            Self::KeyTooLong { at, bytes } => KeyIdsRefused::KeyTooLong { at, bytes },
             Self::NotAKeyExpr { at, refusal, .. } => KeyIdsRefused::NotAKeyExpr { at, refusal },
             Self::DuplicateId { id } => KeyIdsRefused::DuplicateId { id },
             Self::DuplicateKey { key } => KeyIdsRefused::DuplicateKey {
@@ -254,6 +272,7 @@ impl<'a> Fault<'a> {
     fn reason(self) -> KeyIdsReason<'a> {
         match self {
             Self::ZeroId { at } => KeyIdsReason::ZeroId { at },
+            Self::KeyTooLong { at, bytes } => KeyIdsReason::KeyTooLong { at, bytes },
             Self::NotAKeyExpr { at, key, refusal } => {
                 KeyIdsReason::NotAKeyExpr { at, key, refusal }
             }
@@ -264,8 +283,8 @@ impl<'a> Fault<'a> {
 }
 
 /// Each fault of the entries of a dictionary, those read whole, each with its place among them,
-/// its id and its key: each entry's own faults in their order (id 0, then a key that is not a
-/// canonical key expression), then each id and each key named more than once, ascending, once
+/// its id and its key: each entry's own faults in their order (id 0, a key longer than a message can
+/// state, then one that is not a canonical key expression), then each id and each key named more than once, ascending, once
 /// each. An id 0 named twice is refused as id 0 and not again as a duplicate.
 #[cfg(feature = "shared-key-ids")]
 pub(crate) fn dictionary_faults<'a>(
@@ -275,6 +294,12 @@ pub(crate) fn dictionary_faults<'a>(
     for &(at, id, key) in entries {
         if id == 0 {
             report(Fault::ZeroId { at });
+        }
+        if u16::try_from(key.len()).is_err() {
+            report(Fault::KeyTooLong {
+                at,
+                bytes: key.len(),
+            });
         }
         if let Err(refusal) = validate_keyexpr(key) {
             report(Fault::NotAKeyExpr { at, key, refusal });
@@ -349,8 +374,8 @@ fn placed<T: Ord>(list: &mut Vec<T>, value: T) -> bool {
 struct Entry {
     /// Where the key begins, in bytes of the text.
     at: u32,
-    /// How many bytes the key is.
-    len: u32,
+    /// How many bytes the key is: a message states a key's length in no more.
+    len: u16,
     id: ExprId,
     /// How many bytes past its key the entry ends in the text, where the text holds a document's
     /// list; 0 where it is the keys alone.
@@ -369,7 +394,7 @@ impl Entry {
     }
 
     fn key_end(&self) -> usize {
-        (self.at as usize).saturating_add(self.len as usize)
+        (self.at as usize).saturating_add(usize::from(self.len))
     }
 
     /// Where the entry ends in a document's list.
@@ -407,7 +432,7 @@ fn widest(entries: &[Entry]) -> usize {
     entries
         .iter()
         .fold(entries.len().saturating_mul(BESIDE_A_KEY), |sum, entry| {
-            sum.saturating_add(entry.len as usize)
+            sum.saturating_add(usize::from(entry.len))
         })
 }
 
@@ -538,7 +563,7 @@ impl<'a> Placing<'a> {
             if let Some(entry) = key.plain().and_then(|key| {
                 Some(Entry {
                     at: u32::try_from(at).ok()?,
-                    len: u32::try_from(key.len()).ok()?,
+                    len: u16::try_from(key.len()).ok()?,
                     id,
                     tail: u16::try_from(end.checked_sub(at)?.checked_sub(key.len())?).ok()?,
                     by_key: 0,
@@ -562,7 +587,7 @@ impl<'a> Placing<'a> {
         let len = ids.text().len().checked_sub(at)?;
         self.place(Entry {
             at: u32::try_from(at).ok()?,
-            len: u32::try_from(len).ok()?,
+            len: u16::try_from(len).ok()?,
             id,
             tail: 0,
             by_key: 0,
@@ -633,7 +658,8 @@ impl<'a> Placing<'a> {
 #[cfg(feature = "shared-key-ids")]
 impl KeyIds {
     /// The dictionary of `entries`, each an id and the key it names. Refused when an id is 0 or
-    /// named twice, when a key is named twice, and when a key is not a canonical key expression;
+    /// named twice, when a key is named twice, and when a key is not a canonical key expression or is
+    /// longer than a message can state;
     /// the order the entries are given in does not matter. How many entries a session may be
     /// handed is its limits', judged when the dictionary is handed over ([`Self::within`]).
     pub fn new<'a>(
@@ -2096,6 +2122,23 @@ mod tests {
             KeyIds::new([(5, "lab/**/*")]),
             Err(KeyIdsRefused::NotAKeyExpr { at: 0, .. }),
         ));
+    }
+
+    /// A key as long as a message can state is taken, and one a byte longer is refused by its length,
+    /// alone and beside a whole one. Turned red by a length kept short of the key's.
+    #[test]
+    fn a_key_longer_than_a_message_can_state_is_refused_by_its_length() {
+        let longest = "a".repeat(usize::from(u16::MAX));
+        let ids = KeyIds::new([(9, longest.as_str()), (3, "lab/b")]).expect("as long as it may be");
+        assert_eq!(ids.key_of(9), Some(longest.as_str()));
+        let longer = longest + "a";
+        assert_eq!(
+            KeyIds::new([(3, "lab/b"), (9, longer.as_str())]),
+            Err(KeyIdsRefused::KeyTooLong {
+                at: 1,
+                bytes: longer.len()
+            })
+        );
     }
 
     /// The three kinds of source the builds hand `new` (an array, the C door's vector of pairs, and

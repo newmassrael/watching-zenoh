@@ -1303,6 +1303,13 @@ pub enum KeyIdsReason<'a> {
         /// The entry's place in the dictionary.
         at: usize,
     },
+    /// A dictionary entry names a key longer than a message can state: `u16::MAX` bytes.
+    KeyTooLong {
+        /// The entry's place in the dictionary.
+        at: usize,
+        /// How many bytes the key is.
+        bytes: usize,
+    },
     /// Two dictionary entries name the same id.
     DuplicateId {
         /// The id.
@@ -1411,6 +1418,12 @@ impl fmt::Display for KeyIdsReason<'_> {
             Self::ZeroId { at } => write!(
                 f,
                 "states id 0 in entry {at} of `{DICTIONARY}`, and no key may have it"
+            ),
+            Self::KeyTooLong { at, bytes } => write!(
+                f,
+                "states a key of {bytes} bytes in entry {at} of `{DICTIONARY}`, more than the {} a \
+                 message can state",
+                u16::MAX
             ),
             Self::DuplicateId { id } => {
                 write!(f, "states the id {id} more than once in `{DICTIONARY}`")
