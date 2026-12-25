@@ -7273,6 +7273,113 @@
       "carry_forward_bullets": [
         "None of this change."
       ]
+    },
+    "Round 7622": {
+      "decision_summary": "A node that gossip or a scout names is given a link for each pair of priorities and reliability its locators state, up to the count its peer takes.\n\nZenoh's connect goes through every locator a found node names and opens one more link where no link the session holds to the node has that locator's priorities and reliability. The cooperative engine dialled the first locator that answered and stopped, so a peer listening on a port for each band was reached on one band, though the same ports written as endpoints were joined.\n\nThe walk of a found node's locators now goes on past the one that reached it, by the join the endpoints already use, and the end that takes the links is the one that counts them, as upstream's does. A pair refused by that count is not dialled again while the node is held. A listening port is told to other nodes with what its endpoint states, which neither engine did; without it no found node could state a band.",
+      "changes_bullets": [
+        "PortLocator writes a port's end with its endpoint's metadata for the gossip, the Hello, the admin space and a router's link-state",
+        "SessionLinkActions::holds_link_as answers whether a link of a locator's priorities and reliability is held",
+        "gossip and scouting go on to the locators after the one that reached the node, and pass over one a held link repeats",
+        "the gossip rows name the rest of a held node's locators once a dial of it ended",
+        "a put of a write filter dropped in the one-lock form is held to the session's rule by a test of its own"
+      ],
+      "verification_bullets": [
+        "red first on 8577fa218d2: the three tests of a told node's links failed; the scouted test and the one-lock test had no red run of their own cause",
+        "on fc7f40c1326: 33 tests of the gossip, scouting, told ports and told-of links pass, 42 of the scout leg, none failed",
+        "before main was merged again: 27 of the join leg, 8 of the one-lock form, 33 of the router core's gossip, one each in the session core and the runtime",
+        "images nostd, api and pdef: +0 flash and +0 RAM each on fc7f40c1326; the DLL image was not measured",
+        "on fc7f40c1326: 18 static and ported gates exit 0, the door's preflight exit 0",
+        "clippy, warnings denied, with all features on fc7f40c1326: wz-capi-coop, wz-session-core and wz-router-core exit 0; wz-runtime-coop exit 101 on N_MID_REQUEST in the session core's drive.rs, which this item does not touch and which passed before that merge",
+        "not run: Windows, whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a joined link's sends hold their own row's place while the conduits they write by are the face's, so two threads can write them at once; the close was seen to (the lockset check of a debug build), the KeepAlive and the batch window were read to; it needs a link count over 1 with a read task; the next item takes the face's place for all three",
+        "the test of a scouted peer's links is read on the test's own thread for that reason"
+      ]
+    },
+    "Round 7623": {
+      "decision_summary": "The conformance suite says which test case asks each sentence of its requirements, and why none\ndoes where none does. The table is made from the suite's files and counts nothing by hand.",
+      "changes_bullets": [
+        "conformance/suite/unasked.toml holds what no test case asks: a requirement whole, or words of one within one sentence, each with whether it is unwritten, waits for something or cannot be observed, and why.",
+        "wz_conformance_suite::coverage joins that file to the purposes and the test cases, and refuses a requirement with neither a test case nor a reason, a reason for what a test case took up whole, and words the requirement does not have.",
+        "The example requirement_coverage prints the table of every sentence. Of 164 sentences 81 are asked, 43 in part and 40 not.",
+        "Purposes name the requirements their test cases judged and did not name."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: every unit test passed, 5 of them of the table.",
+        "cargo test -p wz-conformance-run tests: every unit test passed.",
+        "clippy with -D warnings of wz-conformance-suite: clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A test case that names a requirement and leaves words of it out with no row is not seen: the file is a judgement of what each case asks, held to the purposes and not made from the cases."
+      ]
+    },
+    "Round 7624": {
+      "decision_summary": "The values door read every message it held again at each call once a list had reached its ceiling, and lost the keys that the trimmed rows had declared. The cause was a policy each caller of the kept folds chose: begin again, or go on, when a ceiling takes the front of a list. The choice is gone: a kept fold is the history of what it has taken, for every door. What a ceiling takes before a reader has it is said by the document and not left out in silence. Deleted: TrimPolicy, Resumable advance_across_trims and advance_with, CensusMemory over_history, NodeMemory nodes_across_trims, and the selection document's own is_held and first_held.",
+      "changes_bullets": [
+        "crates/wz-capture/src/ordered_fold.rs: one advance; let_go tells a fold of messages taken before it read them. node.rs: a trimmed scouting list is gone on with, where the node census had read it again at each trim. field_values.rs, document revision 9: window.rows_trimmed counts the numbers of the window whose rows are no longer held, and front_trimmed, in segment and in transfer_message, says that a missing front may have gone with rows or payloads no walk read. A walk begun for another selector is given the key ids the one before it knew (agg.rs keeps each id's bindings by the packet that made them). The verdict kept per row, which that door never reads, is let go of. crates/wz-capi-dissect: the header text, the handle's count of held rows in a window, the C consumer's revision."
+      ],
+      "verification_bullets": [
+        "Red first: four tests of the door at its ceiling failed on the code before. Then, on the branch merged with main, wz-capture (dissect,fixtures) 780 tests of the touched areas and wz-capture's value_limit_allocations passed, and wz-capi-dissect 52 lib tests, the handle memory gate's 4 and value_copies' 2. Work is counted and not timed: over 40 steps on a list of six rows each message is folded once, walks begun stay at 1 for the values and for their nodes, and the memory is the same number of bytes from step 11 on. Clippy of both crates and of wz-replay is clean. Not run: the C consumer, the time of a call at the ceiling."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Another selector, a lower cursor, a row term whose rows moved, or a zid term when a handshake names a new node still begins a walk over what is held; the values door has one memory, so two selectors asked in turn begin again each time. The selection and census doors, asked by a new selector at the ceiling, do not know the key ids that only a trimmed row declared. The session table is built again at each call, at a cost that follows flows and not rows."
+      ]
+    },
+    "Round 7625": {
+      "decision_summary": "The transport models are written by the generator the fleet keeps\n\nformal-transport-models read one document and wrote six files, and took 992 seconds in one landing: it\nbuilt the generator of the pinned SCE itself, on each machine that did not hold it. regen-codegen\ntakes that generator as a product another action makes once for the fleet, and so do\nformal-transport-models and formal-units now. sce_codegen_take is the one way a run that writes files\nfrom the documents has its generator: the one bx laid, and by hand the machine's own or a build. In an\naction it never builds, so a missing declaration is a refusal in seconds and not a build.",
+      "changes_bullets": [
+        "scripts/lib/sce-codegen-oracle.sh: sce_codegen_take",
+        "scripts/regen-codegen.sh, scripts/formal/regen-transport-models.sh, scripts/formal/formal-units.sh: call it",
+        "bx.toml: both formal actions name products/sce-codegen, declare 2048 MB, and formal-units no longer asks for the network",
+        "scripts/lib/apt_package_census.py: a script that calls it is one that may build the generator",
+        "scripts/lib/derive_rehearsal.py: why the two actions are not rehearsed, as it is now",
+        "crates/wz-codegen-build/tests/system/files/products.rs: the two scripts over a laid generator, none, and one of another pin"
+      ],
+      "verification_bullets": [
+        "wz-codegen-build, products: 5 of 5; with the refusal in an action taken out, 2 of the 5 are red",
+        "clippy of wz-codegen-build ends in 0; apt_package_census.py and derive_rehearsal.py --selftest, and apt_package_census.py --check, end in 0",
+        "the static gates and land_preflight.py --tip end in 0",
+        "not run: either action under bx with the real generator"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "2048 MB is what regen-codegen is given for the same program over every document; neither run was measured by itself",
+        "vendor/sce stays an input of both: the schemas are read there, and the build is named by its commit"
+      ]
+    },
+    "Round 7626": {
+      "decision_summary": "A row a peer declared was found by its id from a circle held at its newest row, a form that landed on counted instructions and was then measured to cost more: a gathered sample 724 to 856 more, and a declaration read by the other session up to 59. The circle is gone. A table's head names its first row, whose note says how many rows after it are found by counting, and an id among them is found with that one row read. The lookup answers in a register and keeps no frame for the walk it may call; taking a row out asks a second lookup that answers its place.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/row_pool.rs: a head names its first row; one walk past the run serves the two lookups and the bind; the circle and the order bit are deleted",
+        "crates/wz-session-core/src/slot_map.rs: the run noted at a held row is read by one load and written alone",
+        "docs/size/steps/decl-receive.md section 15, deploy/size-steps: the measured loss of the circle and the row of the step that takes it back"
+      ],
+      "verification_bullets": [
+        "On a1e557be184: cargo test -p wz-session-core --lib row_pool, slot_map, id_map, declare::remote, slot_observer and declare::liveliness: the declaring form with lent sending alone ran 191, every feature ran 196, default ran 139, none failed",
+        "On a1e557be184: clippy with warnings denied, wz-session-core default and every feature, wz-capi-coop every feature, exit 0; on 4a7da1bcc12, which adds a register line alone, the static gates and the landing preflight, exit 0",
+        "Size of a1e557be184 against its merge base 99763cb297: nostd +0, pdef +48, api +48, ship -92, memory +0",
+        "A lookup of an id of the run is 20 instructions, read off the assembly of the pdef image",
+        "Instructions against 99763cb297, one link order: 32 gathered samples over 8 keys 27,251 to 26,659 with several threads and 24,867 to 24,243 with one; a declaration read by the other session 39 to 111 fewer; a token's withdrawal and a held token's row 18 more",
+        "Lost before this commit and not won back by it: gathered samples over two keys with several threads, 16,101 before the step that added the ids and 26,659 here"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps chain, record, pins, detach and state of section 15 remain; each is to land with its instructions measured"
+      ]
     }
   },
   "inventory_entries": {
