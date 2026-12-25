@@ -46,7 +46,7 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 | A3 | not for the Rust API | on the cooperative engine the nightly of `34c7acac1c` (run 50800927446) read liveliness 39 of 46 and regions 121 of 126, authentication and session whole; `docs/z8-expected-coop.tsv:10-33` is behind that reading. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in that nightly, which `bf5bd6da44f` changes; no later run of it is read |
 | A4 | the pattern, yes | `TOKIO_ENGINE` is forbidden and required by no case (`scripts/lib/capability_cost_gate.py:762`, `:793`); the budgets are not judged here |
 | A5 | no | the router's five cells and the Rust API's four are unread; zenoh-c's client and peer cells are won |
-| A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 13 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
+| A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 9 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
 | A7 | no | on `35c7438519` (run 51002003320) the Windows C ABI job (`.github/workflows/platform.yml:781`) fails `wz-capi-c`'s unit, integration and shared-memory tests; the observed cooperative shared-memory step passes 268 tests and fails 5 |
 | A8 | not judged here | it is read row by row, in section 4 |
 
@@ -1140,7 +1140,9 @@ This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/sess
 `crates/wz-zenoh/build.rs` holds no door that only the tokio engine carries. The default moves to
 `engine-coop` when every row but the router's is done. Rows are listed largest first. Each row
 lands alone. A row added now takes a name, lowercase words joined by `-`, not the next number,
-which another lane takes in parallel (`scripts/lib/doc_rows.py`).
+which another lane takes in parallel (`scripts/lib/doc_rows.py`). The open rows, at the end, are
+the one list of what the default's move waits on: the lane that pays a row closes it in the
+commit that pays it.
 
 | # | what | on the cooperative arm today | owner | state |
 |---|---|---|---|---|
@@ -1175,10 +1177,8 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 | quic-endpoint-tuning | a `quic/` endpoint's `initial_mtu`, `mtu_discovery_interval_secs` and `segmentation_offload` | refused by the key, where the tokio arm and upstream read them (`io/zenoh-link-commons/src/quic/utils.rs` @ `if let Some(v) = config.get(QUIC_INITIAL_MTU) {`) | the transfer lane | open; T7 waits on it |
 | endpoint-socket-place | `iface`, `bind` and `dscp` of a `tcp/`, `tls/` or `quic/` endpoint, `bind` and `dscp` of a `udp/` one | refused by the key, where the tokio arm and upstream's links read them; the keys, link by link, are the table of 3.10 | the C ABI lane | open; T7 waits on it |
 | udp-reliable | a `udp/` endpoint that asks for reliability (`?rel=1`), QUIC with its protection off (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `LinkUnicastQuicUnsecure::connect(&endpoint).await`) | refused, and refused by this crate's tokio arm too: no feature of it turns on `transport-link-udp-reliable`, which the facade and the demo alone name | the C ABI lane, after endpoint-socket-place | open; T7 does not wait on it, T9 does: `wz-runtime-tokio` holds the one body |
-| quic-datagram | a `quic/` endpoint on datagrams (`?rel=0`), which upstream's default build carries (`transport_quic_datagram`) | refused: the engine has the link (`wz-capi-coop/quic-datagram`, which `wz-capi-c` turns on) and no feature of this crate turns it on, where the tokio arm carries it in every build | unassigned | open; T7 waits on it |
-| group-send-keys | a multicast group's `#ttl=`, `#bind=` and `#dscp=` (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `if let Some(ttl_str) = config.get(UDP_MULTICAST_TTL) {`) | refused by the key: the engine reads them under `multicast-locator-keys`, which `wz-capi-c` turns on and this crate does not | unassigned | open; T7 waits on it |
-| peer-mode-key | a document that states `routing/peer`, which upstream reads with a warning and gives no effect (`commons/zenoh-config/src/lib.rs` @ `struct DeprecatedRoutingPeer(Option<Value>);`) | the open is refused by the key (`EngineCarries::peer_linkstate`), where the tokio arm opens and, as upstream, routes peer to peer | unassigned | open; T7 waits on it |
-| callback-wait | a blocking wait inside a callback (a get's replies received in a subscriber's), which upstream's handlers refuse nowhere (`zenoh/src/api/handlers/fifo.rs` @ `self.0.recv().map_err(Into::into)`) and the tokio arm answers | refused by name, a reply that has already come among the rest; the owner pool has the mark a waiting callback needs (`OwnerPool::block_here`) and no door of this crate raises it | unassigned | open; T7 waits on it: section 1.3, row 3, and the three conditions below |
+| quic-datagram | a `quic/` endpoint on datagrams (`?rel=0`), which upstream's default build carries (`transport_quic_datagram`) | the engine has the link (`wz-capi-coop/quic-datagram`) and no feature of this crate turned it on, where the tokio arm carries it in every build | this lane | done: `transport_quic_datagram` turns it on; `a_put_and_a_get_pass_over_a_quic_link_on_datagrams` |
+| callback-wait | a blocking wait inside a callback (a get's replies received in a subscriber's), which upstream's handlers refuse nowhere (`zenoh/src/api/handlers/fifo.rs` @ `self.0.recv().map_err(Into::into)`) and the tokio arm answers | refused by name, a reply that has already come among the rest; the owner pool has the mark a waiting callback needs (`OwnerPool::block_here`) and no door of this crate raises it | the get lane | open; T7 waits on it: section 1.3, row 3, and the three conditions below |
 
 The row `callback-wait` is section 1.3, row 3 (the per-face drive, carried by the bounded
 callback pool of section 6, decision 4), one piece of work for both C ABIs and `wz-zenoh`. Today one read task calls every callback, and a
