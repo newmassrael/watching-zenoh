@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use sce_forge_runtime::codec::SceCursor;
 use sce_rust_runtime::test::{Crossing, SystemAdapter};
-use wz_conformance_lt::adapter::LiveAdapter;
+use wz_conformance_lt::adapter::{Environment, LiveAdapter};
 use wz_conformance_lt::clock::{Clock, WallClock};
 use wz_conformance_ut::executor::{text, TMP_VERSION};
 use wz_conformance_ut::tmp::tmp_lower::TmpLower;
@@ -137,7 +137,7 @@ fn answers_a_hello_with_its_identity(library: &Path, link: &str, implementation:
     drop(ports);
 
     let clock = WallClock::starting_now();
-    let mut adapter = LiveAdapter::new(clock, TICK);
+    let mut adapter = LiveAdapter::new(Environment::on(clock, TICK, WAIT));
     adapter
         .tmp(
             UT_PORT,
@@ -182,7 +182,7 @@ fn answers_a_hello_with_its_identity(library: &Path, link: &str, implementation:
         reply.abi.as_ref().map(|abi| abi.as_str()),
         Some("zenoh-pico")
     );
-    assert_eq!(*adapter.faults().lock().unwrap(), Vec::<String>::new());
+    assert_eq!(*adapter.faults().lock().unwrap(), []);
     eprintln!(
         "the hello was answered on {implementation} {:?} after it was sent",
         at.saturating_sub(Duration::from_micros(u64::try_from(sent).unwrap_or(0)))

@@ -10,17 +10,23 @@
 //! asked for. A thread reads the link, so a message or the link's end is seen at the instant it
 //! arrives and not when the run next asks. Every link of an adapter hands what it reads to one
 //! channel, each arrival tagged with the link's key, so the adapter waits on all of them at once.
-//! A link given a tap ([`crate::tap`]) tells it of every read and write as it is made.
+//! A link given a tap ([`crate::tap`]) tells it of every read and write as it is made. A link's
+//! run can be cancelled ([`crate::cancel`]): the cancel shuts its socket down, which ends a read or
+//! a write that waits on the other end.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::ops::RangeInclusive;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::cancel::{Cancel, Wake};
 use crate::clock::Clock;
+use crate::fault::{HostError, Unmade};
 use crate::tap::{Direction, LinkTap, Tap, TappedLink};
 
 /// How a stream link marks where each message ends.
@@ -54,6 +60,8 @@ pub enum LinkEvent {
     Message {
         /// The message's octets.
         octets: Vec<u8>,
+        /// The counts of the reads it arrived in, among those a tap of the link is told of.
+        pieces: RangeInclusive<u64>,
     },
     /// The implementation ended the link; nothing follows it.
     Closed {
@@ -78,6 +86,19 @@ pub struct Arrival {
     pub event: LinkEvent,
 }
 
+/// What an adapter hears of its links, on the one channel it waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// A link saw something.
+    Link(Arrival),
+    /// The link of the key could not be made.
+    Unmade(usize, Unmade),
+    /// The tap refused octets of the link of the key.
+    Untapped(usize, HostError),
+    /// The run was cancelled: nothing arrived, and the wait is over.
+    Cancelled,
+}
+
 /// A `split-next-write`: the message leaves as two writes, the first of its first
 /// `first_octets` octets, counted from the first length octet, and the second of the rest, `gap`
 /// later.
@@ -90,7 +111,7 @@ pub struct Split {
 }
 
 /// Why a write sent nothing, or did not finish.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WriteRefused {
     /// The split asked for a first write of no octet.
     FirstWriteEmpty,
@@ -108,8 +129,36 @@ pub enum WriteRefused {
         /// The bound.
         max: u32,
     },
+    /// The run was cancelled between the two writes of a split.
+    Cancelled,
     /// The socket refused the write.
-    Io(io::Error),
+    Io(HostError),
+}
+
+impl fmt::Display for WriteRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteRefused::FirstWriteEmpty => {
+                f.write_str("a split whose first write holds no octet")
+            }
+            WriteRefused::SecondWriteEmpty {
+                first_octets,
+                octets,
+            } => write!(
+                f,
+                "a split after octet {first_octets} of a message of {octets} octets, whose second \
+                 write holds no octet"
+            ),
+            WriteRefused::Overlong { octets, max } => {
+                write!(
+                    f,
+                    "a message of {octets} octets, past the channel's bound of {max}"
+                )
+            }
+            WriteRefused::Cancelled => f.write_str("the run was cancelled after the first write"),
+            WriteRefused::Io(error) => write!(f, "the write failed: {error}"),
+        }
+    }
 }
 
 /// A tap, and the link it is told of.
@@ -117,11 +166,14 @@ pub enum WriteRefused {
 struct Tapping {
     tap: Arc<dyn Tap>,
     link: Arc<TappedLink>,
+    key: usize,
+    events: Sender<Heard>,
 }
 
 impl Tapping {
-    /// The tap of `tap` on the connection `stream`.
-    fn on(tap: LinkTap, stream: &TcpStream) -> io::Result<Self> {
+    /// The tap of `tap` on the connection `stream` of the link `key`, whose refusals go to
+    /// `events`.
+    fn on(tap: LinkTap, stream: &TcpStream, key: usize, events: Sender<Heard>) -> io::Result<Self> {
         Ok(Tapping {
             tap: tap.tap,
             link: Arc::new(TappedLink {
@@ -130,33 +182,42 @@ impl Tapping {
                 local: stream.local_addr()?,
                 peer: stream.peer_addr()?,
             }),
+            key,
+            events,
         })
     }
 
     fn hand(&self, direction: Direction, at: Duration, octets: &[u8]) {
-        if !octets.is_empty() {
-            self.tap.octets(&self.link, direction, at, octets);
+        if let Err(error) = self.tap.octets(&self.link, direction, at, octets) {
+            let _ = self
+                .events
+                .send(Heard::Untapped(self.key, HostError::from(error)));
         }
     }
 }
 
 /// The reading half of a link: what it reads, the clock it times it by, and its tap.
 struct Reading {
-    stream: TcpStream,
+    stream: Arc<TcpStream>,
     clock: Arc<dyn Clock>,
     tapping: Option<Tapping>,
     /// When the last read returned. An arrival is timed by the read that completed it, so the
     /// run's instant of a message and the tap's of its last piece are one reading of the clock.
     last_read: Duration,
+    /// How many reads gave octets.
+    pieces: u64,
 }
 
 impl Read for Reading {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.stream.read(buf);
+        let read = (&*self.stream).read(buf);
         self.last_read = self.clock.elapsed();
         let read = read?;
-        if let Some(tapping) = &self.tapping {
-            tapping.hand(Direction::FromImplementation, self.last_read, &buf[..read]);
+        if read > 0 {
+            self.pieces += 1;
+            if let Some(tapping) = &self.tapping {
+                tapping.hand(Direction::FromImplementation, self.last_read, &buf[..read]);
+            }
         }
         Ok(read)
     }
@@ -164,16 +225,20 @@ impl Read for Reading {
 
 /// The lower tester's end of one stream link.
 pub struct StreamLink {
-    stream: TcpStream,
+    stream: Arc<TcpStream>,
     framing: Framing,
     clock: Arc<dyn Clock>,
     tapping: Option<Tapping>,
+    /// How many writes were made.
+    written: u64,
+    cancel: Cancel,
     reader: Option<JoinHandle<()>>,
+    _shut_by_cancel: Wake,
 }
 
 impl StreamLink {
     /// The link over the connected `stream`, whose arrivals go to `events` tagged `key`, timed
-    /// by `clock`, and whose reads and writes `tap` is told of.
+    /// by `clock`, and whose reads and writes `tap` is told of. `cancel` shuts the link down.
     ///
     /// Nagle's algorithm is turned off, so each write leaves when it is made and the two writes of
     /// a split reach the implementation as two segments.
@@ -182,31 +247,49 @@ impl StreamLink {
         framing: Framing,
         clock: Arc<dyn Clock>,
         key: usize,
-        events: Sender<Arrival>,
+        events: Sender<Heard>,
         tap: Option<LinkTap>,
+        cancel: &Cancel,
     ) -> io::Result<Self> {
         stream.set_nodelay(true)?;
-        let tapping = tap.map(|tap| Tapping::on(tap, &stream)).transpose()?;
+        let tapping = tap
+            .map(|tap| Tapping::on(tap, &stream, key, events.clone()))
+            .transpose()?;
+        let stream = Arc::new(stream);
         let reading = Reading {
-            stream: stream.try_clone()?,
+            stream: Arc::clone(&stream),
             clock: Arc::clone(&clock),
             tapping: tapping.clone(),
             last_read: Duration::ZERO,
+            pieces: 0,
         };
+        let shut = Arc::clone(&stream);
+        let shut_by_cancel = cancel.on_cancel(move || {
+            let _ = shut.shutdown(Shutdown::Both);
+        });
         let reader = thread::spawn(move || read_messages(reading, framing, key, &events));
         Ok(StreamLink {
             stream,
             framing,
             clock,
             tapping,
+            written: 0,
+            cancel: cancel.clone(),
             reader: Some(reader),
+            _shut_by_cancel: shut_by_cancel,
         })
     }
 
-    /// Write `message` as one write, or as the two writes of `split`.
+    /// Write `message` as one write, or as the two writes of `split`: the counts of the writes it
+    /// left as, among those a tap of the link is told of.
     ///
     /// A split whose first or second write would hold no octet sends nothing.
-    pub fn write(&mut self, message: &[u8], split: Option<Split>) -> Result<(), WriteRefused> {
+    pub fn write(
+        &mut self,
+        message: &[u8],
+        split: Option<Split>,
+    ) -> Result<RangeInclusive<u64>, WriteRefused> {
+        let first = self.written;
         let framed = match self.framing {
             Framing::Batch => Cow::Borrowed(message),
             Framing::TmpFrame { max } => {
@@ -223,7 +306,8 @@ impl StreamLink {
             }
         };
         let Some(split) = split else {
-            return self.write_part(&framed);
+            self.write_part(&framed)?;
+            return Ok(first..=first);
         };
         let at = usize::from(split.first_octets);
         if at == 0 {
@@ -236,14 +320,21 @@ impl StreamLink {
             });
         }
         self.write_part(&framed[..at])?;
-        thread::sleep(split.gap);
-        self.write_part(&framed[at..])
+        // The socket is shut down on the thread that cancels, which may come after this one wakes.
+        if self.cancel.wait(split.gap) {
+            return Err(WriteRefused::Cancelled);
+        }
+        self.write_part(&framed[at..])?;
+        Ok(first..=first + 1)
     }
 
     /// One write of `octets`, which the tap is told of once it is made.
     fn write_part(&mut self, octets: &[u8]) -> Result<(), WriteRefused> {
         let at = self.clock.elapsed();
-        self.stream.write_all(octets).map_err(WriteRefused::Io)?;
+        (&*self.stream)
+            .write_all(octets)
+            .map_err(|error| WriteRefused::Io(HostError::from(error)))?;
+        self.written += 1;
         if let Some(tapping) = &self.tapping {
             tapping.hand(Direction::ToImplementation, at, octets);
         }
@@ -268,16 +359,19 @@ enum Framed {
 }
 
 /// Read messages from `reading` into `events` until the link ends, then report how.
-fn read_messages(mut reading: Reading, framing: Framing, key: usize, events: &Sender<Arrival>) {
+fn read_messages(mut reading: Reading, framing: Framing, key: usize, events: &Sender<Heard>) {
     let last = loop {
+        let first = reading.pieces;
         match read_message(&mut reading, framing) {
             Ok(Framed::Message(octets)) => {
+                // A read asks for no octet past the message, and its length is at least one read.
+                let pieces = first..=reading.pieces - 1;
                 let arrival = Arrival {
                     key,
                     at: reading.last_read,
-                    event: LinkEvent::Message { octets },
+                    event: LinkEvent::Message { octets, pieces },
                 };
-                if events.send(arrival).is_err() {
+                if events.send(Heard::Link(arrival)).is_err() {
                     return;
                 }
             }
@@ -289,11 +383,11 @@ fn read_messages(mut reading: Reading, framing: Framing, key: usize, events: &Se
             }
         }
     };
-    let _ = events.send(Arrival {
+    let _ = events.send(Heard::Link(Arrival {
         key,
         at: reading.last_read,
         event: last,
-    });
+    }));
 }
 
 /// One message, as the run decodes it.
@@ -345,7 +439,7 @@ mod tests {
 
     /// A link of the lower tester framed by `framing`, its arrivals, and the implementation's
     /// end of it, over loopback.
-    fn linked(framing: Framing) -> (StreamLink, Receiver<Arrival>, TcpStream) {
+    fn linked(framing: Framing) -> (StreamLink, Receiver<Heard>, TcpStream) {
         linked_tapped(framing, None)
     }
 
@@ -353,7 +447,16 @@ mod tests {
     fn linked_tapped(
         framing: Framing,
         tap: Option<LinkTap>,
-    ) -> (StreamLink, Receiver<Arrival>, TcpStream) {
+    ) -> (StreamLink, Receiver<Heard>, TcpStream) {
+        cancellable(framing, tap, &Cancel::default())
+    }
+
+    /// [`linked_tapped`], whose run `cancel` cancels.
+    fn cancellable(
+        framing: Framing,
+        tap: Option<LinkTap>,
+        cancel: &Cancel,
+    ) -> (StreamLink, Receiver<Heard>, TcpStream) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
         let lower = TcpStream::connect(listener.local_addr().expect("the listener's address"))
             .expect("dial loopback");
@@ -361,7 +464,8 @@ mod tests {
         peer.set_read_timeout(Some(WAIT)).expect("read timeout");
         let (events, arrivals) = mpsc::channel();
         let clock = Arc::new(WallClock::starting_now());
-        let link = StreamLink::over(lower, framing, clock, 3, events, tap).expect("the link");
+        let link =
+            StreamLink::over(lower, framing, clock, 3, events, tap, cancel).expect("the link");
         (link, arrivals, peer)
     }
 
@@ -370,11 +474,18 @@ mod tests {
     struct Kept(Mutex<Vec<(TappedLink, Direction, Vec<u8>)>>);
 
     impl Tap for Kept {
-        fn octets(&self, link: &TappedLink, direction: Direction, _at: Duration, octets: &[u8]) {
+        fn octets(
+            &self,
+            link: &TappedLink,
+            direction: Direction,
+            _at: Duration,
+            octets: &[u8],
+        ) -> io::Result<()> {
             self.0
                 .lock()
                 .unwrap()
                 .push((link.clone(), direction, octets.to_vec()));
+            Ok(())
         }
     }
 
@@ -388,11 +499,28 @@ mod tests {
         octets
     }
 
-    /// The next thing the link saw, which must come from the link of key 3.
-    fn next(arrivals: &Receiver<Arrival>) -> LinkEvent {
-        let arrival = arrivals.recv_timeout(WAIT).expect("an arrival");
-        assert_eq!(arrival.key, 3);
-        arrival.event
+    /// The next thing that arrived on the link, which must be the link of key 3.
+    fn next_arrival(arrivals: &Receiver<Heard>) -> Arrival {
+        match arrivals.recv_timeout(WAIT).expect("an arrival") {
+            Heard::Link(arrival) => {
+                assert_eq!(arrival.key, 3);
+                arrival
+            }
+            other => panic!("{other:?} is no arrival"),
+        }
+    }
+
+    /// What the next arrival is.
+    fn next(arrivals: &Receiver<Heard>) -> LinkEvent {
+        next_arrival(arrivals).event
+    }
+
+    /// The next message, and the counts of the reads it arrived in.
+    fn next_message(arrivals: &Receiver<Heard>) -> (Vec<u8>, RangeInclusive<u64>) {
+        match next(arrivals) {
+            LinkEvent::Message { octets, pieces } => (octets, pieces),
+            other => panic!("{other:?} is no message"),
+        }
     }
 
     /// The peer has nothing more to read for a while.
@@ -451,17 +579,18 @@ mod tests {
             first_octets: 3,
             gap: Duration::ZERO,
         };
-        link.write(&message, Some(split)).expect("the split write");
-        let mut written = vec![0u8; message.len()];
-        peer.read_exact(&mut written).expect("both writes");
-        let answer = batch(&[9, 8]);
-        peer.write_all(&answer).expect("a batch");
-        assert_eq!(
-            next(&arrivals),
-            LinkEvent::Message {
-                octets: answer.clone()
-            }
-        );
+        assert_eq!(link.write(&message, Some(split)), Ok(0..=1));
+        assert_eq!(link.write(&message, None), Ok(2..=2));
+        let mut written = vec![0u8; 2 * message.len()];
+        peer.read_exact(&mut written).expect("the writes");
+        let answers = [batch(&[9, 8]), batch(&[7])];
+        let mut read = Vec::new();
+        for answer in &answers {
+            peer.write_all(answer).expect("a batch");
+            let (octets, pieces) = next_message(&arrivals);
+            assert_eq!(&octets, answer);
+            read.push(pieces);
+        }
 
         let kept = kept.0.lock().unwrap().clone();
         let lower = (
@@ -478,13 +607,18 @@ mod tests {
             .filter(|(_, direction, _)| *direction == Direction::ToImplementation)
             .map(|(_, _, octets)| octets.as_slice())
             .collect();
-        assert_eq!(to, [&message[..3], &message[3..]]);
-        let from: Vec<u8> = kept
+        assert_eq!(to, [&message[..3], &message[3..], &message[..]]);
+        let from: Vec<&[u8]> = kept
             .iter()
             .filter(|(_, direction, _)| *direction == Direction::FromImplementation)
-            .flat_map(|(_, _, octets)| octets.iter().copied())
+            .map(|(_, _, octets)| octets.as_slice())
             .collect();
-        assert_eq!(from, answer);
+        // The counts of a message's reads name, among what the tap was told, its octets.
+        for (pieces, answer) in read.iter().zip(&answers) {
+            let (first, last) = (*pieces.start() as usize, *pieces.end() as usize);
+            assert_eq!(from[first..=last].concat(), *answer);
+        }
+        assert_eq!(*read[1].end() as usize, from.len() - 1);
     }
 
     /// A clock that moves one microsecond each time it is read, so that two readings never agree.
@@ -513,14 +647,19 @@ mod tests {
         };
         let (events, arrivals) = mpsc::channel();
         let clock: Arc<dyn Clock> = Arc::new(Ticking::default());
+        let cancel = Cancel::default();
         let mut link =
-            StreamLink::over(lower, Framing::Batch, clock, 3, events, Some(tap)).expect("link");
+            StreamLink::over(lower, Framing::Batch, clock, 3, events, Some(tap), &cancel)
+                .expect("link");
 
         let message = batch(&[1, 2, 3]);
         peer.write_all(&message[..2]).expect("the length");
         peer.write_all(&message[2..]).expect("the body");
-        let arrival = arrivals.recv_timeout(WAIT).expect("an arrival");
-        assert_eq!(arrival.event, LinkEvent::Message { octets: message });
+        let arrival = next_arrival(&arrivals);
+        assert!(
+            matches!(&arrival.event, LinkEvent::Message { octets, .. } if *octets == message),
+            "{arrival:?}"
+        );
         link.write(&batch(&[9]), None).expect("a write");
 
         let told = timed.0.lock().unwrap().clone();
@@ -548,9 +687,77 @@ mod tests {
     struct TimedKept(Mutex<Vec<(Direction, Duration)>>);
 
     impl Tap for TimedKept {
-        fn octets(&self, _link: &TappedLink, direction: Direction, at: Duration, _octets: &[u8]) {
+        fn octets(
+            &self,
+            _link: &TappedLink,
+            direction: Direction,
+            at: Duration,
+            _octets: &[u8],
+        ) -> io::Result<()> {
             self.0.lock().unwrap().push((direction, at));
+            Ok(())
         }
+    }
+
+    /// A tap that keeps nothing.
+    struct Full;
+
+    impl Tap for Full {
+        fn octets(
+            &self,
+            _link: &TappedLink,
+            _direction: Direction,
+            _at: Duration,
+            _octets: &[u8],
+        ) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
+        }
+    }
+
+    #[test]
+    fn a_tap_that_refuses_octets_is_heard_and_the_link_goes_on() {
+        let tap = LinkTap {
+            tap: Arc::new(Full),
+            port: "link".to_string(),
+            interface: None,
+        };
+        let (mut link, arrivals, mut peer) = linked_tapped(Framing::Batch, Some(tap));
+        let message = batch(&[1]);
+        assert_eq!(link.write(&message, None), Ok(0..=0));
+        let mut written = vec![0u8; message.len()];
+        peer.read_exact(&mut written).expect("the write");
+        assert_eq!(written, message);
+        assert_eq!(
+            arrivals.recv_timeout(WAIT),
+            Ok(Heard::Untapped(
+                3,
+                HostError {
+                    kind: io::ErrorKind::StorageFull,
+                    text: "full".to_string(),
+                }
+            ))
+        );
+    }
+
+    /// The gap outlasts the test, and the peer never reads: only the cancel ends the write.
+    #[test]
+    fn a_cancel_ends_a_split_that_waits_and_closes_the_link() {
+        let cancel = Cancel::default();
+        let (mut link, _arrivals, mut peer) = cancellable(Framing::Batch, None, &cancel);
+        let message = batch(&[1, 2, 3]);
+        let split = Split {
+            first_octets: 2,
+            gap: Duration::from_secs(86_400),
+        };
+        let writer = thread::spawn(move || link.write(&message, Some(split)));
+        let mut first = [0u8; 2];
+        peer.read_exact(&mut first).expect("the first write");
+        cancel.cancel();
+        let written = writer.join().expect("the writer");
+        assert_eq!(written, Err(WriteRefused::Cancelled));
+        let mut rest = Vec::new();
+        peer.read_to_end(&mut rest).expect("the end of the stream");
+        assert_eq!(rest, []);
     }
 
     #[test]
@@ -607,7 +814,7 @@ mod tests {
         peer.write_all(&three[4..]).expect("its rest");
 
         for octets in [one, two, three] {
-            assert_eq!(next(&arrivals), LinkEvent::Message { octets });
+            assert_eq!(next_message(&arrivals).0, octets);
         }
         assert!(arrivals.try_recv().is_err(), "nothing more");
     }
@@ -618,12 +825,7 @@ mod tests {
         let mut frame = 3u32.to_be_bytes().to_vec();
         frame.extend_from_slice(&[0xa1, 0x00, 0x01]);
         peer.write_all(&frame).expect("a frame");
-        assert_eq!(
-            next(&arrivals),
-            LinkEvent::Message {
-                octets: vec![0xa1, 0x00, 0x01]
-            }
-        );
+        assert_eq!(next_message(&arrivals).0, [0xa1, 0x00, 0x01]);
 
         link.write(&[0xa1, 0x00, 0x02], None).expect("a message");
         let mut written = [0u8; 7];

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-conformance-run — the executor of the zenoh conformance test suite as a library: which test
+# cases an implementation's PICS selects, whether a test environment's PIXIT gives a case what it
+# reads, and the run of one case to its verdict, live or from a record. A test system calls it
+# and keeps its own clock, log, capture and campaign. It prints nothing, ends no process and
+# keeps no state outside what it returns.
+#
+# A host crate with `std`. It links nothing of any implementation: the implementation under test
+# is reached only over the test link, and its upper tester over the test management protocol.
+
+[package]
+name = "wz-conformance-run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The executor of the zenoh conformance test suite as a library: select, check and run one test case at a time, live or from a record."
+
+[lib]
+name = "wz_conformance_run"
+path = "src/lib.rs"
+
+[dependencies]
+# The test profile's runtime, which runs a test case's components to their verdict. Its `test`
+# module needs only `std`.
+sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", default-features = false, features = ["std"] }
+# The lower tester's system adapter a live run is over.
+wz-conformance-lt = { path = "../wz-conformance-lt" }
+# The purposes, configurations and proformas a case is selected and checked by.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
+
+[dev-dependencies]
+# An address that refuses a dial for as long as a test holds it: a socket bound and not listening.
+socket2 = "0.6"
+
+[lints]
+workspace = true
