@@ -117,7 +117,9 @@ a position reads each field the transcriber reads off that fragment, or off a lo
 Three bindings carry the struct as a parameter does: a local a pointer is cast to it in
 (`let options = options.cast::<z_querier_options_t>();`), over the rest of its body; the
 `Some(x)` of a local holding a receiver's `as_ref()` (`let o = unsafe { o.as_ref() }; match o`),
-as of the `as_ref()` itself, an `unsafe` block around it or not; and a name a pattern of an enum's
+as of the `as_ref()` itself, an `unsafe` block around it or not, and with either the parameter of
+a closure a method of the `Option` hands the value to (`options.as_ref().map(|o| o.what)`), over the
+closure's own body; and a name a pattern of an enum's
 variant binds to a field whose type is the struct (`GetFrom::Session { options, .. } => ..`), over
 the arm or the `if let` block. The variant built as a value binds nothing.
 
@@ -535,6 +537,32 @@ def as_ref_names(body, rx):
         body
     ))
     return names
+
+
+AS_REF = r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)\s*\}?"
+# The methods of an `Option` whose last argument is a closure of the value it holds.
+OF_VALUE = r"\s*\.\s*(?:map|map_or|map_or_else|and_then|is_some_and|is_none_or|inspect)\s*\("
+CLOSURE_RE = re.compile(r"\s*(?:move\s+)?\|\s*(\w+)\s*(?::[^|]*)?\|(.*)", re.S)
+
+
+def closures_of(body, rx):
+    """[(name, scope)] of each closure `body` hands the value `rx.as_ref()` holds, by a method of
+    the `Option` or of a local holding it: the closure's parameter, and the closure's own body, the
+    only text the name is that value in."""
+    held = [rx + AS_REF]
+    for local in re.findall(
+        r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=\s*(?:unsafe\s*\{\s*)?" + rx + AS_REF + r"\s*;", body
+    ):
+        held.append(r"\b" + re.escape(local) + r"\b")
+    found = []
+    for value in held:
+        for m in re.finditer(value + OF_VALUE, body):
+            args = split_top(body[m.end():balanced(body, m.end() - 1, "(", ")") - 1], angles=False)
+            args = [arg for arg in args if arg.strip()]
+            closure = CLOSURE_RE.fullmatch(args[-1]) if args else None
+            if closure:
+                found.append((closure.group(1), closure.group(2)))
+    return found
 
 
 def copy_names(body, rx):
@@ -1159,6 +1187,8 @@ def analyse(sources):
     def read_from(body, pname, ident):
         """What `body` reads of the options struct `ident` that `pname` holds."""
         for rx, typ in receivers(body, pname, ident):
+            for name, scope in closures_of(body, rx):
+                read_from(scope, name, typ)
             view_rx = (
                 r"\baddr_of(?:_mut)?\s*!\s*\(\s*" + rx + r"\s*\.\s*(\w+)\s*\)"
                 r"\s*\.\s*cast\s*::\s*<\s*(\w+)\s*>"
@@ -1556,6 +1586,25 @@ def selftest():
     )
     _, _, unread = analyse({"s.rs": if_let_form})
     assert unread == set(), f"so is the binding of an if-let: {unread}"
+
+    # So is the parameter of a closure a method of the `Option` hands the value to, over the
+    # closure's own body and nowhere else, whichever argument it is and whether the `Option` is a
+    # local or not; a closure that reads another value, or none, reads nothing of it.
+    arm = "match options.as_ref() { Some(o) => o.what as u32 + o.timeout_ms, None => 0 }"
+    whole = "|o| (i64::from(o.what) as u8, o.timeout_ms)"
+    both = {"s_options_t.what", "s_options_t.timeout_ms"}
+    for called, left in (
+        (f"options.as_ref().map({whole})", set()),
+        ("options\n.as_ref()\n.map(|o: &s_options_t| { let n = o.timeout_ms; n + o.what as u32 },\n)", set()),
+        (f"unsafe {{ options.as_ref() }}.map_or((0, 0), {whole})", set()),
+        (f"let held = unsafe {{ options.as_ref() }}; held.map({whole})", set()),
+        ("let n = o.timeout_ms; options.as_ref().map(|o| o.what)", {"s_options_t.timeout_ms"}),
+        ("options.as_ref().map(|_| (o.what, o.timeout_ms))", both),
+        (f"others.as_ref().map({whole})", both),
+        ("options.as_ref().map_or(o.what, |p| p.timeout_ms as u8)", {"s_options_t.what"}),
+    ):
+        _, _, unread = analyse({"s.rs": as_ref_form.replace(arm, called)})
+        assert unread == left, f"a closure of the value reads what it reads off it: {called}: {unread}"
 
     shadowed = """
         pub struct a_options_t { pub x: i32 }
