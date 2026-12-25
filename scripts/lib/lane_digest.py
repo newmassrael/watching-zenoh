@@ -4249,6 +4249,8 @@ class Call(NamedTuple):
     features_known: bool = True
     #: the value that made `features_known` False, as it stands after the text's assignments
     unread_features: str = ""
+    #: the call's words as the text read them, which `_lines_said` finds in the file
+    said: str = ""
 
     def ask(self) -> lane_graph.Ask:
         return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default,
@@ -5122,7 +5124,8 @@ def _cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> tuple[Ca
                     why = (f"{FORWARDS_WHY} ({word})" if _FORWARDED.fullmatch(word)
                            else f"cargo runs a subcommand a word computes ({word})")
                     cds = _CD.findall(line[: m.start()])
-                    out.append(Call("?", (), None, False, _expand(cds[-1], assigned) if cds else last_cd, why, None, True))
+                    out.append(Call("?", (), None, False, _expand(cds[-1], assigned) if cds else last_cd, why, None, True,
+                                    said=m.group(0)))
                 continue
             toks = [t.strip("\"'") for t in m.group(2).split()]
             packages: list[str] = []
@@ -5181,7 +5184,7 @@ def _cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> tuple[Ca
                     and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
             unread = _features_unread(m.group(2), {**seen, **assigned})
             out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, targets,
-                            outside, dev, not unread, unread)
+                            outside, dev, not unread, unread, m.group(0))
                        for manifest in manifests)
     return tuple(out)
 
@@ -6617,6 +6620,44 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
     return m.group(1) == "true", _GATE_PATH.findall(m.group(2)), _GATE_PATH.findall(m.group(3))
 
 
+class _Unread(NamedTuple):
+    """What a walk could not read: why, the text it stands in (a path of the tree, or a job's step)
+    and its words there, "" where the whole text is meant."""
+    why: str
+    where: str
+    said: str = ""
+
+
+def _lines_said(text: str, said: str) -> list[int]:
+    """The lines of `text` whose command, its continuations joined, holds the words `said`; blanks
+    count as one. None for words the reader made of others (an array's elements, a bound name)."""
+    wanted = " ".join(said.replace("\\\n", " ").split())
+    found: list[int] = []
+    at, held = 0, ""
+    for number, line in enumerate(text.splitlines(), 1):
+        at = at or number
+        held += line[:-1] + " " if line.endswith("\\") else line
+        if line.endswith("\\"):
+            continue
+        if wanted and wanted in " ".join(held.split()) and not held.lstrip().startswith("#"):
+            found.append(at)
+        at, held = 0, ""
+    return found
+
+
+def _unread(tree, r: _Reach) -> list[str]:
+    """Each thing the walk could not read, with the file and the lines it is at and the texts by
+    which the walk came there (`_chain`): a reason that leaves them out sends its reader to look
+    for the one call among every script the unit reaches."""
+    out: list[str] = []
+    for why, where, said in r.unresolved:
+        lines = _lines_said(tree.text(where) or "", said) if where in tree.entries else []
+        place = where + (":" + ",".join(map(str, lines[:3])) + (",..." if len(lines) > 3 else "") if lines
+                         else f" ({' '.join(said.split())})" if said else "")
+        out.append(f"{why}, at {place}" + "".join(_chain(r, where).partition(" <- ")[1:]))
+    return out
+
+
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
@@ -6656,7 +6697,7 @@ class _Reach:
         #: the targets whose tests a `cargo test` runs of each package it names (None for every
         #: one), by workspace
         self.tested: dict[str, dict[str, frozenset[str] | None]] = {}
-        self.unresolved: list[str] = []
+        self.unresolved: list[_Unread] = []
         #: each cargo call this reader read, as (workspace, subcommand, packages, features or None
         #: for every one, with the default set, dev) (`form`): each is one resolution of features,
         #: which the lane's merged `asks` are not
@@ -6970,7 +7011,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
         if kind == "python":
             refs = python_runs_refs(text, modes, used)
             if refs is None:
-                r.unresolved.append(f"{where} does not parse as python, so what it spawns is unknown")
+                r.unresolved.append(_Unread(f"{where} does not parse as python, so what it spawns is unknown", where))
             else:
                 for sub, words in refs.cargo:
                     if sub in CARGO_READS:
@@ -6999,7 +7040,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                         for link in built_links:
                             r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
-                r.unresolved.append(f"{where} runs another lane of run-ci.sh")
+                r.unresolved.append(_Unread(f"{where} runs another lane of run-ci.sh", where))
             if refs is not None:
                 r.environ.extend(f"{where} {read}" for read in refs.environ)
         elif kind == "shell":
@@ -7008,9 +7049,10 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 raise DigestError(f"{where} violates its declaration of places outside the repository: "
                                   + "; ".join(violated))
             if _RUNS_LANE.search(body):
-                r.unresolved.append("it runs another lane of run-ci.sh")
+                r.unresolved.append(_Unread("it runs another lane of run-ci.sh", where, _RUNS_LANE.search(body).group(0)))
             if _SPAWNS_CARGO.search(body):
-                r.unresolved.append("a text it runs spawns cargo from an argv list")
+                r.unresolved.append(_Unread("a text it runs spawns cargo from an argv list", where,
+                                            _SPAWNS_CARGO.search(body).group(0)))
             shell = shell or where
             space = r.spaces.setdefault(shell, _Space(program=True))
             calls = []
@@ -7045,11 +7087,12 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
-                    r.unresolved.append(why)
+                    r.unresolved.append(_Unread(why, where, call.said))
             for gate, words in _GATE_RUN.findall(body + "\n"):
                 _reach_gate(tree, gate, r, reading, _selftest_alone(words.split()))
             if _GATE_COMPUTED.search(body):
-                r.unresolved.append("it runs a gate through the wrapper whose name a word computes")
+                r.unresolved.append(_Unread("it runs a gate through the wrapper whose name a word computes", where,
+                                            _GATE_COMPUTED.search(body).group(0)))
             sourced = {p for m in _SOURCES.finditer(body)
                        for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used, whole)
@@ -7301,7 +7344,7 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, where: str) -> N
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
-                    r.unresolved.append(why)
+                    r.unresolved.append(_Unread(why, where, call.said))
 
 
 class _Built(NamedTuple):
@@ -7443,7 +7486,7 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     _narrow_scripts(tree, r)
     _key_libraries(tree, r)
     scripts, files, links, named_dirs, builds = r.scripts, r.files, r.links, r.named_dirs, r.builds
-    unresolved, reads_graph = r.unresolved, r.reads_graph
+    reads_graph = r.reads_graph
     for d in named_dirs:
         for path in tree.under(d):
             if path in gitlinks:
@@ -7485,8 +7528,8 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         files |= format_paths
         links.update(format_links)
     # A declaration of what the lane builds stands for the calls this reader cannot read.
-    if unresolved and not (entry.packages or entry.legs):
-        opaque.extend(unresolved)
+    if r.unresolved and not (entry.packages or entry.legs):
+        opaque.extend(_unread(tree, r))
     made = _built(ctx, builds, r.asks, files)
     built, named, views, lock = made.paths, made.named, dict(made.views), made.lock
     links.update(made.links)
@@ -8492,7 +8535,7 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
         for root, key in got:
             r.build(root, key, lane_graph.EVERY_FEATURE)
     if r.unresolved and entry is None:
-        opaque.extend(r.unresolved)
+        opaque.extend(_unread(tree, r))
     files, links = set(r.files), dict(r.links)
     for d in r.named_dirs:
         for p in tree.under(d):
@@ -8670,7 +8713,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
-            ([f"{r.unresolved[0]}" + (f" (and {len(r.unresolved) - 1} more)" if len(r.unresolved) > 1 else "")]
+            ([_unread(tree, r)[0] + (f" (and {len(r.unresolved) - 1} more)" if len(r.unresolved) > 1 else "")]
              if r.unresolved else [])
             + ([f"it builds {', '.join(built[:3])}" + (f" and {len(built) - 3} more" if len(built) > 3 else "")]
                if built else [])
@@ -8955,7 +8998,7 @@ def _explained_file(named: list | None, lane_id: str) -> Path | None:
     return EXPLAIN_STORE / _reader_version()[:16] / name[:2] / f"{name}.json"
 
 
-def _chain(a: Analysis, text: str) -> str:
+def _chain(a: Analysis | _Reach, text: str) -> str:
     """`text` and the texts that reached it, each the first to run, import or declare the one
     before it (`Analysis.via`), up to what started the walk."""
     seen = [text]
@@ -9709,6 +9752,11 @@ def selftest() -> int:
         # module G's script imports and never calls makes G opaque (`_lib_reached`).
         expect("only the lane whose shell call's packages are computed is opaque",
                [u["id"] for u in got if u["opaque"]] == ["O"], got)
+        # Red if a reason leaves out the file, the line or the way there: its reader then guesses.
+        at = next(n for n, line in enumerate(_RUNCI_FIXTURE.splitlines(), 1) if 'cargo test -p "$pkg"' in line)
+        why_o = record(root, first, "O", env_reader=reader)["opaque"]
+        expect("what a lane's reader could not read is named with its file and line",
+               len(why_o) == 1 and why_o[0].endswith(f", at {RUNCI}:{at}"), why_o)
         # Red if a lane not asked for is returned, or one asked for reads otherwise than whole.
         asked = lanes(root, first, tables=tables, only={"G", "W"})
         expect("lanes asked for by name are those lanes alone, as the whole plan reads them",
@@ -9781,6 +9829,13 @@ def selftest() -> int:
             expect("a step with no shell on Windows and a computed package leave their jobs opaque",
                    any("pwsh" in why for why in win["opaque"])
                    and any("through a variable" in why for why in computed["opaque"]), (win["opaque"], computed["opaque"]))
+            # Red if a call two scripts down is not named with its own line and each text on the way.
+            far = fxj.commit({"scripts/job.sh": "bash scripts/far.sh\n",
+                              "scripts/far.sh": '# cargo test -p "$1" is said here\ntrue\ncargo test \\\n    -p "$1"\n'})
+            why_far = record(fxj.root, far, job_unit("w.yml", "plain"))["opaque"]
+            expect("a call a script of a script makes is named with its line and the way there",
+                   len(why_far) == 1 and ", at scripts/far.sh:3 <- scripts/job.sh" in why_far[0], why_far)
+            fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None})
             jobs_at = [job_unit("w.yml", j) for j in ("plain", "win", "computed")]
             found = job_findings(fxj.root, jaway, jobs_at)
             decl_text = ('schema = "wz-job-reads/1"\n\n[[job]]\nid = "w.yml:computed"\npackages = ["crates:core"]\n'
