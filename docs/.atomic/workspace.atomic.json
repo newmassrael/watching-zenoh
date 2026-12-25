@@ -12725,6 +12725,42 @@
         "Within the step a value rose by 6 instructions as the lookup became one a hashed or an unhashed key is asked by; that the hash is then called out of line is read from the source and not from the instructions",
         "A put of a node past the change of the room it keeps for a pass is not measured"
       ]
+    },
+    "Round 7345": {
+      "decision_summary": "Eight tests that only a build without a feature compiles ran in no lane, so what they hold of such a build, mostly the refusal of what it left out, was never judged. Six legs run them now, each the narrowest build its tests stand in: the platform's kernel arm without the standard library, the cooperative runtime's reader of endpoints without metadata, the open's plan with no link's own feature, the advanced subscriber with no recovery, a declared volume with no loader of libraries, and the demo's storage host with no filesystem volume. Every one passed at its first run, so no product was changed.",
+      "changes_bullets": [
+        "scripts/lib/nondefault_test_legs.toml: wz-ap-demo:coop_storage_host:::e1e7c838, wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056, wz-open-plan:open_plan::tests:::0b8d3072, wz-platform:image_stand_in::tests:::43253f51, wz-runtime-coop:locator_text::tests:::3c8c9534 and wz-storage-volumes:*:0622c9e3"
+      ],
+      "verification_bullets": [
+        "each leg's own command at 78e9644f70, exit 0: wz-ap-demo 9 passed, wz-ext-pubsub 4, wz-open-plan 44, wz-platform 3, wz-runtime-coop 25, wz-storage-volumes 5",
+        "the row-table and the legs gates pass",
+        "no mutation: each test names in its doc the change that turns it red, and none was changed",
+        "not run: the leg-filter gate, the size verdict, since no product source changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The legs' rows of the weight tables wait for a measured run of the lane; until then each is planned at the median"
+      ]
+    },
+    "Round 7346": {
+      "decision_summary": "Three test bodies of main did not compile in forms no landing had compiled. Two commits had repaired the same assertion of a plain way's QoS byte side by side and both stood after the merge, so the second read an option already opened. A test of the program link read a stream it did not hold alone. The Query room of the one face was asked of the row where the row's body holds it, in the form with neither listening nor groups. Each is put right where it stands.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/tests.rs: the second statement of the plain way's QoS byte is deleted",
+        "crates/wz-runtime-coop/src/app_link.rs: the program link's test holds its stream alone where it reads",
+        "crates/wz-capi-coop/src/engine/direct.rs: ask_rooms reaches the one face's Query room through its row's body"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-runtime-coop in the form that compiles the program link's test, 49 passed; -p wz-session-core with the declarations, 273 passed",
+        "cargo clippy with warnings denied: wz-session-core with all features, wz-capi-coop without default features, both exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the check that compiles every form of main after a landing lagged behind the landings by hours; its repair is under way in its own change"
+      ]
     }
   },
   "inventory_entries": {
