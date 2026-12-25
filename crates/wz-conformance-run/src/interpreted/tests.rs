@@ -115,6 +115,12 @@ enum Fault {
     NeverEnds,
     /// It indicates one sample, or one reply, twice.
     GivesTwice,
+    /// It sends its Close before the last put it was given.
+    ClosesFirst,
+    /// It closes with the last put it was given not sent.
+    LosesLastPut,
+    /// It closes the session and sends no Close.
+    ClosesUnsaid,
     /// The upper tester could not hold what it observed.
     LosesObservations,
     /// The upper tester does not answer.
@@ -150,6 +156,8 @@ struct Implementation {
     taken: u8,
     /// The bytes of the Fragments of a message that has not ended.
     fragments: Vec<u8>,
+    /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
+    staged: Option<(String, Vec<u8>)>,
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
@@ -437,7 +445,22 @@ impl Implementation {
             self.confirms(now, number, 0);
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
-            self.pushes(now, &keyexpr, &[], &payload);
+            let staged = match self.fault {
+                Fault::ClosesFirst | Fault::LosesLastPut => self.staged.replace((keyexpr, payload)),
+                _ => Some((keyexpr, payload)),
+            };
+            if let Some((keyexpr, payload)) = staged {
+                self.pushes(now, &keyexpr, &[], &payload);
+            }
+        } else if holds("SESSION_CLOSE") {
+            self.confirms(now, number, 0);
+            if self.fault != Fault::ClosesUnsaid {
+                self.puts(now, &[0x23, 0x00]);
+            }
+            if let (Fault::ClosesFirst, Some((keyexpr, payload))) = (self.fault, self.staged.take())
+            {
+                self.pushes(now, &keyexpr, &[], &payload);
+            }
         } else if holds("PUBLISHER_PUT") {
             self.confirms(now, number, 0);
             let payload = after("payload").map(read_octets).unwrap();
@@ -785,6 +808,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         queries: Vec::new(),
         taken: 0,
         fragments: Vec::new(),
+        staged: None,
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
@@ -890,6 +914,23 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::WidensFragments, Verdict::Fail),
             (Fault::EndsFragmentsEarly, Verdict::Fail),
             (Fault::SendsNothing, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-CLOSE-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::ClosesFirst, Verdict::Fail),
+            (Fault::LosesLastPut, Verdict::Fail),
+            (Fault::ClosesUnsaid, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::SendsOther, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Inconclusive),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],
