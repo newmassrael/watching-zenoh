@@ -1,0 +1,24 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+A publisher's put is sent from its kept plan only where one stands, and a session that names its keys by a dictionary its peers share, or sends each put to the peers that declared a match alone, never had one: every put decided anew who is reached and how each link names the key. The plan now takes the name the first link the put goes to gives the key, kept where every other such link gives the same, so a declaration, a dictionary's id and an id of the build's key table are one case. A filtered put is kept with the faces it reached as every other put is, and is forgotten as what a peer declared moves. That the links name a key apart is kept too, until the links or the declarations move, so the next put does not ask them again.
+'''
+changes = '''
+- wz-capi-coop engine/push/put: keep_plan names the key as the links the put goes to name it, and marks a key they name apart
+- wz-capi-coop engine/filter_scope: FilterMatch::stands_kept is gone; deciding.rs plans a filtered put where a take keeps its faces
+- wz-session-core filter_verdicts/held: name_apart and named_apart, forgotten with the kept puts
+- wz-session-core session_tables: a filter's row keeps no head beside its plain way; the plan makes it of the name
+- nondefault_test_legs: wz-capi-coop link_sets and tests::shared_key_ids, each with keyexpr-declare-on-use
+'''
+verification = '''
+- on 4898615d5186a4167bccb40bee1c8ab7958c9c7d land_preflight.py --tip rc 0; on 21c1835bc327d56a3a1b2b61ee23dd62bb60ba95, before the legs were added, 14 static gates and 4 wz-verify gates rc 0, each by its exit code
+- gathered puts of 57 cells at 4ab71116b5a over 11ab118b5ea, those that lose: with a key-id dictionary and write-filter-scope = link, threads 37 to 1 and one thread 56 to 1; with each key declared and link, threads 36 to 1 and one thread 38 to 1; with neither, 0 to 0
+- with both, instructions: put-gathered 74,155 to 18,331; the four-peer fan 195,806 to 50,366; put-gathered-fan-to 180,197 to 62,149
+- size at 4ab71116b5a over 11ab118b5ea: nostd -804, api -416, pdef -432, ship -456 bytes, RAM 0 in each; not measured again after main was merged
+- tests on the merge 43f802fb80c: wz-session-core 416 passed; wz-capi-coop with every feature, seven modules, 245 passed and 2 failed, the two named in the carry
+- tests on 4898615d518: the two new legs, 23 and 34 passed
+'''
+carry = '''
+- put-gathered-fan-publisher-to still loses with write-filter-scope = link: threads 131,681 against 101,467, one thread 130,105 against 81,658. With neither it rose from 71,335 to 71,607 and from 69,602 to 70,034. A publisher declared to one node decides every put anew; it is the next step.
+- tests::shared_key_ids::a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held and tests::shared_key_ids::shared_get_allocations::a_get_by_a_shared_id_and_the_rest_allocates_nothing are red with every feature, on main 11ab118b5ea too; another lane has them.
+- main does not compile in three forms the preflight names: two for tests/returning_open.rs:249 and one for session_actions/bundle_tests.rs:634.
+'''
