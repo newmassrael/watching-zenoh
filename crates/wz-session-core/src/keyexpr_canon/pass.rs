@@ -177,15 +177,25 @@ enum Chunk {
 /// `for (char const *c = chunk_start; (c < chunk_end) && (ret == Z_KEYEXPR_CANON_SUCCESS);`): its
 /// `in_dollar` after `byte`, or the refusal `byte` earns there.
 pub(super) fn judge(in_dollar: u8, byte: u8) -> Result<u8, KeyexprCanonError> {
-    match byte {
-        b'#' | b'?' => Err(KeyexprCanonError::ContainsSharpOrQmark),
-        b'$' if in_dollar != 0 => Err(KeyexprCanonError::DollarAfterDollarOrStar),
-        b'$' => Ok(1),
-        b'*' if in_dollar != 1 => Err(KeyexprCanonError::StarsInChunk),
-        b'*' => Ok(3),
-        _ if in_dollar == 1 => Err(KeyexprCanonError::ContainsUnboundDollar),
-        _ => Ok(0),
+    // Told apart by one comparison first: a letter then meets no table of the grammar's bytes.
+    if byte > b'*' {
+        if byte == b'?' {
+            return Err(KeyexprCanonError::ContainsSharpOrQmark);
+        }
+    } else {
+        match byte {
+            b'#' => return Err(KeyexprCanonError::ContainsSharpOrQmark),
+            b'$' if in_dollar != 0 => return Err(KeyexprCanonError::DollarAfterDollarOrStar),
+            b'$' => return Ok(1),
+            b'*' if in_dollar != 1 => return Err(KeyexprCanonError::StarsInChunk),
+            b'*' => return Ok(3),
+            _ => {}
+        }
     }
+    if in_dollar == 1 {
+        return Err(KeyexprCanonError::ContainsUnboundDollar);
+    }
+    Ok(0)
 }
 
 /// The one pass that judges a text and writes its canonical form, reading each byte once, left
