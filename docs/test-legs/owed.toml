@@ -5,16 +5,6 @@
 # `listed` is a test the night's census lists, and `unlisted` one it does not, as no build with every
 # feature on has it.
 
-"wz-capi-c events::tests::a_build_without_the_link_accessors_names_no_peer_and_no_band" = "filed by the landing: asks !link-accessors, !zenoh-c-no-unstable-api"
-"wz-capi-c files::listener_auth::access_control_is_refused_by_a_build_without_it" = "filed by the landing: asks !interceptors, peer"
-"wz-capi-c session::coop_engine::tests::a_build_without_compression_refuses_a_config_that_asks_for_it" = "filed by the landing: asks !transport_compression, os-host"
-"wz-capi-c session::coop_engine::tests::a_build_without_multicast_transport_refuses_a_listened_group" = "filed by the landing: asks !multicast-transport, os-host, peer"
-"wz-capi-c session::coop_engine::tests::a_build_without_timestamping_refuses_a_config_that_enables_it" = "filed by the landing: asks !timestamping, os-host"
-"wz-capi-c session::coop_engine::tests::a_build_without_tls_refuses_the_tls_material_by_its_keys" = "filed by the landing: asks !transport_quic, !transport_tls, os-host, peer"
-"wz-capi-c session::coop_engine::tests::a_build_without_udp_refuses_a_udp_endpoint" = "filed by the landing: asks !link-udp, os-host"
-"wz-capi-c session::coop_engine::tests::a_build_without_unixsock_refuses_a_unixsock_endpoint" = "filed by the landing: asks !transport_unixsock-stream, os-host, peer"
-"wz-capi-c session::coop_engine::tests::a_build_without_usrpwd_refuses_a_config_that_states_a_credential" = "filed by the landing: asks !auth_usrpwd, os-host"
-"wz-capi-c session::coop_engine::tests::a_build_without_ws_refuses_a_ws_endpoint" = "filed by the landing: asks !transport_ws, os-host, peer"
 "wz-capi-coop a_width_past_the_builds_owners_is_refused_at_the_door_before_any_start" = "listed: asks read-team"
 "wz-capi-coop engine::a_gets_answered_column_keeps_each_note" = "listed: asks interceptors, query, std"
 "wz-capi-coop engine::deliveries::tests::a_second_thread_delivers_beside_the_first" = "listed: asks read-team, std, threads"

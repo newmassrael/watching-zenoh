@@ -31,7 +31,9 @@ owner = "st-rx"
 # 256 bytes of a `KeyexprRow`, which only a Push whose alias carries a suffix writes. Composed in a body of its own, as
 # `hand_projected_push_held` does a projected key, they leave every other Push's frame: about 264 B by the sizes, not measured.
 # A stack frame by frame, with what lives past each call and whose it is: the note's section 9.5.
-# Open besides: the note's ST-RX3-7 and ST-RX3-10 (sections 9.2 and 8.2).
+# At fdb4c193ee4 against main 57d5640d7da: nostd +0, pdef +316, api +316, RAM +0, the price of the cold arms (note, section 8.1).
+# ST-RX3-7 repays 48 of it in each of the two and none of nostd's 80, which has no body named that pays it.
+# Open besides: the note's ST-RX3-11 (section 8.2). ST-RX3-10 is made by one-read-5b, and ST-RX3-4 is dropped.
 estimate = [-400, 200]
 deletes = [
     "the row's gated flag and the placing left, each a word of its own",

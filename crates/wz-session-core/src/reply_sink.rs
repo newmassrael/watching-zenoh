@@ -84,7 +84,7 @@ pub struct ReplyRef<'a> {
     /// The source a Put or a Del carried, `(zid, eid, sn)`: what an advanced subscriber re-keys a
     /// recovered sample by.
     #[cfg(feature = "storage-profile")]
-    pub source_info: Option<&'a crate::sample::SourceInfo>,
+    pub source_info: Option<crate::sample::SourceRef<'a>>,
     /// The value's timestamp (the body's T flag), as its parts: what a `Latest` or `Monotonic`
     /// get orders versions by. None for an Err and for a reply that carried none, which a
     /// consolidating get reads as older than any stamped one.
