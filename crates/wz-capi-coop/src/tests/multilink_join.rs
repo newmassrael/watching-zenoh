@@ -1691,6 +1691,132 @@ fn a_link_joins_a_face_only_with_both_rows_places_free() {
     });
 }
 
+/// Turn `sim` until `done`, every other turn made with the program's hold of every link of `engine`
+/// kept by this thread, the one whose turn steps the session: whether one such turn, begun before
+/// `done`, brought it.
+#[cfg(all(wz_joins_apart, wz_transmit_hold, wz_face_places))]
+fn steps_under_its_own_hold(
+    sim: &Sim,
+    engine: &IpEngine,
+    what: &str,
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    use wz_capi_port::SessionDrive;
+
+    let mut under = false;
+    sim.turns_until(what, || {
+        if done() {
+            return true;
+        }
+        assert_eq!(SessionDrive::hold_transmit(engine, true, 0), Ok(()));
+        sim.turn();
+        assert_eq!(SessionDrive::hold_transmit(engine, false, 0), Ok(()));
+        under = done();
+        under
+    });
+    under
+}
+
+/// A thread that keeps the program's hold of every link's transmit steps the session itself: a
+/// look that joins a link to a face answers with the link not joined, and the join is made at a
+/// step after the let go. Turned red by a look that waits for the places it joins under
+/// (`Session::hold_joining`): the thread waits on its own hold, which a debug build fails.
+#[cfg(all(wz_joins_apart, wz_transmit_hold, wz_face_places))]
+#[test]
+fn a_step_under_its_threads_own_hold_leaves_a_join_to_the_next() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        assert!(
+            !steps_under_its_own_hold(&sim, &client, "the second link to join", || {
+                client.joined_links() == 1
+            }),
+            "seed {seed:#x}: the link joined under the hold of its face"
+        );
+        sim.turns_until("the listener's join", || listener.joined_links() == 1);
+        sim.turns_to_rest();
+        hold(&listener, &client, (1, 1));
+    });
+}
+
+/// A look that loses a joined link, or the own link of a face others joined, answers a thread that
+/// keeps the program's hold as a look that joins one does, and the loss is told at a step after
+/// the let go. The CONTROL is the face carried over its joined link once its own went. Turned red
+/// by a look that waits for the place the link leaves its face's links under
+/// (`Session::hold_parting`).
+#[cfg(all(wz_joins_apart, wz_transmit_hold, wz_face_places))]
+#[test]
+fn a_step_under_its_threads_own_hold_leaves_a_joined_links_loss_to_the_next() {
+    each_seed(|seed| {
+        for own in [false, true] {
+            let sim = Sim::new(seed);
+            let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+            let first = newest_link(&sim, &endpoint);
+            client
+                .attach_face(&endpoint)
+                .expect("the second dial reaches the port");
+            sim.turns_until("the second link to join at both ends", || {
+                listener.joined_links() == 1 && client.joined_links() == 1
+            });
+            sim.turns_to_rest();
+            let lost = if own {
+                first
+            } else {
+                newest_link(&sim, &endpoint)
+            };
+            sim.end_stream_at(lost);
+            let under = steps_under_its_own_hold(&sim, &client, "the client to lose it", || {
+                if own {
+                    client.carried_faces() == 1
+                } else {
+                    client.joined_links() == 0
+                }
+            });
+            assert!(!under, "seed {seed:#x}: lost under the hold, its own {own}");
+            sim.turns_to_rest();
+            assert_eq!(client.faces_up(), 1, "seed {seed:#x}: the face stands");
+        }
+    });
+}
+
+/// A thread that keeps the program's hold steps the session while a second face comes up: no step
+/// waits on that hold, and the face comes up and is told what the session holds. Turned red by a
+/// look whose replay to the link it brought up waits for the link's place
+/// (`Session::replay_face`).
+#[cfg(all(wz_joins_apart, wz_transmit_hold, wz_face_places))]
+#[test]
+fn steps_under_their_threads_own_hold_bring_a_second_face_up() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_listener, client, _) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&client, "lab/**");
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+        let other = sim.open_ip_on(
+            host,
+            holding(2)
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa2),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{host}:0")]),
+        );
+        let endpoint = crate::tests::listened(&other)
+            .pop()
+            .expect("one port is bound");
+        let other = sim.hand(other);
+        client
+            .attach_face(&endpoint)
+            .expect("the dial reaches the other port");
+        steps_under_its_own_hold(&sim, &client, "the second face", || client.faces_up() == 2);
+        sim.turns_until("the other end's face", || other.faces_up() == 1);
+        put_until_heard(&sim, &other, "lab/rig", &heard, b"to-the-second-face");
+    });
+}
+
 /// The program's batch window steps the batches of a face of two links under that face's place
 /// alone: a put of another thread on the face takes them under it, so a window stepped after under
 /// the joined row's place would take them under no lock the two share, which a debug build stops

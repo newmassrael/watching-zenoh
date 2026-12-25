@@ -1809,7 +1809,8 @@ impl Drop for RankHeld {
 }
 
 /// The mark of a wait on a face's place of kind `K` ([`HoldRank::SendPlace`]): none for a place
-/// whose take never waits ([`FacePlace::WAITS`]).
+/// whose take never waits ([`FacePlace::WAITS`]). A debug build fails at once, before the wait, the
+/// thread that holds the place already: it would wait on itself.
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
@@ -1817,6 +1818,11 @@ impl Drop for RankHeld {
 #[inline(always)]
 fn place_waited<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
     if <K::PlaceLock as wz_host_sync::RawMutex>::WAITS {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        assert!(
+            !crate::lockset::holds(core::ptr::from_ref(place).cast::<u8>() as usize),
+            "a face's place is waited on by the thread that holds it"
+        );
         RankHeld::waited_on(HoldRank::SendPlace, place)
     } else {
         RankHeld::none()
