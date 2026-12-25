@@ -217,32 +217,29 @@ impl<C> RejoinPair<C> {
             .chain
             .as_ref()
             .is_some_and(|chain| staging.staged_len(chain) > 0);
-        // Under `restart` a start marker past a gap is read as the start it is, as zenoh reads the
-        // markers before the sequence number; the message under way is superseded below.
-        let restarts = frag.first_after_gap == FirstAfterGap::Restart
-            && frag.markers.is_some_and(|markers| markers.first);
-        if holds && (frag.priority != buf.priority || (!frag.follows && !restarts)) {
-            buf.clear(staging);
-            return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::OutOfOrder));
-        }
+        // A start marker is read as the start it is, whatever the message under way, as zenoh reads
+        // the markers first; under `drop` one past a gap goes with that message instead.
+        let starts = frag.markers.is_some_and(|markers| markers.first)
+            && (frag.first_after_gap == FirstAfterGap::Restart || frag.follows || !holds);
         let mut superseded = None;
-        if let Some(markers) = frag.markers {
-            if markers.first {
-                if holds {
-                    superseded = Some(ReassemblyDropReason::Superseded);
-                }
-                buf.clear(staging);
-            } else if !holds {
-                return FragmentRead::Answered(Rejoined::dropped(
-                    ReassemblyDropReason::MissingStartMarker,
-                ));
+        if starts {
+            if holds {
+                superseded = Some(ReassemblyDropReason::Superseded);
             }
-            if markers.dropped {
+            buf.clear(staging);
+        } else if holds {
+            if frag.priority != buf.priority || !frag.follows {
                 buf.clear(staging);
-                return FragmentRead::Answered(Rejoined::dropped(
-                    ReassemblyDropReason::SenderDropped,
-                ));
+                return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::OutOfOrder));
             }
+        } else if frag.markers.is_some() {
+            return FragmentRead::Answered(Rejoined::dropped(
+                ReassemblyDropReason::MissingStartMarker,
+            ));
+        }
+        if frag.markers.is_some_and(|markers| markers.dropped) {
+            buf.clear(staging);
+            return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::SenderDropped));
         }
         buf.priority = frag.priority;
         let chain = match &mut buf.chain {
@@ -752,6 +749,52 @@ mod tests {
             0,
             "the dropped message's buffer is given back"
         );
+    }
+
+    /// A start marker starts its message whatever the priority of the message under way, which it
+    /// supersedes: one that follows it under either `fragment-first-after-gap` value, one past a
+    /// gap under `restart`. Turned red by a priority judged before the start marker.
+    #[test]
+    fn a_start_marker_of_another_priority_starts_its_message() {
+        for (policy, follows) in [
+            (FirstAfterGap::Drop, true),
+            (FirstAfterGap::Restart, true),
+            (FirstAfterGap::Restart, false),
+        ] {
+            let at = format!("{policy:?}, follows {follows}");
+            let mut table = Table::<3>::new();
+            let cells = table.cells();
+            let mut face = Face::new(LentStaging::over(&cells, 2));
+            let marked = |first: bool, priority: Priority, f: FaceFragment<'static>| FaceFragment {
+                priority,
+                markers: Some(FragmentMarkers {
+                    first,
+                    dropped: false,
+                }),
+                first_after_gap: policy,
+                ..f
+            };
+            let open = marked(true, Priority::DEFAULT, frag(true, true, b"ab"));
+            assert_eq!(read(&mut face, open), (STAGED, None), "{at}");
+            let next = FaceFragment {
+                follows,
+                ..marked(true, Priority::DataHigh, frag(true, true, b"cd"))
+            };
+            assert_eq!(
+                read(&mut face, next),
+                (
+                    Rejoined::of(Rejoin::Staged, Some(ReassemblyDropReason::Superseded)),
+                    None
+                ),
+                "{at}"
+            );
+            let last = marked(false, Priority::DataHigh, frag(true, false, b"ef"));
+            assert_eq!(
+                read(&mut face, last),
+                (HANDED, Some(b"cdef".to_vec())),
+                "{at}"
+            );
+        }
     }
 
     /// A message past the bound is read on to its last fragment and dropped there, its buffer
