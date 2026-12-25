@@ -24387,8 +24387,8 @@ layer_z_zenohd_interop() {
     # every arm is SILENT and the sweep's anti-vacuity rule reds -- deliberately,
     # because a build that cannot broadcast is not a node this key was measured
     # on. Additive like the rest: `--multicast-locator` is absent from every
-    # other leg's argv here, and the router-hat legs that do not pass it keep the
-    # demo's own default group. Both restatements of this line carry it.
+    # other leg's argv here, and the router-hat legs that do not pass it join no
+    # group. Both restatements of this line carry it.
     # R2203 adds `time-hlc` (open-debt item 220). The wire sweep's FOURTH shape
     # reads the `T` flag of a RELAYED Put, and without this feature `NodeHlc` is
     # zero-sized and `is_stamping()` returns false unconditionally
