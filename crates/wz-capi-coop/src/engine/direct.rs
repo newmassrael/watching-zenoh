@@ -94,6 +94,8 @@ use crate::form::{lock_ranked, RankedGuard, StateGuard};
 use super::plan::{self, Draft, OnFull, PlanSlot};
 #[cfg(any(wz_plans, wz_owes_answers))]
 use wz_session_core::session_actions::RoomAsk;
+#[cfg(wz_plans)]
+use wz_session_core::session_tables::DeclaredRow;
 
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
@@ -281,10 +283,6 @@ fn places_below(left: usize) -> u64 {
 pub(super) use row_site::PlaceKey;
 pub(super) use row_site::RowSite;
 
-// The rows of the faces' table where the session's tables take their memory on use, each face made
-// at its place's first face or its group's join.
-#[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
-use wz_runtime_coop::once_rows::OnceRows;
 #[cfg(feature = "queryable")]
 use wz_session_core::driver_loop::{AskPlace, AskRoom};
 #[cfg(feature = "group")]
@@ -2472,6 +2470,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .token_rooms
             .fetch_add(1, Ordering::Relaxed);
         let mut room = TokenRoom::default();
+        room.news.read_after(tables(&core.0.app).last_entity_id());
         self.declare(&mut core.0, declare, Some(&mut room));
         if matches!(room.lent, TokenLent::Nothing) {
             return;
@@ -4390,9 +4389,6 @@ pub(crate) struct ReaderOwn {
     /// `SessionWaits::MARKED` stands.
     #[cfg(any(feature = "listen", feature = "group"))]
     others: u32,
-    /// The block of the heap the buffer's rows lie in, where the tables take their memory on use.
-    #[cfg(wz_on_use)]
-    _rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
     /// The rows whose faces another read steps now, as the reads that led last left them.
     #[cfg(wz_leaders)]
     lent: LentSet,
@@ -4469,12 +4465,8 @@ fn tells_what_is_held<W: wz_runtime_coop::session_drive::LinkWaits>(_: &W) -> bo
 }
 
 impl ReaderOwn {
-    /// What a reader owns before its first read: the rows `room` the open made, where the
-    /// tables take their memory on use the block of the heap its `rows` lie in.
-    pub(crate) fn new(
-        room: WaitRows,
-        #[cfg(wz_on_use)] rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
-    ) -> Self {
+    /// What a reader owns before its first read: the rows `room` the open made.
+    pub(crate) fn new(room: WaitRows) -> Self {
         Self {
             room,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -4483,8 +4475,6 @@ impl ReaderOwn {
             waits: SessionWaits::ANEW,
             #[cfg(any(feature = "listen", feature = "group"))]
             others: u32::MAX,
-            #[cfg(wz_on_use)]
-            _rows: rows,
             #[cfg(wz_leaders)]
             lent: LentSet::new(),
             #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
@@ -4535,22 +4525,19 @@ impl Drop for ReaderInside<'_> {
 }
 
 /// A place for the claim of each row of the face table (`Claim`), laid out by the open in the
-/// session's arena as the reader's waits are (`ArenaPlan::lay_claims`), or taken of the allocator
-/// at the open where the tables take their memory on use, and held by the engine for its life. The claim of a face lies in
-/// that face's place from the claim to the give-back, reached only by the read that holds the
-/// face's read slot, which the claim itself holds: two reads that lead passes one after another
-/// claim different faces, so they write different places. A pass writes the claims it makes and
-/// no others, where a list with a row for every face of the table, made in the read's frame at
-/// each pass, was written whole and then copied whole into the give-back.
+/// session's arena as the reader's waits are (`ArenaPlan::lay_claims`), and held by the engine for
+/// its life. The claim of a face lies in that face's place from the claim to the give-back, reached
+/// only by the read that holds the face's read slot, which the claim itself holds: two reads that
+/// lead passes one after another claim different faces, so they write different places. A pass
+/// writes the claims it makes and no others, where a list with a row for every face of the table,
+/// made in the read's frame at each pass, was written whole and then copied whole into the
+/// give-back.
 #[cfg(wz_leaders)]
 pub(super) struct ClaimRoom<L, C, Abi> {
     /// The first place, `rows` of them in a row.
     places: NonNull<u8>,
     /// How many places there are, the rows of the face table the open laid out.
     rows: usize,
-    /// The places' layout, which their allocation is given back with.
-    #[cfg(wz_on_use)]
-    layout: core::alloc::Layout,
     _claims: PhantomData<ClaimsOf<L, C, Abi>>,
 }
 
@@ -4584,7 +4571,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
     /// # Safety
     /// The plan of `laid` laid out the places at `at`, `crate::arena::claim_rows(face_sets)` of
     /// [`Self::CLAIM_BYTES`], for this room alone, and the arena outlives the room.
-    #[cfg(not(wz_on_use))]
     pub(super) unsafe fn laid(
         laid: &wz_session_core::bounded::Laid,
         at: wz_session_core::bounded::At,
@@ -4605,33 +4591,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
         }
     }
 
-    /// A place for the claim of each of `face_sets` sets (`crate::arena::claim_rows`), taken of
-    /// the allocator now; `None` where it refuses them.
-    #[cfg(wz_on_use)]
-    pub(super) fn reserved(face_sets: usize) -> Option<Self> {
-        let rows = crate::arena::claim_rows(face_sets);
-        let layout = core::alloc::Layout::array::<Claim<'_, L, C, Abi>>(rows).ok()?;
-        let places = if layout.size() == 0 {
-            NonNull::<Claim<'_, L, C, Abi>>::dangling().cast::<u8>()
-        } else {
-            // SAFETY: the layout is of a size other than zero.
-            NonNull::new(unsafe { alloc::alloc::alloc(layout) })?
-        };
-        Some(Self {
-            places,
-            rows,
-            layout,
-            _claims: PhantomData,
-        })
-    }
-
-    /// The bytes [`Self::reserved`] takes for `face_sets` sets, which an open that is refused
-    /// them names.
-    #[cfg(wz_on_use)]
-    pub(super) fn bytes(face_sets: usize) -> usize {
-        Self::CLAIM_BYTES.saturating_mul(crate::arena::claim_rows(face_sets))
-    }
-
     /// The place of the claim of the row `at`, `None` past the rows the room holds.
     fn place<'s>(&'s self, at: usize) -> Option<NonNull<Claim<'s, L, C, Abi>>> {
         if at >= self.rows {
@@ -4639,17 +4598,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
         }
         // SAFETY: `at` is one of the room's `rows` places, laid out as an array of claims.
         Some(unsafe { self.places.cast::<Claim<'s, L, C, Abi>>().add(at) })
-    }
-}
-
-#[cfg(all(wz_leaders, wz_on_use))]
-impl<L, C, Abi> Drop for ClaimRoom<L, C, Abi> {
-    // Every place is empty: a claim lives within the read that made it, which borrows the engine.
-    fn drop(&mut self) {
-        if self.layout.size() != 0 {
-            // SAFETY: the allocation `Self::reserved` took with this layout, given back once.
-            unsafe { alloc::alloc::dealloc(self.places.as_ptr(), self.layout) };
-        }
     }
 }
 
@@ -8085,14 +8033,6 @@ pub(super) type FaceSlots<L, C, Abi> = [DirectFace<L, C, Abi>; 1];
 #[cfg(wz_face_spans)]
 pub(super) type FaceSlots<L, C, Abi> =
     wz_runtime_coop::once_rows::BlockRows<DirectFace<L, C, Abi>, { crate::arena::MAX_FACE_SETS }>;
-/// Where the session's tables take their memory on use, a row for each place of the face table is
-/// counted at the open and the dial role's alone, of a session that dials, is made then
-/// (`count_face_rows`): each other row's face is made in an allocation of its own at its place's
-/// first face or at its group's join (`make_face_row`) and kept where it lies for the session's
-/// life, so no row lies in the arena and a place no face ever took takes no memory for its row.
-#[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
-pub(super) type FaceSlots<L, C, Abi> =
-    OnceRows<DirectFace<L, C, Abi>, { crate::arena::MAX_FACE_SETS }>;
 // SAFETY: the made mark is a bit of the row's marks word (`FaceMarks::made`), which a word of zero
 // bytes reads clear, which the row's maker writes by read-modify-write alone (`DirectFace::init_at`)
 // and whose bit only `mark_made` sets, after the maker wrote the row whole; read and set
@@ -8505,77 +8445,12 @@ pub(super) fn with_dial_row<
     table
 }
 
-/// Write the locked part of the row at `at` zero, as an arena's rows lie before their first face
-/// (`PeerLocked::write_parts`): an allocation of a row's own is given with any bytes.
-///
-/// # Safety
-/// `at` is the place of a row no face was made in, valid for writes and reached by nothing else.
-#[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
-unsafe fn zero_face_place<
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
->(
-    at: NonNull<DirectFace<L, C, Abi>>,
-) {
-    // SAFETY: the caller's contract; the part lies in the row.
-    unsafe { DirectFace::<L, C, Abi>::locked_at(at.as_ptr()).write_bytes(0, 1) };
-}
-
-/// The rows of the table where the session's tables take their memory on use, `rows` of them, none
-/// made in a session that does not dial (`dials`), and the dial role's alone in one that does: its
-/// face in the row `0`, with a Router of its own under `policy` where faces hold one, staging its
-/// chains as `chains` says. Each other row's face is made at its
-/// place's first face or its group's join (`make_face_row`). Refused when the allocator has no
-/// room for the rows or for the dial role's face.
-#[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
-pub(super) fn count_face_rows<
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
->(
-    rows: usize,
-    dials: bool,
-    #[cfg(feature = "reassembly-router")] policy: &SessionPolicy,
-    #[cfg(feature = "reassembly-router")] chains: &ChainSource,
-) -> Result<FaceSlots<L, C, Abi>, ArenaRefused> {
-    let table = OnceRows::counted(rows)?;
-    if !dials {
-        return Ok(table);
-    }
-    #[cfg(feature = "reassembly-router")]
-    let router = chain_router(policy, chains);
-    // SAFETY: `init_at` leaves a whole face in the allocation the row hands it, which the row
-    // keeps where it lies until the table is dropped.
-    let dial = unsafe {
-        table.made(0, |place| {
-            zero_face_place(place);
-            DirectFace::<L, C, Abi>::init_at(
-                place,
-                0,
-                true,
-                #[cfg(feature = "reassembly-router")]
-                router,
-            )
-        })
-    };
-    if dial.is_none() {
-        return Err(ArenaRefused::NoMemory {
-            bytes: core::mem::size_of::<DirectFace<L, C, Abi>>(),
-        });
-    }
-    Ok(table)
-}
-
-/// The face of the face table's row `at` of `rows`, made where the row holds none yet: where its
-/// row lies in the session's arena, or, where the tables take their memory on use, in an
-/// allocation of its own; with the Router `router` makes where faces hold one, kept where it lies
-/// for every face of its place after. The dial role's row, of a session that
-/// dials, is made at the open (`with_dial_row`, `count_face_rows`).
-/// `None` past the rows the open lent or counted, or when the allocator has no room for the face,
-/// which a face's take answers as a face past `max_faces` and a group's join as memory the open
-/// cannot be given. Asked under the session's lock, where a face or a group is given its row, so
-/// no two makes run at once.
+/// The face of the face table's row `at` of `rows`, made where the row holds none yet, where its
+/// row lies in the session's arena; with the Router `router` makes where faces hold one, kept where
+/// it lies for every face of its place after. The dial role's row, of a session that dials, is made
+/// at the open (`with_dial_row`). `None` past the rows the open lent, which a face's take answers
+/// as a face past `max_faces` and a group's join as memory the open cannot be given. Asked under
+/// the session's lock, where a face or a group is given its row, so no two makes run at once.
 #[cfg(any(feature = "listen", feature = "group"))]
 fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     rows: &DirectRows<L, C, Abi>,
@@ -8586,8 +8461,6 @@ fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     // dropped; the session's lock lets one make run at a time.
     unsafe {
         rows.store().made(at, |place| {
-            #[cfg(wz_on_use)]
-            zero_face_place(place);
             DirectFace::<L, C, Abi>::init_at(
                 place,
                 at,
@@ -8600,7 +8473,7 @@ fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
 }
 
 /// The faces, made in `at`: the dial role's with `router` where its row lies inline, or the rows
-/// `rows` the open lent or counted (`with_dial_row`, `count_face_rows`).
+/// `rows` the open lent (`with_dial_row`).
 ///
 /// # Safety
 /// `at` is valid for writes of the table and aligned for it, and what it held is overwritten
@@ -9713,13 +9586,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.put_takes.load(Ordering::Relaxed).saturating_add(1)
     }
 
-    /// How many rows of the face table hold a read slot now: the dial role's from the open of a
-    /// session that dials, and each other from its place's first face.
-    #[cfg(all(test, feature = "std", feature = "listen", wz_on_use))]
-    pub(crate) fn faces_made(&self) -> usize {
-        self.direct.iter().count()
-    }
-
     /// Make the read slot of every row of the face table that holds none, as each row's first face
     /// would: for a test that reads every row's slot with no face taken.
     #[cfg(all(
@@ -9727,7 +9593,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         feature = "listen",
         feature = "reassembly-router",
-        any(wz_on_use, wz_face_spans)
+        wz_face_spans
     ))]
     pub(crate) fn make_every_face(&self) {
         let core = self.lock();
@@ -9773,8 +9639,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The dial role's place knows its reader before its first parts come, as a row made
         // after the open does (`Self::make_row`): no program's call reaches it before the open. A
         // session that dials nothing has no such place, its first left to the first face that
-        // comes.
-        let mut held = self.direct.get(0).map(|face| {
+        // comes: a walk ends short of it, and its page stays untouched.
+        let mut held = self.direct.slots().next().flatten().map(|face| {
             #[cfg(wz_place_waits)]
             face.site.know_reader(self.link_reader(0));
             (face, face.hold_slot())
@@ -14191,8 +14057,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let at_place = {
                 let core = self.lock_called();
                 let at_place = core.0.group_place_of(at)?;
-                // The group's row of the reads is made before its place takes the group's record,
-                // where the tables take their memory on use.
+                // The group's row of the reads is made before its place takes the group's record.
                 if !self.make_row(&core.0, at_place) {
                     return Err(heap_refused(core::mem::size_of::<DirectFace<L, C, Abi>>()).into());
                 }
@@ -15826,7 +15691,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         if debts.told() {
             #[cfg(wz_plans)]
-            self.write_told_of(face.words.row, false, None);
+            let _ = self.write_told_of(face.words.row, false, None);
             #[cfg(not(wz_plans))]
             self.write_told();
         }
@@ -16061,56 +15926,61 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::write_leg_on`): what the read of a face does, looking again at its next turn, so no
     /// read waits on a send. A face another send's wait for its room stands on is passed over, as a
     /// leg passes it (`Self::passes_over`): the room the link makes is that send's, and the face's
-    /// read, made due when it was left owing, writes it after. A write made for the plan in `slot`
-    /// fails its declaration whole where the link refuses it (`Self::tell_owed_for`), and is told
-    /// where the place holds no link (`Self::wrote_off_link`). What is owed still stands in the
-    /// face's word, which the walk's end reads with whether a holder is to be waited for
-    /// (`Self::waits_holder`), so nothing is answered.
+    /// read, made due when it was left owing, writes it after. An operation's write, the one that
+    /// waits, is told where the place holds no link (`Self::wrote_off_link`). What is owed still
+    /// stands in the face's word, which the walk's end reads with whether a holder is to be waited
+    /// for (`Self::waits_holder`). Whether the link refused `whole`, the declaration the operation
+    /// fails whole, which is the operation's to take back.
     #[cfg(wz_plans)]
     #[inline(never)]
-    pub(super) fn write_told_of(&self, at: usize, wait: bool, slot: Option<&PlanSlot<'_>>) {
+    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<DeclaredRow>) -> bool {
         let Some(face) = self.direct.get(at) else {
-            return;
+            return false;
         };
+        let mut refused = false;
         let step = |actions: &LinkHandle<C, SinkOf<L>>| {
             // Every send that waits for the face's room waits behind the topology list it is owed.
             #[cfg(feature = "gossip")]
             let first = actions.sends_held();
             #[cfg(not(feature = "gossip"))]
             let first = false;
-            (!first && self.passes_over(at, None, || false))
-                || self.tell_owed_for(slot, at, actions)
+            if first || !self.passes_over(at, None, || false) {
+                refused = self.tell_owed_on(at, actions, whole).whole_refused;
+            }
         };
         let off_link = if wait {
             face.lend_actions(step).is_none()
         } else {
             matches!(face.try_lend_actions(step), Lend::Empty)
         };
-        if off_link && slot.is_some() {
+        if off_link && wait {
             self.wrote_off_link();
         }
+        refused
     }
 
-    /// Write the face at `at` what it is owed through `actions` (`Session::tell_owed_on`), for the
-    /// plan in `slot` where the write is a plan's: the plan's declaration that fails whole
-    /// (`Plan::whole`) refused by the link is noted on the slot (`PlanSlot::note_refused_whole`),
-    /// the operation's to take back, as one its legs' write refused is. Whether the face is owed
-    /// anything still.
+    /// Tell each face whose place is free the rows of `made` an operation declares
+    /// (`Replays::tell_made_faces`), under the take it decided in. A face whose place another send
+    /// holds, or whose room another waits for (`Self::passes_over`), is left owing them. Whether a
+    /// link refused the declaration the operation fails whole.
     #[cfg(wz_plans)]
-    fn tell_owed_for(
+    #[inline(always)]
+    fn write_made(
         &self,
-        slot: Option<&PlanSlot<'_>>,
-        at: usize,
-        actions: &LinkHandle<C, SinkOf<L>>,
+        core: &mut EngineState<L, C, Abi>,
+        made: &mut super::replay::Made,
     ) -> bool {
-        let whole = slot.and_then(|slot| slot.plan().whole());
-        let wrote = self.tell_owed_on(at, actions, whole);
-        if wrote.whole_refused {
-            if let Some(slot) = slot {
-                slot.note_refused_whole();
+        core.tell_made_faces(made, |core, at, made| {
+            let write = |actions: &LinkHandle<C, SinkOf<L>>| {
+                (!self.passes_over(at, None, || false))
+                    .then(|| core.tell_made(at, made, &super::replay::Reach::Lent(actions)))
+            };
+            match self.direct.get(at)?.try_lend_actions(write) {
+                Lend::Lent(wrote) => wrote,
+                // The place is tried again for what it is owed, and told off its link there.
+                Lend::Held | Lend::Empty => None,
             }
-        }
-        wrote.owes
+        })
     }
 
     /// An operation's write to the face it decided for found the face's place holding no link:
@@ -16122,25 +15992,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.writes_off_link.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Write each face whose place is free what the plan in `slot` left it owed of the
-    /// declarations, under the take the plan was decided in (`Self::finish_plan`), as
+    /// Write each face whose place is free what an operation left it owed of the declarations,
+    /// under the take it decided in (`Self::finish_plan`), as
     /// `Self::write_told_of` writes one under a take of its own: the places are tried alone, since
     /// another thread may wait for the session's lock inside one. The faces whose place another
-    /// send holds, which are written once the take is let go of.
+    /// send holds, which are written once the take is let go of, and whether a link refused
+    /// `whole`, the declaration the operation fails whole.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_told_decided(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        slot: &PlanSlot<'_>,
-    ) -> super::ToldFaces {
+        whole: Option<DeclaredRow>,
+    ) -> (super::ToldFaces, bool) {
+        #[cfg(test)]
+        self.takes.owed_walks.fetch_add(1, Ordering::Relaxed);
         let mut waits = super::ToldFaces::NONE;
-        let owing = core.owing_faces();
-        if owing.is_empty() {
-            return waits;
-        }
-        let whole = slot.plan().whole();
-        for at in owing.places() {
+        let mut refused = false;
+        for at in core.owing_faces().places() {
             let Some(face) = self.direct.get(at) else {
                 continue;
             };
@@ -16149,9 +16018,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return;
                 }
                 let reach = super::replay::Reach::Lent(actions);
-                if core.tell_owed(at, None, &reach, whole).whole_refused {
-                    slot.note_refused_whole();
-                }
+                refused |= core.tell_owed(at, None, &reach, whole).whole_refused;
             };
             match face.try_lend_actions(write) {
                 Lend::Held => {
@@ -16161,7 +16028,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Lend::Lent(()) => {}
             }
         }
-        waits
+        (waits, refused)
     }
 
     /// Write every face what it is owed of the declarations, under one take, each change asked for
@@ -17338,12 +17205,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         session
             .actions
             .reopen_peer(unsafe { face.common.place().as_ref() });
-        // The face's place among the rooms is made with its link, not as the face comes up: an
-        // accepting face comes up after its last answer, which its peer's open may return on.
-        #[cfg(wz_on_use)]
-        if room.is_some() {
-            state.engine.rooms.make(face.at());
-        }
         #[cfg(feature = "shared-key-ids")]
         let reads_key_ids = calls.reads_key_ids;
         #[cfg(not(feature = "shared-key-ids"))]
@@ -17569,9 +17430,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A hold keeps connections on their port, not the refusal of a port's open from its
             // judgement: a held port answers `Idle` and the walk goes on to the next one.
             core.hold_ports_while_handshaking();
-            // Where the tables take their memory on use, the face's row is made at its place's
-            // first face, before the place takes it: a link the allocator has no room for is
-            // refused as one past `max_faces` is.
+            // The face's row is made at its place's first face, before the place takes it.
             let given = if core.handshakes_full() {
                 Err(faces_added::Untaken::Handshaking)
             } else {
@@ -17851,7 +17710,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let (core, mut legs) = planning.parts();
             decide(core, &mut legs)
         };
-        self.finish_plan(planning, own);
+        self.finish_plan(planning, None, own);
         Some(decided)
     }
 
@@ -17865,11 +17724,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
         let mut planning = self.begin_plan()?;
+        let mut made = super::replay::Made::NONE;
         let decided = {
             let (core, mut legs) = planning.parts();
+            legs.make_in(&mut made);
             decide(core, &mut legs)
         };
-        let refused = self.finish_plan(planning, None);
+        let refused = self.finish_plan(planning, Some(&mut made), None);
         Some((decided, refused))
     }
 
@@ -17892,36 +17753,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The decision `planning` made is done: the session's lock let go of, then its legs written
-    /// (`Self::write_plan`), then its slot given back: whether a write refused the declaration
-    /// the plan fails whole (`PlanSlot::refused_whole`).
+    /// The decision `planning` made is done: the rows it declares, `made`, told to the faces, then
+    /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
+    /// given back: whether a write refused the declaration the operation fails whole
+    /// (`Made::whole`).
     #[cfg(wz_plans)]
     #[inline(never)]
     fn finish_plan(
         &self,
         planning: Planning<'_, L, C, Abi>,
+        made: Option<&mut super::replay::Made>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
     ) -> bool {
         let Planning { slot, mut held, .. } = planning;
-        // What the decision left the faces owed of the declarations is written before its legs,
+        // What the decision declares and what it left the faces owed is written before its legs,
         // so no message of the plan overtakes a declaration it may name: the free faces first,
         // under the decision's own take, so none waits behind a face whose place another send
         // holds.
         let core = &mut held.0 .0;
         let mut waits = super::ToldFaces::NONE;
+        let whole = made.as_ref().and_then(|made| made.whole);
+        let mut refused = made.is_some_and(|made| self.write_made(core, made));
         if !self.owes_no_face(core) {
-            waits = self.write_told_decided(core, &slot);
+            // The operation takes back what a link refused, so what it left owed is not written.
+            if !refused {
+                (waits, refused) = self.write_told_decided(core, whole);
+            }
             let _ = self.note_owing(core);
         }
         drop(held);
         for at in waits.places() {
-            self.write_told_of(at, true, Some(&slot));
+            refused |= self.write_told_of(at, true, whole);
         }
         // A declaration is told a face by what the tables say it is owed, above, and by no leg.
         if !slot.plan().is_empty() {
             self.write_plan(PlanWrite::Plan(&slot), own);
         }
-        slot.refused_whole()
+        refused
     }
 
     /// Write the legs of the plan in `slot` to each face: each under that face's own send place,
@@ -18189,7 +18057,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender))
                 // A face still owed changes of the declarations is written them first, as one with
                 // no room while it owes any: the leg may name what they declare.
-                || (self.told_owes(at) && self.tell_owed_for(slot, at, &wire.actions) && !ahead)
+                || (self.told_owes(at)
+                    && self.tell_owed_on(at, &wire.actions, None).owes
+                    && !ahead)
             {
                 (false, leg.entries)
             } else {
@@ -19857,9 +19727,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// nothing of the session, a prepared one, finds there.
     #[cfg(all(test, feature = "gossip", feature = "push", wz_plans))]
     pub(crate) fn held_behind_a_decided_write(&self) -> Option<usize> {
-        let Planning { slot, mut held, .. } = self.begin_plan()?;
+        let Planning { mut held, .. } = self.begin_plan()?;
         let core = &mut held.0 .0;
-        let _ = self.write_told_decided(core, &slot);
+        let _ = self.write_told_decided(core, None);
         let holds = self
             .direct
             .iter()
@@ -19912,8 +19782,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether each row of the session's face table rests (`ReadHalf::marks`), the dial role's
-    /// first: a row not made yet, where the tables take their memory on use, rests as a row past
-    /// the dial role's does from its making.
+    /// first: a row not made yet rests as a row past the dial role's does from its making.
     #[cfg(all(
         test,
         feature = "std",
@@ -21632,14 +21501,7 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
     pump.service();
 }
 
-#[cfg(all(
-    test,
-    feature = "queryable",
-    any(
-        wz_face_spans,
-        all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
-    )
-))]
+#[cfg(all(test, feature = "queryable", wz_face_spans))]
 mod keep_final_tests {
     use super::keep_final;
     use core::cell::Cell;

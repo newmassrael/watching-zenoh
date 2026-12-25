@@ -78,9 +78,10 @@ pub struct TransportTx<R: SessionRuntime> {
     /// query and once more when the session closes
     /// ([`crate::stats_registry::StatsRegistry::set_transport_metrics`]), so no message ever
     /// takes a node-wide lock. `None` for a session whose host keeps no registry
-    /// (`crate::session_actions::MadeIn::unregistered`): a link it opens takes no memory here.
+    /// (`crate::session_actions::MadeIn::unregistered`): a link it opens takes no memory here, and
+    /// no count takes a lock to find that nothing is kept.
     #[cfg(feature = "transport-stats")]
-    metrics: R::OwnLock<Option<crate::stats_registry::TransportMetrics>>,
+    metrics: Option<R::OwnLock<crate::stats_registry::TransportMetrics>>,
     /// Fixed-memory step S4 — the sends a lend-only transport refused for want of a slot
     /// (`TxRefusalCounts::no_slot`) and as past its budget (`TxRefusalCounts::oversize`): a word
     /// each, counted where the refusal is raised and read by a host whenever it asks.
@@ -159,7 +160,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             #[cfg(feature = "transport-stats")]
             stats: crate::stats::TransportStats::default(),
             #[cfg(feature = "transport-stats")]
-            metrics: R::own_lock(metrics),
+            metrics: metrics.map(R::own_lock),
             #[cfg(feature = "tx-lend-only")]
             refused_no_slot: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "tx-lend-only")]
@@ -289,7 +290,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         &self,
         f: impl FnOnce(&mut crate::stats_registry::TransportMetrics) -> U,
     ) -> Option<U> {
-        R::with_own_lock(&self.metrics, |metrics| metrics.as_mut().map(f))
+        let metrics = self.metrics.as_ref()?;
+        Some(R::with_own_lock(metrics, f))
     }
 
     /// R2825 — record on `link`'s cells in this transport's partition. A link without a slot
@@ -762,8 +764,8 @@ pub struct LinkTx<R: SessionRuntime> {
     /// and rule a group's transmit state keeps too ([`crate::transmitted`]).
     #[cfg(feature = "transport-keepalive")]
     pub transmitted: crate::transmitted::Transmitted<AtomicBool>,
-    /// Whether a KeepAlive is owed: its tick ended while the link had no room for it, and it is
-    /// sent at the link's next turn unless the line spoke first
+    /// Whether a KeepAlive is owed: its tick ended with the line silent, and it is sent in the turn
+    /// that ended it, or at the link's next turns while it has no room, unless the line spoke first
     /// (`SessionLinkActions::send_owed_keep_alive`).
     #[cfg(feature = "transport-keepalive")]
     pub keep_alive_owed: R::Flag,
@@ -2778,9 +2780,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// of either kind end in one (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). The lock is taken as `take` says,
     /// in one call whether it waits or tries ([`TxConduits::take_conduit`]), so the write below is
-    /// compiled once, in this body; `deadline` is the message's, made in its sender's frame and spent
-    /// where it lies, by a wait for room behind a holder (`tx-held-wait`) and by the write, each
-    /// frame and fragment asking against what is left of it. `size` is the bound the message's codec
+    /// compiled once, in this body; `deadline` is the message's, made where something first waits by
+    /// it ([`crate::tx_deadline::SenderDeadline`]) and spent where it lies, by a wait for room behind a
+    /// holder (`tx-held-wait`) and by the write, each frame and fragment asking against what is left
+    /// of it. `size` is the bound the message's codec
     /// gives its bytes, which a frame sent whole asks a slot of.
     ///
     /// A sender holds its conduit's lock across its wait for room, up to `wait_before_close` for a
@@ -2807,27 +2810,26 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// in a build of one conduit the place sends it with the frame it joined.
     /// The place's answer is the sender's, but for a chain the wire put down for a sender that may
     /// not wait ([`Pushed::ChainPutDown`]), which the place answers congested.
-    // Out of line: a link's dispatch and a group's send are the two callers of the one body, and
-    // the place's write is compiled into it once.
+    // Compiled into its sender: an image holds one of the two, a link's dispatch or a group's send,
+    // and a message's facts reach the write in registers and not through a record of them.
     #[cfg(wz_data_send)]
-    #[inline(never)]
-    pub(crate) fn push(
+    #[inline(always)]
+    pub(crate) fn push<D: crate::tx_deadline::SenderDeadline>(
         &self,
         take: ConduitTake,
         on: PushOn,
         size: SizeHint,
-        deadline: &mut crate::tx_deadline::PushDeadline,
+        deadline: &mut D,
         body: crate::tx_buf::WireWriter<'_>,
     ) -> Pushed {
         use crate::send_place::{PlaceMessage, PlaceRide};
-        use crate::tx_deadline::PushDeadline;
         // Nothing of a lend-only build, whose frames each ask for the batch.
         #[cfg(feature = "tx-lend-only")]
         let SizeHint = size;
         let class = on.class;
-        // The deadline is the sender's, written where it lies: the write spends it, and so does a
-        // wait for the lock behind a holder (`tx-held-wait`) between two takes.
-        let write = |batch: &mut BatchTx, deadline: &mut PushDeadline| -> Pushed {
+        // The deadline is the sender's, made and written where it lies: the write spends it, and so
+        // does a wait for the lock behind a holder (`tx-held-wait`) between two takes.
+        let write = |batch: &mut BatchTx, deadline: &mut D| -> Pushed {
             let PushOn {
                 priority,
                 rides,
@@ -2889,7 +2891,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // A lean message is a batch of its own, which leaves no frame open behind it.
             #[cfg(feature = "transport-lowlatency")]
             if on.lean {
-                let pushed = place.push_lean(&wire, message, body, reserved, deadline);
+                let pushed = place.push_lean(&wire, message, body, reserved, deadline.made());
                 return Pushed::Written(pushed);
             }
             let pushed = place.push_riding(
@@ -2940,7 +2942,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
-                let room = self.room_within(class.reliability(), on.priority, false, deadline);
+                let room =
+                    self.room_within(class.reliability(), on.priority, false, deadline.made());
                 match room {
                     crate::link::LinkRoom::Free => {}
                     crate::link::LinkRoom::Congested => {
@@ -3545,21 +3548,25 @@ impl<R: SessionRuntime> GroupTx<R> {
         &self.tx.stats
     }
 
-    /// The group's registry partition and its link's cells in it, `None` for a group made with
-    /// none ([`Self::new`]), lent to `f` under the partition's lock, which each count of a send
-    /// takes too. `f` takes no other lock.
+    /// The group's registry partition and its link's cells in it, lent to `f` under the
+    /// partition's lock, which each count of a send takes too; `None` for a group made with none
+    /// ([`Self::new`]), which has no such lock. `f` takes no other lock.
     #[cfg(feature = "transport-stats")]
     pub fn partition<U>(
         &self,
         f: impl FnOnce(
-            &mut crate::stats_registry::TransportMetrics,
-            Option<crate::stats_registry::LinkSlot>,
+            Option<(
+                &mut crate::stats_registry::TransportMetrics,
+                crate::stats_registry::LinkSlot,
+            )>,
         ) -> U,
     ) -> U {
-        let slot = self.link.stats_slot();
-        R::with_own_lock(&self.tx.metrics, |metrics| {
-            f(metrics.get_or_insert_with(Default::default), slot)
-        })
+        match (self.tx.metrics.as_ref(), self.link.stats_slot()) {
+            (Some(metrics), Some(slot)) => {
+                R::with_own_lock(metrics, |metrics| f(Some((metrics, slot))))
+            }
+            _ => f(None),
+        }
     }
 
     /// Take the group's registry partition back, leaving an empty one: what the holder of the
@@ -4744,11 +4751,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// Whether a frame may stand open in a conduit: a window is open, a drain of one just closed
     /// is under way, or a place keeps a batch its link had no room to begin. Otherwise each
     /// message left in the call that sent it, and a walk of the conduits finds nothing.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "transport-qos",
-        wz_data_send
-    ))]
+    #[cfg(all(feature = "transport-qos", wz_express_drain))]
     pub(crate) fn may_hold_open(&self) -> bool {
         #[cfg(wz_link_keeps)]
         let kept = self.kept();

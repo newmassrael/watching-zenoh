@@ -647,8 +647,8 @@ pub(crate) unsafe fn liveliness_get_on(
     })
 }
 
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod tests {
     use super::*;
     use std::ffi::c_void;

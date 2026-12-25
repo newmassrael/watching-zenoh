@@ -17,6 +17,7 @@ pub mod bounded;
 pub mod owned_probe;
 #[cfg(target_os = "linux")]
 pub mod serial_wire;
+pub mod stated_on_the_wire;
 pub mod two_libraries;
 
 // The name rule lives with the door that re-runs a test (`wz_codegen_build::enter_network`), so
@@ -812,10 +813,9 @@ pub mod common {
     /// builds it before the query-timeout e2e drives it, so a tree without it
     /// builds it as a fixture ([`workspace_binary`]).
     ///
-    /// Its silence is enforced by its manifest (no `codec-response` /
-    /// `codec-response-final` / `query-queryable`, so a Reply and a
-    /// ResponseFinal are types it does not have), which is the whole reason
-    /// it exists — see its `Cargo.toml`.
+    /// Its silence is its own code's: a queryable on every key that keeps each query
+    /// it is handed and answers none, so no feature another package turns on can make
+    /// it answer.
     pub fn wz_e2e_silent_peer_binary() -> PathBuf {
         workspace_binary("wz-e2e-silent-peer")
     }

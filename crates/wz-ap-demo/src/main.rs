@@ -554,6 +554,8 @@ fn demo_main() -> ExitCode {
     if rest.iter().any(|a| a == "--govern-multicast") {
         let why = if parse_pair(rest, "--router-hat").is_none() {
             Some("requires --router-hat (only the router hat has a multicast group face)")
+        } else if parse_pair(rest, "--multicast-locator").is_none() {
+            Some("requires --multicast-locator (a router told no group joins none to govern)")
         } else if !cfg!(feature = "router-multicast-faces") {
             Some(
                 "requires the `router-multicast-faces` build feature (without it the router \
@@ -1402,10 +1404,8 @@ fn demo_main() -> ExitCode {
                     // R311y454 — `--multicast-locator udp/<group>:<port>[#iface=<name>]`:
                     // the router's data-plane multicast group, spelled as a LOCATOR so
                     // the `#iface=` tail is honoured by the same parser every unicast
-                    // locator uses. Absent => the historical hardcoded group,
-                    // unnarrowed. Validated in `run_router_hat_until` (which owns the
-                    // group defaults) and a bad value is a hard error there, not a
-                    // silent default.
+                    // locator uses. Absent => no group. Validated in
+                    // `run_router_hat_until`, and a bad value is a hard error there.
                     multicast_locator: parse_pair(rest, "--multicast-locator"),
                     // R311y781 (§5.23 adminspace-read) — the SAME `--no-admin-read` the
                     // peer mode parses, now reaching the router-hat admin host. Until

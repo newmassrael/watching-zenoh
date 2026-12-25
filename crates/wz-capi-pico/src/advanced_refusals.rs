@@ -22,7 +22,7 @@ use crate::advanced::{
     ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t, ze_owned_closure_miss_t,
     ze_owned_sample_miss_listener_t, ze_sample_miss_listener_drop, ze_sample_miss_listener_move,
 };
-use crate::result::{Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED};
+use crate::result::{Z_ERR_CANCELLED, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED};
 use crate::session::{engine_held, session_handle};
 use crate::sim_world::{Node, World};
 use crate::{
@@ -273,11 +273,12 @@ unsafe extern "C" fn count_drop(context: *mut c_void) {
     unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
 }
 
-/// A miss listener asked of an advanced subscriber whose session closed is refused as closed, its
-/// closure let go of. The CONTROL is one declared while the session is open. Turned red by a
-/// refusal that names no cause (`declare_miss_row`).
+/// A miss listener asked of an advanced subscriber whose session closed is refused as cancelled,
+/// its closure let go of, as zenoh-pico refuses one of a subscriber whose close began
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `return Z_ERR_CANCELLED;`). The CONTROL is
+/// one declared while the session is open. Turned red by `declare_miss_row` naming another cause.
 #[test]
-fn a_miss_listener_of_a_closed_sessions_subscriber_is_refused_as_closed() {
+fn a_miss_listener_of_a_closed_sessions_subscriber_is_refused_as_cancelled() {
     let world = World::new();
     let mut listening = world.listening();
     let drops = AtomicUsize::new(0);
@@ -321,7 +322,7 @@ fn a_miss_listener_of_a_closed_sessions_subscriber_is_refused_as_closed() {
         assert_eq!(world.close(&mut listening), Z_OK);
         let before = drops.load(Ordering::SeqCst);
         let mut late: ze_owned_sample_miss_listener_t = core::mem::zeroed();
-        assert_eq!(listen(&mut late), Z_ERR_SESSION_CLOSED);
+        assert_eq!(listen(&mut late), Z_ERR_CANCELLED);
         assert_eq!(
             drops.load(Ordering::SeqCst),
             before + 1,

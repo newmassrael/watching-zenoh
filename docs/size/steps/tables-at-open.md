@@ -3,18 +3,20 @@
 Replacement `ALLOC-open`: a structural replacement of the cell `heap`. The owner ruled on
 2026-12-23 that the form whose tables take their memory at each table's first row
 (`tables-on-use`, `CONFIG_WZ_TABLE_MEMORY_ON_USE`) is retired: a session's tables take their memory
-at the open and nothing after. The ruling follows the one of 2026-12-19 (memory is allocated at
+at the open and nothing after. Step 2 has deleted the form (section 4). The ruling follows the one of 2026-12-19 (memory is allocated at
 the open only) and reverses, for the zenoh-pico preset, the choice of 2026-11-27 that
 `docs/size/steps/heap-native.md` section 9 carried out.
 
-Line numbers are of origin/main at cd00a9bd7de. A figure is marked with where it was read; a figure
+Sections 1 and 2 read the tree before the replacement, by the line numbers of origin/main at
+cd00a9bd7de. A figure is marked with where it was read; a figure
 that names no run is a reading of the code.
 
-## 1. Which build takes which moment today
+## 1. Which build took which moment
 
-The axis `table-memory` names a cargo feature on the pico ABI alone (`wz_config.py`
-`axis_option_features`, `_with_axis_features`), so the value a defconfig states is read by no build
-of another ABI.
+The axis `table-memory` named a cargo feature on the pico ABI alone (`wz_config.py`
+`axis_option_features`, `_with_axis_features`), so the value a defconfig stated was read by no build
+of another ABI. Since step 2 the axis, the feature and the two size cases are gone and every row
+below reads: at the open.
 
 | build | moment before | where it is chosen | after step 1 |
 |---|---|---|---|
@@ -31,7 +33,7 @@ of another ABI.
 
 So one of the four images of the verdict moves at step 1: pdef.
 
-## 2. Every place the on-use form reaches
+## 2. Every place the on-use form reached
 
 - **The declaration**: `deploy/wz-config.toml:13776` (the axis and its two options) and what is
   written from it: `deploy/Kconfig.axes:42`, `configs/zenoh_defconfig`,
@@ -55,7 +57,7 @@ So one of the four images of the verdict moves at step 1: pdef.
 - **The records of builds**: five manifests of `deploy/fixtures/manifests/measured` list the
   feature. Each records a build that was made from a committed tree, so none is edited; a new record
   replaces it when its platform is built again.
-- **The public header**: `crates/wz-capi-core/include/zext/memory.h` tells a program what
+- **The public header**: `crates/wz-capi-port/include/zext/memory.h` tells a program what
   `zext_config_get_plan` states in the on-use form.
 
 The form is an axis option and not a capability: `deploy/wz-config.toml` gives it no id, the header
@@ -84,7 +86,7 @@ at the open and nowhere after, and one engine has one storage form.
 
 ## 4. The bodies it deletes (step 2)
 
-None of these is deleted by step 1, which only stops the default build from naming them.
+Step 1 stopped the default build from naming them; step 2 deleted them.
 
 - `TablePolicy::OnUse`, `LinkSupply::OnUse` and the cfg `wz_on_use` with every arm it selects:
   `engine/open/on_use.rs`, `engine/registry/counted.rs`, `held_memory::taken_on_use`,
@@ -92,38 +94,43 @@ None of these is deleted by step 1, which only stops the default build from nami
   and the engine's `OnceRows` tables of faces and rooms.
 - `link_cells::OnHeap`, `sync::LinksOnHeap`, `link_storage::HeapBuffers` with the heap arms of the
   link records (section 4 of `docs/size/steps/listener-face-at-open.md` lists them, line by line).
-  They are bodies of the on-use form, so `ALLOC-2` deletes `OnHeap` and `HeapBuffers` and `AO` does
-  not.
-- In `wz-session-core`: `FirstUse`, `HeapBytes`, `HeapKey`, `KeyBudget`,
-  `BudgetKeys`, `CountedIdMap`, `CountedSeq`, `OnUseTable`, `PagedRows` and the `counted` and
-  `count_to` constructors of the tables.
+- In `wz-session-core`: `HeapBytes`, `HeapKey`, `KeyBudget`,
+  `BudgetKeys`, `CountedIdMap`, `CountedSeq`, `OnUseTable`, `PagedRows`, `RequesterRows`,
+  `HeapGates` and the `counted` and `count_to` constructors of the tables. A kept publish, a
+  member's row and a hold have one form each, lent or laid inline.
 - In `wz-capi-pico`: the feature, its arms, and the allocator's arm of `PRESET_MEMORY` where only
   the on-use form chose it.
 - The axis itself: an axis of one option is refused by the declaration's own check, so
   `table-memory` goes whole, with its lines in the defconfigs and in the nine profiles.
-- The test files `tests/on_use.rs` and `tests/on_use_listen.rs` of `wz-capi-coop`, the fifteen
-  legs and the two size cases.
+- The test files `tests/on_use.rs` and `tests/on_use_listen.rs` of `wz-capi-coop`, the legs that
+  ran the form alone and the two size cases. A leg that ran a feature set no other leg runs stays,
+  without the form.
+- The mode of `no_heap_ratchet_gate` that refused a release profile resolved to the form
+  (`--release-form`): no profile can state it.
 
-Three things have another user, so the module `on_use` does not leave by deleting its cfg:
+Three things had another user:
 
-| item | its other user | what step 2 does |
+| item | its other user | what step 2 did |
 |---|---|---|
-| `page_of`, `page_shift`, `page_size`, `locate_row` | `slot_map::Chunked`, the growable policy's pages | they move beside `Chunked` |
-| `bounded::OnUse` | `wz-runtime-tokio` (`QueryFinals`) and the chains that grow (`ChainGrowth for GrowingTable`, `grow-with-peers`) | it stays (below) |
-| `on_use::Block` | `wz-runtime-tokio/src/loop_peers.rs` | it names `wz_heap::Block`, which this one re-exports |
+| `page_of`, `page_shift`, `page_size`, `locate_row` | `slot_map::Chunked`, the growable policy's pages | they moved beside `Chunked` |
+| `bounded::OnUse` and its column `on_use::FirstUse` | `wz-runtime-tokio` (`QueryFinals`) and the chains that grow (`ChainGrowth for GrowingTable`, `grow-with-peers`) | they stay, as a sequence of a stated count and no table form (below) |
+| `on_use::Block` | `wz-runtime-tokio/src/loop_peers.rs` | `wz_session_core::peer_planner` re-exports `wz_heap::Block`, which its `try_boxed` returns |
 
 `grow-with-peers` is not `tables-on-use`: `wz-capi-c` and `wz-zenoh` name it so that what remote
 peers add may pass the rows the build fixes, on the allocator, after the open. It is outside this
 replacement. `bounded::OnUse` stays while those two crates name it, for `ChainGrowth for
-GrowingTable`, and is decided where they are built again (T7).
+GrowingTable`, `ChainStore for OnUse`, `HeapChains`, `OwnSessionChains` and
+`chain_staging::OwnStaging`: whether a chain with no limit of size may take memory after the open is
+the owner's answer to give, and the step `ALLOC-grown-chains` of the register deletes the bodies or is
+withdrawn by it.
 
 ## 5. The target
 
 - **The images**: nostd, api and ship 0 B at both steps, since none names the form. pdef under 0 B
   of text at step 1. The two readings there are of what the on-use form costs in code are of a
   client: 207,452 B on use against 201,996 B at the open (`docs/design/like-for-like-size-path.md`),
-  and 3,702 B more on use at its first reading (the note of `pico-client-coop-nostd-on-use`). Step 2
-  deletes what no shipped image links any more: 0 B in all four.
+  and 3,702 B more on use at its first reading. Step 2
+  deletes what no shipped image linked any more: 0 B in all four.
 - **Static RAM** (data and bss): 0 B in all four images on a host, where the block is the system's
   pages and not static storage.
 - **The memory of an open**: it grows in pdef, by design. Section 6 states it.
@@ -973,6 +980,46 @@ it, as a table grows from one end and a run has two: the first face's row lies i
 the rows past it, so the run's two ends each take a table, and the run is three pages. The step's
 design is to give each byte its place before any row moves.
 
+### 6.13 What a region keeps of its numbers
+
+The regions of 6.10 are constants of the image, one for each shape over each stack. In the package's
+extended form, 7 shapes over 2 stacks, they were 7,728 B of it, two tables of 3,864. Read in the form
+of several threads over a program's transport, one region was 496 B:
+
+| part of a region | before | after |
+|---|---:|---:|
+| the transport's rows | 136 | 92 |
+| the session's rows | 96 | 48 |
+| the places | 104 | 56 |
+| the refusal of a walk, which a region that is laid out never holds | 32 | 0 |
+| the bytes of the head and of the body, the handles | 24 | 12 |
+| the shape it was laid out for | 56 | 32 |
+| the links' shape, the lookup's place and whether the limits are the build's | 48 | 0 |
+| all | 496 | 240 |
+
+**What moved.** Three things, and no row with them:
+
+- A plan counted in words of the address and placed in 32 bits. It counts in the 32 bits it places in
+  (`Count`), and refuses a number past them where it refuses an offset past them, as past the address
+  space.
+- The refusal belongs to the walk (`ArenaPlan`), and an open and a region hold the rows alone
+  (`LaidPlan`).
+- What every region of a set is laid out under is one value beside them (`LaidOver`). The lookup's
+  place is asked of the sessions that look up alone.
+
+The type that laid the tables of a region out by themselves, before the engine's places were known
+(`ArenaRegion`), and the open of one region apart from a set go: a set of one shape is that.
+
+**What does not move.** The regions of one shape over the two stacks lie at other offsets, a
+program's links taking rows of their own, and the offsets are what an open by a region exists not to
+work out. A table of the shapes
+alone with the offsets summed at the open is smaller by the most of what is left and gives back the
+walk 6.10 took out of the open, so the offsets stay.
+
+**The open.** It reads the numbers it read, each a load of 32 bits where it was one of 64, and
+compares the shape by the same fields. A session that walks writes a plan of 240 B on its stack where
+it wrote one of 384.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
@@ -987,7 +1034,7 @@ design is to give each byte its place before any row moves.
 5. **AO-const-plan** and then **AO-const-lends** (6.10), on step 3 and apart from step 4.
 6. **ALLOC-link-rows** (6.11), and then **ALLOC-heads-first** (6.12), which takes what is left of
    step 4 into its one rule.
-7. **ALLOC-2**: section 4, after the reading of the release form.
+7. **ALLOC-2**: section 4. Done.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how
-the on-use form was built; it describes no form of the tree once step 2 has landed.
+the on-use form was built; it describes no form of the tree.

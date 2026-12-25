@@ -46,7 +46,7 @@ the list to one on the way in. The change is the pico ABI's reading of its confi
 
 | Site | What it assumes |
 |---|---|
-| `crates/wz-capi-core/include/zext/config.h:117-119`, `:122-124`, `:167-171` | the document's `listen/endpoints` names one; more than one is refused, except groups beside one unicast locator under `session-groups` |
+| `crates/wz-capi-port/include/zext/config.h:117-119`, `:122-124`, `:167-171` | the document's `listen/endpoints` names one; more than one is refused, except groups beside one unicast locator under `session-groups` |
 | `crates/wz-capi-pico/src/config.rs:978-993` (`ConfigState::insert`), `:995-1016` (`insert_each`) | only `Z_CONFIG_CONNECT_KEY` holds several values; a key written twice by a document is refused |
 | `crates/wz-capi-pico/src/config_members.rs:470-494` (`listen_kept`), `:496-536` (`written`) | the listen key keeps one locator: the unicast one, else the first group; two unicast locators refuse the document (`:489`, `:531-533`) |
 | `crates/wz-capi-pico/src/session.rs:1898-1910` (`OpenConfig::listen: Option<&str>`, `listens: usize`), `:2346-2369` (`open_config`: `values(LISTEN).first()`) | one listen locator, the others only counted |
