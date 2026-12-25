@@ -70,6 +70,8 @@ fn environment() -> Pixit {
     [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
         ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
+        ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
+        ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
         ("X-IUT-BATCH-UNICAST", "65480"),
         ("X-IUT-LEASE", "10000"),
     ]
