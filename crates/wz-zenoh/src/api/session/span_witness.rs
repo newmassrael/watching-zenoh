@@ -19,13 +19,8 @@
 // engines.
 
 //! What the engine and the facade record of a session opened in a span, read by the span tests of
-//! either engine: one subscriber for the process, which every such test of a test binary shares.
-
-use std::time::{Duration, Instant};
-
-use zenoh_core::Wait;
-
-use crate::api::config::Config;
+//! either engine, of this crate's and of the system layer's (`tests/system/files/spans.rs`): one
+//! subscriber for the process, which every such test of a test binary shares.
 
 /// One thing recorded for a node of a span test: an upstream `demux` span the engine opened, the
 /// `close session` event or the event a test's callback emits, the node's `zid`, and the names
@@ -47,7 +42,7 @@ const SPAN_TEST_IDS: &str = "5ba7c";
 pub(super) const CLOSE_SESSION: &str = "close session";
 
 /// What a span test's callback emits each time it is called.
-const CALLED_BACK: &str = "called back";
+pub(super) const CALLED_BACK: &str = "called back";
 
 /// Records the `demux` spans, the `close session` events and the callbacks' events of the span
 /// tests' nodes.
@@ -163,95 +158,4 @@ pub(super) fn recorded_nodes(recorded: &Recorded) -> Vec<String> {
         .iter()
         .map(|seen| seen.zid.clone())
         .collect()
-}
-
-/// `tracing-instrument` carries the span an open is called in onto the threads the session's
-/// engine runs it on, whichever engine the build selects, and the span a close is called in onto
-/// the thread the facade closes it on. A peer opened inside `opener` dials a peer opened inside
-/// `first` and subscribes; the other peer puts until the subscriber's callback, which the engine calls
-/// on a thread of its own, has emitted an event, and each such event is inside `opener` exactly
-/// when the feature is on. Without it, which is the same test in a build without the feature, none
-/// is, because the opener's span was never entered on that thread. A third peer, opened in no span,
-/// is called back in none, though the first of them was opened in one. The dialler is then closed
-/// inside `closer`, and upstream's `close session` event is inside `closer` exactly when the
-/// feature is on.
-#[test]
-fn a_session_opened_in_a_span_calls_back_and_closes_in_it_exactly_when_the_feature_is_on() {
-    let recorded = installed_recorder();
-    let port = wz_host_test_support::free_port();
-    let opened = |config: String| {
-        crate::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
-            .wait()
-            .expect("opens")
-    };
-    let listener = tracing::info_span!("first").in_scope(|| {
-        opened(format!(
-            r#"{{ id: "5ba7c3", mode: "peer", listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
-        ))
-    });
-    let opener = tracing::info_span!("opener");
-    assert!(opener.id().is_some(), "the recorder gives spans ids");
-    let dialling = |id: &str| {
-        opened(format!(
-            r#"{{ id: "{id}", mode: "peer", listen: {{ endpoints: [] }},
-                  connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
-        ))
-    };
-    let dialler = opener.in_scope(|| dialling("5ba7c4"));
-    let outside = dialling("5ba7c5");
-    let (zid, outside_zid) = (dialler.zid().to_string(), outside.zid().to_string());
-    let subscribed = |session: &crate::Session, zid: String| {
-        session
-            .declare_subscriber("caller/span/called")
-            .callback(move |_| tracing::info!(zid = %zid, "{CALLED_BACK}"))
-            .wait()
-            .expect("declares")
-    };
-    let subscriber = subscribed(&dialler, zid.clone());
-    let _outside_subscriber = subscribed(&outside, outside_zid.clone());
-    let within = |span: &str| recorded_within(&recorded, CALLED_BACK, &outside_zid, span);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let called: Vec<bool> = loop {
-        listener
-            .put("caller/span/called", "v")
-            .wait()
-            .expect("puts");
-        let called = recorded_within(&recorded, CALLED_BACK, &zid, "opener");
-        if !(called.is_empty() || within("first").is_empty()) || Instant::now() > deadline {
-            break called;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let nodes = recorded_nodes(&recorded);
-    assert!(
-        !called.is_empty(),
-        "the dialler's subscriber was called on no sample of the listener's; nodes seen: {nodes:?}"
-    );
-    let carried = cfg!(feature = "tracing-instrument");
-    assert!(
-        called.iter().all(|inside| *inside == carried),
-        "each call of the dialler's callback runs in the span the dialler was opened in exactly \
-         when the feature is on ({carried}): {called:?}"
-    );
-    let outside_called = [within("first"), within("opener")].concat();
-    assert!(
-        !outside_called.is_empty() && !outside_called.contains(&true),
-        "the callback of the peer opened in no span is called, in no other's: {outside_called:?}"
-    );
-    drop(subscriber);
-    let closer = tracing::info_span!("closer");
-    {
-        let _inside = closer.enter();
-        dialler.close().wait().expect("closes");
-    }
-    let closes = recorded_within(&recorded, CLOSE_SESSION, &zid, "closer");
-    assert_eq!(
-        closes,
-        [carried],
-        "the one close of the dialler is recorded inside the span its close was called in exactly \
-         when the feature is on ({carried})"
-    );
-    listener.close().wait().expect("closes");
 }
