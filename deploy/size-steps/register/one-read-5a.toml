@@ -1,0 +1,12 @@
+title = "one read, step 5a: the rows of a read are turned in the pump's one loop, and a session of one face has one read"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-turn-1225"
+change = "Ibfcfcd6e6c4246ade64bf5c9e4d83cff7ee7921e"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+after = ["one-read-4a"]
+# A step of the replacement one-read, judged where that is complete (note 6.1).
+deletes = ["Session::turn_rows", "Session::walk_rows", "Session::wait_due", "FaceStep", "RowStepped", "Looked", "RowsWalked", "wz_one_face_read and the second pump, wait and gather of a session of one face"]

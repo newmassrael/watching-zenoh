@@ -3715,7 +3715,7 @@ pub(crate) struct Takes {
     /// The next reads that count a reach of the faces as they gather their wait, which changes
     /// nothing: a test stands it for a change of the links a read's own hold makes between the
     /// look the read is bounded by and its wait (`direct`).
-    #[cfg(not(wz_one_face_read))]
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) moves_at_waits: core::sync::atomic::AtomicUsize,
     /// The reads whose wait was a wait on the input of the session's links and ports, which
     /// the step's read follows.
@@ -4181,7 +4181,7 @@ pub(crate) struct Takes {
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
     /// The passes of the read task whose wait found nothing, ended at its time, which end the
-    /// read (`direct`, `Session::turn_rows`, `Session::lead`), as zenoh-pico's read returns at
+    /// read (`direct`, `Session::pump`, `Session::lead`), as zenoh-pico's read returns at
     /// its socket's timeout.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) bound_ends: core::sync::atomic::AtomicUsize,
@@ -4194,8 +4194,8 @@ pub(crate) struct Takes {
     /// The steps of a face's pump that read its link's session for what the row tells of it
     /// (`direct`, `DirectFace::tell_facts`): those after which a mark says it may have moved.
     pub(crate) sessions_read: core::sync::atomic::AtomicUsize,
-    /// The rows a pass of the pump walked to turn (`direct`, `Session::turn_rows`).
-    #[cfg(any(not(wz_one_face_read), feature = "listen", feature = "group"))]
+    /// The rows a pass of the pump walked to turn (`direct`, `Session::pump`).
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) face_passes: core::sync::atomic::AtomicUsize,
     /// The waits on input a read gathered for longer than a look (`direct`, `Session::seat_wait`):
     /// a read that waits for its input rather than looking again at a tick.
@@ -13791,7 +13791,7 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     fn left_us(&mut self, faces_due_us: u64) -> u64;
 
     /// Put the session's own entries of a read's wait in `rows`, after the faces'
-    /// (`Session::seat_wait`, `Session::one_face_wait`): the ports' (held first by the caller
+    /// (`Session::seat_wait`, `Session::one_face_rows`): the ports' (held first by the caller
     /// where the handshakes under way ask it, `FacesAdded::hold_ports_while_handshaking`), each
     /// dial's answer where the stack names it and each group's input but those of a row `lent` to
     /// another read's step, and the scouting socket the session answers on. Answered: the most the

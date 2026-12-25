@@ -267,7 +267,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
-    println!("cargo:rustc-check-cfg=cfg(wz_one_face_read)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_push_runs)");
@@ -863,15 +862,6 @@ fn main() {
         if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_HOST_PAGES") {
             println!("cargo:rustc-cfg=wz_rows_apart");
         }
-    }
-    // A read of a session that takes no face past its dial role's, which no other read leads
-    // and no driver drives, waits on that face's entry and the session's own, put straight in
-    // the reader's buffer, and turns the face in one body (`Session::pump`), as zenoh-pico's
-    // read of a client's transport waits on its one socket: no faces' half and no seat are
-    // gathered apart.
-    let leaders = set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock;
-    if !takes_faces && !leaders && !set("CARGO_FEATURE_DRIVEN_READER") {
-        println!("cargo:rustc-cfg=wz_one_face_read");
     }
     println!(
         "cargo:engine_rows={}",
