@@ -44,6 +44,9 @@ file of the clone, <common git directory>/wz-queue-forms/verdicts.json, which --
 read: scripts/land.sh --wait watches it beside the item's end, and scripts/land.sh --status shows it. A
 red is told once: who waits again after it waits for the item's end.
 
+A form that fails is said the moment it ends (`judge`, 'early'), with the items new at the tip: the others of a run may
+take an hour more, and whose it is is asked after them. Who waits for any item is told then, and again once that is known.
+
 A wait for an item ends when it lands, and most land before their verdict: of 431 landings in the two days to
 2026-12-25, 277, and none of the 8 reds main took in was told to anyone, while four lanes looked for the cause of one of
 them. So a red that outlives the queue is kept as main's (`main_reds`), with the item it came in by where that is known.
@@ -290,9 +293,10 @@ def starts_failing(root: Path, tips: list[str], red: list[leg_forms.Form], run) 
 
 
 def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clock: Callable[[], float],
-          run=leg_forms.bx_run) -> dict:
+          run=leg_forms.bx_run, early: Callable[[dict], None] = lambda _doc: None) -> dict:
     """The verdicts 'doc' with those of the open items it does not hold yet: 'now' is when, 'clock' times the
-    merges."""
+    merges. 'early' is given what is known each time a form fails, before the others ended and before whose it is is
+    known (`failing`)."""
     items = {i: row for i, row in doc["items"].items()
              if any(q.id == i and q.commit == row.get("commit") for q in queue) or now - row.get("at", 0) < KEEP_SECS}
     out = {"v": 1, "base": base, "items": items, "before": doc.get("before", []), "main": dict(doc.get("main", {}))}
@@ -310,7 +314,14 @@ def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clo
         return out
     name_tip(root, stacked)
     print(f"queue-forms: {len(stacked.new)} item(s) at the tip {stacked.tip[:12]}, from {stacked.start[:12]}")
-    got = leg_forms.judged_span(root, f"{stacked.start}..{stacked.tip}", leg_forms.LAND_FIRST, run)
+    failing: dict[str, dict] = {}
+
+    def fails(form: leg_forms.Form, error: str) -> None:
+        failing[form.unit_id()] = {"unit": form.unit_id(), "command": form.command(), "error": error, "tip": stacked.tip,
+                                   "new": [[s.item.id, s.item.branch] for s in stacked.new]}
+        early({**out, "failing": failing})
+
+    got = leg_forms.judged_span(root, f"{stacked.start}..{stacked.tip}", leg_forms.LAND_FIRST, run, fails)
     out["before"] = []
     if got.status == 2:
         for step in stacked.new:
@@ -397,6 +408,13 @@ def main_lines(doc: dict) -> list[str]:
     return out
 
 
+def failing_lines(told: dict) -> list[str]:
+    """What is said of a form that failed at the queue's tip before whose it is is known."""
+    new = ", ".join(f"{branch or 'an item'} ({i})" for i, branch in told["new"])
+    return [f"the queue's tip {told['tip'][:12]} does not compile in {told['unit']}; new in it: {new}", *form_lines(told),
+            "  which of them it starts failing at, or that it is main's, is said once the other forms ended"]
+
+
 def red_lines(item: str, row: dict) -> list[str]:
     """What an item's owner is told of its red."""
     lines = [f"{row.get('branch') or 'an item'} ({item}) does not compile at the queue's tip {row['tip'][:12]}: {row['why']}"]
@@ -411,6 +429,8 @@ def red_lines(item: str, row: dict) -> list[str]:
 
 def show(doc: dict) -> list[str]:
     out = main_lines(doc)
+    for told in doc.get("failing", {}).values():
+        out += failing_lines(told)
     for item, row in sorted(doc["items"].items(), key=lambda t: (t[1]["at"], t[0])):
         if row["state"] == RED:
             out += red_lines(item, row)
@@ -515,7 +535,7 @@ def judge_queue(root: Path, base: str) -> int:
         if fetched_main(root, MAIN_REF) != base:
             return EXIT_MOVED
         preflight.fetch_items(root, queue)
-        doc = judge(root, base, queue, read(at), time.time(), time.monotonic)
+        doc = judge(root, base, queue, read(at), time.time(), time.monotonic, early=lambda known: keep(at, known))
         try:
             # An item may have landed while its forms compiled.
             main = fetched_main(root, MAIN_REF)
@@ -585,6 +605,8 @@ def news(doc: dict, item: str) -> dict[str, list[str]]:
     # A row of before the form was kept was red when nobody waited so, and is old.
     out = {f"any-{i}-{row['commit'][:12]}": red_lines(i, row) for i, row in doc["items"].items()
            if row["state"] == RED and any("form" in told for told in row["forms"])}
+    for name, told in doc.get("failing", {}).items():
+        out[f"any-{name.replace(':', '_')}-{told['tip'][:12]}"] = failing_lines(told)
     for name, told in doc.get("main", {}).items():
         if not told["item"]:
             out[f"any-{name.replace(':', '_')}-{told['since']}"] = main_lines({"main": {name: told}})
@@ -648,7 +670,7 @@ def selftest() -> int:
     asked: list[tuple[str, list[str]]] = []
     unstarted: set[str] = set()
 
-    def fleet(root: Path, commit: str, units: list[dict]) -> leg_forms.Ran:
+    def fleet(root: Path, commit: str, units: list[dict], heard=lambda _row: None) -> leg_forms.Ran:
         """Compiles nothing: says of each unit what _broken does of its package at the commit."""
         tree = GitTree(root, commit)
         names = {u["name"]: u["argv"][u["argv"].index("-p") + 1] for u in units}
@@ -656,6 +678,8 @@ def selftest() -> int:
         said = {n: _broken(tree, p) for n, p in names.items()}
         rows = {n: {"name": n, "exit": None if commit in unstarted else 1 if why else 0} for n, why in said.items()}
         status = 2 if commit in unstarted else 1 if any(said.values()) else 0
+        for row in rows.values():
+            heard(row)
         return leg_forms.Ran(status, rows, {f"host-{n.replace(':', '_')}.log": f"FAIL\n{w}\n" for n, w in said.items() if w})
 
     def queued(n: int, commit: str) -> Queued:
@@ -670,11 +694,15 @@ def selftest() -> int:
             git(root, "checkout", "-q", "--detach", base)
             return fx.commit(files)
 
+        known: list[dict] = []
+
         def judged(queue: list[Queued], doc: dict | None = None, base: str = "") -> dict:
             asked.clear()
+            known.clear()
             with open(Path(scratch) / "said", "a", encoding="utf-8") as said, contextlib.redirect_stdout(said), \
                     contextlib.redirect_stderr(said):
-                return judge(root, base or main, queue, doc or {"items": {}}, 1000.0, lambda: 0.0, fleet)
+                return judge(root, base or main, queue, doc or {"items": {}}, 1000.0, lambda: 0.0, fleet,
+                             lambda doc: known.append(json.loads(json.dumps(doc))))
 
         def states(doc: dict) -> dict[str, str]:
             return {i: row["state"] for i, row in doc["items"].items()}
@@ -693,6 +721,12 @@ def selftest() -> int:
         # Red if the tip is not what is compiled, or the red is charged to the item it is not of.
         expect("a call of a method an item ahead takes away is red, and charged to the item that adds the call",
                states(both) == {"id1": PASSED, "id2": RED, "id3": PASSED}, both)
+        # Red if a form that failed waits for the others to be said, or is charged before it is known whose it is.
+        (unit, told), = known[0]["failing"].items()
+        expect("a form that failed is said as it ends, with the items new at the tip and as no one's yet",
+               len(known) == 1 and told["new"] == [["id1", "b1"], ["id2", "b2"], ["id3", "b3"]] and "id2" not in known[0]["items"]
+               and list(news(known[0], "")) == [f"any-{unit.replace(':', '_')}-{told['tip'][:12]}"]
+               and "b2 (id2)" in news(known[0], "").popitem()[1][0] and "failing" not in both, known)
         said = red_lines("id2", both["items"]["id2"])
         expect("its owner is told the form's command and the compiler's first error",
                any("command: bx -- cargo clippy" in ln and "-p app" in ln for ln in said)
