@@ -32,7 +32,7 @@ use wz_session_core::caps;
 use wz_session_core::session_tables::DeclaredRow;
 
 use super::replay::Told;
-use super::table_rows::{EngineTable, TableRows};
+use super::table_rows::{EngineTable, UnmadeRows};
 
 /// The entries one plan holds at most, as many as a face's word has bits for: an operation's own
 /// message to the faces and its changes' to the groups (an undeclaration's retraction and those of
@@ -393,7 +393,7 @@ pub(super) enum OnFull {
 /// The place of a slot's plan.
 pub(super) type PlanPlace = UnsafeCell<MaybeUninit<Plan>>;
 /// The places of a room's plans, which the engine's open hands the room's maker.
-pub(super) type PlanRows = TableRows<PlanPlace, { caps::PLAN_SLOTS }>;
+pub(super) type PlanRows = UnmadeRows<PlanPlace, { caps::PLAN_SLOTS }>;
 /// The table of a room's plans, whose rows bound the slots a session states.
 type PlanTable = EngineTable<PlanPlace, { caps::PLAN_SLOTS }>;
 
@@ -644,7 +644,7 @@ mod tests {
         unsafe {
             PlanRoom::init_at(
                 NonNull::from(&mut *place).cast(),
-                TableRows::for_a_test(0xa5),
+                UnmadeRows::for_a_test(0xa5),
                 slots,
             )
         };
@@ -675,7 +675,7 @@ mod tests {
         unsafe {
             PlanRoom::init_at(
                 NonNull::from(&mut *place).cast(),
-                TableRows::for_a_test(OTHER),
+                UnmadeRows::for_a_test(OTHER),
                 caps::PLAN_SLOTS,
             )
         };
