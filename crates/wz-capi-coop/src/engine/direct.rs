@@ -10102,7 +10102,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// taken reads nothing and returns at once (`Self::sit_to_read`), the reader in the seat
     /// reading the links meanwhile, except where reads lead and follow each other and the
     /// session's `concurrent-reads` policy is on, where it waits for the seat as a follower. A read
-    /// from a callback reads nothing either: any delivery marks its thread as delivering.
+    /// from a callback reads nothing either: any delivery marks its thread as delivering. Nor does a
+    /// read of the thread that keeps the program's hold of every link (`Self::keep_transmit`): what a
+    /// step writes on a link it writes under the link's place, waited for, which this thread holds.
     ///
     /// The clock is read once where the read does not wait, and once more after a wait: `at`
     /// is left at the last reading, for what the read's caller counts from it (`Self::report_read`),
@@ -10116,7 +10118,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
-        if !self.deliveries.delivers_here() {
+        #[cfg(wz_transmit_hold)]
+        let keeps = self.transmit_holder.load(Ordering::Acquire) == wz_platform::os::current_word();
+        #[cfg(not(wz_transmit_hold))]
+        let keeps = false;
+        if !keeps && !self.deliveries.delivers_here() {
             // Where reads lead and follow each other, the read leads a pass in the seat and steps
             // what it claimed after it stood up. The read of a session with one reader sits for
             // all of it, and one beside the read task, or beside another read of the program's,

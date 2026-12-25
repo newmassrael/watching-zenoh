@@ -29,7 +29,8 @@ extern "C" {
  * hold false, let go of it, from the thread that took it. A link that comes up
  * after the take is not held. The holding thread makes no send of its own on
  * the session meanwhile (a blocking put, a declaration would wait for its own
- * hold); its close of the session lets go of the hold first. Z_OK;
+ * hold), and a read or a step it makes of the session reads nothing; its close
+ * of the session lets go of the hold first. Z_OK;
  * ZEXT_ERR_GENERIC when a link was not taken in time, none then held;
  * Z_EINVAL for a take while a hold is held, a let go with none held or
  * from another thread; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_UNSUPPORTED where the
