@@ -1452,12 +1452,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         // Refused out of the column's turn, it may have missed the word of room: asked once more
         // in the turn, which that word waits for.
         if history.is_some() && ask_owed_history(shared) {
-            if let Some((engine, row)) = shared.walker() {
-                in_turn(&engine, row, |shared| {
-                    // SAFETY: in the column's turn, no borrow of the state standing.
-                    unsafe { pay_history(shared) };
-                });
-            }
+            walk(shared.walker(), Entry::GetRoom { last: false });
         }
 
         // The key every publisher of the subscriber is detected on, written once for the two

@@ -10254,14 +10254,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     #[inline(never)]
     fn get_refused(&mut self, due_us: Option<u64>) {
         self.get_room.refused(due_us);
-        self.ledger.owe_leg_due(self.get_room.due_us());
+        self.owe_get_room();
     }
 
     /// A get left the table: the bookkeeping tells the columns that wait for its row.
+    #[inline(always)]
     fn get_left(&mut self) {
         if self.get_room.left() {
-            self.ledger.owe_leg_due(self.get_room.due_us());
+            self.owe_get_room();
         }
+    }
+
+    /// The bookkeeping is owed by the time the columns that wait are told.
+    // Out of line: no get's end comes here while no column waits.
+    #[cold]
+    #[inline(never)]
+    fn owe_get_room(&mut self) {
+        self.ledger.owe_leg_due(self.get_room.due_us());
     }
 }
 
@@ -20308,26 +20317,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_get_room(&self, last: bool) {
         let mut cursor = 0;
         loop {
-            let call = {
+            // Named under the hold and walked by its name, as every other walk of a column is.
+            let row = {
                 let Some(core) = self.live() else {
                     return;
                 };
                 let tables = tables(&core.0.app);
-                loop {
-                    let Some((_, row)) = tables.next_entity(&mut cursor) else {
-                        return;
-                    };
-                    let entity = row.callback();
-                    let holds_column = entity.samples().is_some_and(|row| row.column().is_some());
-                    if let Some(call) = holds_column.then(|| entity.begin()).flatten() {
-                        break call;
-                    }
-                }
+                let mut rows = core::iter::from_fn(|| tables.next_entity(&mut cursor));
+                let Some((handle, _)) = rows.find(|(_, row)| {
+                    let samples = row.callback().samples();
+                    samples.is_some_and(|row| row.column().is_some())
+                }) else {
+                    return;
+                };
+                entity_row::<Abi>(&core.0.app, DeclaredRow::of(handle))
             };
-            let call = EntityInHand::new(self, call);
-            if let Some(row) = call.row().samples() {
-                self.walk_turn(row, wz_capi_port::column::Entry::GetRoom { last });
-            }
+            self.walk_column(row, wz_capi_port::column::Entry::GetRoom { last });
         }
     }
 
