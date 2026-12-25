@@ -3620,20 +3620,23 @@ pub type ReplyCallback<F> = Latched<<F as RowCallbacks>::Reply, <F as RowCallbac
 /// The pending gets' table.
 pub type PendingGets<F, P> = SlotMap<kind::PendingGet, PendingGet<F, P>, PENDING_GET_ROWS, P>;
 
-/// What the tables' set lends the key expression declarations their rows by.
-type KeyexprsLend<F, P> = SlotsLend<
+/// The rows of the key expression declarations' table ([`SessionRows`]).
+type KeyexprRows<F, P> = SlotRows<
     KeyDeclarationRow<<P as Storage>::Key>,
     { caps::MAX_DECLARED_KEYEXPRS },
-    P,
     KeyexprHead<<P as Storage>::KeyLen>,
     told::NamedTail<F, P>,
 >;
+/// The rows of the one table of entities.
+type EntityRows<F, P> = SubscriberSlots<Subscriber<F, P>, told::EntityTail<F, P>>;
+/// The rows of the write filters' table.
+type FilterRows<F, P> = FilterSlots<WriteFilterRow<<P as Storage>::Key>, told::NamedTail<F, P>>;
+/// What the tables' set lends the key expression declarations their rows by.
+type KeyexprsLend<F, P> = <P as Storage>::Lend<KeyexprRows<F, P>>;
 /// What the tables' set lends the one table of entities its rows by.
-type SubscribersLend<F, P> =
-    SlotsLend<Subscriber<F, P>, SUBSCRIBER_ROWS, P, (), told::EntityTail<F, P>>;
+type SubscribersLend<F, P> = <P as Storage>::Lend<EntityRows<F, P>>;
 /// What the tables' set lends the write filters their rows by.
-type WriteFiltersLend<F, P> =
-    SlotsLend<WriteFilterRow<<P as Storage>::Key>, FILTER_ROWS, P, (), told::NamedTail<F, P>>;
+type WriteFiltersLend<F, P> = <P as Storage>::Lend<FilterRows<F, P>>;
 
 /// The key expression declarations lent for one operation, to read.
 pub type KeyexprsRef<'a, P> = SlotsRef<
@@ -8839,15 +8842,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::keyexprs_lend`], of the set's `rows`.
     fn lend_keyexprs(rows: P::Lend<SessionRows<F, P>>) -> KeyexprsLend<F, P> {
-        P::lend_field::<
-            SessionRows<F, P>,
-            SlotRows<
-                KeyDeclarationRow<P::Key>,
-                { caps::MAX_DECLARED_KEYEXPRS },
-                KeyexprHead<P::KeyLen>,
-                told::NamedTail<F, P>,
-            >,
-        >(rows, core::mem::offset_of!(SessionRows<F, P>, keyexprs))
+        P::lend_field::<SessionRows<F, P>, KeyexprRows<F, P>>(
+            rows,
+            core::mem::offset_of!(SessionRows<F, P>, keyexprs),
+        )
     }
 
     /// What the tables' set lends the one table of entities ([`Self::keyexprs_lend`]).
@@ -8857,10 +8855,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::subscribers_lend`], of the set's `rows`.
     fn lend_subscribers(rows: P::Lend<SessionRows<F, P>>) -> SubscribersLend<F, P> {
-        P::lend_field::<
-            SessionRows<F, P>,
-            SlotRows<Subscriber<F, P>, SUBSCRIBER_ROWS, (), told::EntityTail<F, P>>,
-        >(rows, core::mem::offset_of!(SessionRows<F, P>, subscribers))
+        P::lend_field::<SessionRows<F, P>, EntityRows<F, P>>(
+            rows,
+            core::mem::offset_of!(SessionRows<F, P>, subscribers),
+        )
     }
 
     /// What the tables' set lends the write filters' table ([`Self::keyexprs_lend`]).
@@ -8870,10 +8868,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::write_filters_lend`], of the set's `rows`.
     fn lend_write_filters(rows: P::Lend<SessionRows<F, P>>) -> WriteFiltersLend<F, P> {
-        P::lend_field::<
-            SessionRows<F, P>,
-            SlotRows<WriteFilterRow<P::Key>, FILTER_ROWS, (), told::NamedTail<F, P>>,
-        >(
+        P::lend_field::<SessionRows<F, P>, FilterRows<F, P>>(
             rows,
             core::mem::offset_of!(SessionRows<F, P>, write_filters),
         )
@@ -9368,16 +9363,9 @@ pub const SESSION_TABLE_LINES: usize = 6;
 /// kind the build keeps none of, what names, as a type, the rows the set's handle lends the tables
 /// ([`Storage::Lend`]).
 pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
-    keyexprs: SlotRows<
-        KeyDeclarationRow<<P as Storage>::Key>,
-        { caps::MAX_DECLARED_KEYEXPRS },
-        KeyexprHead<<P as Storage>::KeyLen>,
-        told::NamedTail<F, P>,
-    >,
-    subscribers: SubscriberSlots<Subscriber<F, P>, told::EntityTail<F, P>>,
-    write_filters: <F::FilterPresence as Presence>::Table<
-        FilterSlots<WriteFilterRow<<P as Storage>::Key>, told::NamedTail<F, P>>,
-    >,
+    keyexprs: KeyexprRows<F, P>,
+    subscribers: EntityRows<F, P>,
+    write_filters: <F::FilterPresence as Presence>::Table<FilterRows<F, P>>,
     pending_gets: <F::GetPresence as Presence>::Table<PendingGetSlots<PendingGet<F, P>>>,
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldRows<P>,
